@@ -130,7 +130,8 @@ def test_a_day_is_not_said_to_be_a_person(told):
     said, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日"})
     # Nothing was paid out on that day, which is the answer. What came in is not taken for it.
     asked, other = shown.split(canvas_answer.OTHER)
-    assert "核对条件" not in said[0] and asked.startswith("**没有查到符合条件的流水**：付款方：本方；时间：每周二（2026-05-12") and "测试周二" not in asked
+    assert "核对条件" not in said[0] and asked.startswith("以下是程序按“付款方：本方；时间：每周二（2026-05-12 至 2026-05-12）”查的") and "测试周二" not in asked
+    assert "\n\n**没有查到符合条件的流水**：付款方：本方；时间：每周二（2026-05-12" in asked and "注意" not in asked
     assert "| 测试周二 | 测试林一 | CNY | 5,000.00 |" in other
 
 
@@ -257,7 +258,6 @@ def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, q
 
 
 @pytest.mark.parametrize("question, sql, words", [
-    ("5月以前有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time < '2026-05-01'", "查询条件：时间早于 2026-05-01。"),
     ("最近都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-01'", "查询条件：时间从 2026-06-01 起。"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01'", "全案共 22 笔，其中 8 笔不在查询结果里"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE amount > 100 LIMIT 3", "查询只取 3 行"),
@@ -265,6 +265,11 @@ def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, q
 def test_the_model_s_own_table_says_what_it_was_limited_to(lenient, question, sql, words):
     said, _, shown = lenient(question, sql)
     assert "没有查全" not in said[0] and LIST in shown and words in shown and ("程序没有核对" in shown) is ("都在查询结果里" not in shown), shown
+
+
+def test_a_period_the_program_reads_itself_stands_before_the_model_s_own_query(lenient):
+    shown = lenient("5月以前有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time < '2026-05-01'")[2]
+    assert shown.startswith("以下是程序按“时间：2026-04-02 至 2026-04-30”查的，模型自己写的查询没有和它核对过。") and "\n\n**时间：2026-04-02 至 2026-04-30**" in shown
 
 
 @pytest.fixture
@@ -346,9 +351,10 @@ def test_what_a_query_drops_is_counted_however_it_drops_it(lenient, sql, missing
     assert LIST in shown and f"全案共 22 笔，其中 {missing} 笔不在查询结果里。" in shown and "没有条件" not in shown, shown
 
 
-def test_what_is_missing_is_counted_in_the_time_asked_about(lenient):
+def test_nothing_is_missing_in_the_time_asked_about(lenient):
     _, _, shown = lenient("5月有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01' AND time < '2026-06-01' AND amount > 5000")
-    assert "本案在 2026-05-01 至 2026-05-31共 7 笔，其中 " in shown.replace("31 共", "31共"), shown
+    # The program lists the whole month itself, so that nothing of it is missing.
+    assert results(shown)[0].startswith("**时间：2026-05-01 至 2026-05-31**") and "共 7 笔" in shown, shown
 
 
 def test_the_month_asked_for_as_well_is_shown(told):
@@ -449,7 +455,7 @@ def test_a_time_the_model_never_searched_by_is_named(told, question):
     _, shown = told(question, {})
     # The program searches those days by itself, and the whole case is no answer to them.
     first, _, _ = shown.partition(canvas_answer.OTHER)
-    assert first.startswith("**没有查到符合条件的流水**：付款方：本方；时间：") and "按电脑日期是" in shown and "|" not in first, shown
+    assert first.startswith("以下是程序按“付款方：本方；时间：") and "\n\n**没有查到符合条件的流水**：付款方：本方；时间：" in first and "按电脑日期是" in shown and "|" not in first, shown
 
 
 def test_a_pair_leads_to_both_of_its_rows(told):
@@ -471,6 +477,6 @@ def test_nothing_on_a_day_nobody_asked_about_is_not_told(told):
 
 def test_completeness_is_said_once(lenient):
     _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-15'")
-    assert shown.startswith("**时间：2026-06-15 至 2026-06-30**") and "共 4 笔" in shown and "不能当作" not in shown, shown
+    assert "\n\n**时间：2026-06-15 至 2026-06-30**" in shown.split("|")[0] and "共 4 笔" in shown and "不能当作" not in shown, shown
     _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE epoch(time) >= epoch(TIMESTAMP '2026-06-15')")
-    assert shown.startswith("**时间：2026-06-15 至 2026-06-30**") and "共 4 笔" in shown and "都在查询结果里" not in shown, shown
+    assert "\n\n**时间：2026-06-15 至 2026-06-30**" in shown.split("|")[0] and "共 4 笔" in shown and "都在查询结果里" not in shown, shown

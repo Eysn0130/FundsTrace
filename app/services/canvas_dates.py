@@ -300,6 +300,9 @@ def _calendar(text, first=None, last=None):
         if not years and first:
             years = [last.year]
         span = _feast(match["name"], years[0]) if len(years) == 1 else None
+        if span and re.search("当[天日]$", match[0]):
+            day = span[0] + timedelta(match["name"] in ("春节", "过年"))  # 五一当天 is one day, not the days off.
+            span = (day, day)
         return put(match, _written(*span)) if span else match[0]
 
     def part(match):

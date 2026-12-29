@@ -98,7 +98,7 @@ FIRST = {
     "大额付款有几笔？超过三万的有几笔？": {"付款方：本方", "付款方：本方；金额超过 10,000", "付款方：本方；金额超过 30,000"},
     "一万多的付款有几笔，超过三万的付款有几笔？": {"付款方：本方；金额超过 30,000", "付款方：本方；金额不低于 10,000；金额不到 20,000"},
     "不到一千的付款不算，还有几笔？": {"付款方：本方；金额不低于 1,000"},
-    "除5月外付出几笔？": {"付款方：本方"},
+    "除5月外付出几笔？": {"付款方：本方", "付款方：本方；时间：2026-04-01 至 2026-04-30", "付款方：本方；时间：2026-06-01 至 2026-06-30"},
     "4月和5月各付出几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-30", "付款方：本方；时间：2026-04-01 至 2026-05-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
     "4月1日到4月15日付出几笔？其中4月3日到4月7日几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-15", "付款方：本方；时间：2026-04-03 至 2026-04-07"},
     "五月份收了多少？一共付出多少？": {"付款方：本方", "收款方：本方；时间：2026-05-01 至 2026-05-31"},
@@ -110,7 +110,7 @@ FIRST = {
     "5月超过一万的付款有几笔，6月有几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31；金额超过 10,000", "付款方：本方；时间：2026-06-01 至 2026-06-30；金额超过 10,000"},
     "4月3日那笔两万多的付给谁？": {"付款方：本方；时间：2026-04-03"},
     "4月7日付的5000元是付给谁的？": {"付款方：本方；时间：2026-04-07；金额等于 5,000"},
-    "4月7日借给周二的钱后来还了吗？": {"付款方：本方；时间：每周二（2026-04-07 至 2026-04-07）"},
+    "4月7日借给周二的钱后来还了吗？": {"付款方：本方；收款方：测试周二；时间：2026-04-07"},
     "七月份有流水吗？": {"无：时间：2026-07-01 至 2026-07-31"},
     "去年5月付出多少？": {"付款方：本方；时间：2026-05-01 至 2026-05-31"},
     "付款超过三万的对方有谁？": {"付款方：本方；金额超过 30,000"},
@@ -180,6 +180,9 @@ def test_right_searches_lose_nothing_in_any_order(request, answer, question, sea
         above = [held(title) for title in first]
         for one in searches:
             mine = held(one)
+            if "后来还了" in question:  # The first sentence says that 还 was not searched. What was paid back stands below.
+                assert "“还”" in shown.split("\n\n")[0] and "**付款方：测试周二**" in shown.split(canvas_answer.OTHER)[1]
+                continue
             assert any(mine <= rows or rows and rows <= mine for rows in above), (question, order, one, shown)
 
 
@@ -396,10 +399,10 @@ def test_hours_beside_those_that_were_named_are_sent_back(answer):  # noqa: F811
     ("有没有超过三万的付款？", {"over": "30000"}, ["付款方：本方"]), ("有没有超过三万的收款？", {"over": "30000"}, ["收款方：本方"]),
     ("5月支出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转入几笔？", {"when": "5月"}, ["收款方：本方"]),
     ("5月收入多少？", {"when": "5月", "party": "本方"}, ["收款方：本方"]), ("5月付给谁？", {"when": "5月", "by": "对方"}, ["付款方：本方"]),
-    ("5月付款方有哪些？", {"when": "5月"}, ["收款方：本方"]), ("5月谁付款了？", {"when": "5月"}, ["收款方：本方"]),
+    ("5月谁付款了？", {"when": "5月"}, ["收款方：本方"]),
     ("5月付给测试周二几笔？", {"when": "5月", "party": "测试周二"}, ["收款方：测试周二"]),
     # Both ways, neither, or not the case's own side.
-    *((one, {"when": "5月"}, []) for one in ("5月付款和收款有几笔？", "5月有几笔流水？", "5月转账几笔？", "5月收款人有哪些？", "5月付给他几笔？", "5月测试周二付款几笔？", "5月收支多少？"))])
+    *((one, {"when": "5月"}, []) for one in ("5月付款和收款有几笔？", "5月有几笔流水？", "5月转账几笔？", "5月收款人有哪些？", "5月付款方有哪些？", "5月付给他几笔？", "5月测试周二付款几笔？", "5月收支多少？"))])
 def test_a_question_of_one_way_is_answered_with_that_way(answer, question, given, lines):  # noqa: F811
     head, = results(answer(question, given).partition(canvas_answer.OTHER)[0])
     assert all(one in head for one in lines) and (lines or "方：本方" not in head), head
@@ -453,8 +456,7 @@ def test_the_year_is_read_by_the_date_that_is_set(today):
     assert canvas_limits.read("去年5月到今年5月付出多少", *long)[0] == (date(2025, 5, 1), date(2026, 5, 31))
     today(date(2028, 1, 1))
     assert canvas_limits.read("去年付出多少", *long) is None
-    with pytest.raises(canvas_dates.Unread):
-        canvas_dates.ranges("今年", *long)
+    assert canvas_dates.ranges("今年", *long) == [(date(2028, 1, 1), date(2028, 12, 31))]  # Without payments, and no other year for it.
 
 
 @pytest.mark.parametrize("question, given", [
@@ -478,7 +480,9 @@ def test_a_request_to_list_payments_still_has_its_side(answer):  # noqa: F811
 def test_hours_that_name_no_end_run_into_the_night(answer, hours):  # noqa: F811
     start, stop = hours
     shown = answer("晚上十点以后付出几笔？", {**OUT, "clock_from": start, "clock_to": stop})
-    assert MARKED not in shown and stop in results(shown)[0]
+    # Whether 以后 ends at midnight is not said. Where the model reads on into the morning, both are shown and the first sentence says so.
+    assert MARKED not in shown and stop in "".join(results(shown.partition(canvas_answer.OTHER)[0]))
+    assert (stop == "23:59") is ("对问话里的时段，程序和模型的读法不同" not in shown)
     # Their beginning is named.
     shown = answer("晚上十点以后付出几笔？", {**OUT, "clock_from": "20:00", "clock_to": stop}, again=[{**OUT, "clock_from": start, "clock_to": stop}])
     assert MARKED not in shown and "20:00" not in shown

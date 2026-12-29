@@ -152,7 +152,7 @@ def test_what_was_not_cut_short_stays_when_the_model_is_sent_back(answer, questi
         shown = answer(question, other, {**CUT, "payer": "本方"}, again=again)
         assert amount in shown and "9,050.75" in shown and "6,050.75" not in shown and len(results(shown)) >= 2 and "没有确认查全" not in shown, shown
     shown = answer(question, other, {**CUT, "payer": "本方"}, again=[])
-    assert amount in shown and "6,050.75" not in shown and "没有确认查全" not in shown, shown
+    assert amount in shown and "6,050.75" not in shown.split(canvas_answer.OTHER)[0] and "没有确认查全" not in shown, shown
 
 
 def test_a_person_left_out_the_second_time_is_not_lost(answer):
@@ -189,6 +189,7 @@ def test_a_part_the_question_asks_for_is_shown(answer, more, part):
 
 def test_a_search_without_hours_is_not_held_to_a_stretch_searched_whole(answer):
     shown = answer("5月6日收了多少？晚上十点到凌晨一点付了多少？", {"when": "5月6日", "payee": "本方"}, {**WHOLE, "payer": "本方"})
+    shown = shown.split("这里没有用上。\n\n")[-1]  # What the program alone read is said before.
     assert "没有确认查全" not in shown and shown.count("时间：2026-05-06") + shown.count("2026-05-06 每晚 22:00") == 2 and "9,050.75" not in shown
 
 

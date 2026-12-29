@@ -214,6 +214,7 @@ def _results(facts, cited, held=False):
     aside = [one for one in every if one not in facts.documents and (one in unasked or canvas_claims.unasked(facts, one))]
     every = [one for one in every if one not in aside]
     words, exact, off, whole = ([], set(), set(), False) if held else canvas_kept.told(facts)
+    exact = {one for one in exact if not canvas_claims.unasked(facts, one)}  # A paper answered it.
     if exact:
         # What was found by other days, people or amounts is no answer beside the result that kept to all of it.
         # A shorter list that a longer one of the same search took in is told by that.

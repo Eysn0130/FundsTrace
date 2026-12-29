@@ -788,7 +788,7 @@ def extent(snap):
         if snap.closed:
             raise SnapshotError("snapshot_closed", "案件快照已关闭。")
         count, first, last, currencies = snap.connection.execute(
-            """select count(*),min("time")::date::varchar,max("time")::date::varchar||'（这天也在内，SQL 的终点写 time < ''||(max("time")::date+1)::varchar||''）',
+            """select count(*),min("time")::date::varchar,max("time")::date::varchar||'（这天也在内，SQL 的终点写 time < '''||(max("time")::date+1)::varchar||'''）',
                 string_agg(distinct coalesce(currency,'未写'),'、' order by coalesce(currency,'未写')) from ledger_rows""").fetchone()
         accounts = snap.connection.execute("select count(*) from accounts").fetchone()[0]
     if not count:

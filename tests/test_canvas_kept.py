@@ -42,6 +42,7 @@ def told(books, client, desktop):  # noqa: F811
 
 def holds(shown, rows):
     """The first result counts just these payments and has their sums."""
+    shown = re.sub("^以下是程序按“.*”查的，模型没有按同样的条件查过。.*\n\n", "", shown)
     first = shown.split("（本案本方账户")[1]
     if not rows:
         assert shown.startswith("**没有查到符合条件的流水**"), shown
@@ -86,7 +87,12 @@ def test_what_nobody_can_read_is_said_before_any_figure(told, question, word):
     ("付给家人多少？", "家人"), ("公司账户付了多少？", "公司"), ("对方是个人的收款有多少？", "个人"), ("剩下多少钱？", "剩下"), ("只付过一次的是谁？", "只付过一次"),
     ("当天进当天出的有哪些？", "当天进当天出"), ("5月4日次日付了多少？", "5月4日次日"), ("端午节后付了多少？", "端午节后"), ("端午节前三天付了多少？", "端午节前三天"),
     ("4月3日前一天收了多少？", "4月3日前一天"), ("付款在1万元上下的有几笔", "1万元上下"), ("不是人民币的付款有几笔？", "人民币"), ("有没有大额付款？", "大额"),
-    ("6月头一个星期付了多少？", "星期"), ("哪天付得最多？", "最多"), ("有没有哪一天两个账户同时动过账", "同时"), ("周二还我了多少", "还"), ("打到海港代理账上的有多少？", "打到"), ("至5月10日付了多少？", "至5月10日")])
+    ("6月头一个星期付了多少？", "星期"), ("哪天付得最多？", "最多"), ("有没有哪一天两个账户同时动过账", "同时"), ("周二还我了多少", "还"), ("打到海港代理账上的有多少？", "打到"), ("至5月10日付了多少？", "至5月10日"),
+    # Words that limit without being a condition, a money verb with no way read from it, and a number that no search was made with.
+    ("仅本人经手的付款有几笔？", "仅"), ("测试周二跟我们互相转过几笔？", "互相"), ("退回来的钱有哪几笔", "退回"), ("四位数的付款有几笔？", "四位数"),
+    # What a comparison, an order or one more letter makes of a word that says nothing alone.
+    ("两个账户各自的第一笔付款", "各自"), ("向同一对手方付款次数最多的是谁？", "次"), ("两个账户哪个付得多", "付得多"), ("付款金额的中位数是多少", "中位数"),
+    ("上次付款是什么时候", "上次"), ("测试吴三的银行卡号是多少", "卡号"), ("逢周二跟周二的往来", "逢"), ("远山的钱到了几笔？", "到了")])
 def test_words_beside_a_condition_are_named(told, question, word):
     _, _, shown = told(question, {"payer": "本方"})
     first = shown.splitlines()[0]
@@ -103,6 +109,9 @@ def test_words_beside_a_condition_are_named(told, question, word):
     ("B.csv里付了多少？", [{"payer": "本方"}], {16, 18, 19, 20, 22}),
     # Whom money was given to is a person beside a date too.
     ("5/6以前给周二的", [{"payer": "本方", "when": "周二"}], {3}), ("5月6日给周二多少？", [{"when": "5月6日"}], {8}),
+    ("五一当天付了多少？", [{"payer": "本方"}], set()),
+    ("5000元以下（含5000元）的人民币付款有哪些？", [{"payer": "本方", "at_most": "5000", "currency": "CNY"}], {3, 4, 8, 13, 14, 18, 22}),
+    ("我什么时候付过五千美金", [{"payer": "本方", "currency": "USD"}], {6}), ("周二到底有没有把钱打回来给林一？", [{"payer": "测试周二", "payee": "本方"}], {9}),
     # One period with two ends.
     ("4/18以后、5/8之前的流水", [{}], {5, 6, 7, 8, 16})])
 def test_a_range_a_part_of_a_month_and_a_file_are_kept(told, question, searches, rows):
@@ -184,3 +193,54 @@ def test_the_calendar_counts_from_today(words, days):
 @pytest.mark.parametrize("text, plain", [("周二三到五点付了多少", "周二的3点到5点"), ("周二和周三付了多少", "周二和周三")])
 def test_a_day_of_the_week_beside_an_hour(text, plain):
     assert canvas_dates._digits(canvas_dates.clocked(text)).startswith(plain) or canvas_dates.clocked(text).startswith(plain.replace("3点到5", "三点到五"))
+
+
+def test_every_number_of_the_question_is_looked_for_in_the_search():
+    """Without any of the reading: 六一八 read as 六一 and a night cut at midnight are both seen."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.services import canvas_guard
+
+    def missing(question, days=(), start=None, stop=None, **given):
+        when = tuple((date.fromisoformat(first), date.fromisoformat(last)) for first, last in days)
+        return canvas_guard.numbers(question, ["测试周二"], [SimpleNamespace(given=given, when=when, start=start, stop=stop)])
+
+    assert missing("六一八那天进的那笔", [("2026-06-01", "2026-06-01")])
+    assert not missing("六一八那天进的那笔", [("2026-06-18", "2026-06-18")])
+    assert missing("晚上十点到第二天早上六点", start="22:00", stop="23:59")
+    assert not missing("晚上十点到第二天早上六点", start="22:00", stop="05:59")
+    assert missing("付款三万五以上的", at_least="30000") and not missing("付款三万五以上的", at_least="35000")
+    assert missing("前五笔付款", limit=3) and not missing("前五笔付款", limit=5)
+    assert not missing("9700块5毛那笔", at_least="9700.5", at_most="9700.5")
+    assert not missing("星期二一共付给周二几笔，列一下")
+
+
+def test_a_name_inside_words_nobody_read_does_not_answer_for_them(told):
+    """The model searched for the very person the question leaves out."""
+    _, _, shown = told("剔除测试周二后的全部支出", {"party": "测试周二"})
+    assert shown.startswith("注意：") and "剔除测试周二" in shown.splitlines()[0], shown
+
+
+def test_how_the_list_is_sorted_is_not_a_second_order(told):
+    _, _, shown = told("按时间先后排，最后一笔交易是哪一笔？", {})
+    assert "注意：" not in shown and "ftrow:22" in shown and "从早到晚列出" not in shown, shown
+
+
+@pytest.mark.parametrize("question, search, said", [
+    # The model read a condition that the program did not, or read it the other way.
+    ("海港代理一共付给他多少钱？", {"payee": "测试海港代理"}, "收付方向"), ("五月付给青石的钱", {"payer": "本方", "payee": "测试青石建材", "when": "5月", "summary": "运费"}, "摘要")])
+def test_where_the_model_read_another_condition_both_are_named(told, question, search, said):
+    _, _, shown = told(question, search)
+    first = shown.splitlines()[0]
+    assert first.startswith("注意：") and said in first and "读法不同" in first, shown
+
+
+def test_what_the_program_alone_read_is_stated_first(told):
+    """The model searched wider, so nobody but the program says that these are the conditions."""
+    _, _, shown = told("5月付给青石建材多少？", {"party": "测试青石建材"})
+    first = shown.splitlines()[0]
+    assert "模型没有按同样的条件查过" in first and "2026-05-01" in first and "测试青石建材" in first, shown
+    # Both read the same: nothing needs to be said.
+    _, _, shown = told("5月付给青石建材多少？", {"payer": "本方", "payee": "测试青石建材", "when": "5月"})
+    assert shown.startswith("**付款方：本方；收款方：测试青石建材") or shown.startswith("**收款方：测试青石建材；时间：2026-05-01"), shown

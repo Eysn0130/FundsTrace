@@ -139,8 +139,9 @@ def test_of_three_people_the_model_says_which(two):
     # Lent the other way: what the model filled in stands.
     ("林合成向周测试一共借了多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
     ("林合成借了周测试多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
-    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 5 笔"),
-    ("除了周测试，本方一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("不算周测试，一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
+    # Whom the question leaves out is left out: 36,000 to 丁测试 and 12,000 to 戊测试.
+    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 2 笔，合计 CNY 48,000.00。"),
+    ("除了周测试，本方一共付出多少？", {"payer": "本方"}, "本方 付出共 2 笔，合计 CNY 48,000.00。"), ("不算周测试，一共付出多少？", {"payer": "本方"}, "本方 付出共 2 笔，合计 CNY 48,000.00。"),
     ("周测试以外的本方账户付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("本案一共付出多少，周测试占多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试的妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("周测试妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试公司一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
@@ -238,7 +239,7 @@ def test_what_the_question_is_narrowed_to_comes_first(two, question, more):
     assert first(whole).startswith("林合成 付给 周测试 共 3 笔") and not ask.facts.first
     ask(payer="林合成", **more)
     ask(payer="林合成", by="月份")
-    shown = canvas_answer.answer(ask.facts, "[[R1]] [[R3]]")
+    shown = re.sub("^(?:以下是程序按“|注意：问话里的“一万以下”是按标题写的金额查的，).*\n\n", "", canvas_answer.answer(ask.facts, "[[R1]] [[R3]]"))
     assert first(shown).startswith("林合成 付给 周测试 共 2 笔，合计 CNY 16,000.00。") and "不是所问的" not in shown
 
 
