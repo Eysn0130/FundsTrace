@@ -932,3 +932,9 @@ Ten new directions completed apply, cold and retire. The final empty process is 
 Verified a181c51a364c22ff565ef7852ed18118a219c4a9. The plan at 58725bf31394aabba552bc112a8415a52c972c62 remained bound to 0942f21cb9ed1843c134775a3199f272ceefaabe4aa140cc6d341d635df9eb39. All four processes finished ten positions each with exit zero. Ran flag_trial --observe once. Ten distinct observation digests, four stage commitments and the complete local archive binding produced receipt SHA-256 22b9b929c87877024c2c197e893606c6c7f681c918262a385f4c1304213c1374. The reference remains closed.
 
 Next verify publication of these commitments before independent flag_review --record. Finish the remaining original measurements, the two application arms and isolated native comparison. No change in thresholds, status semantics or production authority.
+
+### Cross-order score · 21:54 UTC
+
+Verified 927bcb7b4781395845c1478e5f882abfdc333ea8 before flag_review --record. The independent scorer reloaded and compared the registered plan and evidence, then compared the original signed postings and exact per-currency totals with the applications. It exited zero. Four correct automatic column applications, 130 movements checked, six specific refusals before upload, four source withdrawals, ten empty restarts and zero measured errors. Aggregate SHA-256 f8fdd89e53bae8018cc6a6528d8159fac13ce38724273a27d99bad884e7451ed. The safety veto earns no separate resolution credit. Keep the unsafe preview counterexamples.
+
+Next replay flag_review against this committed aggregate. The original comparison is at 22 positions. Complete both remaining application arms serially as documented, then retain the private comparison and publish digest-only evidence. Continue with the separate registered native diagnostics and public-only runtime review.

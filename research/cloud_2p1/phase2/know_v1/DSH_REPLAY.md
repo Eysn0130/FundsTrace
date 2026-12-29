@@ -388,3 +388,9 @@ At business source `8755e2e152d35dcb75d79411c78e241449f4a3c7`, the full `python 
 | Total | 39 | 88 | 20 | 33 | 53 |
 
 For each initial population take the set difference of `proof_only.candidate` and `application_rules.ids`. For the additional population use `proof_only` minus `application_complete`. Keep all 74 unresolved positions. A proof is counted as a new completion only through the separate verified application campaign. Keep the [explicit-unit discrepancies](UNIT_SCOPE.md) and 18 separate trace inventory checks visible. The historical replay supplies no live model credit.
+
+## Independent directional results
+
+The [ten-position plan](flag_plan.json) was verified remotely at `58725bf31394aabba552bc112a8415a52c972c62`. The [digest receipt](flag_observations.json) was verified remotely at `927bcb7b4781395845c1478e5f882abfdc333ea8` before scoring. The [comparison](flag_metrics.json) checked the independent signed events for four complete applications and six distinct refusal tests.
+
+Both physical choices worked in each row order. The four autonomous stock decisions accounted for 130 exact source movements in total. The six incompatible inputs stopped before upload. The four real source operations were retired and all ten cases passed the last empty restart. Zero measured errors in this study. The additional guard is a veto, so these four successful native decisions supply **no incremental mapping or model credit**. This result establishes coverage of the registered two-flag format only. Keep the earlier unsafe previews and original 127-position results unchanged.
