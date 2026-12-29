@@ -46,11 +46,12 @@ def canvas(client, database, cid):
             sorted((edge["source"], edge["target"], str(edge["total"]), edge["cnt"]) for edge in value["edges"]))
 
 
-def two_books(client, make_case, name):
-    """B receives 100 and pays it to C, whose own ledger books it twenty minutes later: one transfer or two?"""
+def two_books(client, make_case, name, *later):
+    """B receives 100 and pays it to C, whose own ledger books it twenty minutes later: one transfer or two?
+    ``later``: what C's book, then with its balances, holds after that."""
     cid = make_case(name)
     imported(client, cid, closed(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
-    imported(client, cid, statement(C, (DAY + "10:20:00", B, "进", "100.00")), "c.csv")
+    imported(client, cid, (closed if later else statement)(C, (DAY + "10:20:00", B, "进", "100.00"), *later), "c.csv")
     marked(client, cid, B)
     return cid
 
@@ -378,11 +379,11 @@ def test_a_step_traced_from_either_ledger_of_one_transfer_is_followed_past_the_o
         client, database, make_case, direction, own):
     """B pays C 100 and both ledgers book it. A step from either record ends at the next payment, not at the other
     record of its own: what comes days away in that window reaches it."""
-    cid = two_books(client, make_case, "SYN either record")
+    later = [(DAY + "12:00:00", D, "出", "100.00")] if direction == "target" else []
+    cid = two_books(client, make_case, "SYN either record", *later)
     marked(client, cid, C)
     pair(client, cid, "same")
     if direction == "target":
-        imported(client, cid, closed(C, (DAY + "10:20:00", B, "进", "100.00"), (DAY + "12:00:00", D, "出", "100.00")), "c2.csv")
         rival = statement(C, ("2026-06-20 10:00:30", E, "出", "100.00"))
     else:
         rival = statement(B, ("2026-06-14 10:00:30", E, "进", "100.00"))
