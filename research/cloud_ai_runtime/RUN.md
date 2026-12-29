@@ -567,3 +567,49 @@ exercise never supplies an extra retry or a substitute budget for a
 registered 1,800-second FT25 investigation. A prior blind retry was
 incorrect. Keep all mismatches. No prompt, local process ID, raw
 application reply or tool body is needed in the projected receipts.
+
+## M22 original disagreement · controlled 2+1 readback
+
+This is the existing [development diagnostic](flow.py). Its one
+synthetic reference question is separate from both Cloud 2 failure
+histories. It cannot score business decisions. The original
+[chain](evidence/chain18.json) identifies a 752-byte request with
+SHA-256 `2e15421af2a735a9007efcd3912f57b34af51ce9d8c9a96999a0bb802aa9d966`.
+The [new observer](ft25/development_chain.py) reproduced the earlier
+direct and serial histories, including both judges and all reads.
+The prior command emits
+`8ae9da341e067832558bcb465a448a239b8408ab2b20ecb44bf8effa8971ee12`.
+Four [source and stage controls](ft25/test_development_chain.py) pass.
+
+Use the unchanged M22 experiment after the session series. The
+current direct control establishes the baseline. Repeat twice with
+reversed strategy order. Four threads per sequential judge versus
+two per concurrent judge, the same four-thread Qwen stage, a fresh
+Harness per stage and one original-source tool delivery. Preserve
+the 180 s pair, 360 s review, 240 s call, 180 s final call and
+1,800 s overall limits of this exercise. No other tool, retry or
+premature response. Only the dedicated investigation gets the prior
+suggestions. The blind stage must remain tool-free. Do not supply
+the readback or old results to the workers.
+
+```sh
+set -eC
+d="$R/dev"
+TMPDIR="$R" python3 -B "$P/ft25/test_development_chain.py"
+python3 -B "$P/ft25/development_chain.py" prior "$d"
+for pos in direct_a serial_a paired_a paired_b serial_b direct_b
+do
+  python3 -B "$P/isolate.py" "$R" "$d/flow_m22_$pos" flow "${pos%_*}" 2 budget
+done
+python3 -B "$P/ft25/development_chain.py" publish "$d" > "$R/chain.public"
+```
+
+Compare each ordered input, confidence, full probability digest,
+choice, timing and response to direct. Keep tool ID normalization
+separate from original wire and rendered prompt equality. Check the
+frozen reference, counts and scaled totals per currency, retaining
+all three rivals and their source, reference and observation digests.
+The source has no unique exact match. A consistent reply is a
+diagnostic outcome and remains unresolved. A disagreement with the
+source stays in the denominator. Keep every failed arm separately
+and never repeat a partial capture. Report individual times only.

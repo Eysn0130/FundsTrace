@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M81 Bind both orders of the M22 development chain
+Verified parent 7eb0df146fc9cddaa84f3148e6b6519a14e9f0af.
+Historical 752-byte disagreement, exact counts, scaled totals
+and two original controls verified. Four checks pass. See RUN.md.
+Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787. M22 a1 b1 b2
+closed. Only dialogue_m22_a2 active. Wait for the clock and full
+reader, preserve failures and check the four positions. Then M80
+session series, M81 direct serial paired paired serial direct, pilot
+and published fresh commitment before blind work. Next V6 then V7.
+No earlier source changes. Preserve late timeout notification,
+first review misses, ambiguous Lite results, FT25 timeouts, cuts
+and mixed denials. Cloud CPU only, no authority to adopt.
+
 ### M80 Separate the session clients and withdrawal observations
 Verified parent 4974cb53919e13ae3fffee7cc04399fb907ac768.
 Frozen M22 direct-dialogue a1 exited. Only b1 active, then b2 a2
