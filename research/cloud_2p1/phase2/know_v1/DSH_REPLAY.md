@@ -262,3 +262,24 @@ python -B -m research.cloud_2p1.phase2.know_v1.pinned_reverse "$PIN_BA" "$REF_BA
 ```
 
 This compares published synthetic observations. This branch independently verified the exact executable bytes. It has yet to invoke a selected runtime treatment on fresh controls. A rejected order is ineligible for selection.
+
+## Verbatim public application exercise
+
+The separate [native application protocol](RAW_PROTOCOL.md) completed two public development cases per domain. [Application counts](raw_summary.json) and [integrity checks](raw_checks.json) contain no individual postings. Each supported decision required the real scoped application path, readback, rollback, stale denial, idempotence, restart, withdrawal and empty read. Each unresolved decision retained uncertainty. No inference, manual confirmation or model-write credit. These six comprise a development exercise only. They remain separate from the original 127 and all blinded comparisons.
+
+| Domain | Correct supported writes | Correctly withheld | Physical rows registered | Sources withdrawn |
+| --- | ---: | ---: | ---: | ---: |
+| Import | 1 of 1 | 1 of 1 | 10 | 1 |
+| Same payment | 1 of 1 | 1 of 1 | 6 | 4 |
+| Tracing | 1 of 1 | 1 of 1 | 8 | 2 |
+
+No wrong adoptions, precision errors, incorrect folds or exclusions, duplicate or lost payments, incorrect intervals or avoidable abstentions were observed. The uncertain import never committed a source. Its withdrawal count must be zero. The issuer rival and the feasible allocations with prior funds remained in scope. 210 inadmissible changes were rejected. Of these, 85 directly changed financial counts or precision and were independently caught by the original financial scorer.
+
+Follow [RAW_PROTOCOL.md](RAW_PROTOCOL.md) in a fresh isolated scratch application and use the returned local label as `RUN`. Keep the detailed ledger local. The first command below verifies the summary alone. The second rechecks every preserved application stage against the public summary. The final two require a fresh local development receipt and exercise the complete mutation checks.
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.raw_summary
+python -B -m research.cloud_2p1.phase2.know_v1.raw_summary --application "$RUN"
+python -B -m research.cloud_2p1.phase2.know_v1.raw_assess --record "$RUN"
+python -B -m research.cloud_2p1.phase2.know_v1.raw_integrity
+```
