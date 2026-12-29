@@ -80,13 +80,12 @@ PRIOR = ("2041-03-01 08:00:00", "出", "1.00", "CNY", "0.00")
                     ("2041-03-02 11:00:00", "出", "100.00", "CNY", "100.00")], ("pending", "balance_share")),
     ("bare", [PRIOR, ("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
-              ("2041-03-02 12:00:00", "进", "500.00", "CNY", "500.00"),
-              ("2041-03-02 12:05:00", "出", "500.00", "CNY", "0.00")], ("proven", "exact_amount")),
-    # The balance printed at 12:00 doesn't follow from the rows: 100.00 is missing, nobody knows since when.
+              ("2041-03-02 12:00:00", "进", "500.00", "CNY", "600.00"),
+              ("2041-03-02 12:05:00", "出", "500.00", "CNY", "100.00")], ("proven", "exact_amount")),
+    # The balance printed beside the payment doesn't follow from the rows: 50.00 came in between, from nobody knows where.
     ("a printed balance off", [PRIOR, ("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
-                               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
-                               ("2041-03-02 12:00:00", "进", "500.00", "CNY", "600.00"),
-                               ("2041-03-02 12:05:00", "出", "500.00", "CNY", "100.00")], ("pending", "equal_sum_alone")),
+                               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "50.00"),
+                               ("2041-03-02 12:00:00", "进", "500.00", "CNY", "550.00")], ("pending", "equal_sum_alone")),
 ])
 def test_a_ledger_mixing_clock_bases_proves_no_destination(client, make_case, name, rows, expected):
     found = step(client, make_case, name, rows, "100.00")
@@ -120,8 +119,8 @@ RUN = [("2041-03-01 08:00:00", "出", "1.00", "CNY", "100.00"),
 def test_a_run_the_posting_order_makes_holds_in_either_file_order(client, make_case, name, rows):
     """The balances post 70 before 60: 40 and 70 run on from the anchor and make 110.00 in both files."""
     found = step(client, make_case, name, rows, "110.00")
-    # 100.00 was there before: a range, not a destination.
-    assert (found["status"], found["rule"], found["proof"]["lower"]) == ("pending", "balance_share", "10.00")
+    # 100.00 was there before and 170.00 went out: at least 70.00 of it is from the 110.00, no single payment surely.
+    assert (found["status"], found["rule"], found["proof"]["lower"]) == ("pending", "balance_share", "70.00")
 
 
 # Read backwards for a source: balances 0 → 70 → 110 → 210 then out 110: the 11:00 receipts post 30 then 40
