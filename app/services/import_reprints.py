@@ -1527,6 +1527,13 @@ def one_by_balance(case, pairs, vouched=()):
     return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
 
 
+def unmoved(case, accounts):
+    """Own accounts of the case whose written balance never follows their postings (``still_accounts``)."""
+    return {row["own"] for row in db.q_raw("""select self_account own from flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        and balance is not null and amount<>0 group by 1 having min(balance)=max(balance) and (max(balance)=0
+          or count(distinct (trade_time_utc is not null,coalesce(trade_time_utc,trade_time),amount,payer_account=self_account))>1)""", [case, sorted(accounts)])}
+
+
 def balance_tells_nothing(case, by_position, positions, excluded=()):
     """Of these rows, those whose balance proves no one posting: their account's never moves, or the same amount moved
     the other way at the written time (a day where the row writes the day alone), here or among the registered flows."""
