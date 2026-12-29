@@ -696,3 +696,13 @@ def test_the_rows_name_the_account_question_once_the_direction_is_told(client, d
     [account] = [row for row, field in fields.items() if field == "account"]
     assert "direction" not in fields.values() and {item.get(table_amount_sign.DIRECTION_ASKED_BY)
                                                    for row, item in details.items() if row != account} == {str(account)}
+
+
+def test_a_banks_export_with_voucher_numbers_does_not_ask_whose_account_it_is(client, make_case):
+    """An online bank prints 凭证号 beside its own columns, holder, number and branch above them, and no other party for interest."""
+    headers, rows = _split(PLAIN, received="贷方")
+    headers = [*headers, "交易流水号", "凭证号", "对方账号", "对方户名"]
+    rows = [[*row, f"SYN{number}", f"0001{number:03d}", *(("", "") if number == 3 else (f"60008800000000000{number + 10}", f"虚构{number}公司"))]
+            for number, row in enumerate(rows, 1)]
+    _, waits, _, records, _ = _read(client, make_case, [["户名：合成贸易有限公司"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    assert waits == [] and _fields(records) == {}

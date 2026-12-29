@@ -146,7 +146,7 @@ def another_account(book):
     """Whether an account number above the table may be another party's: a ledger of dealings prints the bank account of
     the customer or supplier it is about, and says nowhere whose it is."""
     return book["titled"] == PARTY or bool(book["branch"]) and not book["bank"] and book["money"] != "deposit" and (
-        book["titled"] == BOOK or book["titled"] is None and bool(book["company"]))
+        book["titled"] == BOOK or book["titled"] is None and bool(book["company"]) and not book["exported"])   # Banks print 凭证号 too.
 
 
 def names_branch(cells):
