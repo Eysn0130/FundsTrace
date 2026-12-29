@@ -7,6 +7,12 @@ from . import books, oracle
 def evaluate(data):
     if set(data) != set(oracle.PAIR):
         raise ValueError("incomplete denominator")
+    for attr in ("source_id", "batch_id"):
+        values = [r[attr] for t in data.values() for r in t["receipts"]]
+        if any(type(v) is not str or not v for v in values) or len(set(values)) != len(values):
+            raise ValueError("reused or missing "+attr)
+    if len({r["case"] for r in data.values()}) != len(data):
+        raise ValueError("case reused")
     outcomes = {}
     for key, files in books.pairs().items():
         trial = data[key]
@@ -21,7 +27,8 @@ def evaluate(data):
         for file, receipt in zip(files, trial["receipts"], strict=True):
             if receipt["digest"] != sha256(books.csv(file)).hexdigest():
                 failures.append("source_bytes")
-            if set(receipt["links"]) != {str(i) for i in range(2, 2+len(file))}:
+            if set(receipt["links"]) != {str(i) for i in range(2, 2+len(file))} or (
+                    receipt["links"].keys() != receipt["dispositions"].keys()):
                 failures.append("physical_coverage")
             for i, row in enumerate(file, 2):
                 ident = receipt["links"].get(str(i))
@@ -61,11 +68,17 @@ def evaluate(data):
         if initial["amounts"] != [{"currency": c, "amount": amount} for c, amount in totals.items()]:
             failures.append("total")
         links = {ids[a]: ids[b] for a, b in pairs} | {ids[b]: ids[a] for a, b in pairs}
+        actual_pairs = []
         for i, row in initial["rows"].items():
+            peer = row["mirror_peer_id"]
+            if row["mirror_role"] == "kept" and peer in live and i in live:
+                actual_pairs.append([ids.index(i), ids.index(peer)])
             if row["mirror_peer_id"] != links.get(i):
                 failures.append("wrong_pair")
             if row["mirror_role"] != (("kept" if i == ids[0] else "folded") if i in links else None):
                 failures.append("wrong_role")
+        if sorted(actual_pairs) != [list(p) for p in pairs]:
+            failures.append("wrong_folding_positions")
         survivors = {i for i in ids[len(files[0]):] if i is not None}
         after = trial["after"]
         if set(after["rows"]) != survivors or after["count"] != len(survivors):
@@ -78,5 +91,7 @@ def evaluate(data):
         if after["amounts"] != expected:
             failures.append("withdraw_total")
         outcomes[key] = {"issues": sorted(set(failures)), "links": ids, "amounts": initial["amounts"],
+                         "folds": sorted(actual_pairs), "batches": len(files),
+                         "remaining": sorted(after["rows"]), "remaining_amounts": after["amounts"],
                          "cold": initial == trial["reopen"] and after == trial["final"]}
     return outcomes

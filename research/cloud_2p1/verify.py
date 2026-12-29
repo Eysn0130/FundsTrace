@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,14 +22,34 @@ def digest(text):
     return sha256(text.encode()).hexdigest()
 
 
-def validate_wire(probe):
+ORDERS = {
+    "import": ["direction", "NEW", "NONE"],
+    "pair": ["R2", "R3", "DEFER"],
+    "trace": ["R1", "R2", "ALL", "RANGE", "DEFER"],
+}
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    require(len(pairs) == len(result), "repeated JSON key")
+    return result
+
+
+def validate_wire(probe, domain="import"):
     receipts = probe["transport"]
     require(set(receipts) == {"d1-2b", "d3-nano"}, "missing native request")
     for receipt in receipts.values():
         require(receipt["request_sha256"] == probe["sha256"] == digest(probe["wire"])
-                and receipt["request_bytes"] == len(probe["wire"].encode()), "delivery mismatch")
-    body = json.loads(probe["wire"])
-    require(set(body) == {"state", "questions"} and list(body["questions"]) == ["choice"], "question count")
+                and type(receipt["request_bytes"]) is int and receipt["request_bytes"] == len(probe["wire"].encode())
+                and type(receipt["output_tokens"]) is int and receipt["output_tokens"] == 0, "delivery mismatch")
+    body = json.loads(probe["wire"], object_pairs_hook=unique_keys)
+    require(list(body) == ["state", "questions"] and list(body["questions"]) == ["choice"], "question count")
+    question = body["questions"]["choice"]
+    require(type(body["state"]) is str and body["state"].strip()
+            and set(question) == {"type", "instructions", "criteria"} and question["type"] == "choice"
+            and type(question["instructions"]) is str and question["instructions"].strip()
+            and type(question["criteria"]) is dict and list(question["criteria"]) == ORDERS[domain]
+            and all(type(v) is str and v.strip() for v in question["criteria"].values()), "native choice schema")
     return body
 
 
@@ -41,7 +62,12 @@ def collect(report, live, manual, lifecycle, harness):
         sampled = validate_wire(row["original"])
         full = validate_wire(row["coverage_only"])
         require(sampled["questions"] == full["questions"], "coverage changed schema")
-        require("R1C5" not in full["state"] and "000071" not in full["state"], "private column")
+        require(all(value not in packet["state"] for packet in (sampled, full)
+                    for value in ("R1C5", "000071", "000072")), "private column")
+        require(row["baseline"] == ("direction" if k == "i01" else None), "proof baseline drift")
+        require(row["agreement_control"]["gate"] == dict(passed=True, choice="direction", reason=None)
+                and row["original"]["gate"] == dict(passed=False, choice=None, reason="first_disagree"),
+                "scripted column gates")
         require(row["candidate"]["choice"] == oracle.IMPORT[k], "import proof")
         require(validate_wire(row["agreement_control"]) == sampled, "feedback into second endpoint")
         imports[k] = dict(baseline=row["baseline"], proof=row["candidate"],
@@ -55,7 +81,8 @@ def collect(report, live, manual, lifecycle, harness):
             imports[k].update(live=plan["proof"], preview=plan["dispositions"], denials=plan["denied"])
     require(imports["i02"]["sample"] == imports["i03"]["sample"]
             and imports["i02"]["complete"] != imports["i03"]["complete"], "tail twin")
-    require(manual["accepted"] == [4, 6] and len(set(manual["ids"])) == 6 and manual["stale_denied"]
+    require(manual["amounts"] == [{"currency": "CNY", "amount": "1.06"}, {"currency": "USD", "amount": "12.46"}]
+            and manual["basis"] == "synthetic_manual_mapping" and manual["accepted"] == [4, 6] and len(set(manual["ids"])) == 6 and manual["stale_denied"]
             and manual["reopened"] and manual["withdrawn"], "mapping lifecycle")
     pairs = score.evaluate(lifecycle)
     require(set(report["pair"]) == set(oracle.PAIR), "pair denominator")
@@ -85,10 +112,10 @@ def collect(report, live, manual, lifecycle, harness):
                "agreement": None, "abstain": "first_abstained"}
     require(set(report["protocol_controls"]) == {"pair", "trace"}, "protocol denominator")
     for domain, controls in report["protocol_controls"].items():
-        question = validate_wire(controls["conflict"])
+        question = validate_wire(controls["conflict"], domain)
         require(controls.keys() == reasons.keys(), "missing controlled vote")
         for scenario, probe in controls.items():
-            require(validate_wire(probe) == question and probe["wire"] == controls["conflict"]["wire"],
+            require(validate_wire(probe, domain) == question and probe["wire"] == controls["conflict"]["wire"],
                     "vote leakage")
             require(probe["gate"]["reason"] == reasons[scenario]
                     and probe["gate"]["passed"] == (scenario == "agreement"), "first agreement gate")
@@ -104,7 +131,16 @@ def collect(report, live, manual, lifecycle, harness):
     require(set(harness) == {"refute_both", "locator_only", "no_read", "wrong", "abstain"}, "CLI denominator")
     schema = harness["refute_both"]
     reviews = {}
+    expected_reviews = {"refute_both": ("RANGE", 1, "review_vote_unmeasured"),
+                        "locator_only": ("RANGE", 0, "review_evidence_missing"),
+                        "no_read": ("RANGE", 0, "review_evidence_missing"),
+                        "wrong": ("ALL", 1, "proof_failed"), "abstain": ("DEFER", 1, "review_abstained")}
     for name, run in harness.items():
+        require((run["proposal"], run["cited"], run["review_gate"]["reason"]) == expected_reviews[name]
+                and run["terminal"] and run["scripted"] and run["blind"] == "RANGE"
+                and run["original_reaches_followup"] == (name != "no_read")
+                and run["calls"] == (["submit_verdict"] if name == "no_read" else ["read_window", "submit_verdict"]),
+                "unexpected review disposition "+name)
         require(run["stage"] == "terminal_matched" and not run["review_gate"]["passed"]
                 and not run["adopted"] and run["first_gate"]["reason"] == "first_disagree"
                 and run["native_request_sha256"] == protocol["trace"]["request"]
@@ -114,6 +150,9 @@ def collect(report, live, manual, lifecycle, harness):
                 run["blind_constraint"] == schema["blind_constraint"], "changed schema")
         reviews[name] = {k: v for k, v in run.items() if k not in ("submit_schema", "blind_constraint")}
     return {"base": "bdb6ea4567e3e54f00f3291c40e76a43e4cfded3", "synthetic_only": True,
+            "native": {"path": "/v1/systemone", "keys": ["state", "questions"],
+                       "questions": ["choice"], "fields": ["type", "instructions", "criteria"],
+                       "criteria_order": ORDERS, "endpoints": ["d1-2b", "d3-nano"]},
             "model_accuracy": None, "model_adoptions": 0, "import": imports, "manual": manual,
             "pair": pairs, "trace": report["trace"], "live_trace": routes, "protocol_probes": protocol,
             "cli": reviews, "blind_schema": schema["blind_constraint"], "submit_schema": schema["submit_schema"],
@@ -138,10 +177,19 @@ def registered(imports, pair, trace, fault):
         require(run["single_controls"] == {name: {"requests": 1, "other_requests": 0,
                 "request_sha256": run["native_sha256"], "request_bytes": run["native_bytes"]}
                 for name in ("d1-2b", "d3-nano")}, "single path changed")
-        require(len(run["request_sha256"]) == run["review_turns"] and
-                all(len(item) == 64 for item in run["delivered"]), "missing delivery "+key)
+        domain = "import" if key in imports else key
+        require(run["blind_schema"] == {"type": "object", "properties": {"choice": {
+                "type": "string", "enum": ORDERS[domain]}}, "required": ["choice"], "additionalProperties": False},
+                "unexpected blind choice schema")
+        require(len(run["request_sha256"]) == run["review_turns"] == len(run["calls"])+1+(domain == "import")
+                and len(run["delivered"]) == (2 if domain == "pair" else 1)
+                and all(re.fullmatch("[0-9a-f]{64}", item) for item in
+                        [*run["request_sha256"], *run["delivered"], run["native_sha256"]]), "missing delivery "+key)
     for run in imports.values():
-        require(run["hand_in"] == "answer" and run["native_sha256"] == good["native_sha256"]
+        require(run["tool_names"] == ["column_cell", "column_profile", "direction_balance"]
+                and run["calls"] == ["column_cell"]*(1+int(run["invalid_attempt"]))
+                and run["grant"]["row"] == {"type": "integer", "minimum": 5, "maximum": 7}
+                and run["hand_in"] == "answer" and run["native_sha256"] == good["native_sha256"]
                 and run["request_sha256"][:2] == good["request_sha256"][:2]
                 and run["delivered_cell"] == "R7C3" and run["grant"]["column"]["enum"] == [3]
                 and run["review_gate"]["reason"] == "review_disagree", "sampled twin")
