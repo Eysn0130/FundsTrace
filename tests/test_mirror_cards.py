@@ -159,8 +159,8 @@ ELSEWHERE = "7000000000000808"  # An account that has no book here.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (ELSEWHERE, CB, "欧阳庚辛"))], ([], 2, 1)),
     # It gives the card to two others.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""), (SHOP, CB, ""))], ([], 2, 1)),
-    # The account it names has a book here, without this receipt.
-    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(ELSEWHERE, ""), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # The account it names has a book here, without this receipt, and B's very row prints the card (v74).
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(ELSEWHERE, ""), _holders((ELSEWHERE, CB, ""))], (["card"], 1, 0)),
     # Another book prints the card as well.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _book(D, CB), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
     # The receipt's own row prints no card, only another row of its book does.

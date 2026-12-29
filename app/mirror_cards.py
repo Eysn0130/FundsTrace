@@ -821,7 +821,8 @@ class _Step:
         if row["other"] in self.links.own:
             return True if self._several_accounts(row, other, stated) else None
         if stated and account not in stated:
-            return True if self._printed_here(row, other, stated) else None
+            return True if (self._printed_here(row, other, stated)
+                            or self._several_accounts(row, other, stated) and self._called_alike(row, other, stated)) else None
         if shown and row["card"] not in shown:
             return None
         if shown:
@@ -838,25 +839,37 @@ class _Step:
         and so must every name the rest of the case calls that holder by (_Links.called): then he is known after all. A name the
         table does not give is missing likewise: the names the row and the rest of the case write need only agree among themselves."""
         card, account = row["card"], other["self_account"]
+        return (card in self._prints[other["id"]] and len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
+                and self.links.listed.get(card, set()) <= {account} and self._called_alike(row, other, stated))
+
+    def _called_alike(self, row, other, stated):
+        """Whether no name speaks against the card of the table's account being this book's (_printed_here)."""
+        account = other["self_account"]
         holders = _holders({name for one in stated for name in self.links.names[one]})
         ours = _holders(self.names[account] | self.links.holders(account))
         written = row["payee_name" if _paying(row) else "payer_name"]
         said = _holders({written})
         called = set() if ours else said | self.links.called(account, {one for record in (row, other) for one in self.classes.of(record["id"])})
-        return (card in self._prints[other["id"]] and len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
-                and self.links.listed.get(card, set()) <= {account}
-                and not any(_apart(name, ours) or _apart(name, said) or _apart(name, holders - {name}) for name in holders)
+        return (not any(_apart(name, ours) or _apart(name, said) or _apart(name, holders - {name}) for name in holders)
                 and not any(names and not _agrees(name, names) for name in called for names in (called - {name}, holders))
                 and bool(ours or said or not holders or not counterparty.given(written, name=True)))
+
+    def _whose(self, row, other):
+        """The account with a book here that the row's number is read as, or that the account table alone gives it to, where that
+        is not this book's; None otherwise."""
+        account, stated = other["self_account"], self.links.declared.get(row["card"], set())
+        if row["other"] == account or row["other"] in self.links.own:
+            return None if row["other"] == account else row["other"]
+        return next(iter(stated)) if len(stated) == 1 and account not in stated and stated <= self.links.own else None
 
     def _several_accounts(self, row, other, stated):
         """Whether a number the case reads as another book's is this book's on this one record (v74): one card of several accounts,
         which the very record of this book bears. No third book prints or lists it, nor does the account table give it to a third account;
         and the holders of the two books are not two people, nor is either another than the row names. What the number's own book
         says of the transfer is asked once the pair is found (_of_the_numbers_book)."""
-        card, whose = row["card"], row["other"]
+        card, whose = row["card"], self._whose(row, other)
         both = {whose, other["self_account"]}
-        if (card not in self._prints[other["id"]] or row["self_account"] in both or not self.links.printed.get(card, set()) <= both
+        if (whose is None or card not in self._prints[other["id"]] or row["self_account"] in both or not self.links.printed.get(card, set()) <= both
                 or not self.links.listed.get(card, set()) <= both or not stated <= both):
             return False
         holders, ours = (_holders(self.names[one] | self.links.holders(one)) for one in (whose, other["self_account"]))
@@ -866,8 +879,8 @@ class _Step:
     def _of_the_numbers_book(self, found):
         """The payer record IDs of the pairs of _several_accounts whose number has a book that may hold the other half itself: it has
         a row of the amount and the way within WHOLE_REACH, whatever that writes, or it lacks one by its balances."""
-        read = [(payer, payee, row, other) for payer, payee in found for row, other in ((payer, payee), (payee, payer))
-                if row["other"] != other["self_account"] and row["other"] in self.links.own and not self._one_card(row, other)]
+        read = [(payer, payee, {**row, "other": whose}, other) for payer, payee in found for row, other in ((payer, payee), (payee, payer))
+                if (whose := self._whose(row, other)) is not None and not self._one_card(row, other)]
         if not read:
             return set()
         reach = mirror_pairs.WHOLE_REACH + _DAY
