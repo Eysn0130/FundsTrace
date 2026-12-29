@@ -180,3 +180,16 @@ The checkbox variant shares the same grid, click, overlay dismissal and usable-f
 | Direct editor, two rounds, 30 extra links, moved endpoint | 5 | 2 / 2 | 9 | 5 | 2739 / 15 | 0 |
 
 Each row checks the opening, all additions and removals and four subsequent cameras. The drawing comparison covers offscreen G6 shapes in the opening and edit views. Every view checks live pixels, modeled styles, label data, order, incident lists and overlapping picks. In the second control `--hits audit` repeated the pick even at identical coordinates. Neither row is a large-graph comparison.
+
+### Large equal-order checkbox results
+
+Used V6 in independent sequential Chromium sessions with `--reuse --checkbox --surface --hits distinct`. At DPR 1 the opening was ordered. Later production projections in the reference arm used their own natural order. The paired arm then replayed that exact order. The additional DPR 2 run used ascending order on opening and removal and descending order on addition. Every run made a fresh application request for each arm and edit.
+
+| Accounts | Extra flags | Projections | Distinct node / edge orders | Compared views | Whole drawing comparisons | Crossing samples | Different pixel count |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 7999 | `--rounds 5 --roam` | 11 | 11 / 11 | 15 | 11 | 26 | 0 |
+| 8000 | `--rounds 3 --roam` | 7 | 7 / 7 | 11 | 7 | 18 | 0 |
+| 8001 | `--rounds 3 --roam` | 7 | 7 / 7 | 11 | 7 | 18 | 0 |
+| 7999 | `--rounds 2 --reverse --dpr 2` | 5 | 2 / 2 | 5 | 5 | 10 | 0 |
+
+All 52 timed-gate checks, 26 per arm, observed one GET with unit zoom. The experiments also compared four opening views and 12 subsequent camera positions for a total of 42 paired views. All models, item order, local incidence order, drawing order, text and pick checks matched. All 30 whole-drawing comparisons matched at the individual drawable level. Each candidate used the patch on every edit with zero fallbacks. These are functional checks with additional instrumentation. They do not replace the live natural-order comparison or establish a timing win.
