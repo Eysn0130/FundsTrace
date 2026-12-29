@@ -9,9 +9,10 @@ import tempfile
 import threading
 import time
 
-import psutil
 import uvicorn
 from playwright.sync_api import sync_playwright
+
+from memory_probe import Peak
 
 HERE = Path(__file__).resolve().parent
 
@@ -136,60 +137,6 @@ def stop_service(server, thread):
     # Match the repository synthetic preview. Finish under the writer lock
     # before removing FUND_DATA_DIR or starting interpreter teardown.
     db.close()
-
-
-class Peak:
-    """Sample browser and Python runner RSS separately and in the same sweep."""
-
-    def __init__(self):
-        self.peak = 0
-        self.runner = self.combined = self.samples = self.max_delay = 0
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.sample, daemon=True)
-
-    def sample(self):
-        root = psutil.Process()
-        while not self.stop.is_set():
-            rss = 0
-            for process in root.children(recursive=True):
-                try:
-                    if 'chrom' in process.name().lower():
-                        rss += process.memory_info().rss
-                except psutil.Error:
-                    pass
-            runner = root.memory_info().rss
-            self.peak = max(self.peak, rss)
-            self.runner = max(self.runner, runner)
-            self.combined = max(self.combined, runner + rss)
-            self.samples += 1
-            self.mark()
-            self.stop.wait(0.1)
-
-    def mark(self):
-        now = time.monotonic()
-        self.max_delay = max(self.max_delay, now - self.last)
-        self.last = now
-
-    def results(self):
-        assert not self.thread.is_alive() and self.samples and self.peak and self.runner
-        assert max(self.peak, self.runner) <= self.combined <= self.peak + self.runner
-        return dict(
-            peakRss=self.peak,
-            runnerRss=self.runner,
-            combinedRss=self.combined,
-            rssSamples=self.samples,
-            rssWorstGapMs=self.max_delay * 1000,
-        )
-
-    def __enter__(self):
-        self.last = time.monotonic()
-        self.thread.start()
-        return self
-
-    def __exit__(self, *ignored):
-        self.stop.set()
-        self.thread.join()
-        self.mark()
 
 
 def run(args):

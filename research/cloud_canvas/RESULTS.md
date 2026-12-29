@@ -175,3 +175,18 @@ The checkpoints are Wasm capacity in MiB after 1, 2000, 4000, 6000 and 8000 upda
 V6 used 2.75 MiB at the last rotating checkpoint compared with 273.00 MiB on V5. All offsets and identities passed. The rotating p95 was unchanged at 3.2 ms. Worst calls were longer on both V6 workloads. These single sequences provide no latency guarantee. Coarse RSS samples, including pauses longer than one second, are separate from exact linear-memory capacity.
 
 The clean locked release rebuild matched V6 byte for byte, SHA-256 `c9ff909ace628fe6b4f9d391db833886ac3e7e166ef34597fd037daf477baecc`. The repository G6 check, rustfmt, Clippy with warnings denied and 12 Rust tests passed. Both JS and Rust integrations passed 120 full-index comparisons apiece plus retained snapshots, scope and fallback checks. Also passed 24960 label decisions, 360 viewport comparisons, the endpoint-free crossing, 30 row comparisons and the camera, hover, placement and publication checks.
+
+## Independent RSS observer
+
+The observer now runs as an isolated child of its own runner. It samples the Chromium descendants and runner, excluding the observer and Playwright Node bridge. The first sweep precedes readiness. A closed command pipe ends the interval with a final sweep. In `probe_check.py`, a 1250 ms interpreter-lock hold in the runner still allowed 11 sweeps with a worst interval of 151.7 ms. The second probe exercised a deliberate exception and observer shutdown. A separate process reduces the effect of interpreter stalls. Shared memory and sample spacing still limit RSS accuracy.
+
+Repeating the same four hub controls with this observer yielded the following results. The capacity checkpoints were unchanged. V5 uses the older Wasm in the same new harness. No sample from the original comparison is replaced.
+
+| Build | Hub | Capacity | Words | Update ms | Loop ms | Browser | Combined | Gap |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| V5 | Fixed | 2.00 / 2.00 / 2.00 / 2.00 / 2.00 | 192064001 | 0.1 / 0.2 / 3.3 | 1388.6 | 966.9 | 1376.1 | 248.1 |
+| V5 | Rotating | 2.00 / 70.25 / 137.75 / 205.50 / 273.00 | 320032003 | 1.3 / 4.2 / 113.3 | 15828.5 | 1214.8 | 1600.4 | 265.9 |
+| V6 | Fixed | 2.00 / 2.00 / 2.00 / 2.00 / 2.00 | 192064001 | 0.1 / 0.3 / 7.9 | 1409.3 | 989.0 | 1372.6 | 217.5 |
+| V6 | Rotating | 2.00 / 2.75 / 2.75 / 2.75 / 2.75 | 320032003 | 0.8 / 2.2 / 45.1 | 9446.3 | 962.7 | 1353.8 | 197.8 |
+
+With V6, `--n 8000 --steps 16000` passed all 640040003 checked words, including a complete second rotation. Capacity was 2.75 MiB at 8000 changes and 3.25 MiB at both 12000 and 16000. Kernel median / p95 / worst was 0.7 / 1.6 / 29.9 ms. Combined sampled RSS reached 1295.4 MiB. The longest gap was 232.9 ms. With `--n 512 --steps 20000` the test passed 51221539 words in over 39 rotations. Capacity rose from 1.125 MiB after opening to 1.25 MiB at 10000 steps and stayed there at 15000 and 20000. These finite checks do not bound future fragmentation.
