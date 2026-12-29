@@ -1,0 +1,17 @@
+[package]
+name = "fundstrace-evidence"
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+overflow-checks = true
+strip = "debuginfo"
