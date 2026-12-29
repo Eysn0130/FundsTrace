@@ -24,6 +24,7 @@ mod payment;
 mod physical;
 mod sheet;
 mod staged;
+mod statement;
 mod texts;
 mod trace_windows;
 
@@ -65,6 +66,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     payment::register(m)?;
     physical::register(m)?;
     staged::register(m)?;
+    statement::register(m)?;
     trace_windows::register(m)?;
     sheet::register(m)
 }

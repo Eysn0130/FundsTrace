@@ -64,3 +64,15 @@ out=$(mktemp -d)
 | 文本和语言边界 | [Arrow 字符串视图](https://datafusion.apache.org/blog/2024/09/13/string-view-german-style-strings-part-1/)、[hashbrown](https://github.com/rust-lang/hashbrown/blob/v0.17.1/Cargo.toml)、[PyO3 性能](https://pyo3.rs/main/performance) | 每次操作维护一份 UTF-8 字典，以整数位置保存索引。哈希只定位候选，再逐字比较。按页跨 Python 边界 |
 | 推理启动和负载 | [llama-server](https://github.com/ggml-org/llama.cpp/blob/b12548/tools/server/README.md)、[llama-bench](https://github.com/ggml-org/llama.cpp/blob/b12548/tools/llama-bench/README.md)、[FlexGen](https://arxiv.org/abs/2303.06865)、[PowerInfer](https://arxiv.org/abs/2312.12456) | 区分加载、读题和逐字生成。按实际可用显存放置权重，不能直接把另一个模型、稀疏算法或吞吐基准的倍数当作本机收益 |
 | 前台与后台争用 | [ConServe](https://arxiv.org/abs/2410.01228)、[HyGen](https://arxiv.org/abs/2501.14808)、[Sarathi-Serve](https://arxiv.org/abs/2403.02310) | 让后台任务分段交还资源。坚持同案、同授权、单槽和答复不重发，未引入跨案合批 |
+
+### 支付表格单元格对照
+
+`native/src/statement.rs` 只处理基础单位、至多 16 位整数和 2 位小数的普通金额，以及定宽年月日和可选时分秒。保持负零，交由 Python 日历验证日期。缩放、指数、括号、非标准拼写、受限指数环境等仍走原有版本判断和错误处理。原行、时刻精度、记账与来源规则不变。
+
+以下入口只生成合成微信、支付宝 CSV，分别在新进程测首次一行、两种表各一万行的完整解析。核对每笔金额和订单号，比较两份输出的 `checks`（输入、流水及处理记录摘要）。不计提交、冷开和画布，进程内存为累计峰值。
+
+```sh
+out=$(mktemp -d)
+.venv/bin/python -B -m benchmarks.statement_cells --reference --output "$out/reference.json"
+.venv/bin/python -B -m benchmarks.statement_cells --output "$out/native.json"
+```

@@ -14,7 +14,7 @@ import csv
 import dataclasses
 import datetime as dt
 from dataclasses import dataclass
-from decimal import Decimal, DecimalException, localcontext
+from decimal import Decimal, DecimalException, getcontext, localcontext
 import functools
 from functools import lru_cache
 import hashlib
@@ -29,7 +29,7 @@ import zipfile
 
 from .importer import (FIELD_SYNONYMS, LATE_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import direction_totals, import_progress, money
+from . import direction_totals, import_progress, money, native
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -6119,6 +6119,14 @@ def _money(value, candidate):
 
 def _historical_money(value, candidate):
     raw = _text(value)
+    # Skip only the exact, unscaled subset. Larger exponents, scaled units
+    # and unusual Decimal contexts must retain the historical error order.
+    if (native.core is not None and 0 < len(raw) <= 24
+            and (raw.isascii() or raw[0] in "￥¥" and raw[1:].isascii())
+            and type(factor := candidate.get("factor")) is Decimal and str(factor) == "1"
+            and (ctx := getcontext()).Emax >= 15 and ctx.Emin <= -2 and not ctx.clamp
+            and (fixed := native.core.statement_amount(raw)) is not None):
+        return Decimal(fixed), None
     if not raw or raw.lower() in {"null", "none", "nan", "--", "-"} or _no_entry(raw):
         return None, None
     if candidate["factor"] is None:
@@ -6188,6 +6196,11 @@ def _historical_time(value, *, compact_dated_clock=False):
     if isinstance(value, dt.date):
         return dt.datetime.combine(value, dt.time())
     raw = _text(value)
+    if native.core is not None and raw.isascii() and (parts := native.core.statement_clock(raw)) is not None:
+        try:
+            return dt.datetime(*parts)
+        except ValueError:
+            return None
     if compact_dated_clock and _COMPACT_DATED_CLOCK.fullmatch(raw):
         try:
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
