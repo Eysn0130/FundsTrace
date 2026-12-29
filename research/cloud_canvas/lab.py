@@ -1,0 +1,170 @@
+"""Run from the repository root with PYTHONPATH=. and python -B."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+
+import psutil
+import uvicorn
+from playwright.sync_api import sync_playwright
+
+HERE = Path(__file__).resolve().parent
+
+
+def seed(n):
+    from app import db
+    # A ring of accounts with one extra, initially unchecked payment on the
+    # first directed pair. The separate fixture formula is checked after reads.
+    db.x("""insert into flows(id,case_id,trade_no,trade_time,payer_account,
+            payee_account,self_account,amount,currency,summary)
+        select i,1,'LAB-'||i,timestamp '2026-01-01' + i * interval 1 second,
+        'A'||((i-1)%?), 'A'||(i%?), 'A'||((i-1)%?),
+        case when i=? then 0.03 when i=2 then 9999999999999999.99 else 10.01 end,
+        case when i=2 then 'EUR' else 'CNY' end, 'synthetic-'||i
+        from range(1,?) t(i)""", [n,n,n,n+1,n+2])
+    db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n+1])
+
+
+def serve(n):
+    from app import main, graph_transfer
+    app = main.app
+    seed(n)
+    spans = []
+    # Single-user temporary server. Trace nested production calls, never edit
+    # the checkout or change returned values.
+    def trace(module, key):
+        original = getattr(module, key)
+        def measured_call(*args, **kwargs):
+            start = time.perf_counter()
+            value = original(*args, **kwargs)
+            spans.append(dict(path=key, end=1000*(time.perf_counter()-start),
+                              delta=bool(kwargs.get("delta"))))
+            return value
+        setattr(module, key, measured_call)
+    trace(main, "_graph")
+    trace(graph_transfer, "changes")
+    trace(graph_transfer, "encode")
+
+    async def measured(scope, receive, send):
+        start = time.perf_counter()
+        if scope['type'] != 'http':
+            return await app(scope, receive, send)
+        record = dict(path=scope['path'], size=0)
+        async def relay(message):
+            if message['type'] == 'http.response.start':
+                record.update(status=message['status'], headers=(time.perf_counter()-start)*1000)
+            if message['type'] == 'http.response.body':
+                record['size'] += len(message.get('body', b''))
+                if not message.get('more_body'):
+                    record['end'] = (time.perf_counter()-start)*1000
+                    spans.append(record)
+            await send(message)
+        await app(scope, receive, relay)
+
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    server = uvicorn.Server(uvicorn.Config(measured, log_level='error', loop='asyncio'))
+    thread = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(.02)
+    return server, thread, 'http://127.0.0.1:%d' % sock.getsockname()[1], spans
+
+
+class Peak:
+    """Sample this runner and its private browser descendants only."""
+
+    def __init__(self):
+        self.peak = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+
+    def sample(self):
+        root = psutil.Process()
+        while not self.stop.is_set():
+            rss = 0
+            for process in root.children(recursive=True):
+                try:
+                    if 'chrom' in process.name().lower():
+                        rss += process.memory_info().rss
+                except psutil.Error:
+                    pass
+            self.peak = max(self.peak, rss)
+            self.stop.wait(.1)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *ignored):
+        self.stop.set()
+        self.thread.join()
+
+
+def run(args):
+    server, thread, url, spans = serve(args.n)
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.browser, args=['--enable-precise-memory-info'])
+            page = browser.new_page(viewport={'width':1600, 'height':1000})
+            page.set_default_timeout(90000)
+            page.on('pageerror', lambda e: print('pageerror', e, flush=True))
+            page.on('console', lambda m: print(m.type,m.text[:300],flush=True) if m.type=='error' else None)
+            page.on('response', lambda r: print(r.status,r.url,flush=True) if r.status>=400 else None)
+            page.add_init_script(path=HERE/'probe.js')
+            page.add_init_script(path=HERE/'check.js')
+            page.goto(url)
+            page.wait_for_function('state.lastGraph?.nodes.length === '+str(args.n)+' && !state.graphLoading && !state.firstScreen && !layoutJob')
+            print(page.evaluate("lab.install()"),flush=True)
+            if args.grid:
+                page.evaluate('''() => {
+                  for (const row of state.lastGraph.nodes) {
+                    const i=Number(row.account.slice(1)), y=Math.floor(i/100);
+                    state.positions[row.account]={x:(y%2?99-i%100:i%100)*230,y:y*145};
+                  }
+                  state.forceFit=false;
+                  renderGraph();
+                }''')
+            page.evaluate("lab.camera()")
+            page.wait_for_timeout(300)
+            page.evaluate('auditCanvas(%d,false)' % args.n)
+            for i in range(2*args.rounds):
+                included = i%2 == 0
+                page.click('#btnFlowOverview')
+                box = page.locator(f'#flowTbody .flow-ck[data-id="{args.n+1}"]')
+                box.wait_for()
+                assert box.is_checked() != included
+                spans.clear()
+                with Peak() as peak:
+                    page.evaluate('lab.begin()')
+                    box.click()
+                    page.click('#btnCloseFlowOverview')
+                    page.wait_for_function('([id,target])=>lab.settled(id,target)',arg=[args.n+1,included])
+                    sample = page.evaluate('lab.end()')
+                sample["peakRss"] = peak.peak
+                requests = list(spans)
+                sample.update(page.evaluate('sceneDigest()'))
+                sample.update(page.evaluate('clarity()'))
+                sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
+                print(json.dumps(dict(n=args.n,add=included,server=requests,**sample)),flush=True)
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--n',type=int,default=8000)
+    parser.add_argument('--browser',default='/usr/bin/chromium')
+    parser.add_argument('--rounds',type=int,default=1)
+    parser.add_argument('--grid',action='store_true')
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='canvas-') as folder:
+        os.environ['FUND_DATA_DIR'] = folder
+        run(args)

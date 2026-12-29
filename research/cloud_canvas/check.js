@@ -1,0 +1,84 @@
+'use strict';
+window.auditCanvas = async (n, added) => {
+  const g = state.graph, data = state.lastGraph, view = state.graphView;
+  const full = await (await fetch('/api/graph?case_id=1&canvas_id=0')).json();
+  const assert = (v, msg) => { if (!v) throw Error(msg); };
+  const object = x => x && typeof x === 'object';
+  function compare(x,y,path) {
+    if (x === y) return;
+    if (!object(x) || !object(y) || Array.isArray(x)!==Array.isArray(y)
+        || Object.keys(x).length!==Object.keys(y).length)
+      throw Error(path+' mismatch '+String(x).slice(0,80)+' / '+String(y).slice(0,80));
+    for (const key of Object.keys(x)) compare(x[key],y[key],path+'.'+key);
+  }
+  // Plain GET may order graph rows differently. Index order is checked separately.
+  const by = (xs,key) => Object.fromEntries(xs.map(x=>[key(x),x]));
+  const group = x => ({...x, nodes:by(x.nodes,v=>v.account),edges:by(x.edges,edgeKey),
+    tracked_ids:x.tracked_ids.slice().sort((a,b)=>a-b)});
+  compare(group(data),group(full),'graph');
+  const idx = view.fullIndex;
+  const ref = lab.reference(data);
+  for (const key of ['nodeIds','mainNodeIds','edgeKeys']) compare([...idx[key]],[...ref[key]],key);
+  assert(idx.incidentEdges.maxDegree===ref.incidentEdges.maxDegree,'max degree');
+  for (const id of ref.nodeIds) {
+    for (const kind of ['incoming','outgoing','neighbors','incidentEdges'])
+      compare([...idx[kind].get(id)],[...ref[kind].get(id)],id+kind);
+    assert(idx.nodeById.get(id)===ref.nodeById.get(id),'stale account');
+  }
+  const count = n+Number(added);
+  compare(group(data).tracked_ids, Array.from({length:count},(_,i)=>i+1),'membership');
+  assert(data.nodes.length===n && data.edges.length===n && g.getNodes().length===n && g.getEdges().length===n,'scene size');
+  for (let i=0;i<n;i++) {
+    const source='A'+i, target='A'+((i+1)%n), key=edgeKey({source,target});
+    const e=idx.edgeByKey.get(key), extra=i===0 && added;
+    assert(e && e===ref.edgeByKey.get(key),'directed edge '+key);
+    const amount=i===1?'9999999999999999.99':extra?'10.04':'10.01', currency=i===1?'EUR':'CNY';
+    compare(e.ids.slice().sort((a,b)=>a-b),extra?[1,n+1]:[i+1],key);
+    compare(e.amount_totals,[{currency,amount}],key);
+    compare(e.funds.totals,[{currency,lower:'0.00',upper:amount,amount:null}],key);
+    assert(e.cnt===e.ids.length && e.funds.observation_count===e.cnt,'count');
+    const node=view.nodeItems.get(source).getModel(), edge=view.edgeItems.get(key).getModel();
+    compare(node.data,idx.nodeById.get(source),'node model '+source);
+    compare(edge.data,e,'edge model '+key);
+    assert(Number.isFinite(node.x)&&Number.isFinite(node.y),'geometry');
+    assert(edge.fundsLabel===edgeLabel(e),'edge label '+key);
+  }
+  return {checked:n};
+};
+
+window.clarity = () => {
+  const g=state.graph, w=g.getWidth(), h=g.getHeight(), boxes=[];
+  let clipped=0, small=0, collisions=0, nodes=0, edges=0;
+  for (const [kind,items] of [['node',g.getNodes()],['edge',g.getEdges()]]) {
+    for (const item of items) {
+      if (item.getContainer().get('visible')===false) continue;
+      const text=labelShapes(item).find(s=>s.get('name')==='text-shape' && s.get('visible')!==false);
+      if (!text || !text.attr('text')) continue;
+      const b=text.getCanvasBBox();
+      if (b.maxX<0 || b.maxY<0 || b.minX>w || b.minY>h) continue;
+      if (b.minX<0 || b.minY<0 || b.maxX>w || b.maxY>h) clipped++;
+      if (text.attr('fontSize')*g.getZoom()<10) small++;
+      for (const a of boxes) if (b.minX<a.maxX && a.minX<b.maxX && b.minY<a.maxY && a.minY<b.maxY) collisions++;
+      boxes.push(b);
+      if (kind==='node') nodes++; else edges++;
+    }
+  }
+  return {nodes,edges,clipped,small,collisions};
+};
+
+// Compare all model geometry, independent of G6 auto-generated item IDs.
+window.sceneDigest = async () => {
+  const hash = async rows => {
+    const bytes = new TextEncoder().encode(JSON.stringify(rows));
+    const digest = await crypto.subtle.digest('SHA-256',bytes);
+    return Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('');
+  };
+  const g = state.graph;
+  const rows = items => items.map(item=>{
+    const m=item.getModel();
+    return [m.source?edgeKey(m):m.id,m.x,m.y,m.size,m.type,m.label,m.fundsLabel,m.controlPoints,m.lane,m.curvePolicy,
+      m.style,m.labelCfg?.style];
+  }).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  return {nodeHash:await hash(rows(g.getNodes())),edgeHash:await hash(rows(g.getEdges())),
+    camera:g.get('group').getMatrix()};
+};

@@ -37,3 +37,24 @@ Cloud Linux x86_64, Git 2.56.1, Python 3.12.14, Node 24.22.3, Chromium 156.0.807
 Rustc and Cargo were absent from PATH. Cloud Python and Node differ from repository baselines (3.11 and 22.22.1). No application tests, browser runs, Rust builds or timing claims yet. The synthetic preview limit described in docs/graph-render.md cannot establish the large-graph path. tests/test_graph_transfer.py:119 lowers the threshold for correctness, which must stay unchanged in the timing harness.
 
 Next in this same thread after goal activation: verify Git state, consult pinned guidance and runtime, provision isolated tooling and run M1 through the real table and graph endpoints. Retain synthetic fixture definitions and reproducible evidence under this directory, with raw build and test output in temporary storage.
+
+## M1 · 2026-12-29 UTC · first production-path observations
+
+Goal active. Checked the pinned Modern Web Guidance guides interaction-paint-timing, break-up-long-tasks and efficient-background-processing via the pinned commit before browser work. The next input paint can precede asynchronous graph publication. The probe waits through history, membership, layout, viewport, a timer and two frame callbacks, then requires a successful G6 hit on A0 at unit zoom. This approximates presented usability, without certifying compositor presentation. Electron 44.7.2 uses Chromium 152.0.7977.149 per the Electron release index. Headless Cloud Chromium 156 was used here. Temporary tooling includes Python 3.11.18, Node 22.22.1 and Rust 1.101.0 with wasm32-unknown-unknown.
+
+From the checkout root, use an isolated Python environment with requirements.txt, playwright, psutil and a Chromium executable. Run `PYTHONPATH=. python -B research/cloud_canvas/lab.py --n 7999` and repeat with 8000 and 8001. Each process gets a new temporary data directory, loopback service and browser. One add and one removal per size passed independent directed ring, ID, currency, bounds and count checks plus comparison of all graph fields against a plain GET and all G6 item data against the index. Server row order is normalized for the plain GET only. The expanded scene index is compared in original wire order.
+
+First observations in ms, one sample per cell. The last pair overlapped startup of the next experiment. Timers nest. Draw is canvas draw call time, not GPU completion. Layout entry points recorded no placement or relayout for these same-pair edits. Render includes scene assembly and geometry.
+
+| N | edit | GET to usable | ASGI GET | body | index | render | labels | draw | down delay | max frame gap |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|7999|add|5846|1454|16.7|7.2|3486|849|5.9|3.1|3550|
+|7999|remove|6419|1796|34.9|8.3|3620|830|3.3|3.3|3688|
+|8000|add|3105|2034|1.9|14.4|226|40|5.2|11|303|
+|8000|remove|2997|2077|1.3|11.4|231|51|8.4|3|319|
+|8001|add|2983|1917|0.6|12.6|185|32|4|3.8|260|
+|8001|remove|3515|2271|0.5|15.7|228|53|4.2|21.8|320|
+
+At 7999 the JSON path and changeData are expensive. At 8000/8001 frames use references but graph_transfer.changes requires at least 8000 *unaffected* nodes, so this pair still needs full server projection. Add 8002 as a control. The opening layout near A0 had 5 node and 4 edge texts at 7999, with zero intersecting label pairs. At 8000/8001 it had 5 and 5 with one overlap and two clipped labels. No sampled visible text below 10 CSS px. Retain this readability issue. Browser RSS sampling was added after 7999. Raw outputs remain temporary.
+
+Next: repeated matched grid runs, implement a Rust scene and incidence update with explicit invalidation and compare the complete live outputs. Measure the expensive fallback separately. No product speed conclusion.
