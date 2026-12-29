@@ -138,6 +138,16 @@ ELSEWHERE = "7000000000000808"  # An account that has no book here.
     ([_book(A, CA, (*PAID, {"对手户名": "张三"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"))], ([], 2, 1)),
     ([_book(A, CA, (*PAID, {"对手户名": "支付宝"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 2, 1)),
     ([_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "ZHANG SAN"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三"))], ([], 2, 1)),
+    # Other rows of the case call the book's holder otherwise than the table does the card's: by the account or by the card, in
+    # another book or in another payment of the same payer. Or the table gives another card of the book to somebody else.
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", CB, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"}), ("12:00:00", "出", B, "42.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(B, CB2, ("13:00:00", "进", SHOP, "5.00")), _holders((ELSEWHERE, CB, "合成乙"), ("7000000000000909", CB2, "合成戊己"))], ([], 3, 1)),
+    # They call him as the table does; or he names himself, and what others write is no more than theirs.
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 2, 0)),
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (B, "", "合成乙"))], (["card"], 2, 0)),
     # The table names two people for the card.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (ELSEWHERE, CB, "欧阳庚辛"))], ([], 2, 1)),
     # It gives the card to two others.
@@ -151,7 +161,8 @@ ELSEWHERE = "7000000000000808"  # An account that has no book here.
     # Two payments may be the one receipt's.
     ([_book(A, CA, PAID, ("10:00:30", *PAID[1:])), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 3, 1)),
 ], ids=["no-name", "same-holder", "two-names", "longer-name", "holder-unknown", "a-dash", "the-tables-name", "another-name-written",
-        "shorter-name-written", "no-persons-name", "a-name-and-no-holder", "two-holders", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
+        "shorter-name-written", "no-persons-name", "a-name-and-no-holder", "latin-letters", "called-otherwise",
+        "card-called-otherwise", "called-otherwise-by-the-payer", "other-card-of-another", "called-alike", "names-himself", "two-holders", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
 def test_a_card_the_table_gives_to_an_account_without_a_book_is_the_only_book_that_prints_it(client, make_case, members, after):
     assert _state(client, cid := _case(client, make_case, *members)) == after
     # The table read first or last says the same.
