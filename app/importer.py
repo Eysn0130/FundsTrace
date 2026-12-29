@@ -931,7 +931,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
                                             "table-structure-reading-v11", "table-structure-reading-v12",
-                                            "table-structure-reading-v13", "table-structure-reading-v14"}),
+                                            "table-structure-reading-v13", "table-structure-reading-v14",
+                                            "table-structure-62d3-v15"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -988,8 +989,10 @@ def reading_profiles(name):
 
 def valid_readings(readings):
     """Whether a source's recorded readings are known names and versions."""
+    from . import reading_lineage
     return (isinstance(readings, dict) and bool(readings)
-            and all(isinstance(value, str) and value in SOURCE_READINGS.get(name, ()) for name, value in readings.items()))
+            and all(isinstance(value, str) and value in SOURCE_READINGS.get(name, ()) for name, value in readings.items())
+            and reading_lineage.compatible_receipt(readings))
 
 
 def readings_json(source):

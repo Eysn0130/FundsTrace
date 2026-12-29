@@ -30,7 +30,7 @@ import anyio
 from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
-from app import table_structure_reading
+from app import reading_lineage, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
@@ -2513,7 +2513,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
-                       READINGS_KEY: _current_readings()}
+                       READINGS_KEY: _current_readings(), reading_lineage.KEY: reading_lineage.FAMILY}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -3145,6 +3145,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
+                request[reading_lineage.KEY] = reading_lineage.FAMILY
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -3417,6 +3418,12 @@ def _current_readings():
     return {name: version for name, (version, _code) in _READING_GATES.items()}
 
 
+def _require_known_readings(request):
+    from . import upgrade_reread
+    if not reading_lineage.compatible_request(request, upgrade_reread.REREAD_GENERATION):
+        raise ServiceError(409, "preview_changed", "原件读法与本版本不兼容，请用同一原件重新预览")
+
+
 def _session_reading(request, name):
     """The version of reading ``name`` a session was prepared under, or None."""
     readings = request.get(READINGS_KEY)
@@ -3540,6 +3547,7 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
 
 def _parse_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
+    _require_known_readings(request)
     from . import ordinary_posting_review as posting_owner
     import_id = session["import_id"]
     financial_scope = request.get(posting_owner.KEY)
@@ -4417,6 +4425,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if import_column_trial.mapping_conflict(session):
                     raise ServiceError(409, "trial_source_role_conflict", "原件说明与已登记映射冲突，请核对原件并重新预览")
             stored = json.loads(session.get("request_json") or "{}")
+            _require_known_readings(stored)
             if revision is None:
                 require_replacement(session, stored, bind=True)
                 # The old program could retire the original without marking
@@ -4641,6 +4650,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[key] = stored[key]
             from . import upgrade_reread
             request[GENERATION_KEY] = upgrade_reread.REREAD_GENERATION
+            request[reading_lineage.KEY] = reading_lineage.FAMILY
             request.update({_CODE_IDENTITY_KEY: code_identity(), _COMMITTED_AT_KEY: _now().isoformat()}, **(extra or {}))
             db.x("""update import_sessions set mode=?,mapping_json=?,request_json=?,stage='parsing',done=0,total=0,
                       result_json=null,error_code=null,attempt=attempt+1,owner_token=?,updated_at=?
@@ -5724,6 +5734,10 @@ def recover_interrupted():
                 if code := _replacement_read_error(request, issue):
                     _leave_interrupted(row["import_id"], code)
                     unavailable += 1
+                continue
+            from . import upgrade_reread
+            if not reading_lineage.compatible_request(request, upgrade_reread.REREAD_GENERATION):
+                _leave_interrupted(row["import_id"], "import_interrupted")
                 continue
             same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
             # Marked once here: a redo stopped again is never redone. A request

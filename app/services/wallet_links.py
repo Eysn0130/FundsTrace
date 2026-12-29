@@ -42,7 +42,7 @@ def _proofs(case_id, ids, *, clocks=None):
             select case_id, flow_id, source_id, source_row from flow_sources
               where case_id=? and flow_id in (select unnest(?::bigint[]))
         )
-        select l.flow_id,s.origin,{_COLUMNS},
+        select l.flow_id,s.origin,{_COLUMNS},json_extract_string(s.readings_json,'$.table_structure') reader,
                json_extract_string(r.details_json, '$.{table_structure_reading.DETAIL_FIELD}') explanation
           from import_records r join listed l
             on r.source_id=l.source_id and r.case_id=l.case_id and r.record_no=l.source_row
@@ -50,15 +50,15 @@ def _proofs(case_id, ids, *, clocks=None):
           join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
           where r.case_id=? and r.disposition in ('imported','duplicate')
             and {active_support_sql('s')}
-            and json_extract_string(s.readings_json,'$.table_structure')=?
-          order by l.flow_id,r.source_id,r.record_no""", [case_id, ids, case_id, table_structure_reading.POLICY])
+            and json_extract_string(s.readings_json,'$.table_structure') in (select unnest(?::varchar[]))
+          order by l.flow_id,r.source_id,r.record_no""", [case_id, ids, case_id, list(table_structure_reading.WALLET_POLICIES)])
     seen = defaultdict(list)
     for record in links:
         try:
             data = json.loads(record["explanation"] or "{}")
         except (TypeError, ValueError, RecursionError):
             continue
-        if not isinstance(data, dict) or data.get("policy") != table_structure_reading.POLICY:
+        if not isinstance(data, dict) or data.get("policy") != record["reader"]:
             continue
         payment = data.get("wallet")
         if not isinstance(payment, dict) or payment.get("reading") != wallet_statement.VERSION or not _bound(payment, record):
@@ -370,11 +370,12 @@ def ledger_pairs(case_id):
     damaged = set()
     keys = set()
     statement = f"""with sources as materialized (
-            select s.source_id,s.case_id,s.origin from import_sources s
-            where s.case_id=? and json_extract_string(s.readings_json,'$.table_structure')=?
+            select s.source_id,s.case_id,s.origin,json_extract_string(s.readings_json,'$.table_structure') reader
+            from import_sources s
+            where s.case_id=? and json_extract_string(s.readings_json,'$.table_structure') in (select unnest(?::varchar[]))
               and {active_support_sql('s')}
         ), readings as (
-            select r.case_id,r.source_id,r.member_path,r.record_no,r.disposition,r.reason_code,s.origin,
+            select r.case_id,r.source_id,r.member_path,r.record_no,r.disposition,r.reason_code,s.origin,s.reader,
                    json_extract_string(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}') notes,
                    {_COLUMNS}
             from import_records r join sources s using(case_id,source_id)
@@ -387,7 +388,7 @@ def ledger_pairs(case_id):
         from readings r left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id
             and l.source_row=r.record_no
         left join flows f on f.case_id=l.case_id and f.id=l.flow_id"""
-    with db.raw_rows(statement, [case_id, table_structure_reading.POLICY, case_id, wallet_statement.VERSION]) as stream:
+    with db.raw_rows(statement, [case_id, list(table_structure_reading.WALLET_POLICIES), case_id, wallet_statement.VERSION]) as stream:
         for row in stream:
             try:
                 detail = json.loads(row.pop("notes") or "{}")
@@ -395,7 +396,7 @@ def ledger_pairs(case_id):
                 detail = None
             payment = detail.get("wallet") if isinstance(detail, dict) else None
             if (not isinstance(payment, dict) or payment.get("reading") != wallet_statement.VERSION
-                    or detail.get("policy") != table_structure_reading.POLICY or not _bound(payment, row)):
+                    or detail.get("policy") != row["reader"] or not _bound(payment, row)):
                 # In particular, dropping the notes of a zero, held or
                 # intervening entry cannot close the ledger around it.
                 damaged.add((row["source_id"], row["member_path"]))

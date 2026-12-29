@@ -382,11 +382,15 @@ def _registered_readings(session):
             readings = json.loads(stored[0]["readings_json"] or "{}")
         except (TypeError, ValueError):
             readings = {}
+        if readings and not importer.valid_readings(readings):
+            raise ServiceError(409, "preview_changed", "原登记读法与本版本不兼容")
         return readings if isinstance(readings, dict) else {}
     try:
         request = json.loads(session.get("request_json") or "{}")
     except (TypeError, ValueError):
         request = {}
+    from . import imports
+    imports._require_known_readings(request)
     structure = table.table_structure_reading
     saved = request.get("_readings") if isinstance(request.get("_readings"), dict) else {}
     readings = {}

@@ -25,12 +25,18 @@ READINGS = {
 @pytest.mark.parametrize("name", READINGS)
 def test_every_version_up_to_the_present_one_may_be_recorded(name):
     present, written, first = READINGS[name]
-    assert importer.SOURCE_READINGS[name] == {written.format(number) for number in range(first, present + 1)}
+    expected = {written.format(number) for number in range(first, present + 1)}
+    if name == "table_structure":
+        expected.remove("table-structure-reading-v15")
+        expected.add("table-structure-62d3-v15")
+    assert importer.SOURCE_READINGS[name] == expected
 
 
 def test_a_structure_version_stands_at_its_own_number():
     structure = table_structure_reading
-    assert list(structure.POLICIES) == [f"table-structure-reading-v{number}" for number in range(1, structure.VERSION + 1)]
+    expected = [f"table-structure-reading-v{number}" for number in range(1, 15)]
+    assert list(structure.POLICIES) == [*expected, "table-structure-62d3-v15"]
+    assert structure.VERSION == 15 and structure.session_reading(14) == 14
     assert structure.POLICY == structure.POLICIES[-1] and structure.session_reading(structure.VERSION) is True
 
 

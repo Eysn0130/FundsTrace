@@ -88,11 +88,14 @@ import json
 import re
 import unicodedata
 
-from . import native
+from . import native, reading_lineage
 
 
-VERSION = 14
-POLICY = "table-structure-reading-v14"
+# v15 writes a family-qualified receipt. Preserve the transfer's v14
+# on replay, distinct from the other interpretation of the same label.
+VERSION = 15
+POLICY = reading_lineage.CURRENT
+WALLET_POLICIES = (reading_lineage.TRANSFER, POLICY)
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -117,14 +120,14 @@ PLAN_FLAG = "_table_structure_read"
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
-            "table-structure-reading-v13", POLICY)
+            "table-structure-reading-v13", reading_lineage.TRANSFER, POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -212,7 +215,7 @@ def fixed_headings():
 
 def fixes_headings(version):
     """Whether a parse asked for ``version`` (True for the current one) reads F84 and F85."""
-    return version is True or version in (12, 13)
+    return version is True or version in (12, 13, 14)
 
 
 def dated_totals():
@@ -303,7 +306,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-13 on replay (including archive members)."""
+    """False when off, True for current, or 2-14 on replay (including archive members)."""
     return _ACTIVE.get()
 
 

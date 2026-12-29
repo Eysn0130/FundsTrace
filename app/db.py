@@ -1321,6 +1321,7 @@ alter table case_rereads add column if not exists mapping_file varchar;
 -- The revision the re-read's own write issued. write_revision moves on with what is derived from the case
 -- as that write left it (upgrade_reread.same_write). A revert may name either.
 alter table case_rereads add column if not exists issued_revision varchar;
+alter table case_rereads add column if not exists reading_family varchar;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (
@@ -1503,6 +1504,8 @@ def con():
                     _set_memory_limit(candidate, limit * 1024**3)
                 _headroom_text = None
                 candidate.execute("begin transaction")
+                from . import reading_lineage
+                reading_lineage.check_database(candidate)
                 for stmt in SCHEMA.strip().split(";"):
                     if stmt.strip():
                         candidate.execute(stmt)

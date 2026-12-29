@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 
-from .. import analysis_snapshot, db, diagnostics, foreground
+from .. import analysis_snapshot, db, diagnostics, foreground, reading_lineage
 from . import tracing
 from .cases import ServiceError
 
@@ -212,13 +212,15 @@ from .cases import ServiceError
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
 #  49  table-structure-reading-v14: payment statements distinguish the
 #      payment account, funding card, status, direction and order identifiers.
-REREAD_GENERATION = 49
+#  50  table-structure-62d3-v15: disambiguate the transfer's table v14 and generation 49.
+#      The family stamp belongs to this line only. The old receipt and its interpretation stay frozen.
+REREAD_GENERATION = 50
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {49: "263d23f33a4ec1231ba45dba58b9033b"}
+READINGS_PINNED = {50: "b337d5836a8ec5236a4717fc36a75748"}
 
 
 def readings_digest():
@@ -311,11 +313,22 @@ def read_otherwise(recorded, parser_version):
     if recorded is None:
         return True
     current = current_readings(parser_version)
+    recorded = _local_structure(recorded)
     if any(recorded.get(name) != version for name, version in current.items()):
         return True
     data = _data_readings()
     return any(name not in current and not (name in data and data[name](version))
                for name, version in recorded.items())
+
+
+def _local_structure(recorded):
+    # A label-only upgrade must not disconnect existing row-level wallet
+    # evidence from the source that wrote it. Compare the two names as one
+    # only for the exact old family and when no business reading changed.
+    if (recorded and recorded.get("table_structure") == reading_lineage.TRANSFER
+            and reading_lineage.compatible_receipt(recorded)):
+        return {**recorded, "table_structure": reading_lineage.CURRENT}
+    return recorded
 
 
 def _recorded_readings(text):
@@ -381,7 +394,7 @@ def _set(case_id, **fields):
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
                                 "summary_json": None, "progress_done": 0, "progress_total": 0,
                                 "code_identity": None, "review_json": None}
-    current.update(fields, updated_at_utc=_now())
+    current.update(fields, updated_at_utc=_now(), reading_family=reading_lineage.FAMILY)
     columns = list(current)
     db.x(f"insert or replace into case_rereads({','.join(columns)}) values ({','.join('?' for _ in columns)})",
          [current[name] for name in columns])
@@ -899,9 +912,11 @@ def _changed(summary):
 
 def _labels():
     """The reading labels to record in place on the replaced sources, when nothing else changed."""
-    return [(row["old_source"], row["reading"]) for row in db.q_raw("""select p.old_source, a.reading from reread_sources p
+    return [(row["old_source"], row["reading"]) for row in db.q_raw("""
+        select p.old_source, b.reading old_reading, a.reading from reread_sources p
         join reread_before_src b on b.source_id=p.old_source join reread_after_src a on a.source_id=p.new_source
-        where p.replaced and b.reading is distinct from a.reading""")]
+        where p.replaced and b.reading is distinct from a.reading""")
+            if _local_structure(_recorded_readings(row["old_reading"])) != _recorded_readings(row["reading"])]
 
 
 def own_retained_flows(case_id):
@@ -1687,7 +1702,8 @@ def _mark_read(case_id, originals, labels, cells=None):
         if request is not None and "mode" in request:
             request.pop(_PENDING_COPY, None)
             db.x("update import_sessions set request_json=? where import_id=?",
-                 [imports._json({**request, imports.GENERATION_KEY: REREAD_GENERATION}), old["import_id"]])
+                 [imports._json({**request, imports.GENERATION_KEY: REREAD_GENERATION,
+                                 reading_lineage.KEY: reading_lineage.FAMILY}), old["import_id"]])
 
 
 def _unreachable(previous, state):
