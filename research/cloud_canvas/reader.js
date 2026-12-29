@@ -8,7 +8,7 @@
   const label=document.createElement('label'),option=document.createElement('input');
   option.type='checkbox';
   option.id='labReaderChoice';
-  label.append(option,' HTML 附加离线查找与逐条阅读');
+  label.append(option,' HTML 附加查找、逐条阅读与分区看图');
   formats.after(label);
   const refresh=()=>{label.hidden=!formats.querySelector('input[value=html]').checked;};
   formats.addEventListener('change',refresh);
@@ -28,14 +28,14 @@
       const file=await original(), suffix='</body></html>';
       if (await file.slice(-suffix.length).text()!==suffix) throw Error('无法附加离线查找，请重新导出');
       const script='<'+'script id="canvasReader">('+offlineReader.toString()+')('+
-        window.createCanvasAppendix.toString()+');<'+'/script>';
+        window.createCanvasAppendix.toString()+','+window.createCanvasAtlas.toString()+');<'+'/script>';
       return new Blob([file.slice(0,-suffix.length),script,suffix],{type:file.type});
     }});
     return res;
   };
 
   // Self-contained offline code. Only the original graph and DATA are used.
-  function offlineReader(installAppendix) {
+  function offlineReader(installAppendix,installAtlas) {
     const graph=window.__g, data=window.DATA;
     if (!graph || window.G6?.version!=='4.8.19' || !data) return;
     const make=(tag,text,parent)=>{
@@ -111,6 +111,7 @@
     });
     const limit=50;
     let all, edgeItems, rows, offset=0, camera=null;
+    installAtlas({graph,make,button,topbar,reader:toggle,panel,closeReader:close});
     if (header.offsetHeight!==before) window.dispatchEvent(new Event('resize'));
     function build() {
       const names=new Map(data.nodes.map(n=>[n.id,String(n.label || n.name || '未标注账户')]));

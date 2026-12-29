@@ -5,11 +5,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
+from statistics import median
 
 from playwright.sync_api import sync_playwright
 
 from interaction_lab import check_html, open_page, report
 from lab import HERE, serve, stop_service
+from summarize import p95
 from workbench import mount
 
 
@@ -112,7 +115,114 @@ def stale(page, downloads):
     report(stale=bad.value.status, retired=status['retired'], unexpectedDownloads=len(downloads) - count)
 
 
-def visit(browser, file, n, errors, shots=None, check_print=False):
+def check_zones(page, n, width, shots):
+    """Follow the actual offline controls, then measure shape coverage without any plan data."""
+    page.add_script_tag(path=HERE / 'atlas_check.js')
+    trigger = page.locator('#atlasStart')
+    bar = page.locator('#atlasBar')
+    number = bar.locator('input')
+    more = bar.locator('button').nth(1)
+    note = page.locator('#atlasError')
+
+    def wait(index):
+        page.wait_for_function(
+            """index=>{
+          const bar=document.querySelector('#atlasBar');
+          return !!document.getElementById('atlasError').textContent ||
+            (!bar.hidden && bar.getAttribute('aria-busy')==='false' && bar.querySelector('input').valueAsNumber===index);
+        }""",
+            arg=index,
+        )
+        assert not note.text_content(), note.text_content()
+
+    if n < 1000:
+        page.evaluate("""()=>{
+          document.querySelector('#atlasStart').click();
+          const bar=document.querySelector('#atlasBar');
+          if(bar.getAttribute('aria-busy')!=='true')throw Error('expected pending');
+          bar.querySelectorAll('button')[3].click();
+        }""")
+        idle_frames(page)
+        assert bar.is_hidden() and page.evaluate('atlasAudit.restored()') < 1e-8
+    start = time.monotonic()
+    trigger.press('Enter')
+    wait(1)
+    opened = 1000 * (time.monotonic() - start)
+    details = page.evaluate('atlasAudit.measure(1)')
+    total = details['of']
+    assert total > 1 and details['page'] == 1, details
+    assert page.evaluate("document.activeElement===document.querySelectorAll('#atlasBar button')[1]")
+    report(zones=total, width=width, openingMs=opened, first=details)
+    if shots:
+        page.screenshot(path=shots / f'{width}-first-zone.png')
+    sweep = width == 1600 or n < 1000
+    travel = []
+    if sweep:
+        for i in range(2, total + 1):
+            start = time.monotonic()
+            more.press('Space')
+            wait(i)
+            travel.append(1000 * (time.monotonic() - start))
+            details = page.evaluate('index=>atlasAudit.measure(index)', i)
+            if i % 25 == 0 or i == total:
+                report(zoneProgress=details)
+            if shots and i == total // 2:
+                page.screenshot(path=shots / f'{width}-middle-zone.png')
+        stats = page.evaluate('atlasAudit.coverage()')
+        assert stats['pages'] == total and stats['labels'] == 2 * n and stats['nodes'] == n, stats
+        report(zoneCoverage=stats, width=width, wallMs=[median(travel), p95(travel), max(travel)])
+    else:
+        number.fill(str(total))
+        number.press('Enter')
+        wait(total)
+        report(last=page.evaluate('index=>atlasAudit.measure(index)', total), width=width)
+    # The last page must not advance, including via a repeated keyboard event.
+    more.press('Space')
+    idle_frames(page)
+    assert number.input_value() == str(total)
+    more.press('ArrowLeft')
+    wait(total - 1)
+    number.fill('1')
+    number.press('Enter')
+    wait(1)
+    if shots:
+        page.screenshot(path=shots / f'{width}-jump.png')
+    page.keyboard.press('Escape')
+    idle_frames(page)
+    assert bar.is_hidden() and page.evaluate("document.activeElement===document.querySelector('#atlasStart')")
+    report(zoneRestored=width, cameraError=page.evaluate('atlasAudit.restored()'))
+    if width == 640 and n < 1000:
+        # A real wheel action takes over without a stale automatic restore.
+        trigger.press('Enter')
+        wait(1)
+        prior = page.evaluate('__g.getZoom()')
+        page.mouse.move(310, 435)
+        page.mouse.wheel(0, -100)
+        page.wait_for_function("z=>document.querySelector('#atlasBar').hidden && __g.getZoom()>z", arg=prior)
+        idle_frames(page)
+        assert page.evaluate('__g.getZoom()') > prior
+        page.set_viewport_size({'width': 320, 'height': 300})
+        idle_frames(page)
+        trigger.press('Enter')
+        page.wait_for_function("!!document.querySelector('#atlasError').textContent")
+        assert bar.is_hidden()
+        page.set_viewport_size({'width': 640, 'height': 780})
+        idle_frames(page)
+        trigger.press('Enter')
+        wait(1)
+        page.set_viewport_size({'width': 641, 'height': 780})
+        idle_frames(page)
+        assert bar.is_hidden() and not note.text_content()
+        page.set_viewport_size({'width': 640, 'height': 780})
+        idle_frames(page)
+        report(manualWheel=True, smallDeclined=True, resizeRetired=True)
+
+
+def idle_frames(page):
+    page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))")
+
+
+def visit(browser, file, n, errors, shots=None, check_print=False, zones=False):
     context = browser.new_context(offline=True, viewport={'width': 1600, 'height': 1000})
     try:
         page = context.new_page()
@@ -200,6 +310,8 @@ def visit(browser, file, n, errors, shots=None, check_print=False):
             error = max(abs(a - b) for a, b in zip(before, after, strict=True))
             assert error < 1e-8, (before, after)
             report(restored=width, cameraError=error)
+            if zones:
+                check_zones(page, n, width, shots)
         metrics = page.evaluate((HERE / 'offline.js').read_text(), n)
         assert metrics['hidden'] == 0 and metrics['edges'] == metrics['nodes'] == n
         report(original=metrics)
@@ -229,7 +341,7 @@ def run(args):
             shots = Path(tempfile.mkdtemp(prefix='canvas-reader-images-')) if args.capture else None
             if shots:
                 report(screens=str(shots))
-            visit(browser, file, args.n, errors, shots, args.appendix)
+            visit(browser, file, args.n, errors, shots, args.appendix, args.zones)
             if args.n < 1000:
                 stale(page, downloads)
                 page.evaluate('n=>auditCanvas(n,false)', args.n)
@@ -243,6 +355,9 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--capture', action='store_true')
+    cli.add_argument(
+        '--zones', action='store_true', help='Inspect readable G6 views across the exported drawing'
+    )
     cli.add_argument('--appendix', action='store_true', help='print and verify the full text companion')
     cli.add_argument('--n', type=int, default=72)
     cli.add_argument('--browser', default='/usr/bin/chromium')

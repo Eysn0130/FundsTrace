@@ -25,7 +25,7 @@ def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_ho
     if settle_hover:
         scripts += ('hover.js',)
     if reader:
-        scripts += ('print_reader.js', 'reader.js')
+        scripts += ('print_reader.js', 'atlas.js', 'reader.js')
     if reuse:
         scripts = ('reuse.js',) + scripts
     scripts = () if base else scripts

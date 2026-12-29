@@ -111,3 +111,22 @@ Every page passed. The last pages had 49, 50, 1 and 1 entries respectively. Sepa
 All 100 old fetches were aborted and all 100 older promises were stale. Each disconnect reached the held ASGI response. The new page and its exact rendered order matched in every trial. The slowest delivery of the abort signal took 33.70 ms and the earlier promise took up to 169.70 ms to settle. One node event replacement took 5192.70 ms. These limits describe the observed cases only. Disconnect after the query cannot recover the cost of the read already completed.
 
 After closing both drawers and two explicit collections, no watched old drawer, root, list, row, action or page response remained accessible. The live graph still owns relationship records, so the response-object check covers only event and observation data. Used JS heap went from 23459812 to 22961272 bytes, event listeners stayed at 874 and DOM nodes went from 6704 to 6705. Across 2837 sweeps, peak Chromium RSS was 778.5 MiB, runner 382.7 MiB and the largest simultaneous sum 1158.1 MiB. The longest sampling gap was 487.02 ms.
+
+## Gesture pilot at 8000 accounts
+
+The two-cycle `journey_lab.py` pilot used stable order, Rust first and the unmodified renderer second. After a real addition each arm performed ten actions with 34 trusted events in the measured windows. After both cycles it removed the same payment. All ten final poses matched. Each of the four view pairs matched on full node and edge hashes, camera, clarity counts, bitmap, caption text, position and centre hit ownership. Targets included the stationary camera during node drag and the anchored world point during zoom.
+
+**Time from initial input to settled G6 pick, median / worst ms** with only two actions per cell. At this sample size the nearest-rank p95 is also the worst.
+
+| Arm | Select | Drag | Space-pan | Zoom in | Zoom out | Longest frame gap, ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Original | 217.9 / 228.1 | 460.2 / 487.9 | 393.6 / 523.6 | 349.7 / 351.3 | 316.9 / 360.0 | 186.0 |
+| Rust | 242.1 / 354.9 | 551.5 / 756.1 | 528.5 / 630.0 | 612.9 / 939.2 | 282.2 / 286.1 | 516.4 |
+
+Keep the pilot separate from larger repeated measurements. It demonstrates a slow zoom-in on the candidate, despite exact end-state agreement. The gesture time includes the controller, motion and the wait for stable surfaces. It is distinct from browser input delay.
+
+## Offline reading zones, first trial
+
+The optional reader adds camera-only navigation to the downloaded G6 graph. The `reader_lab.py --n 72 --capture --zones --appendix` run kept the unchanged dense layout, including overlap. Both the byte comparison against the plain HTML and the offline check of all 144 entries and original facts passed. The original fit has 144 small captions. In the separate reading zones the minimum measured size was 13 px. At 1600 × 1000, all 144 labels and 72 node bodies had a whole view across four pages. At 640 × 780 they did so across 21. The independent sweep covered the drawing rectangle, including the seams. Returning the camera had zero measured error. Early cancellation, a wheel takeover, a narrow-window refusal, resize, a stale 409 response and export retirement all passed.
+
+Coverage did not guarantee clarity. Both sweeps found 13 intersecting pairs of text boxes. One of eight wide and one of 33 narrow sampled label centres failed to pick its expected G6 owner. Up to nine and seven captions respectively were partially visible on individual pages. The first 640 px zone was empty. The slowest narrow page change took 503.69 ms including controller time. Preserve these failures when checking access to coincident items.
