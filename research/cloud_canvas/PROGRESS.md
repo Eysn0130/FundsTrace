@@ -1,0 +1,39 @@
+# FundsTrace canvas performance research
+
+## Persistent goal and ownership
+
+2026-12-29 UTC · M0 checkpoint · implementation and acceptance pending.
+
+Build and exercise an independent Rust crate for incremental indexing and scene updates in the actual G6 4.8.19 workspace. Use an isolated adapter, browser harness and existing authoritative reads. Leave financial computation and decisions with the application. Evaluate Wasm or a Worker on matched evidence, including copy and scheduling costs.
+
+- Sole owner is Cloud MAIN thread 3 in Eysn0130/FundsTrace, branch `codex/cloud-canvas-rust`. Continue this designated candidate from `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3` (tree `b026d77bc265e9c24dba2dd13ca3ae56164c9cae`). The remote main head also matched the base at M0 inspection. Never retarget.
+- Only version files under `research/cloud_canvas/`. Read production sources, tests and documentation without modifying them. Leave import, identity, money, tracking decisions, 2+1, models and the root native crate untouched. No edits to other branches, workspaces, PRs, CI, tags or releases. No force, reset, rebase or cleanup of others' work.
+- Use this Cloud workspace alone. Synthetic ground truth, isolated temporary services, fresh temporary databases, build output and browser profiles outside the checkout. No business, private or sealed inputs, shared machines or outside compute. Keep the confirmed thread configuration unchanged. Stop before a forced switch. No delegation, external models or independent agent review under this authorization.
+- On resume read this file and Git state first. Check branch, HEAD, status and remote tip. Preserve unexpected work and resolve divergence without overwriting it. Resume the pending step. At milestones and before compaction append evidence, regressions, failures and next steps here, check the complete diff against the base, commit only authorized paths, push normally to this exact branch and verify the remote SHA. Identify the checkpoint commit and tree via Git and the thread receipt.
+
+## M0 evidence
+
+Fresh single-branch, no-tags checkout at `/workspace/fundstrace-canvas-m0`. Local branch, HEAD and remote target agreed at baseline. Initial status clean. Read root, app and static AGENTS, CONTRIBUTING candidate and validation rules, relevant graph docs, source and transfer test excerpts. Preserve the script order in static/index.html: app → canvas-history → canvas-editor → table-workspace → workspace-session. Preserve Promise behavior, binding invalidation, query ownership and write settlement.
+
+Cloud Linux x86_64, Git 2.56.1, Python 3.12.14, Node 24.22.3, Chromium 156.0.8078.79. `python3 -B scripts/patch_g6_validation.py --check` passed for the vendored G6, SHA-256 `c1fd44126c37e95f372f7fcf75734e7294e247d976595b95b3120eae9b7f56b0`. No web changes or performance measurements at M0.
+
+### First production measurement path at baseline
+
+1. Begin with a settled, unfiltered graph. Exercise a real table checkbox for one synthetic payment and its inverse. Preserve all observation IDs. See static/table-workspace.js:1271,1316 and static/canvas-editor.js:795–897. setMembership queues intent, drainMembership serializes via history.run, captures the scene and calls mutateTracked → replaceTracked.
+2. PUT /api/track/state (static/canvas-editor.js:231, app/main.py:1479) compares the complete expected set against the case and canvas in a transaction. A mismatch yields 409. Validate the returned membership and the subsequent publication. Include the write in interaction time and report read-to-frame separately.
+3. mutateTracked calls loadGraph with tableQuery caller (static/canvas-editor.js:278). Follow the wrappers in static/table-workspace.js:1014 and static/canvas-editor.js:1050 to static/app.js:4801 and readGraphData at 4650ff. GET /api/graph negotiates rows-v1 with the current frame ID when available and accepts NDJSON. app/main.py:766 takes the read snapshot and selects graph_transfer.changes → _graph → encode, with stream_rows for eligible full transfers. Record actual full, reference, fallback and stream paths. Check expanded results against a plain GET and independent fixture truth.
+4. After readGraphStream or expandGraphFrame and sequence checks, loadGraph calls FundsGraphView.createIndex (static/graph-view.js:47) even for the same relationships. renderGraph (static/app.js:5234) may retain items via appendGraphItems at 5577. Record which path ran. Include actual layout and route work, hit index, clipping, label geometry and G6 paint. Follow waitLayout, row refresh, camera restoration, revealMembership and deferred viewport and label callbacks through presentation and a successful input hit. A fetch, Promise resolution or paint call alone cannot certify usability.
+
+## Milestones and acceptance
+
+- **M1 pending, baseline first.** Before material web work consult modern-web-guidance@1.0.2 at upstream commit `2b4aa13a72dd47cd135b06ce5abfccd92e19b24f` per CONTRIBUTING and verify target runtime support (desktop/package.json pins Electron 44.7.2). Complete focused contract and test review. Build an isolated synthetic harness. Start above 8,000 nodes with slack for changed endpoints and below the 1,100,000 row frame cap. Warm the frame, add then remove a payment on an existing directed pair, then repeat with topology changes. Keep production thresholds. Separate server query and serialization, wire bytes and transfer, decode, index, layout, label, paint and input timings. Record overlaps, failures, cold and warm conditions, run counts and distributions.
+- **M2 pending, Rust.** Execute incremental updates against full recomputation. Compare complete ordered outputs including membership, adjacency, model facts, rendered scene and manual geometry. Exercise deletions, reordering, collisions, invalid references, stale frames and fallback. Retain full recompute on invalidation or mismatch. Measure adapter overhead and compare on matched browser runs before adopting a path.
+- **M3 pending, detail integrity.** Exercise node and edge drilldown to source rows with more than 500 entries, 50 per page, complete membership, rivals and out-of-order responses. Guard case, canvas, session, generation and revisions, including A→B→A switches, failed reads, conflicting writes and superseded callbacks.
+- **M4 pending, interaction and durability.** Verify viewport crossings, hit testing, dense geometry and readable labels, pan, zoom, drag, selection, undo/redo, camera retention, cold restore, exports and long-session memory. Test real browser interactions and compare visuals and full state. Keep the complete graph independent of clipping.
+- **M5 pending, evidence.** Repeat matched workloads with fixed input, viewport, fonts, camera and instrumentation. Preserve every transaction and ID, exact decimal amounts per currency, direction, unknowns, ranges, provenance, visible relationships, readable labels and manual geometry. Keep adverse results and reproducible regressions. Reject apparent wins from skipped work or changed facts. Distinguish measured evidence from formal business, desktop, release and independent review requirements outside this scope.
+
+## Failures, limits and next action
+
+Rustc and Cargo were absent from PATH. Cloud Python and Node differ from repository baselines (3.11 and 22.22.1). No application tests, browser runs, Rust builds or timing claims yet. The synthetic preview limit described in docs/graph-render.md cannot establish the large-graph path. tests/test_graph_transfer.py:119 lowers the threshold for correctness, which must stay unchanged in the timing harness.
+
+Next in this same thread after goal activation: verify Git state, consult pinned guidance and runtime, provision isolated tooling and run M1 through the real table and graph endpoints. Retain synthetic fixture definitions and reproducible evidence under this directory, with raw build and test output in temporary storage.
