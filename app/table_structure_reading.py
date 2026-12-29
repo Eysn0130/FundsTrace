@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v23).
+"""Ordinary statement structures read by rule (table-structure-reading-v25).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -121,8 +121,8 @@ import re
 import unicodedata
 
 
-VERSION = 23
-POLICY = "table-structure-reading-v23"
+VERSION = 25
+POLICY = "table-structure-reading-v25"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -172,7 +172,7 @@ PLAN_FLAG = "_table_structure_read"
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 23))
+_REPLAYED = tuple(range(2, 25))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -182,7 +182,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -273,6 +273,12 @@ def exported_codes():
     return _since(15)
 
 
+def day_before_clock():
+    """Whether 2026年3月2日10:00:00 is the 2nd, and 2026-3-112:05, the 1st or the 11th, no time (F91). A replay of an
+    earlier version reads the 21st and the 11th, as it did."""
+    return _since(15) if _ACTIVE.get() else _DAYS.get()
+
+
 def original_currency():
     """F92."""
     return _since(15)
@@ -291,6 +297,17 @@ def plain_headings():
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
     return _since(22)
+
+
+def both_sides():
+    """Whether 存入金额 pairs with 转出金额 as well as with 支取金额, and a zero beside unread money is no zero amount."""
+    return _since(24)
+
+
+def clocks_and_parties():
+    """Whether a clock is read in the spellings statements write it, or named where it is no time of the payment, and
+    the cells tell a party's number from its name where the heading leaves that open."""
+    return _since(25)
 
 
 def bare_quotes():
@@ -425,6 +442,8 @@ TOTAL_REASON = "total_line"
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
+# [(member, line, first and last column)]: where another table may stand unread beside a row, counted or not.
+BESIDE = "_tables_beside"
 # A counted row whose two time columns of one name differ beyond the seconds (F86).
 TIME_QUESTION_FIELD = "time_columns_question"
 # The last record of a file ends early: held where nothing shows which cells it
@@ -449,15 +468,22 @@ _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 # of headers, totals and notes: a source of one records them with the
 # amount-sign reading (table_amount_sign), which reads the same layouts. False, or the version read: True, 12-20.
 _FIXED = ContextVar("table_fixed_headings", default=False)
+# Whether a parse outside this reading (a closed bank layout, a layout the user confirmed) reads a day apart from the clock
+# right behind it, as F91 does: such a source records it with the amount-sign reading (table_amount_sign, 29).
+_DAYS = ContextVar("table_day_before_clock", default=False)
+# Whether a parse runs at all: _ACTIVE is off both inside one that keeps its own reading and where none runs.
+_PARSING = ContextVar("table_structure_parsing", default=False)
 
 
 @contextmanager
-def reading(enabled, source_name="", fixed=None):
+def reading(enabled, source_name="", fixed=None, days=False):
     """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name.
 
-    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
+    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading; ``days`` does so for
+    a day and the clock right behind it (``day_before_clock``)."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)),
+              (_DAYS, _DAYS.set(bool(days))), (_PARSING, _PARSING.set(True)))
     try:
         yield
     finally:
@@ -474,8 +500,13 @@ def active():
     return _ACTIVE.get()
 
 
+def parsing():
+    """Whether a parse, or a replay of one, decides how a cell is read."""
+    return _PARSING.get() or bool(_ACTIVE.get())
+
+
 def pause(fixed=False):
-    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85."""
+    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85, and a day stays read as the block states."""
     _ACTIVE.set(False)
     _FIXED.set(fixed and _FIXED.get())
 
@@ -839,6 +870,19 @@ def _stated(rows, text, kind):
     return found
 
 
+_LATER_NUMBER = re.compile(r"(?:(?:新|现|变更后|更换后|换卡后)的?(?:客户|存款|银行)?(?:[账帐][号户]|卡)[账帐]?号?|变更为|更换为):?\s*([0-9][0-9 \-]{6,}[0-9])")
+
+
+def _replaced_number(rows, text, number):
+    """The (row, column, value) above the header that states a newer number of the account than ``number`` (新账号), else None."""
+    for line, row in enumerate(rows, 1):
+        for column, cell in enumerate(row or (), 1):
+            for match in _LATER_NUMBER.finditer(unicodedata.normalize("NFKC", text(cell))):
+                if _number_key(match[1]) != number:
+                    return {"row": line, "column": column, "value": match[1].strip()}
+    return None
+
+
 def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
@@ -874,6 +918,9 @@ def own_account(rows, text):
             numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    if clocks_and_parties() and not query and (newer := _replaced_number(rows, text, next(iter(numbers)))):
+        # 账号：B（已销户） 新账号：A: which of the two the payments below belong to is not said.
+        return {"status": "pending", "cells": [{key: cells[0][key] for key in ("row", "column", "value")}, newer]}
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
@@ -1105,6 +1152,20 @@ def paired_sides(headings):
     return {column: side for column, (side, families) in found.items()
             if any(other_side != side and set(families) & set(other_families)
                    for other, (other_side, other_families) in found.items() if other != column)}
+
+
+# One side in plain words, whichever words the other side uses. 入账金额 is not among them: alone it may be the posted
+# amount of either side. Bare 收款, 付款, 存款 name a kind of business as well.
+_EACH_SIDE = {
+    "in": re.compile(r"(?:存入|转入|收入|贷方)(?:发生)?(?:金额|数额|额|数)?|(?:进账|存款|收款|汇入)(?:发生)?(?:金额|数额|额|数)"),
+    "out": re.compile(r"(?:支取|转出|支出|借方)(?:发生)?(?:金额|数额|额|数)?|(?:出账|取出|取款|付款|汇出)(?:发生)?(?:金额|数额|额|数)")}
+
+
+def crossed_sides(headings):
+    """{column: side} where exactly one heading names money in and exactly one names money out, in any words."""
+    named = {side: [column for column, heading in headings.items() if words.fullmatch(plain(heading))]
+             for side, words in _EACH_SIDE.items()}
+    return {columns[0]: side for side, columns in named.items()} if all(len(columns) == 1 for columns in named.values()) else {}
 
 
 def upper_row_candidates(rows, text):

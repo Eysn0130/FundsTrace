@@ -38,7 +38,28 @@ class OpenRowTotal(ContractModel):
     amount: Amount | None
 
 
+class CertainAmount(ContractModel):
+    currency: str
+    amount: Amount | None
+    # Its payments, where the sum beside it states them by currency too.
+    count: int | None = None
+
+
+class CertainPart(ContractModel):
+    cnt: int
+    amount_totals: list[CertainAmount]
+
+
+class Certainty(ContractModel):
+    """What of a counted sum holds whichever way the open questions are answered, and what may still fall away.
+    Both parts add up to it. Neither is stated while the books are being compared, or could not be."""
+    state: Literal["settled", "pending", "failed"]
+    confirmed: CertainPart | None
+    open: CertainPart | None
+
+
 class CaseListItem(Case):
+    certainty: Certainty | None = None
     # Present only when asked for (with_counts).
     flow_count: int | None = None
     account_count: int | None = None
@@ -193,6 +214,7 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    certainty: Certainty | None = None
     # The rows among them that count nowhere because their direction is open.
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
@@ -242,6 +264,9 @@ class PreviewFlow(ContractModel):
     trade_time_original: str | None = None
     trade_time_offset: str | None = None
     trade_time_basis: Literal["utc", "unqualified"] = "unqualified"
+    # The day of a midnight the payment's own clock cell writes out beside other clocks of its column: a screen
+    # shows it. Its time of day stays unproved wherever payments are compared (time_precision.written_midnights).
+    written_midnights: list[str] = Field(default_factory=list)
     payer_name: str
     payer_account: str
     payer_bank: str
@@ -261,6 +286,8 @@ class PreviewFlow(ContractModel):
 
 
 class Flow(PreviewFlow):
+    # Whether it and another payment may be one, or its own row asks something: the question is open.
+    undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -304,6 +331,7 @@ class FlowPage(ContractModel):
     # The filtered range's transactions as currently decided; total counts listed rows.
     cnt: int | None = None
     amount_totals: list[ProjectedCurrencyAmount] | None = None
+    certainty: Certainty | None = None
     total: int
     page: int
     page_size: int
@@ -405,6 +433,15 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportUnreadRegion(ContractModel):
+    """The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read."""
+    member_path: str
+    source_row: int  # the first of them
+    rows: int
+    # The first and last column of a table beside the one that was read, whose own rows may count.
+    columns: list[int] = Field(default_factory=list, exclude_if=lambda columns: not columns)
+
+
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
@@ -493,6 +530,7 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    unread_regions: list[ImportUnreadRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
     member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
@@ -980,6 +1018,15 @@ class DirectionValues(ContractModel):
     values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
 
 
+class PartyColumn(ContractModel):
+    """What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.
+    Only a column the preview lists as open (`documents[].party_columns`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    use: Literal["account", "name", "both", "none"]
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1028,6 +1075,8 @@ class RepreviewRequest(ContractModel):
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
     # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
+    # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
+    party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -1312,7 +1361,8 @@ class MirrorDecisionRequest(ContractModel):
     group too large to answer as a whole. A whole-group answer to an
     oversized group (more than 64 members), and a whole-group "same" whose
     suggested pairs do not pair every member, are refused with 409
-    ``mirror_pair_scope_required``. Other refusals name their reason:
+    ``mirror_pair_scope_required``. "Same" for records of unlike amounts is
+    refused with ``mirror_unequal_amounts``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
     ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing
@@ -1576,7 +1626,9 @@ class FlowSourceList(ContractModel):
     flow_id: Identifier
     items: list[FlowSource]
     # Why this record's masked, scientific-notation or differently spelled
-    # number is read on the account it is (F15/F12), one sentence each.
+    # number is read on the account it is (F15/F12), and what of its original
+    # row the payment does not use (a clock that is not its time, another own
+    # number), one sentence each.
     account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int
@@ -2038,7 +2090,7 @@ class ImportRowAccountPairLead(ContractModel):
 
 class ImportRowTwoLedgerRule(ContractModel):
     """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
-    rule: Literal["120s", "same_day", "three_day", "mutual", "mutual_name", "mutual_later", "serial", "card", "number"]
+    rule: Literal["120s", "same_day", "three_day", "mutual", "mutual_name", "mutual_later", "serial", "card", "number", "named"]
     same_serial: bool
     statement: str
 
@@ -2163,12 +2215,17 @@ class ImportReportDirectional(ContractModel):
     net_amount: Amount | None
 
 
-class ImportReportSummary(ImportReportDirectional):
+class ImportReportCertain(ImportReportDirectional):
+    in_certainty: Certainty | None = None
+    out_certainty: Certainty | None = None
+
+
+class ImportReportSummary(ImportReportCertain):
     transaction_count: int
     amount: Amount | None
 
 
-class ImportReportAccount(ImportReportDirectional):
+class ImportReportAccount(ImportReportCertain):
     account: str
     account_number: str
     account_numbers: list[str]

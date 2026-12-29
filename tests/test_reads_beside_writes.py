@@ -174,8 +174,9 @@ def test_a_page_of_a_large_case_leaves_the_borrowed_memory_to_the_write(shown, d
     """Beside a write on borrowed memory, reads of a large case's records still wait; the write keeps its budget."""
     cid, reads = shown
     monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
-    whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile", "sources", "resolution", "records")
-    light = ("imports", "batches", "identities")
+    whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile", "resolution", "records")
+    # The sources of one transaction are looked up by number, table by table, and joined with no table of the case.
+    light = ("sources", "imports", "batches", "identities")
     before = {name: reads[name]() for name in whole + light}
     writing, written, results = threading.Event(), threading.Event(), {}
 

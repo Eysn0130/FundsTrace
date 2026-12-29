@@ -187,7 +187,7 @@ function harness(search = '') {
     setPbar: (_fraction, message) => { element('impPbar').style.display = 'block'; element('impPtext').textContent = message; },
     setPbarBusy: message => { element('impPbar').style.display = 'block'; element('impPtext').textContent = message; },
     fmtCount: value => String(value), toast: (message, type) => notices.push({ message, type }),
-    fmtTime: String, esc: String, nodePhotoUrl: () => '', totalsHtml: () => '', moneyHtml: String,
+    fmtTime: String, fmtTradeTime: row => String(row?.trade_time), esc: String, nodePhotoUrl: () => '', totalsHtml: () => '', moneyHtml: String,
     drawerSequence: 0, _selItem: null, edgeWorkspace: null, layoutJob: null,
     scheduleGraphLabels() {}, syncGraphEdgeLabel() {},
     selectItem() {}, renderContext: () => { contextRows.push(state.ctx.data); context.syncContextSelection(); },

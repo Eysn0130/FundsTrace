@@ -111,12 +111,12 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
                           for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
-def _state_flags(case_id, new_id, preview, stated):
+def _state(case_id, new_id, preview, **stated):
     from app.api.models import RepreviewRequest
 
     return imports.repreview(case_id, new_id, RepreviewRequest(
         mode=preview["mode"], mapping=preview["mapping"],
-        ready_revision=(preview.get("ready_evidence") or {}).get("revision"), direction_values=stated))
+        ready_revision=(preview.get("ready_evidence") or {}).get("revision"), **stated))
 
 
 def _restage(case_id, new_id, revision, sources):
@@ -199,7 +199,14 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
                 word: way for word, way in item["values"].items()
                 if word in open_flags.get((item["member_path"], item["header_row"], item["column"]), ())})]
             if stated:
-                current = _state_flags(case_id, new_id, current, stated)
+                current = _state(case_id, new_id, current, direction_values=stated)
+        if stated := frozen.get(import_column_decision.PARTIES):
+            # So is what the user said a column holds, while it is still left open.
+            open_parties = {(document["member_path"], column["header_row"], column["column"])
+                            for document in (current.get("table_summary") or {}).get("documents") or ()
+                            for column in document.get(table_import.OPEN_PARTIES, ())}
+            if stated := [item for item in stated if (item["member_path"], item["header_row"], item["column"]) in open_parties]:
+                current = _state(case_id, new_id, current, party_columns=stated)
         changed = _rows_changed(old, current)
         if manual:
             # A new session with its own revision. The prior source stays active

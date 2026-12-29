@@ -15,7 +15,7 @@ import pytest
 from app import analysis_snapshot, mirror_pairs
 from app.services import imports, tracing, upgrade_reread
 from test_mirror_pending_groups import decide
-from test_proven_destinations import HEADER, A, B, C, D, E, graph, imported, judge, rows_by, statement, trace
+from test_proven_destinations import HEADER, A, B, C, D, E, closed, graph, imported, judge, rows_by, statement, trace
 from test_same_side_pending import _maybe, _state, _upload
 from test_table_cancellations import source, transaction
 from test_upgrade_reread import revert_current, status, upgrade_amounts
@@ -46,11 +46,12 @@ def canvas(client, database, cid):
             sorted((edge["source"], edge["target"], str(edge["total"]), edge["cnt"]) for edge in value["edges"]))
 
 
-def two_books(client, make_case, name):
-    """B receives 100 and pays it to C, whose own ledger books it twenty minutes later: one transfer or two?"""
+def two_books(client, make_case, name, *later):
+    """B receives 100 and pays it to C, whose own ledger books it twenty minutes later: one transfer or two?
+    ``later``: what C's book, then with its balances, holds after that."""
     cid = make_case(name)
-    imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
-    imported(client, cid, statement(C, (DAY + "10:20:00", B, "进", "100.00")), "c.csv")
+    imported(client, cid, closed(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
+    imported(client, cid, (closed if later else statement)(C, (DAY + "10:20:00", B, "进", "100.00"), *later), "c.csv")
     marked(client, cid, B)
     return cid
 
@@ -94,7 +95,7 @@ def test_a_same_pair_answer_draws_the_automatic_step_it_allows(client, database,
 def test_the_owner_of_a_transaction_that_follows_the_case_has_every_answer_in_it_followed(client, database, make_case):
     """As the decision queue writes a model's answer: entered before the transaction, the case is current right after."""
     cid = make_case("SYN two answers at once")
-    imported(client, cid, statement(B, ("2026-05-01 09:00:00", A, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "100.00"),
+    imported(client, cid, closed(B, ("2026-05-01 09:00:00", A, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "100.00"),
                                     ("2026-05-20 09:00:00", A, "进", "200.00"), ("2026-05-20 10:00:00", C, "出", "200.00")), "b.csv")
     imported(client, cid, statement(C, ("2026-05-01 10:20:00", B, "进", "100.00"), ("2026-05-20 10:20:00", B, "进", "200.00")), "c.csv")
     marked(client, cid, B)
@@ -177,7 +178,7 @@ def test_a_restored_destination_stands_with_its_open_question_until_the_ledger_c
     holds for the question it came with: once another record competes, or no longer does, only the question is left.
     ``away``: the user took the anchor off meanwhile, and the case was decided whole before it is back."""
     cid = make_case("SYN restored destination")
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
     rival = lambda: imported(client, cid, statement(A, (DAY + "11:20:00", C, "出", "100.00")), "x.csv")["result"]["batch_id"]
     batch = rival() if change == "rival withdrawn" else None
@@ -216,7 +217,7 @@ def test_a_restored_destination_stands_beside_a_file_that_states_zones(client, d
     zones = lambda: imported(client, cid, f"{zoned[0]},时区\n{zoned[1]},+10:00\n".encode(), "zones.csv")  # noqa: E731
     if not zones_last:
         zones()
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "100.00"), (DAY + "12:00:00", E, "进", "3.00"),
                                     (DAY + "13:00:00", E, "出", "2.00")), "a.csv")
     marked(client, cid, A)
@@ -239,7 +240,7 @@ def test_a_source_that_says_whose_a_number_is_changes_the_steps_of_records_alrea
     """B pays 100 on to a card. A later ledger, of other days, states the card beside C's account: the payment
     is one to C, a main account, and the step between B and C exists. Withdrawn, it does not."""
     card = "6228480000000000917"
-    book = statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", card, "出", "100.00")
+    book = closed(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", card, "出", "100.00")
                      ).decode().replace(f"{card},,", f"{card},丙,").encode()
     head = HEADER.replace("本方账号,", "本方账号,本方卡号,")
     tied = f"{head}\n2026-01-05 10:00:00,{C},{card},丙,{E},戊,进,7.00,CNY,转账\n".encode()
@@ -268,8 +269,7 @@ def test_a_card_that_becomes_another_accounts_has_its_steps_read_in_that_ledger(
     """Only the card's ledger is traced: 100 in, 100 to D. A file of other days says the card is C's, whose own
     ledger pays 100 to E the same day: which of the two is no longer known. Withdrawn, the card stands alone."""
     card = "6228480000000000917"
-    book = "\n".join([HEADER, f"{DAY}09:00:00,{card},丙,{B},乙,进,100.00,CNY,转账",
-                      f"{DAY}10:00:00,{card},丙,{D},丁,出,100.00,CNY,转账", ""]).encode()
+    book = closed(C, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")).replace(C.encode(), card.encode())
     account = statement(C, ("2026-06-10 09:00:00", E, "进", "3.00"), ("2026-06-10 10:00:00", E, "出", "1.00"),
                         (DAY + "11:00:00", E, "出", "100.00"), ("2026-06-25 09:00:00", E, "进", "4.00"))
     head = HEADER.replace("本方账号,", "本方账号,本方卡号,")
@@ -331,9 +331,9 @@ def test_a_same_pair_answer_past_the_limit_waits_for_the_background(client, data
 def test_withdrawing_one_of_two_exports_of_a_ledger_keeps_what_the_other_states(client, database, make_case):
     book = [(DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")]
     both, one = make_case("SYN two exports"), make_case("SYN one export")
-    batch = imported(client, both, statement(A, *book), "first.csv")["result"]["batch_id"]
-    imported(client, both, statement(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
-    imported(client, one, statement(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
+    batch = imported(client, both, closed(A, *book), "first.csv")["result"]["batch_id"]
+    imported(client, both, closed(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
+    imported(client, one, closed(A, *book, (DAY + "12:00:00", E, "出", "5.00")), "second.csv")
     for cid in (both, one):
         marked(client, cid, A)
         trace(client, cid, flow(client, cid, B, A, A))
@@ -379,11 +379,11 @@ def test_a_step_traced_from_either_ledger_of_one_transfer_is_followed_past_the_o
         client, database, make_case, direction, own):
     """B pays C 100 and both ledgers book it. A step from either record ends at the next payment, not at the other
     record of its own: what comes days away in that window reaches it."""
-    cid = two_books(client, make_case, "SYN either record")
+    later = [(DAY + "12:00:00", D, "出", "100.00")] if direction == "target" else []
+    cid = two_books(client, make_case, "SYN either record", *later)
     marked(client, cid, C)
     pair(client, cid, "same")
     if direction == "target":
-        imported(client, cid, statement(C, (DAY + "12:00:00", D, "出", "100.00")), "c2.csv")
         rival = statement(C, ("2026-06-20 10:00:30", E, "出", "100.00"))
     else:
         rival = statement(B, ("2026-06-14 10:00:30", E, "进", "100.00"))
@@ -416,7 +416,7 @@ def test_records_with_no_own_column_are_an_accounts_ledger_only_while_it_has_non
                                         ("2026-06-16 12:00:00", D, B, "7.00")), "two.csv")
         other = statement(B, ("2026-06-25 10:00:00", E, "进", "3.00"), ("2026-06-26 10:00:00", E, "出", "2.00"))
     else:
-        imported(client, cid, statement(B, ("2026-06-14 09:00:00", A, "进", "100.00"), ("2026-06-14 10:00:00", C, "出", "100.00")), "b.csv")
+        imported(client, cid, closed(B, ("2026-06-14 09:00:00", A, "进", "100.00"), ("2026-06-14 10:00:00", C, "出", "100.00")), "b.csv")
         imported(client, cid, bilateral(("2026-06-16 12:00:00", D, B, "7.00") if kind == "target" else
                                         ("2026-06-10 12:00:00", B, D, "7.00")), "two.csv")
         other = statement(B, ("2026-06-20 10:00:00", E, "出", "100.00") if kind == "target" else
@@ -441,14 +441,16 @@ def test_records_with_no_own_column_are_an_accounts_ledger_only_while_it_has_non
 
 
 def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there(client, database, make_case, monkeypatch):
-    """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so the
-    other is the destination; withdrawn, there are two again."""
+    """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so one is
+    left; withdrawn, there are two again."""
     row = lambda clock, serial, **changes: transaction(**{
-        "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "20.00", **changes})
+        "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "0.00", **changes})
+    # The book is empty before the receipt: the one payment that stays is proved to come from it.
     text, package = source([
-        row("09:00:00", "SYN-IN1", 收付标志="进", 交易余额="23.21", 交易对手账卡号="SYN-PAYER"),
+        row("08:00:00", "SYN-OUT0", 交易金额="1.00", 交易对手账卡号="SYN-EARLIER"),
+        row("09:00:00", "SYN-IN1", 收付标志="进", 交易余额="3.21", 交易对手账卡号="SYN-PAYER"),
         row("10:01:00", "SYN-REVOKE1"),
-        row("10:02:00", "SYN-REVOKE1", 交易金额="-3.21", 交易余额="23.21", 摘要说明="冲正"),
+        row("10:02:00", "SYN-REVOKE1", 交易金额="-3.21", 交易余额="3.21", 摘要说明="冲正"),
         row("11:00:00", "SYN-OUT1", 交易对手账卡号="SYN-OTHER")])
     parse, cid = imports._parse, make_case("SYN cancellation comes and goes")
     with monkeypatch.context() as pinned:
@@ -461,8 +463,10 @@ def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there
     before = canvas(client, database, cid)
     assert (len(before[0]), [reason for _, _, reason in before[1]]) == (1, ["several_exact_amounts"])
     batch = imported(client, cid, package, "proof.zip")["result"]["batch_id"]
-    drawn, dots, edges = canvas(client, database, cid)
-    assert (len(drawn), dots) == (2, []) and ("SYN-OWN", "SYN-OTHER", "3.21", 1) in edges
+    drawn, dots, _ = canvas(client, database, cid)
+    # One payment is left. The cancelled one and its reversal stand between it and the receipt in the file, and the
+    # chain does not yet read past them: no balance proves the payment, so it is asked about, not drawn.
+    assert (len(drawn), [reason for _, _, reason in dots]) == (1, ["equal_sum_alone"])
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert canvas(client, database, cid) == before
 
@@ -474,10 +478,10 @@ def test_an_anchor_put_back_on_the_canvas_is_decided_on_the_ledger_as_it_is(clie
     batches = {}
     for cid in (followed, fresh):
         if change == "answer":
-            imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
+            imported(client, cid, closed(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00")), "b.csv")
             imported(client, cid, statement(C, (DAY + "10:20:00", B, "进", "100.00")), "c.csv")
         else:
-            imported(client, cid, statement(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "b.csv")
+            imported(client, cid, closed(B, (DAY + "09:00:00", A, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "b.csv")
         if change == "rival withdrawn":
             batches[cid] = imported(client, cid, statement(B, (DAY + "09:30:00", E, "出", "100.00")), "rival.csv")["result"]["batch_id"]
         marked(client, cid, B)
@@ -514,9 +518,9 @@ def test_an_anchor_put_back_on_the_canvas_is_decided_on_the_ledger_as_it_is(clie
 def two_ledgers(client, make_case, name, *, last="50.00"):
     """A: 100 in, 100 to D or 100 to E. C: 70 in, 70 to D, then ``last`` to E."""
     cid = make_case(name)
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "100.00")), "a.csv")
-    imported(client, cid, statement(C, (DAY + "09:00:00", B, "进", "70.00"), (DAY + "10:00:00", D, "出", "70.00"),
+    imported(client, cid, closed(C, (DAY + "09:00:00", B, "进", "70.00"), (DAY + "10:00:00", D, "出", "70.00"),
                                     (DAY + "11:00:00", E, "出", last)), "c.csv")
     marked(client, cid, A, C)
     return cid
@@ -562,7 +566,7 @@ def test_a_new_reading_keeps_the_steps_and_judgments_whose_records_are_unchanged
 
 def test_a_judgment_whose_record_reads_otherwise_shows_its_dot(client, database, make_case, monkeypatch):
     cid = make_case("SYN re-read choice")
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "60.00")), "a.csv")
     marked(client, cid, A)
     anchor = flow(client, cid, B, A, A)
@@ -578,7 +582,7 @@ def test_a_judgment_whose_record_reads_otherwise_shows_its_dot(client, database,
 def test_a_record_the_user_removed_stays_off_after_a_new_reading(client, database, make_case, monkeypatch):
     """The automatic step between two main accounts, less the destination the user took off."""
     cid = make_case("SYN re-read removal")
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00"),
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", C, "出", "100.00"),
                                     (DAY + "11:00:00", E, "出", "50.00")), "a.csv")
     marked(client, cid, A, C)
     chosen = int(flow(client, cid, A, C, A))
@@ -625,7 +629,7 @@ def test_a_write_that_no_one_followed_leaves_the_case_waiting_and_unexported(cli
 
 def test_a_canvas_saved_as_another_is_decided_again_too(client, database, make_case):
     cid = make_case("SYN saved as")
-    imported(client, cid, statement(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, closed(A, (DAY + "09:00:00", B, "进", "100.00"), (DAY + "10:00:00", D, "出", "100.00")), "a.csv")
     marked(client, cid, A)
     anchor = flow(client, cid, B, A, A)
     trace(client, cid, anchor)

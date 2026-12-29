@@ -325,6 +325,12 @@ async function showMore(h, photo = false) {
 }
 
 // Assertions observe controls, rendered facts and IO calls rather than source text.
+test('the first and last time of an account state a day whose clock is unknown by the day alone', async () => {
+  const h = harness(); await ready(h);
+  assert.match(h.element('drawerBody').textContent, /首笔时间\s*2026-10-16\s*末笔时间\s*2026-10-17 12:34:56/);
+  assert.doesNotMatch(h.element('drawerBody').textContent, /00:00:00/);
+});
+
 test('a failed account read offers a real retry and successful retry restores the workspace', async () => {
   const h = harness(); let reads = 0;
   h.network(path => path.includes('/profile?') && ++reads === 1 ? Promise.reject(new Error('合成读取故障'))

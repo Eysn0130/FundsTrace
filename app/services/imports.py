@@ -38,7 +38,7 @@ from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat, transaction_time
+from app import same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -1962,6 +1962,7 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
             record = positions[row["_source_row"]]
             preview.update(source_member=record["member_path"], source_row=record["source_row"],
                            source_record_no=record["record_no"])
+        _preview_midnights(result["preview"], rows, positions)
     if table_plan is not None or plan is not None:
         active_plan = table_plan or plan
         if active_plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES and not preserve_staging:
@@ -1978,6 +1979,36 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
     # Detach only the response metadata, never the parser's full rows/staging.
     # In-process callers must not mutate a sealed plan through this result.
     return deepcopy(result)
+
+
+def _preview_midnights(previews, rows, positions):
+    """time_precision.show_midnights for the rows of a preview, before their table is in the case.
+
+    Another clock of their column is looked for among the first thousand rows; past them the day stands alone."""
+    def locator(row):
+        details = positions[row["_source_row"]]["details"]
+        return {"time_evidence": details.get("source_time_evidence"),
+                "time_evidence_limited": details.get("source_time_evidence_limited")}
+
+    def table(row):
+        record = positions[row["_source_row"]]
+        return record["member_path"], record["details"].get("sheet")
+
+    def bare(row):
+        stamp = transaction_time.text(row.get("trade_time"))
+        return row.get("trade_time_utc") is None and transaction_time.written(stamp) != stamp
+    waiting = {}
+    for preview, row in zip(previews, rows):
+        for column in time_precision.midnight_columns(locator(row)) if bare(row) else ():
+            waiting.setdefault((*table(row), column), []).append(preview)
+    for row in islice(rows, 1000) if waiting else ():
+        if row.get("trade_time") is None or bare(row):
+            continue
+        for column in time_precision.other_clock_columns(locator(row)):
+            for preview in waiting.pop((*table(row), column), ()):
+                preview["written_midnights"] = [preview["trade_time"][:10]]
+        if not waiting:
+            return
 
 
 def _table_summary(plan, filename=None):
@@ -2007,6 +2038,20 @@ def _table_summary(plan, filename=None):
     headerless = {document["member_path"]: document for document in plan["documents"]
                   if "role" not in document and document.get("header_row") is None
                   and (document.get("sheet") or table_archive.archived_text(document, filename))}
+    # Tables of a file or sheet whose own heading the rules do not know: their rows wait, and the list says where. One that
+    # stands beside a table that was read is named by its columns, whether the row it shares counts or not.
+    regions = {}
+    beside = {(path, line): columns for path, line, *columns in plan.get(table_import.table_structure_reading.BESIDE, ())}
+    if beside or stats["reason_counts"].get("ambiguous_region_header"):
+        for record in (records.select(disposition="unresolved") if isinstance(records, StagedSequence) and not beside else records):
+            waits = record["reason_code"] == "ambiguous_region_header"
+            columns = beside.get((record["member_path"], int(record["source_row"]))) if beside and (
+                waits or record["disposition"] == "accepted") else None
+            if waits or columns:
+                found = regions.setdefault((record["member_path"], *(columns or ())), {
+                    "member_path": record["member_path"], "source_row": int(record["source_row"]), "rows": 0,
+                    **({"columns": [column + 1 for column in columns]} if columns else {})})
+                found["rows"] += 1
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
@@ -2041,6 +2086,7 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"unread_regions": list(regions.values())} if regions else {}),
             **({"member_repeats": [{"member_path": path, "filename": name, **({"archive": archive} if archive else {}),
                                     "source_member": member}
                                    for path, (name, archive, member) in sorted(plan[evidence_resolution.MEMBER_REPEATS].items())]}
@@ -2596,7 +2642,10 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         notes = [path for _names, _result, found in done for path in found.get("notes", ())]
         for index, entry in enumerate(done, 1):
             names, result, found = entry
-            if found.get("defaulted") and set(notes) - set(found.get("notes", ())):
+            others = set(notes) - set(found.get("notes", ()))
+            letters = set(table_archive.LETTER_NOTES.values())
+            if (found.get("defaulted") and others - letters
+                    or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
@@ -2937,12 +2986,29 @@ def _unresolved_rows(plan):
     return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
+def _one_side_waits(summary):
+    """Whether a table reads money in or money out alone while rows of the file wait for their amount: the other side
+    may stand in a column nobody has read, so the file is not half imported on its own."""
+    if not (summary.get("reason_counts") or {}).get("missing_amount"):
+        return False
+    read = {}
+    for item in summary.get("mapping_evidence") or ():
+        if item.get("field") in ("amount", "income_amt", "expense_amt"):
+            read.setdefault((item.get("member_path"), item.get("header_row")), set()).add(item["field"])
+    return any(fields in ({"income_amt"}, {"expense_amt"}) for fields in read.values())
+
+
 def _words_wait(result):
-    """Whether a file of several tables has direction words only the user can explain: once imported it takes no answer."""
-    documents = (result.get("table_summary") or {}).get("documents") or ()
+    """Whether a file of several tables has direction words or columns only the user can explain (once imported it takes no
+    answer), or one side of its money is still unread."""
+    summary = result.get("table_summary") or {}
+    if _one_side_waits(summary):
+        return True
+    documents = summary.get("documents") or ()
     return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
-            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
-                    for value in column["values"]))
+            and any(value["waiting"] for document in documents for value in (
+                *(value for column in document.get(table_import.OPEN_FLAGS, ()) for value in column["values"]),
+                *document.get(table_import.OPEN_PARTIES, ()))))
 
 
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
@@ -2966,7 +3032,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", "conflicting_field", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(
@@ -3143,7 +3209,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
-                    or request.get(import_column_decision.FLAGS)
+                    or import_column_decision.said(request)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
@@ -3222,6 +3288,12 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
                 raise ServiceError(409, "preview_changed", "请按当前来源预览指定收支含义")
             import_column_decision.state_flags(request, [item.model_dump() for item in stated_flags])
+        stated_parties = getattr(body, "party_columns", None)
+        if stated_parties is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in (
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
+                raise ServiceError(409, "preview_changed", "请按当前来源预览指定列的含义")
+            import_column_decision.state_parties(request, [item.model_dump() for item in stated_parties])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
@@ -3454,6 +3526,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
             if import_column_decision.frozen(request):
                 import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
             import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
+            import_column_decision.settle_parties(request, parsed[0].attrs.get("table_plan"), stated_parties is not None)
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
@@ -3553,7 +3626,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
                     or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)
-                    or request.get(import_column_decision.FLAGS)):
+                    or import_column_decision.said(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
@@ -4567,7 +4640,9 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+    # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
+    with table_structure_reading.reading(False, days=True):
+        return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
@@ -4901,7 +4976,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
             if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
-                    or stored.get(import_column_decision.FLAGS)
+                    or import_column_decision.said(stored)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
@@ -5037,7 +5112,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.PARTIES,
+                             import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
@@ -5760,9 +5836,10 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
     # Only this already bounded page is projected. Original record values and
     # frozen receipt counts remain in their existing provenance contracts.
     flow_ids = list({row["flow_id"] for row in rows if row["flow_id"] is not None}) if include_preview else []
-    previews = ({row["id"]: preview_flow(row) for row in db.q_raw(
-        "select * from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, flow_ids])}
-        if flow_ids and limit is not None else {})
+    flows = db.q_raw("select * from flows where case_id=? and id in (select unnest(?::bigint[]))",
+                     [cid, flow_ids]) if flow_ids and limit is not None else []
+    time_precision.show_midnights(cid, flows)
+    previews = {row["id"]: preview_flow(row) for row in flows}
     return [{**{k: r[k] for k in ("record_no", "member_path", "source_row", "record_key", "disposition", "reason_code")},
              "details": {**json.loads(r["details_json"]),
                  **({bank_single_postings.PROOF_FIELD: r["current_single_proof"]} if r["current_single_proof"] else {}),
@@ -6467,8 +6544,8 @@ def _fresh_upload_reproduces(session, frozen):
     """
     # Proved under the reading it was frozen with: never replayed by a newer program.
     return (plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
-            # What the user said a flag means is no part of a plain upload.
-            and not frozen.get(import_column_decision.FLAGS))
+            # What the user said a flag means or a column holds is no part of a plain upload.
+            and not import_column_decision.said(frozen))
 
 
 def plain_upload_shape(session, frozen):

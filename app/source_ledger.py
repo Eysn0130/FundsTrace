@@ -1368,20 +1368,27 @@ def summary(case_id, *, account=None, include_rows=False):
     # Keep selection, current cancellation authority and optional full details
     # in one lock or the caller's existing committed private snapshot.
     with db.read_lock():
-        indexed = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from source_ledger_index where case_id=?", [case_id])]
+        indexed = {row["flow_id"] for row in db.q_raw(
+            "select flow_id from source_ledger_index where case_id=?", [case_id])}
+        # The listing names the records a pair of two files takes out as it does these (information).
+        across = {row["flow_id"] for row in db.q_raw(
+            "select distinct flow_id from case_reversals where case_id=? and paired", [case_id])} - indexed
         query = "select f.id from visible_flow_rows(?,?::bigint[]) f where true"
-        params = [case_id, indexed]
+        params = [case_id, sorted(indexed | across)]
         if account is not None:
             query += " and (f.payer_account=? or f.payee_account=? or f.self_account=? or f.source_counter_id=?)"
             params += [account] * 4
-        ids = [row["id"] for row in db.q_raw(query + " order by f.trade_time,f.id", params)] if indexed else []
+        ids = [row["id"] for row in db.q_raw(query + " order by f.trade_time,f.id", params)] if params[1] else []
         # Retain the original independent effective-flow read boundary: joining
         # both expanded views here can fail DuckDB's column-binding rewrite.
         financial = {row["id"] for row in db.q_raw("""select id from source_effective_flows
             where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
         ids = [value for value in ids if value not in financial]
-        result, retained = _summary_counts(case_id, ids)
+        result, retained = _summary_counts(case_id, [value for value in ids if value in indexed])
+        across.intersection_update(ids)
+        retained |= across
+        for name in ("count", "paired_count"):
+            result[name] += len(across)
         if include_rows:
             tail = [value for value in ids if value in retained][-50:]
             rows = db.q_raw("select f.* from visible_flow_rows(?,?::bigint[]) f order by f.trade_time,f.id",
@@ -1615,6 +1622,37 @@ def open_questions(case_id, flow_ids=None):
     return found
 
 
+def directions_asked_elsewhere(case_id, questions):
+    """The counted records whose direction an open question put at another row of their table decides as well: a table asks
+    once, at one row, and each row that follows its answer names it (``table_amount_sign.DIRECTION_ASKED_BY``). An answer that
+    turns the asking row leaves the rows that still name it open: they were read the way it denies. A record is
+    settled where the counterparty's own ledger states the payment. ``questions``: ``open_questions`` of the case."""
+    from .table_amount_sign import DIRECTION_ASKED_BY, TURNED_ANSWER_CONVENTION
+    from .table_cancellation_links import active_support_sql
+    asked = [item for item in questions if item["state"] in ("counted", "pending") and item["field"] in ("direction", "orientation")]
+    if told := _row_directions(case_id)[1]:
+        asked += [{**row, "flow_id": None} for row in db.q_raw("""select source_id,record_no from import_records where case_id=?
+            and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
+            and json_extract_string(details_json,'$.sign_convention')=?""",
+            [case_id, [row["source_id"] for row in told], [row["record_no"] for row in told], TURNED_ANSWER_CONVENTION])]
+    if not asked:
+        return set()
+    found = {row["flow_id"] for row in db.q_raw(f"""with asked as materialized (
+            select distinct r.source_id,r.member_path,r.source_row from import_records r where r.case_id=?
+                and (r.source_id,r.record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
+        ), following as materialized (
+            select r.source_id,r.record_no from import_records r join asked a on a.source_id=r.source_id and a.member_path=r.member_path
+                and a.source_row=try_cast(json_extract_string(r.details_json,'$.{DIRECTION_ASKED_BY}') as bigint) and a.source_row<>r.source_row
+            where r.case_id=? and r.source_id in (select source_id from asked) and contains(r.details_json,'"{DIRECTION_ASKED_BY}"')
+                and r.disposition in ('imported','duplicate')
+        ) select distinct l.flow_id from following f join import_sources p on p.case_id=? and p.source_id=f.source_id
+            join flow_sources l on l.case_id=p.case_id and l.source_id=f.source_id and l.source_row=f.record_no
+            where {active_support_sql('p')} and l.flow_id in (select id from case_source_effective_flows(?))""",
+        [case_id, [item["source_id"] for item in asked], [item["record_no"] for item in asked], *[case_id] * 3])}
+    asking = {int(item["flow_id"]) for item in asked if item["flow_id"] is not None} | found
+    return {flow for flow, (_, others) in _payments_of(case_id, found).items() if not others - asking}
+
+
 _ROW_DIRECTIONS = {}   # Last rows read for each case, by database, case and committed revision.
 
 
@@ -1658,7 +1696,7 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
-    from . import table_import, table_structure_reading
+    from . import table_import, table_structure_reading, time_precision
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     # A payment the table prints twice waits once, at its first print.
     asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
@@ -1670,6 +1708,8 @@ def _open_rows(case_id):
             select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
                 json_extract_string(r.details_json,'$.{QUESTION}') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
+                json_extract_string(r.details_json,'$.sheet') sheet,
                 json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
@@ -1679,8 +1719,12 @@ def _open_rows(case_id):
     # A row read before these facts were written, or whose facts do not read, is listed without an amount.
     facts = [open_facts(row["facts"]) or {"amount": None, "account": None} for row in found]
     owners = _stream_owners(case_id, {row["account"] for row in facts} - {None})
+    # Where the row's own cell writes midnight beside other clocks of its column, the file states it.
+    columns = [{(row["source_id"], row["member_path"], row["sheet"], column) for column in time_precision.midnight_columns(
+        {"time_evidence": row["clocks"], "time_evidence_limited": row["clocks_limited"]})} for row in found]
+    clocked = time_precision.clocked_columns(case_id, set().union(*columns))
     items = []
-    for row, stated in zip(found, facts):
+    for row, stated, midnights in zip(found, facts, columns):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
         clocks = [clock for clock in clocks if clock["role"] in ("transaction", "unspecified")]
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks}
@@ -1691,8 +1735,8 @@ def _open_rows(case_id):
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": time,
                       # As a file for a reader states it: an unknown time of day by its day alone.
-                      "written_time": time and transaction_time.written_cell(
-                          time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None)),
+                      "written_time": time and (time if midnights & clocked else transaction_time.written_cell(
+                          time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None))),
                       "note": question["reason"],
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items
@@ -1950,7 +1994,8 @@ def reversal_suspect_note(case_id, flow_id):
             return None
         question = json.loads(details[PARTY_FIELD])
         cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
-        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，对方号码待判定。"
+        open_part = "这几列的内容待判定" if any(cell.get("role") == "beside" for cell in question["cells"]) else "对方号码待判定"
+        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，{open_part}。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     if reason.startswith(TAKEN_BACK):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"

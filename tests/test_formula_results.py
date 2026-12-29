@@ -41,7 +41,7 @@ def _commit(client, cid, view):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     return job
 
 
@@ -166,7 +166,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     # low 1).
     from app.services import import_posting_overlap
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v28",
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v29",
                 "xlsx_long_numbers": "xlsx-long-number-reading-v1",
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",

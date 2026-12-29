@@ -69,6 +69,7 @@ const feedbackReasons: Record<string, string> = {
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
   total_line_pending: '像合计行但金额与本页各行之和对不上，本页另有未计入的行，本行待核',
+  balance_line_pending: '像结余行或结转行，不能证明是一笔交易，本行待核',
   total_line: '合计行，未计入（金额与本页或同方向各行之和的核对见依据）',
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
@@ -167,6 +168,16 @@ export const refusedMember = (summary: TableSummaryData, failure: NonNullable<Ta
   `未导入：${isSheet(failure.member_path) ? failure.reason
     : `${summary.member_names?.[failure.member_path] ?? failure.member_path}（${failure.reason}）`}`;
 
+/** Where rows of a file or sheet wait because their own heading is not known, or a table beside the one read was left out. */
+export const unreadRegions = (summary: TableSummaryData) => (summary.unread_regions ?? []).map(region => {
+  const file = region.member_path.replace(/(^|\/)worksheets\/\d{4}$/, '');
+  const sheet = isSheet(region.member_path) ? summary.documents?.find(document => document.member_path === region.member_path)?.sheet : '';
+  const place = [file && (summary.members.length > 1 || file !== region.member_path) ? `${summary.member_names?.[file] ?? file} ` : '', sheet ? `工作表「${sheet}」` : ''].join('');
+  const rows = `未计入：${place}第 ${region.source_row} 行起 ${region.rows.toLocaleString('zh-CN')} 行`;
+  const [first, last] = region.columns ?? [];
+  return first ? `${rows}的第 ${first}${last !== first ? ` 至 ${last}` : ''} 列（可能是并排的另一张表）` : `${rows}（表头认不出）`;
+});
+
 export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;
   /** Counted rows of this import that repeat one already held (in the case or earlier in the file), known once it is committed. */
   duplicates?: number }) {
@@ -185,6 +196,7 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>{refusedMember(summary, failure)}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.unread_regions ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未计入的表">{unreadRegions(summary).map(text => <li key={text}>{text}</li>)}</ul>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.export_limit_suspects ?? []).length > 0 && <p role="note">有 {summary.export_limit_suspects!.length} 处流水行数恰为整千，疑似受平台导出上限截断，请核对是否还有后续明细。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}

@@ -42,6 +42,13 @@ def ordinary_rows(case_id, rows):
     return [row for row in rows if str(row['id']) not in blocked]
 
 
+def payments(rows):
+    """How many payments these facts are. What a payment's receipts leave uncovered is none of its own; the other
+    currency of a payment written in two is one where its currency stands alone."""
+    several = len({row.get("currency") or "" for row in rows if row.get("fact_joined")} | {row.get("currency") or "" for row in rows}) > 1
+    return len(rows) - sum(bool(row.get("fact_joined")) and (several or bool(row.get("fact_rest"))) for row in rows)
+
+
 def transaction_fields(rows):
     """Ordinary scalars; pending linkage keeps observation amounts separate."""
     totals = {}
@@ -55,7 +62,7 @@ def transaction_fields(rows):
             totals[currency] = previous + value if previous is not None and value is not None else None
     amounts = [{'currency': currency, 'amount': format(value, '.2f') if value is not None else None}
                for currency, value in sorted(totals.items())]
-    return {**({'pending_observation_count': pending} if pending else {}), 'cnt': len(rows), 'total': '0.00' if not rows else amounts[0]['amount'] if len(amounts) == 1 and amounts[0]['currency'] else None,
+    return {**({'pending_observation_count': pending} if pending else {}), 'cnt': payments(rows), 'total': '0.00' if not rows else amounts[0]['amount'] if len(amounts) == 1 and amounts[0]['currency'] else None,
             'amount_totals': amounts}
 
 
@@ -85,6 +92,42 @@ def undecided_by_currency(case_id, two_sided, same_side):
     return counts
 
 
+def _two_sided(case_id, wanted=None):
+    """The undecided two-ledger groups with a counted record on either side (of ``wanted`` only, where given), and how
+    the open pairs between some of their rows are read: ``(whole, pairs)``, a pair as the records either end may be."""
+    from . import mirror_pairs
+    chosen, ids = ("", []) if wanted is None else (" and m.flow_id in (select unnest(?::bigint[]))", [wanted])
+    groups = {}
+    for row in db.q_raw(f"""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where g.case_id=? and g.verdict is null{chosen}
+            order by m.group_key,m.flow_id""", [case_id, *ids]):
+        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
+    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
+    if not groups:
+        return [], None
+    standing, _ = mirror_pairs._standing_facts(case_id)
+    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+    dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
+
+    def read(payers, payees):
+        found = mirror_pairs._open_pairs(payers, payees, apart, dated)
+        if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
+            return True, [((payer,), (payee,)) for payer, payee in found]
+        # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
+        return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
+
+    return groups, read
+
+
+def open_two_sided(case_id):
+    """The open pairs of each undecided two-ledger group of the case, as ``read`` of ``_two_sided`` gives them."""
+    groups, read = _two_sided(case_id)
+    return [read(group["payer"], group["payee"]) for group in groups]
+
+
 def undecided_among(case_id, selections):
     """For each selection of facts, how many undecided groups it holds both records of.
 
@@ -94,40 +137,20 @@ def undecided_among(case_id, selections):
     A pair with one record outside the selection does not touch its amount
     (the canvas's own reading, ``mirror_pairs.pending_on_canvas``).
     """
-    from . import mirror_pairs, same_side_pairs
+    from . import same_side_pairs
 
     selections = [[tuple(map(int, fact)) for fact in selection] for selection in selections]
     wanted = sorted({flow_id for selection in selections for fact in selection for flow_id in fact})
     if not wanted:
         return [0] * len(selections)
-    groups = {}
-    for row in db.q_raw("""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
-            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[]))
-            order by m.group_key,m.flow_id""", [case_id, wanted]):
-        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
-    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
     # Each group as its open pairs, a pair as the records either end may be.
     undecided, crowded = [], {}
-    if groups:
-        standing, _ = mirror_pairs._standing_facts(case_id)
-        apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
-        dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
-
-        def read(payers, payees):
-            found = mirror_pairs._open_pairs(payers, payees, apart, dated)
-            if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
-                return True, [((payer,), (payee,)) for payer, payee in found]
-            # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
-            return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
-
-        for group in groups:
-            whole, found = read(group["payer"], group["payee"])
-            if not whole:
-                crowded[len(undecided)] = group
-            undecided.append(found)
+    groups, read = _two_sided(case_id, wanted)
+    for group in groups:
+        whole, found = read(group["payer"], group["payee"])
+        if not whole:
+            crowded[len(undecided)] = group
+        undecided.append(found)
     for group in same_side_pairs.undecided_groups(case_id, wanted):
         members = [int(value) for value in group["member_ids"]]
         undecided.append([(members, members)] if group["open_pairs"] is None
@@ -219,7 +242,25 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
             "observation_count": observation_count, "folded_pairs": len(folded), "amount_totals": totals}
 
 
-def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False):
+def _covered(records, within, scope):
+    """What a payment's row still counts beside its receipts (covered_payments), of the facts selected together."""
+    same = "a.case_id=b.case_id and a.unit=b.unit" + (f" and a.{scope}=b.{scope}" if scope else "")
+    return f"""_funds_units as materialized (
+        select {",".join("o." + name for name in within.split(","))},coalesce(o.fact_rep_id,o.id) _funds_share,c.unit,c.side='payer' paying,c.single,c.named,
+            min(o.fact_amount) amount,min(o.fact_currency) currency
+        from {records} o join covered_payments c on c.case_id=o.case_id and c.flow_id=coalesce(o.fact_rep_id,o.id)
+        where o.fact_status<>'confirmed' group by all
+    ), _funds_receipts as (
+        select {within},unit,min(_funds_share) receipt,sum(amount) amount,min(currency) currency from _funds_units where not paying group by all
+    ), _funds_covered as (
+        select a.*,b.receipt,a.currency<>b.currency exchanged,
+            least(a.amount,greatest(0,sum(a.amount) over (partition by {",".join("a." + name for name in within.split(","))},a.unit
+                order by a._funds_share rows unbounded preceding)-b.amount)) uncovered
+        from _funds_units a join _funds_receipts b on {same} where a.paying
+    )"""
+
+
+def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False, ends=False, own=False):
     """WITH prefix exposing original selected_observations and selected_facts.
 
     Source joins may repeat an ID; an observation is one (case_id,id). Confirmed
@@ -239,6 +280,12 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
     event, fold or pending link; they then pass by without being looked up or
     held, and a pending flag of theirs reads false where a listing gives null.
     ``fact_single_posting`` is false for them too: only an event is ever posted once.
+
+    A payment two books write in unlike amounts, answered one (covered_payments), counts by its receipts. Its own row
+    is a fact of what they leave uncovered, if anything (``fact_rest`` as below). ``fact_joined``: that fact is no payment more.
+    Where the row names the account that got the receipts, the uncovered part is not that account's. ``ends``: the source has a payee_account, which such a fact then does not
+    name. ``own``: the source is what one account's own totals read (_own_payer, _own_payee); they leave out what another
+    account paid that way.
     """
     if scope is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", scope):
         raise ValueError("invalid funds scope column")
@@ -258,6 +305,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
                 or status='unknown' and (reason='time_basis_incomparable' or pending_group is not null)
             union select case_id,flow_id from mirror_pairs union select case_id,kept_id from mirror_pairs
             union select case_id,flow_id from same_side_folds union select case_id,kept_id from same_side_folds
+            union select case_id,flow_id from covered_payments
         ) semi join (select distinct case_id from _funds_source) using (case_id)
     ), _funds_decided as materialized (
         select s.* from _funds_selected s semi join _funds_deciding d on d.case_id=s.case_id and d.id=s.id
@@ -265,9 +313,12 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
         passing = f"""
         union all
         select s.*,null::varchar,false,false,false,'unresolved',null::varchar,null::bigint,null::bigint,null::bigint,null::varchar,
-            s.amount,s.currency,1::bigint,1::bigint,1::bigint,0::bigint{alone_ids}
+            s.amount,s.currency,false,false,1::bigint,1::bigint,1::bigint,0::bigint{alone_ids}
         from _funds_selected s anti join _funds_deciding d on d.case_id=s.case_id and d.id=s.id"""
     records = "_funds_decided" if totals else "_funds_selected"
+    named = (" replace (" + ",".join(f"case when fact_rest then {empty} else {name} end as {name}" for name, empty in (
+        ("payee_account", "null"), *([("_own_payee", "false")] if own else ()))) + ")" if ends or own else "")
+    theirs = " and not (fact_rest and not coalesce(_own_payer,false))" if own else ""
     # Isolate joined source filters from DuckDB 1.5.6's window rewrite, whose
     # nullability analysis can miscast a BETWEEN expression.
     # Count relevant reference groups before the wide observation projection;
@@ -320,6 +371,17 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
         left join mirror_pairs mp on mp.case_id=s.case_id and mp.flow_id=coalesce(ss.kept_id,s.id)
     ), selected_observations as not materialized (
         select * exclude (_funds_shared) from _funds_observed
+    ), {_covered("_funds_observed", within, scope)}, _funds_counted as (
+        select o.* replace (
+                case when v.uncovered=0 and not v.exchanged then v.receipt else o.fact_rep_id end as fact_rep_id,
+                case when v.uncovered>0 and not v.exchanged then v.uncovered else o.fact_amount end as fact_amount,
+                o._funds_shared or exists (select 1 from covered_payments k where k.case_id=o.case_id and k.flow_id=coalesce(o.fact_rep_id,o.id))
+                    as _funds_shared),
+            coalesce(v.exchanged or v.single and v.uncovered>0,false) fact_joined,
+            coalesce(v.named and v.uncovered>0 and not v.exchanged,false) fact_rest,
+            coalesce(v.uncovered=0 and not v.exchanged,false) _funds_absorbed,coalesce(o.fact_rep_id,o.id) _funds_own
+        from _funds_observed o left join _funds_covered v on v.case_id=o.case_id{f" and v.{scope}=o.{scope}" if scope else ""}
+            and v._funds_share=coalesce(o.fact_rep_id,o.id) and o.fact_status<>'confirmed'
     ), _funds_event_records as materialized (
         -- A confirmed event is represented by its member whose original row
         -- comes first by content (member digest and size, physical row,
@@ -341,43 +403,45 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
         -- One fact per event, else per fold: a same-side payment the user
         -- judged one (same_side_folds) joins its kept record, and that record
         -- its two-ledger mirror, so one fact may hold more than two records.
-        select * exclude (_funds_key_case,_funds_key_flow,_funds_key,_funds_shared),
+        select * exclude (_funds_key_case,_funds_key_flow,_funds_key,_funds_shared,_funds_absorbed,_funds_own),
             row_number() over (partition by {within},fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end
-                order by id<>coalesce(fact_rep_id,id),_funds_key nulls last,id) _funds_rank,
+                order by _funds_absorbed,id<>coalesce(fact_rep_id,id),_funds_key nulls last,id) _funds_rank,
             count(*) over (partition by {within},fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end) observation_count,
             count(*) filter (where fact_same_side_kept is null or fact_same_side_kept=id) over (partition by {within},
-                fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_mirror_count,
+                fact_event_id,case when fact_event_id is null then _funds_own end) _funds_mirror_count,
             -- All records of one same-side class share its fact's partition.
             count(fact_same_side_kept) over (partition by {within},
-                fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_same_side_count{selected_ids}
-        from _funds_observed left join _funds_event_keys on _funds_key_case=case_id and _funds_key_flow=id
+                fact_event_id,case when fact_event_id is null then _funds_own end) _funds_same_side_count{selected_ids}
+        from _funds_counted left join _funds_event_keys on _funds_key_case=case_id and _funds_key_flow=id
         where _funds_shared
         union all
         -- Every other record is a fact of its own. A large case holds mostly
         -- these, and its budget no window over them.
-        select * exclude (_funds_shared),1::bigint,1::bigint,1::bigint,0::bigint{alone_ids}
-        from _funds_observed where not _funds_shared{passing}
+        select * exclude (_funds_shared,_funds_absorbed,_funds_own),1::bigint,1::bigint,1::bigint,0::bigint{alone_ids}
+        from _funds_counted where not _funds_shared{passing}
     ), selected_facts as (
         select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,
-                          fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count),
+                          fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count){named},
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
-            case when observation_count>=2 then fact_rep_id end fact_rep_id
-        from _funds_ranked where _funds_rank=1
+            -- A receipt that covers its payment's row is the record kept, though no fold names it.
+            case when observation_count>=2 then coalesce(fact_rep_id,case when fact_status='unresolved' then id end) end fact_rep_id
+        from _funds_ranked where _funds_rank=1{theirs}
     ), ordinary_facts as (select * from selected_facts),
     listed_facts as (
         -- Row listings: a confirmed event shows its representative; every other
         -- observation keeps its own row. A mirror pair present in full marks
         -- its later (folded) row, which the UI renders light and links; so
         -- does a same-side payment judged one with two or more records shown.
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,
+        -- A row is listed at the amount its book writes, whatever of it still counts.
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,fact_joined,fact_rest,
                           fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count)
                 replace (case when fact_status='confirmed' then observation_count else 1 end as observation_count),
             amount observation_amount,currency observation_currency,balance observation_balance,
-            fact_amount amount,fact_currency currency,
+            case when fact_status='confirmed' then fact_amount else amount end amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
             cast(null as bigint) fact_rep_id,
             -- A mirror role only with its peer in the partition (both representatives).
@@ -398,7 +462,7 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
 def totals_cte(source_sql):
     """``cte`` for adding up a selection that holds each record once, with the accounts at its ends."""
     return cte(f"""select case_id,id,payer_account,payee_account,amount,currency,balance
-        from ({source_sql}) _funds_input""", unique=True, totals=True)
+        from ({source_sql}) _funds_input""", unique=True, totals=True, ends=True)
 
 
 def _result(aggregates, *, meta=None):
@@ -431,10 +495,10 @@ def _result(aggregates, *, meta=None):
             "count": {"lower": confirmed, "upper": confirmed + unresolved - folded}, "totals": totals}
 
 
-def summary_query(source_sql, group_by=(), *, rollup_groups=None, unique=False):
+def summary_query(source_sql, group_by=(), *, rollup_groups=None, unique=False, own=False):
     """Aggregation SQL; decode each selected group's small result separately."""
     grouped, aggregate = _summary_parts(group_by, rollup_groups=rollup_groups)
-    return cte(source_sql, unique=unique, totals=True) + grouped + aggregate
+    return cte(source_sql, unique=unique, totals=True, ends="payee_account" in group_by, own=own) + grouped + aggregate
 
 
 # Whether the rows of one group come from one case, and none without its case.
@@ -443,12 +507,12 @@ _ONE_CASE = """case when min(case_id)<>max(case_id) then 2 when count(case_id)>0
 _BOUNDS = """sum(observation_count) observations,
         count(*) filter(where fact_status='confirmed') confirmed,
         sum(case when fact_status='unresolved' then observation_count else 0 end) unresolved,
-        sum(case when fact_status='unresolved' then observation_count-1 else 0 end) folded,
+        sum(case when fact_status='unresolved' then observation_count-1+fact_joined::int else 0 end) folded,
         count(*) filter(where funds_currency is null) unknown_currency,
         count(*) filter(where amount is null or amount<0) unknown_amount,
         sum(case when fact_status='confirmed' then amount else 0 end) lower_amount,
         sum(case when fact_status='unresolved' and amount>=0 then amount else 0 end) unresolved_amount"""
-_LEDGER = """count(*) source_count,count(amount) known_amounts,sum(amount) source_amount,
+_LEDGER = """count(*) filter(where not fact_joined) source_count,count(amount) filter(where not fact_joined) known_amounts,sum(amount) source_amount,
         count(*) filter(where fact_time_pending or fact_pair_pending) pending_observation_count,
         count(*) filter(where fact_pair_pending) pending_pair_observation_count"""
 
@@ -657,7 +721,8 @@ def summaries(source_sql, params=None, *, unique=False):
     The scan groups by every spelling of a currency, as the ledger keeps them.
     The bounds, which collapse the unknown codes, add those groups up."""
     query = cte(f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input", unique=unique, totals=True) + f"""
-        select grouping(source_currency) is_total,source_currency,{_ONE_CASE},{_LEDGER},{_BOUNDS} from (
+        select grouping(source_currency) is_total,source_currency,{_ONE_CASE},{_LEDGER},{_BOUNDS},
+            count(*) filter(where fact_joined and not fact_rest) exchanged from (
             select *,coalesce(currency,'') source_currency,case when currency in {_CURRENCIES_SQL} then currency end funds_currency
             from ordinary_facts) group by grouping sets ((),(source_currency))"""
     with db.read_lock():
@@ -670,7 +735,7 @@ def summaries(source_sql, params=None, *, unique=False):
             held = bounds.setdefault((row["is_total"], currency), {**row, "funds_currency": currency, **dict.fromkeys(_BOUND_SUMS, 0)})
             for field in _BOUND_SUMS:
                 held[field] += row[field] or 0
-    counts = [{"currency": row["source_currency"], "count": int(row["source_count"])}
+    counts = [{"currency": row["source_currency"], "count": int(row["source_count"] + row["exchanged"])}
               for row in sorted((row for row in ledger if not row["is_total"]), key=lambda row: row["source_currency"])]
     return decode_summary(list(bounds.values())), decode_source_summary(ledger), counts
 
@@ -715,17 +780,17 @@ def _group_counts(key, rows, fields):
     return {**rows[0], **{field: sum(row[field] for row in rows) for field in fields}}
 
 
-def account_summaries(source_sql, params=None, *, observations=False, selected=False, accounts=None):
+def account_summaries(source_sql, params=None, *, observations=False, selected=False, accounts=None, own=False):
     """Group flags distinguish an absent key from a genuine null endpoint."""
     with db.read_lock():
         if observations or selected:
             query = source_summary_query(source_sql, _ACCOUNT_KEYS, rollup_groups=_ACCOUNT_GROUPS,
-                                         canonical=selected, currency_only=True, scoped_accounts=accounts is not None)
+                                         canonical=selected, currency_only=True, scoped_accounts=accounts is not None, own=own)
             fields, decode = _LEDGER_COUNTS, decode_source_summary
         else:
             grouped, aggregate = _summary_parts(_ACCOUNT_KEYS, rollup_groups=_ACCOUNT_GROUPS, currency_only=True,
                                                  scoped_accounts=accounts is not None)
-            query = cte(source_sql, totals=True) + grouped + aggregate
+            query = cte(source_sql, totals=True, ends=True, own=own) + grouped + aggregate
             fields, decode = _FUNDS_COUNTS, _result
         bindings = [*(params or []), accounts, accounts] if accounts is not None else params
         buckets = _account_groups(db.q_raw(query, bindings))
@@ -833,10 +898,10 @@ def undrawn_records(case_id, canvas_id, source_sql, params):
         found = [row["id"] for row in db.q_raw(f"select f.id from ({chosen}) f where not {counterparty.SQL_DRAWABLE}", params)]
         size = 0
         while size < len(found):
-            size, found = len(found), [row["id"] for row in db.q_raw(f"""with payments as materialized ({canvas_totals.PAYMENTS}),
+            size, found = len(found), [row["id"] for row in db.q_raw(f"""with payments as materialized ({canvas_totals.COUNTED_TOGETHER}),
                     named as materialized (select unnest(?::bigint[]) id)
                 select id from named union select q.flow_id from payments p join payments q on q.payment=p.payment
-                    where p.flow_id in (select id from named)""", [case_id, case_id, found])]
+                    where p.flow_id in (select id from named)""", [case_id, case_id, case_id, found])]
         if not found:
             return []
         return db.q_raw(cte(f"select f.* from ({chosen}) f where f.id in (select unnest(?::bigint[]))", unique=True) + f"""
@@ -867,15 +932,17 @@ def relation_summaries(source_sql, params, *, currency=None):
     """``{(payer, payee): {cnt, total, amount_totals}}`` of a one-case selection holding each record once.
 
     The ledger figures ``graph_summaries`` gives its pairs, without the rest of it: a whole case has too
-    many pairs to describe one more than asked. Each currency of ``amount_totals`` also has its own ``cnt``.
+    many pairs to describe one more than asked. Each currency of ``amount_totals`` also has its own ``cnt``; a payment
+    written in two currencies stands in both and once in the relation's.
     A side no record names is None, however it is written. ``currency`` keeps the payments of one, "" those
     of none stated."""
     query = totals_cte(source_sql) + f""", _funds_relations as materialized (
         select case_id,nullif(payer_account,'') payer,nullif(payee_account,'') payee,coalesce(currency,'') currency,
-            count(*) cnt,case when count(amount)=count(*) then sum(amount)::decimal(38,2)::varchar end amount
+            count(*) filter(where not (fact_joined and fact_rest)) cnt,count(*) filter(where fact_joined and not fact_rest) joined,
+            case when count(amount)=count(*) then sum(amount)::decimal(38,2)::varchar end amount
         from ordinary_facts group by all
-    ) select payer,payee,currency,cnt,amount,false mixed from _funds_relations {"where currency=?" if currency is not None else ""}
-      union all select null,null,null,null,null,true from _funds_relations
+    ) select payer,payee,currency,cnt,joined,amount,false mixed from _funds_relations {"where currency=?" if currency is not None else ""}
+      union all select null,null,null,null,null,null,true from _funds_relations
         having min(case_id)<>max(case_id) or count(case_id)<count(*)
       order by currency"""
     with db.read_lock():
@@ -886,12 +953,12 @@ def relation_summaries(source_sql, params, *, currency=None):
             raise ValueError("funds projection requires one case scope")
         stated = {"currency": row["currency"], "amount": row["amount"], "cnt": row["cnt"]}
         if held := relations.get((row["payer"], row["payee"])):
-            held["cnt"] += row["cnt"]
+            held["cnt"] += row["cnt"] - row["joined"]
             held["total"] = None
             held["amount_totals"].append(stated)
         else:
             relations[row["payer"], row["payee"]] = {
-                "cnt": row["cnt"], "total": row["amount"] if row["currency"] else None, "amount_totals": [stated]}
+                "cnt": row["cnt"] - (row["joined"] if currency is None else 0), "total": row["amount"] if row["currency"] else None, "amount_totals": [stated]}
     return relations
 
 
@@ -903,8 +970,8 @@ def profile_summaries(source_sql, params, account, *, observations=False, select
     groupings = ((), ("_own_payer",), ("_own_payee",),
                  ("payer_account", "_own_payee"), ("payee_account", "_own_payer"))
     with db.read_lock():
-        query = (source_summary_query(source, columns, rollup_groups=groupings, canonical=selected)
-                 if observations or selected else summary_query(source, columns, rollup_groups=groupings))
+        query = (source_summary_query(source, columns, rollup_groups=groupings, canonical=selected, own=True)
+                 if observations or selected else summary_query(source, columns, rollup_groups=groupings, own=True))
         rows = db.q_raw(query, [account, account, *params])
         groups = {}
         for row in rows:
@@ -934,7 +1001,7 @@ def _row_summary(rows):
             meta["observations"] += row["observation_count"]
             meta["confirmed"] += confirmed
             meta["unresolved"] += 0 if confirmed else row["observation_count"]
-            meta["folded"] += 0 if confirmed else row["observation_count"] - 1
+            meta["folded"] += 0 if confirmed else row["observation_count"] - 1 + bool(row.get("fact_joined"))
             meta["unknown_currency"] += currency is None
             meta["unknown_amount"] += not known_amount
             group["unknown_amount"] += not known_amount
@@ -970,7 +1037,8 @@ def _canonical_facts(rows):
             amount = None
         if status == "confirmed" and (amount is None or amount <= 0 or row.get("currency") not in _ISO_CURRENCIES):
             raise ValueError("invalid confirmed funds amount")
-        yield {"fact_status": status, "observation_count": count, "amount": amount, "currency": row["currency"]}
+        yield {"fact_status": status, "observation_count": count, "amount": amount, "currency": row["currency"],
+               "fact_joined": row.get("fact_joined", False)}
         if len(cases) > 1:
             raise ValueError("funds projection requires one case scope")
 
@@ -1006,7 +1074,8 @@ def observation_edges(case_id, source_sql, params):
     Same-side judgments and reciprocal directory ledgers can both join records
     on different edges. Count each fact only on its representative's edge and
     retain the other connections, including in a partial selection."""
-    if not db.q_raw("select 1 from fact_fold_members where case_id=? and flow_id<>kept_id limit 1", [case_id]):
+    if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
+            union all select 1 from covered_payments where case_id=$1 limit 1""", [case_id]):
         return []
     return db.q_raw(totals_cte(source_sql) + """, _funds_edge_reps as (
             select id,payer_account,payee_account,first_value(id) over w fact_id,
@@ -1026,7 +1095,8 @@ def terminals_counted_elsewhere(case_id, source_sql, params):
     That payment is counted where its representative is drawn, never on the subtotal line as well."""
     from . import counterparty
     if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
-            union all select 1 from event_members where case_id=$1 and status='confirmed' limit 1""", [case_id]):
+            union all select 1 from event_members where case_id=$1 and status='confirmed'
+            union all select 1 from covered_payments where case_id=$1 limit 1""", [case_id]):
         return []
     columns = "case_id,id,payer_account,payee_account,payer_name,payee_name,self_account,own_transfer,summary,channel,amount,currency,balance"
     shared = "select * from _funds_ranked where observation_count>1"
@@ -1037,6 +1107,55 @@ def terminals_counted_elsewhere(case_id, source_sql, params):
             from (select f.case_id,f.id,f.fact_event_id,f.fact_rep_id,f._funds_rank,a.id is not null _alone from ({shared}) f
                 left join ({counterparty.terminal_records(shared)}) a on a.id=f.id) t)
         select id from _funds_alone where _alone and not _stands_alone order by id""", params)]
+
+
+def any_covered(case_id, flow_ids):
+    """Whether one of these records is the payer's row of a payment written in unlike amounts (covered_payments)."""
+    return bool(db.q_raw("""select 1 from covered_payments c where c.case_id=$1 and c.side='payer' and c.flow_id in (
+        select unnest($2::bigint[]) union select kept_id from same_side_folds where case_id=$1 and flow_id in (select unnest($2::bigint[])))
+        limit 1""", [case_id, list(flow_ids)]))
+
+
+def rests(case_id, source_sql, params):
+    """``[{id, payer_account, currency, amount, single}]``: what of a selection's payments their receipts leave uncovered
+    and no account got.
+    ``single``: it is no payment more (a printed fee). ``unexplained``: nor does any row say what it was for."""
+    if not db.q_raw("select 1 from covered_payments where case_id=? limit 1", [case_id]):
+        return []
+    found = db.q_raw(totals_cte(source_sql) + "select id,coalesce(fact_rep_id,id) kept,payer_account,currency,amount,fact_joined single from ordinary_facts "
+                     "where fact_rest or coalesce(payee_account,'')='' and fact_status='unresolved' and amount<>observation_amount order by id",
+                     params)
+    unexplained = {row["flow_id"] for row in db.q_raw("""select c.flow_id from covered_payments c join mirror_groups g on g.case_id=c.case_id
+        and g.group_key=c.unit where c.case_id=? and json_extract_string(g.facts_json,'$.lead.kind')='short'""", [case_id])} if found else ()
+    return [{**row, "unexplained": row["kept"] in unexplained} for row in found]
+
+
+def _less_covered(case_id, facts):
+    """The facts of one selection, a payment two books write in unlike amounts by its receipts there, as ``cte`` counts it."""
+    own = {fact.get("fact_rep_id") or fact["id"]: fact for fact in facts if fact["fact_status"] != "confirmed"}
+    units = {}
+    for row in db.q_raw("select flow_id,unit,side,single,named from covered_payments where case_id=? order by flow_id", [case_id]):
+        if row["flow_id"] in own:
+            units.setdefault(row["unit"], {"payer": [], "payee": []})[row["side"]].append((own[row["flow_id"]], row))
+    absorbed = set()
+    with localcontext() as context:
+        context.prec = 50
+        for unit in units.values():
+            if not unit["payee"]:
+                continue
+            [receipt, _], left = unit["payee"][0], sum(fact["amount"] for fact, _ in unit["payee"])
+            for fact, row in unit["payer"]:
+                if fact["currency"] != receipt["currency"]:
+                    fact["fact_joined"] = True
+                    continue
+                uncovered, left = max(fact["amount"] - left, Decimal(0)), max(left - fact["amount"], Decimal(0))
+                if uncovered:
+                    fact.update(amount=uncovered, fact_rest=row["named"], fact_joined=row["single"])
+                else:
+                    receipt["observation_count"] += fact["observation_count"]
+                    receipt["fact_rep_id"] = receipt.get("fact_rep_id") or receipt["id"]
+                    absorbed.add(fact["id"])
+    return [fact for fact in facts if fact["id"] not in absorbed]
 
 
 def from_rows(case_id, rows):
@@ -1084,6 +1203,7 @@ def from_rows(case_id, rows):
                     if key[0] == "event" else values[0])
             facts.append({**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
                           "observation_count": len(values)})
+        facts = _less_covered(case_id, facts)
         facts.sort(key=lambda row: row["id"])
         funds = _row_summary(facts)
         canonical = []
@@ -1097,7 +1217,8 @@ def from_rows(case_id, rows):
                 "amount": _as_input_money(fact["amount"], original["amount"]), "currency": fact["currency"],
                 "balance": None if fact["fact_status"] == "confirmed" and not fact["fact_single_posting"] else original.get("balance"),
                 "fact_time_pending": fact.get("fact_time_pending", False), "fact_pending_reference": fact.get("fact_pending_reference"),
-                "fact_pair_pending": fact.get("fact_pair_pending", False), "fact_single_posting": fact["fact_single_posting"]})
+                "fact_pair_pending": fact.get("fact_pair_pending", False), "fact_single_posting": fact["fact_single_posting"],
+                "fact_joined": bool(fact.get("fact_joined")), "fact_rest": bool(fact.get("fact_rest"))})
         pending_counts = {}
         for row in canonical:
             reference = row.get("fact_pending_reference")
@@ -1140,7 +1261,7 @@ def source_summary_query(source_sql, group_by=(), **options):
 
 
 def _source_summary_parts(source_sql, group_by=(), *, rollup_groups=None, canonical=False, currency_only=False,
-                         scoped_accounts=False, scope=None):
+                         scoped_accounts=False, scope=None, own=False):
     """Exact selected amounts; confirmed events collapse only in canonical mode.
 
     Unconfirmed observations remain separate, without asserting that proximity
@@ -1170,12 +1291,13 @@ def _source_summary_parts(source_sql, group_by=(), *, rollup_groups=None, canoni
             count(distinct case_id) over () _source_cases,
             bool_or(case_id is null) over () _source_missing"""
     guard = "coalesce(max(_source_cases),0) case_count,bool_or(_source_missing) missing_case" if columns else _ONE_CASE
-    return cte(source_sql, scope=scope, totals=True), f""", _source_grouped as (
-        select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending{cases}
+    joined = "fact_joined" if canonical else "false"
+    return cte(source_sql, scope=scope, totals=True, ends="payee_account" in group_by, own=own), f""", _source_grouped as (
+        select {_account_columns(scoped_accounts)},coalesce(currency,'') source_currency,{money} _source_selected_amount,{pending} _source_pending,{pending_pair} _source_pair_pending,{joined} _source_joined{cases}
         from {relation}
     ) """, f"""select {prefix}{marker}grouping(source_currency) is_total,source_currency,
         {guard},
-        count(*) source_count,count(_source_selected_amount) known_amounts,sum(_source_selected_amount) source_amount,sum(_source_pending) pending_observation_count,
+        count(*) filter(where not _source_joined) source_count,count(_source_selected_amount) filter(where not _source_joined) known_amounts,sum(_source_selected_amount) source_amount,sum(_source_pending) pending_observation_count,
         sum(_source_pair_pending) pending_pair_observation_count
         from _source_grouped group by grouping sets ({grouping_sets})"""
 
@@ -1191,8 +1313,24 @@ def decode_source_summary(rows, *, meta=None):
     return {**({"pending_observation_count": int(meta["pending_observation_count"])} if meta.get("pending_observation_count") else {}),
             **({"pending_pair_observation_count": int(meta["pending_pair_observation_count"])} if meta.get("pending_pair_observation_count") else {}),
             "cnt": int(meta["source_count"]),
-            "total": "0.00" if not meta["source_count"] else totals[0]["amount"] if len(totals) == 1 and totals[0]["currency"] else None,
+            "total": "0.00" if not totals else totals[0]["amount"] if len(totals) == 1 and totals[0]["currency"] else None,
             "amount_totals": totals}
+
+
+def together(fields, rows):
+    """A source summary with these facts added."""
+    if not rows:
+        return fields
+    more = transaction_fields(rows)
+    totals = {item["currency"]: item["amount"] for item in fields["amount_totals"]}
+    with localcontext() as context:
+        context.prec = 50
+        for item in more["amount_totals"]:
+            before = totals.get(item["currency"], "0.00")
+            totals[item["currency"]] = None if None in (before, item["amount"]) else format(Decimal(before) + Decimal(item["amount"]), ".2f")
+    amounts = [{"currency": currency, "amount": amount} for currency, amount in sorted(totals.items())]
+    return {**fields, "cnt": fields["cnt"] + more["cnt"], "amount_totals": amounts,
+            "total": amounts[0]["amount"] if len(amounts) == 1 and amounts[0]["currency"] else None}
 
 
 def own_account_source(accounts=None):
@@ -1218,7 +1356,7 @@ def own_account_activity(case_id, accounts):
     source, grouped, aggregate = _source_summary_parts(
         own_account_source(accounts), ("_own_account", "_own_payer", "_own_payee"),
         rollup_groups=(("_own_account",), ("_own_account", "_own_payee"), ("_own_account", "_own_payer")),
-        canonical=True, scope="_own_account")
+        canonical=True, scope="_own_account", own=True)
     found = db.q_raw(source + grouped + f""", _own_groups as ({aggregate}), _own_spans as (
             select _own_account,{transaction_time.sql_bounds()} from ordinary_facts group by _own_account
         ), _own_banks as (

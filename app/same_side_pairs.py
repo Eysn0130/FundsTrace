@@ -82,11 +82,14 @@ from .services.import_posting_overlap import vector_relation
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
+# v29 (the same day): a row that takes a payment back is no late print of that payment (``near_times``).
 # v32 (the same day): rows of two own numbers alike in all but a day are asked.
-# v33 (the same day; v29 to v31 were trials): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_by_listing``).
+# v33 (the same day): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_by_listing``).
 # v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
-# v36 (the same day; v35 is another candidate's): one second or balance beside two counterparties is asked (``_two_named``).
-POLICY = "same-side-pending-v36"
+# v35 (the same day): all of them together.
+# v37 (the same day): the same rules in train 4, whose trials also bore v36.
+# v38 (the same day): one second or balance beside two counterparties is asked (``_two_named``).
+POLICY = "same-side-pending-v38"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -4330,7 +4333,7 @@ def ensure(only=None):
                     account_keys.refresh(row["case_id"])
                     changed = True
                 if changed:
-                    mirror_pairs.rebuild(row["case_id"])
+                    mirror_pairs.derive(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         if only is None:
             with db._lock:
@@ -4399,6 +4402,14 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
     if canvas_id is not None:
         return len(pending_on_canvas(case_id, canvas_id, flow_ids=flow_ids))
     return len(undecided_groups(case_id, flow_ids))
+
+
+def waiting_members(case_id, canvas_id):
+    """The records on this canvas that stand in a group nobody has decided."""
+    return {row["flow_id"] for row in db.q_raw("""select m.flow_id from same_side_group_members m
+        join same_side_groups g on g.case_id=m.case_id and g.group_key=m.group_key and not coalesce(g.settled,false)
+        join tracked_flows t on t.case_id=m.case_id and t.flow_id=m.flow_id and t.canvas_id=?
+        where m.case_id=?""", [canvas_id, case_id])}
 
 
 def undecided_groups(case_id, flow_ids=None):

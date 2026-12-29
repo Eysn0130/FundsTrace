@@ -82,7 +82,7 @@
 
 - 相同的那份按原件物理行沿用已登记的流水，登记为重复，不新增资金（`evidence_resolution.registered_copies`）。本次读出的内容须与该来源登记时一致，且本方账号、户名与流水一致；占位编号、时间写法等原已允许的差别不影响。读法不同的，原先挂在没有写明本方账号的流水上的，以及银行反馈 39 列工作簿（包内与单独上传对本方户名的读法不同，F62），留待核，不新增也不改挂。单独导入时待核的行，随包再来仍待核。同一文件里与留待核的行写着同一笔（如末行重复打印）的其余行一起留待核，不另计一笔。同一个包原样再导、或包内文件换了名字再来，也按此沿用；39 列工作簿里重复打印的行例外，再导时待核。同一份文件以两个账号命名（同包或先后导入）只入账一份，后一份待核。
 - 沿用的是来源关系，不是丢弃：流水只要还有一个有效来源就保留。先单独导再导包、先导包再单独导，之后撤回其中任一次，结果相同。银行反馈 39 列工作簿除外：再来的那份各行待核，撤回先入账的那次后，须再导一次才补回。靠文件名认本方账号的文件，改名后放进包里会要求选定账号，选定前待核。单独那份先撤回、再导包的，按新文件入账。
-- 升级重读时，含同一份文件的各次导入一起换读法；换不了的保留原账并列入待核对，不把已入账的行改成待核。
+- 升级重读时，含同一份文件的各次导入一起换读法；换不了的保留原账并列入待核对，不把已入账的行改成待核。案件现在计入的任何一行，新读法若不再计入，同样保留整份原件的原账并列入待核对（`reread_loses_payments`），不自行撤下。比的是成员和原表行，不是笔数：别处多读出一笔，盖不住少掉的一笔。行还在，只是金额、方向或币种读得不同，属于更正，照常换用（`_prepare` 的 `fewer`、`_loses_a_row`）。
 - 回执与预览的 `table_summary.member_repeats` 列出成员路径、相同的已导入文件名、所在压缩包（单独或随目录导入的不写）及其成员路径，文件清单在重复条数后写明与哪份相同。整包都是已导入文件时新增 0 条。
 
 ## 选定清单
@@ -329,11 +329,15 @@ What is derived from a case (accounts, events, same-payment pairs) carries the v
 
 **第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
 
-**第 83 代的退回后再付（`posting-identity-v20`；第 82 代、第 19 版属于没有采用的候选）。** 同一张表里两行编号、时刻、金额、余额都相同，中间有一笔同额退回，而下一时刻的余额要两行都算才接得上的，重读后计两笔；原来第二行当成重复列出，少计一笔。余额按一笔就接得上的仍计一次。可以像其他重读一样撤回。
+**Generation 88, money and directions that were passed over (`table-structure-reading-v24`, `import-balance-proof-v3`).** A ledger with 存入金额 beside 转出金额 formerly counted one side and took the rows of the other for zero amounts without a word. The reread adds the other side by itself where the user chose no column, a new upload would import on its own, its columns are the old ones and the missing side, and every row counted before is counted again with exactly the same transaction: rows are only added. Anything else is listed for the user under a reason of its own (`reread_one_side_missing`: the old totals lack money in or money out; `reread_zero_rows_wait`: rows once passed over as zero write a figure nobody has read), and there **the old, one-sided sum stays counted until the user imports the original again**. A table that writes D and J is corrected by the reread: D is 贷 and J 借, and all its rows wait where a balance says otherwise. An archive large enough to be imported in batches is never reread by itself: there D stays money out until the user imports it again, and the original is listed. A column that only its balances made the amount is not replayed: the original waits for the user with its earlier rows still counted, because the new rule may refuse it. The previous version stays and can be returned to with one click.
+
+**Generation 88, clocks, own accounts and the other party (`table-structure-reading-v25`).** After a reread a row whose clock was held or lost has its clock, or counts by its day with the clock named in its note. An account written `6200990000000000001.0` joins the same number without the decimal, so one payment in both files is no longer two. 账号 leads a 主账号 of another number, rows whose 账号 is short or stands under two 主账号 wait, and more headings name the other party; such an original changes its columns, which no reread does by itself, so it is listed for the user (`reread_needs_review`) and **keeps its earlier reading until the user imports it again**. The previous version stays and can be returned to with one click.
+
+**第 86 代的收付方向。** 按 `amount-sign-reading-v28` 认读：退回之后又付了同样一笔的，退回那一行也按余额改向，题仍留着（除非它写着退回）。以前照标志计入并出一题。金额、余额和行数不变，可一键退回。
 
 **第 85 代的收付方向。** 按 `amount-sign-reading-v27` 认读：余额两边都不容许原写的标志、另有旁证的行按余额改向：付款紧挨在前、10 分钟内退回的，整段两种标志写反的，连着几笔退回的（条件见 [automatic-import.md](automatic-import.md)）。以前照标志计入并出一题。重读后金额、余额和行数不变，只有这几行的收付方向改正。只凭付款紧挨在前改的，仍留一题，除非这一行自己写着退回；其余的题随之撤下。可一键退回。
 
-**第 86 代的收付方向。** 按 `amount-sign-reading-v28` 认读：退回之后又付了同样一笔的，退回那一行也按余额改向，题仍留着（除非它写着退回）。以前照标志计入并出一题。金额、余额和行数不变，可一键退回。
+**第 83 代的退回后再付（`posting-identity-v20`；第 82 代、第 19 版属于没有采用的候选）。** 同一张表里两行编号、时刻、金额、余额都相同，中间有一笔同额退回，而下一时刻的余额要两行都算才接得上的，重读后计两笔；原来第二行当成重复列出，少计一笔。余额按一笔就接得上的仍计一次。可以像其他重读一样撤回。
 
 **Generation 81, reversals that name another party (`amount-sign-reading-v26`).** After a reread a payment and its written reversal leave the count also where the two write their counterparty otherwise: if the balance returns exactly to what stood before the payment and every row between belongs to a pair that cancels out, or if both rows bear one issued number, what they write may be one party and no balance shows two movements. The first of these is settled over all files of the case, so another file with a better payment is heard first. Before, both counted. Each row keeps the party it writes. It can be reverted as any reread.
 

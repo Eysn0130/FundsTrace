@@ -461,6 +461,16 @@
             ],
             "title": "Account Count"
           },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -565,6 +575,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency": {
             "anyOf": [
@@ -753,6 +773,108 @@
           "amount_totals"
         ],
         "title": "CaseStats",
+        "type": "object"
+      },
+      "CertainAmount": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "CertainAmount",
+        "type": "object"
+      },
+      "CertainPart": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_totals": {
+            "items": {
+              "$ref": "#/components/schemas/CertainAmount"
+            },
+            "title": "Amount Totals",
+            "type": "array"
+          },
+          "cnt": {
+            "title": "Cnt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cnt",
+          "amount_totals"
+        ],
+        "title": "CertainPart",
+        "type": "object"
+      },
+      "Certainty": {
+        "additionalProperties": false,
+        "description": "What of a counted sum holds whichever way the open questions are answered, and what may still fall away.\nBoth parts add up to it. Neither is stated while the books are being compared, or could not be.",
+        "properties": {
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "pending",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "confirmed",
+          "open"
+        ],
+        "title": "Certainty",
         "type": "object"
       },
       "CleanupRequest": {
@@ -1597,6 +1719,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -2775,6 +2912,18 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "undecided": {
+            "default": false,
+            "title": "Undecided",
+            "type": "boolean"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -2832,6 +2981,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cnt": {
             "anyOf": [
@@ -6722,6 +6881,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6756,6 +6925,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7559,6 +7738,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7586,6 +7775,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -9007,7 +9206,8 @@
               "mutual_later",
               "serial",
               "card",
-              "number"
+              "number",
+              "named"
             ],
             "title": "Rule",
             "type": "string"
@@ -9230,6 +9430,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -10290,6 +10505,38 @@
         "title": "ImportTrialColumnCheck",
         "type": "object"
       },
+      "ImportUnreadRegion": {
+        "additionalProperties": false,
+        "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "rows"
+        ],
+        "title": "ImportUnreadRegion",
+        "type": "object"
+      },
       "IntakeMaterial": {
         "additionalProperties": false,
         "properties": {
@@ -10539,7 +10786,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -11055,6 +11302,48 @@
         "title": "OpeningReplyAction",
         "type": "object"
       },
+      "PartyColumn": {
+        "additionalProperties": false,
+        "description": "What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.\nOnly a column the preview lists as open (`documents[].party_columns`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "use": {
+            "enum": [
+              "account",
+              "name",
+              "both",
+              "none"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "use"
+        ],
+        "title": "PartyColumn",
+        "type": "object"
+      },
       "PreviewFlow": {
         "additionalProperties": false,
         "properties": {
@@ -11219,6 +11508,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -11492,6 +11788,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -13397,6 +13708,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "unread_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportUnreadRegion"
+            },
+            "title": "Unread Regions",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",
