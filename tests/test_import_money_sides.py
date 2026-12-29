@@ -292,14 +292,18 @@ _PAYS = "付 收 支 存 取 扣 退 还 汇 转 消费 充值 提现 合计 工
 
 
 @pytest.mark.parametrize("cell", [*(f"100{word}" for word in _BESIDE), *(f"{word}100" for word in _BESIDE), *(f"{word}40" for word in _PAYS),
-                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40"])
+                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40",
+                                  *"USD(100) 金额(元)100 支出，40 支出了40 金额是100 100(美元) 100[JPY] JPY/100 付(40) (付)40 付/40 退税40 利息5 房租4000 净额40".split(),
+                                  *"40已付 40余元 40多元 1万2千 四十整 4.000,00 DR40 100克朗 工资：5,000".split(), "received 40", "40 dollars", "Rs. 40", "deposit 40"])
 def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
     from app import table_import
 
     assert table_import._writes_a_sum(cell)
 
 
-@pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二".split())
+@pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二 "
+                                 "支付2024010112345678 转账6222024000000000000 尾号6222支付宝 POS消费001 共2笔 共3人 存3个月 7-11消费 贷1号 40pcs 5min "
+                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12".split())
 def test_a_word_with_a_numeral_in_it_is_no_sum(cell):
     from app import table_import
 
@@ -313,7 +317,7 @@ def test_the_fee_of_a_payment_is_no_payment(heading):
     assert table_import._names_no_money(heading)
 
 
-@pytest.mark.parametrize("heading", "代发累计额 利息累计 用款累计 收入累计金额 本次数 本期数".split())
+@pytest.mark.parametrize("heading", "代发累计额 利息累计 用款累计 收入累计金额 本次数 本期数 当期数 当次数 上期数".split())
 def test_a_total_that_names_a_payment_and_this_times_figure_may_be_one(heading):
     from app import table_import
 
