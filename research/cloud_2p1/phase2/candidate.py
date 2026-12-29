@@ -7,7 +7,9 @@ statement. All authority remains in the application's current case.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from hashlib import sha256
+from threading import RLock
 
 from . import composition, intake
 from .engine import require
@@ -21,33 +23,80 @@ class Result:
     receipt: object
 
 
+def _serial(fn):
+    """Serialize one application client. Never hold DuckDB's lock over an HTTP call."""
+    @wraps(fn)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            require(self.open, "application closed")
+            composition.controlled()
+            return fn(self, *args, **kwargs)
+    return call
+
+
+def _existing(case, raw, name, *, exclusive=False):
+    """Repeat only an exact registration, never silently consume a second book as the first."""
+    from app import db
+    from app.services import imports
+    intake.validate_upload(case, raw, name)
+    digest = sha256(raw).hexdigest()
+    with db._lock:
+        require(not db.q_raw("""select 1 from import_sessions where case_id=?
+                                and stage in ('parsing','importing')""", [case]), "import in progress")
+        rows = db.q_raw("""select o.source_id, o.batch_id, s.sha256, s.filename
+                           from import_source_operations o
+                           join evidence_sources e using(case_id, source_id, batch_id)
+                           join import_sessions s on s.case_id=o.case_id and s.import_id=o.source_id
+                           where o.case_id=? and o.active and e.active""", [case])
+        active = db.q_raw("select 1 from import_source_operations where case_id=? and active", [case])
+        require(len(active) == len(rows), "incomplete registration")
+        prior = [r for r in rows if r["sha256"] == digest]
+        require(len(prior) <= 1, "duplicate registration")
+        if exclusive:
+            require(len(prior) == len(rows), "another original already active")
+        if prior:
+            row, = prior
+            require(row["filename"] == name, "same original under another name")
+            src = intake.Source(case, row["source_id"], str(row["batch_id"]), digest)
+            state = imports._source_session(case, src.upload)
+            require(state["stage"] == "done" and state["sha256"] == digest, "registration changed")
+            with imports._source(state, snapshot=True) as stream:
+                require(stream.read() == raw, "original mismatch")
+            return src
+
+
 class Candidate:
     def __init__(self, client):
         composition.controlled()
         self.client = client
+        self._lock = RLock()
         self.open = True
 
-    def _active(self):
-        require(self.open, "application closed")
-        composition.controlled()
-
+    @_serial
     def create_case(self):
-        self._active()
         return intake.new_case(self.client)
 
+    @_serial
     def register(self, case, raw, name):
         """Register an ordinary original only when the native preview authorizes automatic intake."""
-        self._active()
+        existing = _existing(case, raw, name)
+        if existing:
+            return existing
         view = intake.preview(self.client, case, raw, name)
         if view.get("automatic") is not True:
             return
         return intake.commit(self.client, case, view, raw)
 
+    @_serial
     def map_direction(self, case, raw):
         """Apply a complete explicit-before rule. A refusal leaves the preview for normal review."""
         from app import db
         from . import columns
-        self._active()
+        existing = _existing(case, raw, "deposit.csv", exclusive=True)
+        if existing:
+            prior = self.read(case, "direction")
+            require(prior and prior.sources == (existing,), "not a direction decision")
+            return prior
         view = intake.preview(self.client, case, raw, "deposit.csv")
         if view.get("automatic") is not True:
             return
@@ -61,32 +110,49 @@ class Candidate:
         source = intake.commit(self.client, case, after, raw)
         return Result(case, "direction", (source,), columns.read(case, source.upload))
 
+    @_serial
     def same_payment(self, case, originals):
         """Extend only an unresolved mirror group, retaining every competing credit."""
-        from . import issuer
-        self._active()
+        from . import issuer, scopes
+        intake.case_id(case)
+        require(isinstance(originals, (tuple, list)), "book list")
         sources = tuple(originals)
+        scope = scopes.get(case, issuer.POLICY)
+        if scope:
+            if sources == scope.sources:
+                return self.read(case, "issuer")
+            return
         grant = issuer.offer(case, sources)
         if not grant:
             return
         issuer.adopt(case, grant)
         return Result(case, "issuer", sources, issuer.read(case))
 
+    @_serial
     def mixed_allocation(self, case, original, ids, manifest):
         """The main account must already be designated in this synthetic case."""
-        from . import routes
-        self._active()
+        from . import routes, scopes
+        intake.case_id(case)
+        for values in (ids, manifest):
+            require(isinstance(values, (list, tuple)) and len(values) <= 24
+                    and all(type(v) is str and len(v) <= 128 for v in values), "window identifiers")
+        scope = scopes.get(case, routes.POLICY)
+        if scope:
+            if (original,) == scope.sources and tuple(ids) == scope.ids and tuple(manifest) == scope.manifest:
+                return self.read(case, "window")
+            return
         grant = routes.offer(case, original, tuple(ids), tuple(manifest))
         if not grant:
             return
         routes.adopt(case, grant)
         return Result(case, "window", (original,), routes.read(case))
 
+    @_serial
     def read(self, case, domain):
         """Reconstruct the supported extension from the application, without a campaign journal."""
         from app import db
         from . import columns, issuer, routes, scopes
-        self._active()
+        intake.case_id(case)
         if domain == "direction":
             entries = db.q_raw("""select o.source_id,o.batch_id
                                   from import_source_operations o join evidence_sources e
@@ -107,8 +173,9 @@ class Candidate:
         if scope:
             return Result(case, domain, scope.sources, policy.read(case))
 
+    @_serial
     def withdraw(self, case, source):
-        self._active()
+        intake.case_id(case)
         require(isinstance(source, intake.Source) and source.case == case, "case changed")
         from app.services import imports
         require(imports._source_session(case, source.upload)["sha256"] == source.digest, "source changed")
@@ -123,4 +190,5 @@ def session(folder):
         try:
             yield candidate
         finally:
-            candidate.open = False
+            with candidate._lock:
+                candidate.open = False

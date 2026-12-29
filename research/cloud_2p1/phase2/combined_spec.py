@@ -22,6 +22,13 @@ def work(folder, stage):
             direction = client.create_case()
             first = client.map_direction(direction, data.bodies[0])
             require(first and first == client.read(direction, "direction"), "column API")
+            require(client.map_direction(direction, data.bodies[0]) == first, "repeat direction")
+            try:
+                client.map_direction(direction, carriers("direction", precise(375713)).bodies[0])
+            except ValueError as error:
+                require(str(error) == "another original already active", "wrong refusal")
+            else:
+                raise ValueError("accepted a second direction file")
             print("automatic column", flush=True)
             extended, expect = wide(178357, 6, 4)
             files = carriers("issuer", extended)
@@ -36,6 +43,15 @@ def work(folder, stage):
             require(second.receipt.payer == current.id(expect["payer"])
                     and second.receipt.receiver == current.id(expect["receiver"])
                     and len(second.receipt.ids) == 7, "wrong multi-credit winner")
+            require(tuple(client.register(payment,b,f"book{i}.csv") for i,b in enumerate(files.bodies))
+                    == books and client.same_payment(payment, books) == second, "repeat payment")
+            require(client.same_payment(payment, books[:1]) is None, "short repeat")
+            try:
+                client.register(payment, files.bodies[0], "different.csv")
+            except ValueError as error:
+                require(str(error) == "same original under another name", "wrong duplicate rejection")
+            else:
+                raise ValueError("duplicate book")
             print("registered payment", flush=True)
             ids = tuple(str(9033411563601401+n) for n in range(4))
             rows = tuple(Line(ids[n], f"2026-08-11 13:0{n}:06", value, post, "SYN-"+peer, "CNY")
@@ -49,6 +65,10 @@ def work(folder, stage):
             require(client.mixed_allocation(window, original, ids[:3], ids) is None, "partial request")
             result = client.mixed_allocation(window, original, ids, ids)
             require(result and client.read(window, "window") == result, "window API")
+            require(client.mixed_allocation(window, original, ids, ids) == result, "repeat allocation")
+            require(client.mixed_allocation(window, original, ids, ids[::-1]) is None, "changed manifest")
+            require(db.q_raw("select count(*) as n from import_sessions")[0]["n"] == 4,
+                    "repeat started a new upload")
             print("registered allocation", flush=True)
             cases = dict(direction=direction, issuer=payment, window=window)
             save(folder / "addresses.json", cases)
@@ -59,6 +79,20 @@ def work(folder, stage):
                 if stage == "cold":
                     require(result and result.case == case and result.domain == kind, "cold read")
                     src = result.sources[0]
+                    from app.services import imports
+                    if kind == "direction":
+                        state = imports._source_session(case, src.upload)
+                        with imports._source(state, snapshot=True) as stream:
+                            require(client.map_direction(case, stream.read()) == result, "repeat cold map")
+                    if kind == "issuer":
+                        require(client.same_payment(case, result.sources) == result, "repeat cold payment")
+                    if kind == "window":
+                        from . import scopes, routes
+                        scope = scopes.get(case, routes.POLICY)
+                        require(client.mixed_allocation(case, src, scope.ids, scope.manifest) == result,
+                                "repeat cold trace")
+                    require(db.q_raw("select count(*) as n from import_sessions")[0]["n"] == 4,
+                            "cold repeat started another upload")
                     for altered in (replace(src, case=case+1), replace(src, digest="0"*64)):
                         try:
                             client.withdraw(case, altered)

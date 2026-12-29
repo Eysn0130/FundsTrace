@@ -1,6 +1,7 @@
 """In-process client for FundsTrace's actual upload, commit, progress and withdrawal API."""
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 import re
 import time
 from uuid import uuid4
@@ -25,12 +26,16 @@ def case_id(value):
     return value
 
 
-def preview(client, case, data, name):
-    controlled()
+def validate_upload(case, data, name):
     case_id(case)
     require(isinstance(data, bytes) and 0 < len(data) <= 2**21, "source budget")
     require(isinstance(name, str) and 4 < len(name) <= 180 and name.lower().endswith(".csv")
             and name.isprintable() and not set('/\\:"') & set(name), "expected a CSV filename")
+
+
+def preview(client, case, data, name):
+    controlled()
+    validate_upload(case, data, name)
     return checked(client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": (name, data)}))
 
 
@@ -80,6 +85,8 @@ def commit(client, case, view, data, timeout=240):
     digest = sha256(data).hexdigest()
     session = imports._session(case, upload)
     require(int(view["case_id"]) == case and session["sha256"] == digest, "wrong original")
+    require(session["stage"] == "ready" and session["mode"] == view["mode"]
+            and json.loads(session["mapping_json"]) == view["mapping"], "preview changed")
     imports._source(session)
     url = f"/api/v1/cases/{case}/imports/{upload}"
     checked(client.post(url + "/commit", json=request(view)))
