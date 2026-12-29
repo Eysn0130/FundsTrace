@@ -14,7 +14,11 @@ from test_ledger_identity import ACCOUNT, CARD, COUNTERS, _book, _busy
 def _canvas(client, cid):
     ids = [int(row["id"]) for row in db.q_raw("select id from flows where case_id=? order by id", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    return _marked_graph(client, cid)
+
+
+def _marked_graph(client, cid):
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
     return {"nodes": sorted(node["account"] for node in graph["nodes"]),
             "edges": sorted((edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]),
             "unread": graph["ledgers_unread"],

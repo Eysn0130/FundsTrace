@@ -43,6 +43,7 @@ Linux 运行时取进程亲和性、可见逻辑核心和各级 cgroup v2 CPU �
 .venv/bin/python scripts/build_native.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_native_*.py tests/test_wallet_statement.py tests/test_wallet_examples.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py tests/test_trace_identity_priority.py tests/test_financial_membership.py
+FT_BENCH_OLD_LEDGER_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_first_open.py -s
 FT_BENCH_REREAD_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py::test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_chat -s
 FT_BENCH_BANK_ROWS=32800 FT_BENCH_LINKED_ROWS=1567200 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_journal_replay.py -s
 FT_BENCH_JOURNAL_ROWS=1599995 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_question_scale.py -s
@@ -52,6 +53,8 @@ out=$(mktemp -d)
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --lifecycle --output "$out/lifecycle.json"
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --tied-ledgers --output "$out/tied.json"
 ```
+
+旧库重开试验用两个合成原件分别按账号和卡号登记同一组 60 笔账，标记全部 120 行，再加生成的带来源记录至指定总行数。只把同账派生结果与卡号投影等版本退到待升级状态。第一次实际同账认定后，在同一事务内改两条金额、核对改动并抛错。重开前只读核对库中未留改动。然后连续两次从应用入口检查首屏、后台补画、正式认定、原行和来源逐表摘要、分币种统计及标记的画布。嵌套耗时不可相加。中断模拟的是事务中异常，未模拟突然断电或历史版文件格式。默认 32,768 行。
 
 银行增量复验用 32,800 行可回读的合成银行 CSV 和 1,567,200 行带来源链接的生成旁证，标记一笔到账户画布，再从普通入口追加一笔、撤回。两次必须命中正式增量和既有折计复用。各自冷开，按表对全部列逐行取摘要、排序后保留重复次数，与强制重建身份、事件和折计后的结果比较。撤回后再对照原有活动数据，另保留来源操作历史。小规模默认输入在索引门槛以下，应走全算。
 
