@@ -108,3 +108,113 @@ rejects recursive publication and preserves the first refusal. The
 local test scope and clocks exercise read permission only. They cannot
 issue or reactivate an application grant. Replay the file comparison
 in a fresh invocation. Leave historical observations unchanged.
+
+## Optional Rust retrieval boundary
+
+The [library](interop/src/lib.rs) checks one synthetic knowledge handoff
+against the owner's pinned [contract](https://github.com/Eysn0130/FundsTrace/blob/28e2b28148339d70232860e573f3d1ae88afb02c/research/cloud_2p1/phase2/know_v1/SEMANTICS.md).
+The [profile reader](interop/src/profile.rs) takes required capabilities
+from its common list and three domain rows. Use the same schema, evidence
+revision and operator as in the compatibility record above. Require explicit
+synthetic-only use, both offers and a unique correlation label. An extra
+offered capability cannot expand the request. Bind the three exact byte
+digests as well as the canonical header. Keep this record outside the model
+and tool requests.
+
+The original host is responsible for grant issuance, live worker attestation
+and deciding whether evidence is valid. Supply a trusted `Grant` and `Live`
+snapshot after those checks. No serialized caller grant is accepted.
+Use one `Boundary` per owner and hold the issuer lock through delivery.
+
+1. Call `start` with the profile, both offers, live bytes and original
+   absolute budget. This closes the previous reference even on failed
+   rebind. A retry before lookup replaces the ticket without extending
+   the deadline. The first, blind, lookup and overall limits still apply.
+   A timing check for a model phase cannot open a knowledge handoff.
+2. Call `lookup`, then `readback` with an independent issuer digest.
+   Recheck grant, identity, original, request, monotonic clock and approval
+   time on every transition. The original packet and the runtime's source
+   registration are different inputs. Preserve both. Money, precision,
+   units, IDs, ambiguity and references travel as supplied. The
+   [lossless reader](interop/src/strict.rs) rejects repeated keys, floats,
+   negative zero and out-of-range metadata in the side record. It leaves
+   native model probability parsing unchanged.
+3. Call `release` once under that same lock. Check exact evidence bytes
+   again. Refusals stick. Cancel the current ticket or withdraw the whole
+   binding, including a replacement retry. Use `reopen` after an unobserved
+   gap. A stale callback cannot close a replacement generation.
+4. Save `checkpoint` under issuer control before exposing the ticket.
+   It contains only spent label hashes and session epoch high-water marks.
+   `after_restart` needs the latest bytes and a separately retained,
+   trusted digest. The host must prevent rollback of both. It restores no
+   ticket or evidence. Refuse missing history or a full 4096-attempt
+   owner. Never fall back to empty history on reopen. The test host
+   simulates persistence. It does not implement a desktop grant store.
+
+The boundary compares bytes and timing. It cannot award a proof, change
+a withheld reason, promote knowledge or authorize a write. Preserve actual
+worker identity through the existing [proof](proof_v2.py) and
+[controller build record](../DSH_RUNTIME.md#controller-build-identity-for-independent-verification).
+The tests here use synthetic worker and clock inputs. No measured binary
+or prior producer is rebuilt by these checks.
+
+### Independent public controls
+
+Use the owner's [semantic vectors](https://github.com/Eysn0130/FundsTrace/blob/28e2b28148339d70232860e573f3d1ae88afb02c/research/cloud_2p1/phase2/know_v1/semantic_vectors.json)
+and the compatibility vectors linked above. Use a fresh private directory
+`V` and an empty `CARGO_TARGET_DIR` outside the checkout, separate from
+the controllers. Set `P=research/cloud_ai_runtime` from this checkout's
+root. Use the same Linux x86-64 Rust 1.91.1 environment as M27. The
+[lockfile](interop/Cargo.lock) adds one local package to the engine lock.
+
+| Public object | Bytes | Git blob | SHA-256 |
+| --- | ---: | --- | --- |
+| SEMANTICS.md | 11716 | `6c77b0ede0331ab664dca81093700677d4ad50a8` | `1c943627a3d5b0b2245c2e944a20a059f2b95af41380a75bf7742210d91cb859` |
+| semantic_vectors.json | 7357 | `151a96368f55955cd5ab5833fcb96eb449875e11` | `46248827e35775e2e543dbd12601dc91e907b3f13190e4c08a995d12ae01c8c6` |
+| attempt_vectors.json | 1939 | `346fa267f4d3add17d7b9cce220086029fd85f54` | `31ae00d81aebd25a9fff473e80e64f36ed1f77031dd7d3f344f375d0a98cf109` |
+
+```sh
+set -eu
+api=repos/Eysn0130/FundsTrace/contents/research/cloud_2p1/phase2/know_v1
+for f in SEMANTICS.md semantic_vectors.json attempt_vectors.json
+do
+  ref=28e2b28148339d70232860e573f3d1ae88afb02c
+  if [ "$f" = attempt_vectors.json ]; then ref=3fb191d582963db176d321632a72c52b96eb6954; fi
+  gh api -H 'Accept: application/vnd.github.raw+json' "$api/$f?ref=$ref" > "$V/$f"
+  git hash-object "$V/$f"
+done
+export CARGO_BUILD_JOBS=1
+m="$P/ft25/interop/Cargo.toml"
+cargo fmt --manifest-path "$m" --check
+cargo test --release --locked --offline --manifest-path "$m"
+cargo clippy --release --locked --offline --manifest-path "$m" --all-targets -- -D warnings
+cargo build --release --locked --offline --manifest-path "$m"
+b="$CARGO_TARGET_DIR/release"
+python3 -B "$P/ft25/public_vectors.py" "$b/ft25-interop" "$V"
+"$b/ft25-capabilities" "$V/SEMANTICS.md" "$V/attempt_vectors.json"
+```
+
+Two empty targets produced the same binaries and reports using the same
+checkout, compiler and registry layout. Different paths may change ELF
+identity. Compare observation digests separately from executable digests.
+
+| Object | SHA-256 |
+| --- | --- |
+| Lock | `f015cb1b16f608be76da14eedeb2a3664b00fd9dffd0d2b84f554f39e0af84e7` |
+| ft25-interop | `e785e9bba9ff589f89d625ff9549235b4f708a9bc1ab8a8f6d0984756bb18fb2` |
+| CLI observation bytes | `08fda09847f4cca615accf9d6247481c25d5e01124a44e60d0a9a50932b94716` |
+| Python readback including executable hash | `40e07901dce65f9915cb0bf6749882d41133845cde74e2a5f9e7a0f3fbfcfd0d` |
+| ft25-capabilities | `b5e0a7e120bba1602aa24df131279f9652cc7e6610e24c3214d18a1901d3cee7` |
+| Capability output | `63c9b575d546b7fe55d559944d2f56b62032ab7b031d02395e23965c8f418791` |
+
+Both builds passed 15 Rust tests, formatting and Clippy. The
+[Python reader](public_vectors.py) independently reconstructs packet
+and document bytes with CSV parsing. All 18 cases matched, including
+eight cell edits. Ten current results passed unchanged, three supported
+and seven physical refusals. Eight runtime denials matched the producer's
+distinct expectations. Each of 14 corrupted readbacks failed, including
+four before the late adverse event. All 11 offer controls passed for each
+of direction, issuer and window. Six additional one-sided offer gaps
+failed closed. These tests transport opaque examples and inject events.
+They do not score the owner's proof. Use the single public attempt
+receipt above for real reference history and the rejected partial reply.

@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M41 Verify M27 embedding matrix reuse and isolate queue cost
-Verified parent 1ac4c4e931361ea23c59d74a0b67708dfeff16e9.
-Frozen controller 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Four arms,
-both modes 30/30 correct batches, 90/90 citations each. Digest and all
-ranks equal. 32 matrix hits cut native calls from 60 to 28. 6.7411 versus
-2.9814 correct batches/min. 95.1% of the wall difference was in measured
-index waits. P95 rose 52.705 ms. No general or financial claim. The
-full readback and 79 Python tests pass. See ft25/KNOWLEDGE.md. Peer
-4f299e22b0912c62d72c97e201730d072905cf39 independently rejects pinned
-placement. Handoff unchanged at defdfb5583d1a80ed5f1415acf91ef3b6136e501.
-Interop build five passed after first lint failure. Fifteen Rust tests,
-Clippy, 18 examples, 14 tamper checks, 33 profile and six offer checks.
-Build six for byte comparison in progress, guarded V4 CPU probe follows.
-Next run ordered mixed V3. Publish reader, V4 commitment before its trials,
-then relay V5, KB staging, original M22 profiles, pilot and blind panel.
+### M42 Bind the public semantic profile to an opt-in Rust reader
+Verified parent e279b27e3ba6130d26d71e36fc9c2cf3cbedd801.
+M27 unchanged. ft25/INTEROP.md documents both public revisions and
+the M40 attempt receipt. Two empty targets on Rust 1.91.1 matched.
+Reader e785e9bba9ff589f89d625ff9549235b4f708a9bc1ab8a8f6d0984756bb18fb2.
+First compile and lint failures retained. Fifteen Rust tests passed.
+All 18 public controls, 33 profile and six offer checks matched.
+Fourteen corrupt digests failed closed. Byte readback only. No adoption.
+Peer fee2116c1b25c258bee9db7a4ad5498ed21fe8f5 documents a separate
+application exercise. No new authority or change to the attempt join.
+V4 probe and five placement tests passed. M28 mixed V3 active from
+serial AB, then resident AB, resident BA, serial BA. Preserve any
+observer refusal and the M38 incomplete reply. Keep CPU runs serial.
+Next verify and publish V4 masks and plan before dispatch. Read back
+mixed V3, run V4, V5, KB staging, M22 profiles, pilot and blind panel.
 
 ## Permanent priority · ordinary Windows laptops
 

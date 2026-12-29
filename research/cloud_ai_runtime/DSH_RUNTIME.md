@@ -788,3 +788,14 @@ reference joins agree with the independent semantic publication. The
 partial pinned reply remains unmatched. These checks require no new model
 run. A runtime null and business false for verification retain their
 producer-specific meanings. Neither licenses a financial conclusion.
+
+### Retrieval compatibility · separate from the registered investigation
+
+See the [optional Rust reader](ft25/INTEROP.md#optional-rust-retrieval-boundary)
+and [pinned public tests](ft25/INTEROP.md#independent-public-controls).
+They bind request, offers, evidence and current grant at each handoff.
+The 18 interchange controls use synthetic workers. No lookup or change to
+the measured DSH requests was made. Preserve the partial reply and both
+sets of producer observations in the [attempt receipt](evidence/ft25_interop_alias.json).
+The [matrix trial](ft25/KNOWLEDGE.md#measured-m27-matrix-reuse--linux-cpu)
+measures the isolated embedding path only.

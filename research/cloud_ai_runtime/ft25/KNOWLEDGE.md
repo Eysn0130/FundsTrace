@@ -150,3 +150,14 @@ matrix retention. Keep the default serial path and discard the
 volatile store on rollback or invalidation. A fresh request needs a
 current grant and a fresh source read. No review, knowledge promotion,
 application write or cost per financially settled task was measured.
+
+## Reading existing evidence with the optional boundary
+
+Use [the Rust handoff](INTEROP.md#optional-rust-retrieval-boundary) and
+[public controls](INTEROP.md#independent-public-controls) before consuming
+a reference. Negotiate on both sides. Recheck the live binding, source,
+exact bytes and independent digest at use. A retry replaces the ticket,
+and issuer withdrawal invalidates the binding. Persist only denial history
+for cold reopen. No business permission, verdict or trusted citation
+can be acquired through a vector hit, matching digest or terminal reply.
+This adapter is separate from M27 and the unchanged V5 relay.
