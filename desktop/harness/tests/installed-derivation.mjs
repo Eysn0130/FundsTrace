@@ -103,19 +103,21 @@ export function idle(samples, seconds, now) {
 }
 
 // Runs in the page. What a user opens while the case is derived, each asked again a minute after its answer. At most
-// five wait at once, as the browser has six connections to the application and its own page needs one.
+// five wait at once, as the browser has six connections to the application and its own page needs one. An answer is
+// [milliseconds, status or error, whether it says that the case waits]; the figures keep the first count they gave.
 export function askReads(target, urls, pause) {
   const said = target.ftReads = { over: false, reads: Object.fromEntries(Object.keys(urls).map(name => [name, { answers: [], since: null }])) };
   const names = Object.keys(urls), last = names.slice(4), ask = async name => {
     const read = said.reads[name], from = read.since = Date.now();
     const reply = await fetch(urls[name]);
-    await reply.text();
-    read.answers.push([Date.now() - from, reply.status]);
+    const body = await reply.text();
+    if (name === 'figures' && reply.status === 200) read.flows ??= JSON.parse(body).flows;
+    read.answers.push([Date.now() - from, reply.status, reply.status === 409 && (reply.headers.get('X-FundsTrace-Case') === 'waits' || body.includes('"case_waits"'))]);
     read.since = null;
   };
   const again = async group => {
     while (!said.over) {
-      for (const name of group) if (!said.over) await ask(name).catch(error => { said.reads[name].answers.push([Date.now() - said.reads[name].since, String(error).slice(0, 80)]); said.reads[name].since = null; });
+      for (const name of group) if (!said.over) await ask(name).catch(error => { said.reads[name].answers.push([Date.now() - said.reads[name].since, String(error).slice(0, 80), false]); said.reads[name].since = null; });
       await new Promise(resolve => setTimeout(resolve, pause));
     }
   };
@@ -123,20 +125,22 @@ export function askReads(target, urls, pause) {
   if (last.length) again(last);
 }
 
-// {name: seconds of the first and the longest answer, how many, how many were no answer, and how long one still waits}.
+// {name: seconds of the first and the longest answer, how many, how many said that the case waits, how many were no
+// answer, and how long one still waits}.
 export function readsOf(reads, now) {
   const seconds = value => Math.round(value / 100) / 10;
   return Object.fromEntries(Object.entries(reads).map(([name, { answers, since }]) => [name, {
     answers: answers.length, first: answers.length ? seconds(answers[0][0]) : null,
     longest: answers.length ? seconds(Math.max(...answers.map(([time]) => time))) : null,
-    failed: answers.filter(([, status]) => status !== 200).length, waiting: since === null ? null : seconds(now - since) }]));
+    failed: answers.filter(([, status, waits]) => status !== 200 && !waits).length,
+    caseWaits: answers.filter(([, , waits]) => waits).length, waiting: since === null ? null : seconds(now - since) }]));
 }
 
 export const differing = (one, other) => [...new Set([...Object.keys(one), ...Object.keys(other)])].sort()
   .filter(table => JSON.stringify(one[table]) !== JSON.stringify(other[table]));
 
 // What is wrong, as codes; empty when the case came through the update as it has to.
-export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason }) {
+export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason, rest, writes, shown }) {
   const wrong = [];
   if (job.stage !== 'done' || job.ok !== rows) wrong.push('import');
   if (!waited) wrong.push('the_case_did_not_wait');
@@ -153,13 +157,23 @@ export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, 
   const late = names(read => Math.max(read.longest ?? 0, read.waiting ?? 0) > READ_LIMIT), bad = names(read => read.failed || !read.answers && read.waiting === null);
   if (late) wrong.push('reads_waited:' + late);
   if (bad) wrong.push('reads_without_answer:' + bad);
+  // These come from memory or beside the derivation; any other read of the case may say that it waits.
+  const refused = names(read => read.caseWaits).split('+').filter(name => SHOWN.includes(name)).join('+');
+  if (refused) wrong.push('reads_refused:' + refused);
+  if (Object.values(rest).some(read => read.failed || read.caseWaits || !read.answers)) wrong.push('reads_at_rest');
+  const slow = writes.filter(write => write.status !== 200 || write.seconds > WRITE_LIMIT).map(write => write.name).join('+');
+  if (slow || !writes.length) wrong.push('writes:' + slow);
+  if (shown.earlier === figures.flows || shown.earlier === null) wrong.push('earlier_figures_not_seen');
+  if (!shown.before) wrong.push('page_without_earlier_figures');
+  if (!shown.after) wrong.push('page_without_new_figures');
   if (!demand) wrong.push('no_question_asked_for_the_models');
   return wrong;
 }
 
 const CASE = '/api/v1/cases/1', CUT = 300000;
 // Seconds a page may wait for one of its reads while the case is derived.
-const READ_LIMIT = 120;
+const READ_LIMIT = 30, WRITE_LIMIT = 10;
+const SHOWN = ['figures', 'transactions', 'counts', 'canvases', 'sources'];
 export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase }) {
   let text = '';
   const samples = () => samplesOf(text), lines = [];
@@ -185,6 +199,9 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     return reason;
   };
   const readsNow = async over => readsOf(await evaluate(`(()=>{if(${over})window.ftReads.over=true;return window.ftReads.reads})()`), Date.now());
+  // The count of transactions the application's own page holds, whether or not it is laid out.
+  const pageShows = flows => evaluate(`(document.querySelector('#statLine')?.textContent||'').replaceAll(',','').match(/\\d+/g)?.includes('${flows}')||false`);
+  const pageWill = (flows, limit) => until(() => pageShows(flows), limit).then(() => true, () => false);
   const resting = limit => until(() => idle(samples(), 60, Date.now()), limit);
   const open = async name => {
     const from = Date.now(), { answered } = await start(), reason = await waiting();
@@ -230,12 +247,13 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     await resting(3600000);
     const before = await figures();
     const flow = await inPage(`return (await (await fetch('${CASE}/flows?page_size=1')).json()).items[0].id`, 1800000);
-    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases',
+    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases', canvases: '/api/canvases?case_id=1',
       account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
     const asking = pause => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause});true`);
     await asking(600000);
     await until(async () => Object.values(await readsNow(false)).every(read => read.answers), 3600000);
-    say('reads at rest', await readsNow(true));
+    const rest = await readsNow(true);
+    say('reads at rest', rest);
     say('figures', before);
     await close('present version');
     const marks = await tool('marks'), tables = await tool('digest');
@@ -265,14 +283,27 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const again = opened.waits;
     await delay(60000);
     await asking(60000);
+    // The writes of a user: a mark set and taken back, which leaves the tables as they were.
+    await delay(30000);
+    const writes = [];
+    for (const on of [true, false]) {
+      const during = await waiting() === 'pending', answer = await inPage(`const from=Date.now(),r=await fetch('/api/focus-nodes/set',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({case_id:1,account:'6230000000000101',on:${on}})});await r.text();return [Date.now()-from,r.status]`, 1800000);
+      writes.push({ name: on ? 'mark' : 'unmark', seconds: Math.round(answer[0] / 100) / 10, status: during ? answer[1] : 'not_during' });
+    }
+    say('writes during the derivation', writes);
+    const earlier = await until(() => evaluate('window.ftReads.reads.figures.flows'), 600000).catch(() => null);
+    const shown = { earlier, before: earlier !== null && await pageWill(earlier, 60000) };
     const reason = await settled(10800000), line = measured('derivation', opened.answering), reads = await readsNow(true);
     say('reads during the derivation', reads);
+    shown.after = await pageWill(before.flows, 180000);
+    say('shown without a restart', shown);
     await resting(3600000);
     const after = await figures();
     say('figures', after);
     await close('at the end');
     const wrong = verdictOf({ job, rows: made.rows, waited: waited && again, cutWaiting, cutMarks, cutTables,
-      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason });
+      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason, rest, writes, shown });
     console.log('FTQA old case verdict', wrong.length ? wrong.join(',') : 'passed');
     if (wrong.length) throw Error('old case');
   } finally {
