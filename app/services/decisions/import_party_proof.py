@@ -68,22 +68,13 @@ _PURPOSE = re.compile(
 _TO = re.compile(r"收款|收方|收钱|转入|汇入|存入|付给|付往|付至|汇往|汇给|汇至|转给|转往|转至|转到|打给|打到|去向|去处|去路|流向|payee|benefi|(?<![a-z])(?:ben|bene|rcv|rcpt|in)(?![a-z])|recei|transferee|recipient|dest|credit|(?<![a-z])to(?![a-z])", re.I)
 _FROM = re.compile(r"付款|付方|转出|汇出|支出|打款|出款|来源|来自|来处|来路|汇自|转自|收自|payer|(?<![a-z])out(?![a-z])|remit|sender|transferor|origin|source|debit|(?<![a-z])from(?![a-z])", re.I)
 _OTHER_SIDE = re.compile(r"对[方手端家面向]|相对(?!应)|交易(?:另一)?方|往来|来往|彼|他方|另一方|收付|counter|oppo?s?|other[\W_]*(?:party|side)", re.I)
-# What a heading must say itself before anybody is asked: that the other party of the payment is meant, and that the
-# number is an account's or a card's. A side alone, a word for opposite (对面, 对应, opposite) or a number of no named
-# kind (对方编号, 对方户号) says too little, in any language.
-_SAYS_OTHER_PARTY = re.compile(r"对方|对手|对端|(?:交易|收付款?)对象|交易另一方|往来(?:方|单位|客户|对象|人|企业|公司)|来往(?:方|单位|客户|对象)|另一方|彼方|他方|相对[方人]|(?:counter|contra)[\W_]*part(?:y|ies)|counterpart(?![a-z])|(?<![a-z])cpty(?![a-z])"
-                               r"|(?:other|opposite|opposing)[\W_]*(?:party|parties|side)", re.I)
-_SAYS_ACCOUNT = re.compile(r"[账帐][号户/卡]|卡片?号|卡[/、或]?账号|(?<![a-z])(?:acc(?:oun)?t|acnt|a/c|iban|card)(?:s|no|num(?:ber)?|id)?(?![a-z])", re.I)
-# The other party first and its account or card last, as the heading's last noun, with no more between them than words that
-# change neither: 对方银行账号, 交易对方银行卡号, counterparty bank account no, account of the other party. What follows the
-# account (对方账户交易号), another number (counterparty bank no / account), a second account or a joining word beside them
-# (客户账号/对方账号, 客户及对方账号) and any word nobody has read (非对方账号) leave the heading to the user.
-_BETWEEN = r"(?:交易|收款|付款|收付款?|银行|单位|客户(?![号经])|主体|的|(?<![a-z])(?:bank|the|of|s|transaction|trade|txn|trans|transfer)(?![a-z])|[\W_])*"
-_ITS_ACCOUNT = (rf"(?:{_SAYS_ACCOUNT.pattern})(?:号码?)?(?:[\W_]*(?<![a-z])(?:no|num|number|nbr|id)(?![a-z]))?"
-                rf"(?:[/、或\s]*(?:{_SAYS_ACCOUNT.pattern})(?:号码?)?(?:[\W_]*(?<![a-z])(?:no|num|number|nbr|id)(?![a-z]))?)?")
-_SAYS_BOTH = re.compile(rf"[\W_]*(?:(?:交易|收款|付款|收付款?|transfer|transaction|trade|txn|the)[\W_]*)?(?:{_SAYS_OTHER_PARTY.pattern}){_BETWEEN}{_ITS_ACCOUNT}[\W_]*"
-                        rf"|[\W_]*{_ITS_ACCOUNT}[\W_]*(?:(?<![a-z])(?:of|the)(?![a-z])[\W_]*)*(?:{_SAYS_OTHER_PARTY.pattern})[\W_]*", re.I)
-
+# The heading's last noun must be the account or the card itself, one alone or the two of one party (账号/卡号): what
+# follows it (对方账户交易号), another number, a second account or a joining word beside it (客户账号/对方账号, 客户及对方账号)
+# leaves the heading to the user. A joining word may only stand between the two sides (转给或转自的账号).
+_ONE_ACCOUNT = r"(?:[账帐][号户/卡]|卡片?号|卡(?=[/、])|(?<![a-z])(?:acc(?:oun)?t|acnt|acc|a/c|ac|iban|card)(?:s|no|num(?:ber)?|id)?(?![a-z]))(?:号码?|码)?(?:[\W_]*(?<![a-z])(?:no|num|number|nbr|id)(?![a-z]))?"
+_ACCOUNT_LAST = re.compile(rf"(.*?){_ONE_ACCOUNT}(?:[/、或\s]*{_ONE_ACCOUNT})?[\W_]*(?:[(]?对[方手][)]?|of (?:the )?[a-z ]+)?[\W_]*", re.I)
+_JOINED = re.compile(r"[及和与或、/&+]|(?<![a-z])(?:and|or)(?![a-z])", re.I)
+_NOT_IT = re.compile(r"^客户(?=[对往来])|对[方手]行|[账帐][号户]|卡号|编号|号码|序号|交易号|行号|客户号|非|不|经理|登[录陆]|证券|基金|内部|(?<![a-z])(?:non?|not|id|login|account|acct|card)(?![a-z])", re.I)
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
@@ -168,7 +159,8 @@ def rivals(region, column):
 
 
 def heading_speaks(heading):
-    """Whether a heading says itself that it means the other party and an account or a card, and names no other holder.
+    """Whether a heading that the import's own rule does not settle (party_sides.names_the_other_party) says anything a
+    reader could tell the other party by, has the account or the card as its last noun, and names no other holder.
     What it means is for the models: 字段7, a letter, 账号二 or 相关账号 tells nobody anything, 划转账号 or 货款账号 says
     what the money does, and 付给谁的账号 names one side, which is the holder's own on the other rows."""
     plain = unicodedata.normalize("NFKC", str(heading or "")).translate(party_sides.SIMPLER)
@@ -180,10 +172,9 @@ def heading_speaks(heading):
         return len(re.findall(r"[\u3400-\u9fff]", rest)) >= 1 or len(rest) >= 3
     if not _OTHER_SIDE.search(plain) and bool(_TO.search(plain)) != bool(_FROM.search(plain)):
         return False
-    latin = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", plain)  # counterpartyAccountNo
-    if not _SAYS_OTHER_PARTY.search(latin) or not _SAYS_ACCOUNT.search(_BOOKING.sub("", latin)) or _OF_AN_ACCOUNT.search(_plain(plain)):
-        return False
-    if not _SAYS_BOTH.fullmatch(latin.casefold()):
+    latin = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", plain).casefold()  # counterpartyAccountNo
+    before = _ACCOUNT_LAST.fullmatch(latin)
+    if not before or _NOT_IT.search(before[1]) or _JOINED.search(before[1]) and not (_TO.search(plain) and _FROM.search(plain)):
         return False
     # Each way, so that a vague word cut out of another one (项目标识) can only refuse a heading.
     return left(plain) and left(_VAGUE.sub(" ", plain)) and left(_PURPOSE.sub(" ", _VAGUE.sub(" ", plain)))

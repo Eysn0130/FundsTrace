@@ -16,7 +16,7 @@ from test_import_column_decision import repreview
 from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
-OWN, ASKED = "6222000000000018", "交易对象账号"
+OWN, ASKED = "6222000000000018", "交易伙伴账号"
 
 
 def account(party):
@@ -222,7 +222,7 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", False), ("交易伙伴账号", False), ("PEER_ACCT", False), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
                                 "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号", "对应账号", "相关账号", "参考账号", "目标账号",
@@ -231,12 +231,14 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
     # One side of the payment alone: the holder's own account on every second row.
     *((word, False) for word in ("对应收款账号", "对应付款卡号", "钱款去处账号", "付给谁的账号", "转入账号", "转出卡号", "汇往账号", "来源账号", "beneficiary_acct", "payer_account", "to_account")),
     *((word, True) for word in ("收付对象账号", "收付款对象卡号", "对方收款账号")),
-    # Neither the other party nor an account said word for word (2026-12-29): opposite, a far end, a number of no kind.
-    *((word, False) for word in ("对应往来账号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct",
-                                "彼端卡号", "far_end_account", "remote_acct_no", "对面账号", "opposite_acct", "相对账号", "对方编号", "对方户号", "对方代码", "对方标识号", "对方账户类型")),
+    # Both sides, or the opposite one, in other words: asked where the import's rule does not read them.
+    *((word, True) for word in ("对应往来账号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct",
+                                "彼端卡号", "far_end_account", "remote_acct_no", "对面账号", "opposite_acct", "相对账号", "对应往来方账号")),
+    # A number that is not said to be an account's or a card's.
+    *((word, False) for word in ("对方编号", "对方户号", "对方代码", "对方标识号", "对方账户类型")),
     *((word, True) for word in ("counterpart_account", "contra_party_account", "counterpartyAccountNo", "对端账号", "往来单位账号", "对方IBAN", "相對方賬號")),
     # A word beside the two that turns the meaning, or that nobody has read.
-    *((word, False) for word in ("非对方账号", "对应往来方账号", "对方客户经理账号", "对方卡号后四位", "对方账号数量", "对方账号归属人", "对方账号户名", "对方账号备注", "对方登录账号", "对方证券账号",
+    *((word, False) for word in ("非对方账号", "对方客户经理账号", "对方卡号后四位", "对方账号数量", "对方账号归属人", "对方账号户名", "对方账号备注", "对方登录账号", "对方证券账号",
                                 "对方行账号", "对方内部账号", "对方客户号/账号", "对手基金账号", "counterparty_id_account", "non_counterparty_account", "counterparty_acct_balance")),
     *((word, True) for word in ("对方银行账号", "交易对方银行卡号", "counterparty bank account no", "对方账号/卡号", "对方账/卡号", "往来客户的账号")),
     # The account must be the last noun, one alone, and the own side not named beside it.
@@ -821,6 +823,6 @@ def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instructio
     # The asked heading is never masked: the question quotes it.
     assert all(f'第4列"{asked}"' in line({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
     # A column without a heading keeps its place in the count.
-    assert '第4列"交易对象账号"' in line({1: "交易时间", 4: ASKED}, 4)
+    assert '第4列"交易伙伴账号"' in line({1: "交易时间", 4: ASKED}, 4)
     many = line({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
     assert len(many) <= heading_meaning.TABLE_CHARS and "第200列" in many and "因篇幅未列" in many

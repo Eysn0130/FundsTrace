@@ -87,3 +87,44 @@ def test_an_own_account_above_the_table_alone_leaves_the_column_offered():
                                      "收入时付款人账号的开户行/支出时收款人账号", "incoming payer account / outgoing payee account transactions"])
 def test_the_account_is_the_last_word_of_such_a_heading(heading):
     assert not party_sides.names_payer_and_payee(heading)
+
+
+READ = ["交易对手本次完整账号", "该笔对方账号", "往来客户卡号", "彼端卡号", "对面账户号码", "对家账号", "交易对象账号", "转给或转自的账号", "账号(对方)", "對方完整賬號號碼",
+        "对方开户账号", "counterpart_account", "Counterparty Bank Account No", "counterpartyAccountNo", "OTHER_PARTY_ACCT", "opposite card no.",
+        "Account of the other party", "Full account number of the counterparty"]
+LEFT = ["对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "客户对方账号", "付款账号或对方账号", "非对方账号", "对方行号/账号",
+        "对方账号开户行", "对方客户号/账号", "对方账号后四位", "对方银行及账号", "本方对方账号", "对应账号", "相关账号", "对方证券账号", "对方担保人账号", "收款人账号", "付款方账号", "对方编号",
+        "Account and counterparty account", "counterparty account transaction no", "Counterparty bank no / account", "counterparty id account", "non counterparty account",
+        "contra_account", "partner_account", "", "对方", "对方对方", "账号账号"]
+
+
+@pytest.mark.parametrize("heading", READ)
+def test_a_heading_that_says_the_other_party_and_an_account_is_read(heading):
+    assert party_sides.names_the_other_party(heading)
+    plan = read(heading, CELLS)
+    assert [(row["payer_account"], row["payee_account"]) for row in plan["rows"]] == [(CELLS[0], OWN), (OWN, CELLS[1]), (CELLS[2], OWN)]
+
+
+@pytest.mark.parametrize("heading", LEFT)
+def test_a_heading_with_a_word_nobody_can_place_is_left_to_the_user(heading):
+    assert not party_sides.names_the_other_party(heading)
+
+
+@pytest.mark.parametrize("own", ["6200****0001", "账号:6200990000000000001", "6200990000000000001"])
+def test_the_own_account_in_such_a_column_leaves_it_to_the_user(own):
+    plan = read("往来客户卡号", [CELLS[0], own, CELLS[2]])
+    assert "counter_account" not in plan["documents"][0]["mapping"] and plan["documents"][0]["party_columns"][0]["column"] == 5
+    assert len(plan["rows"]) == 3 and not any(row["payer_account"] and row["payee_account"] for row in plan["rows"])
+
+
+def test_a_cell_that_is_no_number_stays_as_it_is_written_beside_the_numbers():
+    """The heading fixes the column; what a cell writes is not made into an account."""
+    plan = read("往来客户卡号", [CELLS[0], "备付金专户", ""])
+    assert plan["rows"][0]["payer_account"] == CELLS[0] and "6000" not in str(plan["rows"][1]["payee_account"]) and plan["rows"][2]["payer_account"] == ""
+    assert "counter_account" not in read("往来客户卡号", ["甲", "乙", "丙"])["documents"][0]["mapping"]
+
+
+def test_two_such_columns_are_both_left_to_the_user():
+    lines = [["交易时间", "交易金额", "收付标志", "账号", "往来客户卡号", "彼端账号"], *([f"2024-03-0{n} 09:30:05", f"{n}0.25", "收", OWN, CELLS[n], CELLS[0]] for n in (1, 2))]
+    plan = table_import.parse(io.BytesIO("\n".join(map(",".join, lines)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert len(plan["rows"]) == 2 and [column["column"] for column in plan["documents"][0]["party_columns"]] == [5, 6]

@@ -68,6 +68,51 @@ def names_payer_and_payee(heading):
     return "".join({_IN: "i", _OUT: "o", _PAYER: "f", _PAYEE: "t"}.get(word, "") for word in words) in {"ifot", "otif", "fito", "tofi"}
 
 
+# The words of a heading that names the other party's account, in the order they are tried. "between" changes nothing
+# where it stands before the account, "holds" (银行, 客户) only behind the party it belongs to, "number" nothing behind it; whatever is not here leaves the heading to the user.
+_OTHER, _BETWEEN, _HOLDS, _NUMBER, _OR, _OF = "other", "between", "holds", "number", "or", "of"
+_PARTY_WORDS = [(re.compile(pattern), kind) for pattern, kind in (
+    (r"(?:转给|汇往|汇给|付给)(?:或|/|、|及|和)(?:转自|汇自|收自|来自)|(?:转自|汇自|收自|来自)(?:或|/|、|及|和)(?:转给|汇往|汇给|付给)", _OTHER),
+    (r"交易(?:的)?(?:对手方?|对方|相?对人|对象|另一方)|(?:与[之其]|同谁)交易(?:的)?(?:者|人|方)?|对手方?|对方|对端|对家|对面方?|对向|彼[端方]|另一方|他方|相对[方人]"
+     r"|(?:往来|来往)(?:方|单位|客户|对象|人|户(?!号)|企业|公司)|收付款?对象", _OTHER),
+    (r"银行卡号码?|账[/、或]?卡号码?|卡[/、或]?账号码?|账户号码?|账户|账号码?|卡号码?|卡片号码?", _ACCOUNT),
+    (r"交易|本次|该笔|本笔|此笔|完整|实际|资金|收款|付款|收付款?", _BETWEEN), (r"银行|单位|客户(?!号|经)|开户(?=[账卡])", _HOLDS),
+    (r"号码", _NUMBER), (r"或者?|及|和|与", _OR), (r"的", _OF))]
+_PARTY_ENGLISH = [(re.compile(rf"(?:{pattern})(?![a-z])"), kind) for pattern, kind in (
+    (r"(?:trading |transaction |trade )?(?:counter ?part(?:y|ies)|counterpart|cpty|contra ?party)|(?:other|opposite|opposing) (?:party|side)|opposite|far end|remote", _OTHER),
+    (r"(?:bank )?(?:account|acct|acnt|acc|a/c|iban|card)s?", _ACCOUNT), (r"numbers?|num|nbr|no\.?", _NUMBER),
+    (r"full|complete|bank|the|transaction|trade|txn|trans|'?s", _BETWEEN), (r"or|and", _OR), (r"of", _OF))]
+
+
+def names_the_other_party(heading):
+    """Whether a heading says by its own words that it holds the account or card of the payment's other party.
+
+    It names that party, and an account or a card as its last noun (对方银行账号, 交易对手本次完整账号, counterparty bank
+    account no, account of the other party), and every other word changes neither. The own side, one side of the payment
+    alone, a second thing beside the account, or a word nobody has read (非对方账号, 对方账户交易号) says no."""
+    text = unicodedata.normalize("NFKC", str(heading or "")).translate(SIMPLER)
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text).casefold()
+    text = re.sub(r"[\s_\-.:()\[\]【】]+", " ", re.sub(r"a/c", "acct", text)).strip()
+    words, at = [], 0
+    while at < len(text):
+        if text[at] == " ":
+            at += 1
+            continue
+        if text[at] in "/、":
+            words.append(_OR)
+            at += 1
+            continue
+        match, kind = next(((match, kind) for pattern, kind in (_PARTY_ENGLISH if text[at].isascii() else _PARTY_WORDS)
+                            if (match := pattern.match(text, at))), (None, None))
+        if not match:
+            return False
+        words.append(kind)
+        at = match.end()
+    said = "".join({_OTHER: "P", _ACCOUNT: "A", _BETWEEN: "b", _HOLDS: "h", _NUMBER: "n", _OR: "|", _OF: "o"}[word] for word in words)
+    # An account and a card of the same party count as one (账号/卡号).
+    return bool(re.fullmatch(r"b*P[bho]*An?(?:\|?An?)?|b*An?(?:\|?An?)?o?b*P", said))
+
+
 _LAID_OUT = re.compile(r"[\s\-‐–—_/.·]+")
 _MASKED = re.compile(r"[^\d]+")
 
