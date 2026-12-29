@@ -1551,6 +1551,19 @@ def written_as_one(case_id, keys):
             for pair in combinations(sorted({key for number in numbers for key in whole.get(number, ())}), 2)}
 
 
+def _declared_names(case_id):
+    """``{number: holder names}`` as the account tables of the case print them, for the account and the card of each entry."""
+    found = defaultdict(set)
+    for row in _query("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as holder
+            from (select json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
+                  join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
+                  where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
+            where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>''""", [case_id]):
+        for number in {account_keys.full_number(row[name] or "") for name in ("card", "account")} - {"", None}:
+            found[number].add(row["holder"])
+    return found
+
+
 def _named_apart(case_id, pairs):
     """Those of ``pairs`` of related numbers that the case names as two accounts: rows stand under a third number that is one
     of the two with a sequence, or the reverse, or the rows of each print a card and none in common."""
@@ -2156,6 +2169,8 @@ def _joined(case_id, withheld):
     for key, item in entities.items():
         if item["bank"]:
             issuers.setdefault(key, set()).add(balance_chain._issuer(item["bank"]))
+    # The holder's name where no row prints it.
+    declared = _declared_names(case_id)
     # Numbers with a row the comparison leaves out: one without a time, or without a direction.
     unlisted = {row["k"] for row in _query(f"""select distinct k from ({_OWN})
         where k in (select unnest(?::varchar[])) and (trade_time is null or dir is null)""", [case_id, keys])}
@@ -2327,8 +2342,9 @@ def _joined(case_id, withheld):
                                     stated=frozenset((left, right)) in one_by_table,
                                     named=lambda leg, held=(flows.get(left, {}), flows.get(right, {})): all(
                                         own_serials.issuperset(side.get(leg.posting()) or (None,)) for side in held),
-                                    received=lambda leg, held=names.get(left, set()) | names.get(right, set()): not unlisted & {left, right} and all(
-                                        strangers({name}, held) for key in (left, right) for _, name in parties[key][leg.posting()]))
+                                    received=lambda leg, held=[names.get(key) or declared.get(account_keys.full_number(key), set()) for key in (left, right)]:
+                                        not unlisted & {left, right} and all(strangers({name}, own) for own in held for key in (left, right)
+                                                                             for _, name in parties[key][leg.posting()]))
 
                 def in_table(proved=False):
                     if (told := listed_as(proved=proved)) is None or told.status == "same":

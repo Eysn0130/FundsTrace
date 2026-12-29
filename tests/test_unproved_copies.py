@@ -4,7 +4,7 @@ Each case is a couple of accounts of its own. Synthetic files only."""
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
@@ -501,38 +501,103 @@ def test_the_banks_own_numbers_prove_one_book(client, make_case, forms):
         assert (told[one][0], told[other][0]) == (48, 48 if once else held) and (waiting[tuple(sorted((one, other)))] == 0) == once, form
 
 
-def answer(client, case, verdict, own, row=0):
-    """One answer about one of the pairs that the rows of ``own`` stand in."""
+def answer(client, case, verdict, own, other, row=0):
+    """One answer about one of the questions between the rows of two numbers, and what the question says it decides."""
     pairs = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p join flows f on f.case_id=p.case_id and f.id=p.left_id
-        join flows g on g.case_id=p.case_id and g.id=p.right_id where p.case_id=? and ? in (f.self_account,g.self_account) order by f.trade_time,p.left_id""", [case, own])
+        join flows g on g.case_id=p.case_id and g.id=p.right_id where p.case_id=? and f.self_account in (?,?) and g.self_account in (?,?)
+        order by f.trade_time,p.left_id""", [case, own, other, own, other])
+    pair = pairs[row]
+    [shown] = [item for item in client.get(f"/api/v1/cases/{case}/same-side-groups/{pair['group_key']}/pairs").json()["items"]
+               if {item["left"]["id"], item["right"]["id"]} == {str(pair["left_id"]), str(pair["right_id"])}]
     told = client.post(f"/api/v1/cases/{case}/same-side-decisions", json={
-        "group_key": pairs[row]["group_key"], "member_ids": [str(pairs[row]["left_id"]), str(pairs[row]["right_id"])], "verdict": verdict,
+        "group_key": pair["group_key"], "member_ids": [str(pair["left_id"]), str(pair["right_id"])], "verdict": verdict,
         "analysis_revision": client.get(f"/api/v1/cases/{case}/stats").json()["analysis_revision"]})
     assert account_identity.wait_idle(60)
-    return told.status_code
+    return told.status_code, shown["covers_rows"], shown["covers_accounts"] and set(shown["covers_accounts"]) == {own, other}
 
 
-def test_one_answer_holds_for_every_row_one_table_lists_under_two_numbers(client, make_case):
-    """The user is asked once for the couple, not for each payment, and takes the answer back on any of its rows. Another couple,
-    or one that differs in a row, keeps its questions (ruling of 2026-12-29)."""
+def listed(books):
+    """One table that states each ``(own number, rows)`` below the other."""
+    return "\n".join([HEAD, *(line for own, rows in books for line in lines(own, rows).split("\n")[1:])])
+
+
+def test_one_answer_holds_for_the_rows_one_table_lists_alike_under_two_numbers(client, make_case):
+    """The user is asked once for the couple, is told how many rows that decides, and takes it back on any of them. Rows that only one
+    of the two has, or has twice, stay as they are; a couple with less than nine rows of ten alike, or with one payment under two
+    numbers of the bank, keeps every question (rulings of 2026-12-29)."""
     case, text = make_case("answers"), {}
-    for index, less in enumerate((0, 0, 1)):
+    for index, form in enumerate(("alike", "a row less", "three rows less", "another number")):
         rows = payroll(index, "seconds", 15, 1, True, True)
-        listed = (lines(account(index), rows) + lines(twin(index), rows[:len(rows) - less])).split("\n")[1:]
-        text[account(index)] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
+        second = {"a row less": rows[:-1], "three rows less": rows[:-3],
+                  "another number": [*rows[:-1], {**rows[-1], "number": rows[-1]["number"][::-1]}]}.get(form, rows)
+        text[account(index)] = listed([(account(index), rows), (twin(index), second)])
     brought(client, case, text)
 
     def state():
         found = Counter(questions(case))
-        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], *(found[tuple(sorted((account(index), twin(index))))] for index in range(3))
-    before = state()
-    assert before == (95, 16, 16, 15)
-    assert answer(client, case, "same", account(0), 3) == 200 and state() == (79, 0, 16, 15)
-    assert answer(client, case, "separate", account(0), 8) == 409  # Another row's answer says they are one: that is taken back first.
-    assert answer(client, case, "open", account(0), 8) == 200 and state() == before
-    assert answer(client, case, "separate", account(0), 2) == 200 and state() == (95, 0, 16, 15)
-    assert answer(client, case, "open", account(0), 5) == 200 and state() == before
-    assert answer(client, case, "same", account(2), 3) == 200 and state() == (94, 16, 16, 14)
+        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], *(found[tuple(sorted((account(index), twin(index))))] for index in range(4))
+
+    def told(verdict, index, row):
+        return answer(client, case, verdict, account(index), twin(index), row)
+    count, *asked = before = state()
+    assert asked[:3] == [16, 15, 13]
+    assert told("same", 0, 3) == (200, 16, True) and state() == (count - 16, 0, *asked[1:])
+    assert told("separate", 0, 8) == (409, 16, True)  # Another row's answer says they are one: that is taken back first.
+    assert told("open", 0, 8) == (200, 16, True) and state() == before
+    assert told("separate", 0, 2) == (200, 16, True) and state() == (count, 0, *asked[1:])
+    assert told("open", 0, 5) == (200, 16, True) and state() == before
+    assert told("same", 1, 14) == (200, 15, True) and state() == (count - 15, 16, 0, *asked[2:])
+    assert told("open", 1, 0) == (200, 15, True) and state() == before
+    for index in (2, 3):
+        assert told("same", index, 0) == (200, None, None) and state()[index + 1] == asked[index] - 1
+        assert told("open", index, 0)[0] == 200 and state() == before
+
+
+def test_a_row_that_stands_twice_keeps_its_own_question(client, make_case):
+    """Either of two equal rows may be the copy of either in the other list: the answer about the couple does not say which."""
+    case = make_case("twice")
+    rows = [payment(DAY + timedelta(days=min(turn, 10), seconds=min(turn, 10)), 700 + 13 * min(turn, 10), 0, "", PEER, "借") for turn in range(12)]
+    brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), rows, "none")})
+    before = Counter(questions(case))[tuple(sorted((account(0), twin(0))))]
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 24 and before > 10
+    assert answer(client, case, "same", account(0), twin(0), 1) == (200, 10, True)
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 14
+    assert Counter(questions(case))[tuple(sorted((account(0), twin(0))))] == before - 10
+
+
+def test_two_answers_settle_three_numbers_one_table_lists_alike(client, make_case):
+    """What is one with the first is one with the other: the third couple needs no answer of its own, and each answer that is taken
+    back takes its own rows along and no others."""
+    case, rows = make_case("three"), payroll(0, "seconds", 15, 1, True, True)
+    owns = account(0), twin(0), twin(1)
+    brought(client, case, {owns[0]: listed([(own, rows) for own in owns])})
+
+    def state():
+        found = Counter(questions(case))
+        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], *(found[tuple(sorted(pair))] for pair in combinations(owns, 2))
+    assert state() == (48, 16, 16, 16)
+    assert answer(client, case, "same", owns[0], owns[1], 2) == (200, 16, True) and state()[:2] == (32, 0)
+    assert answer(client, case, "same", owns[0], owns[2], 7) == (200, 16, True) and state() == (16, 0, 0, 0)
+    assert answer(client, case, "separate", owns[1], owns[2], 4)[0] == 409
+    assert answer(client, case, "open", owns[0], owns[1], 9) == (200, 16, True) and state()[0] == 32 and state()[2] == 0
+    assert answer(client, case, "open", owns[0], owns[2], 1) == (200, 16, True) and state() == (48, 16, 16, 16)
+
+
+def test_the_holders_name_may_stand_in_the_account_table_alone(client, make_case):
+    """The statement prints no name of its own: whether another party paid the holder is told by the name the account table gives."""
+    case, text, entries = make_case("declared"), {}, []
+    for index, payer in enumerate(("合成付款人甲", "合成户1")):
+        rows = paid_daily(index, payer=payer)
+        text[account(index)] = "\n".join([HEAD + ",对方户名", *(f"{line},{row['name']}" for line, row in zip(
+            listed([(account(index), rows), (twin(index), rows)]).split("\n")[1:], rows + rows))])
+        entries += [{**folder.account(own, own), "账户开户名称": f"合成户{index}"} for own in (account(index), twin(index))]
+    sent = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("accounts.zip", folder.archive([
+        ("SYN-R1/Synthetic bank账户信息.csv", folder.table("account", entries)),
+        ("scope.csv", folder.table("task", [{"请求单号": "SYN-R1", "银行名称": "Synthetic bank"}]))]))})
+    assert folder.complete(client, case, sent.json())["stage"] == "done"
+    brought(client, case, text)
+    asked = Counter(questions(case))
+    assert [asked[tuple(sorted((account(index), twin(index))))] for index in range(2)] == [0, 48]
 
 
 @pytest.mark.parametrize("form", ["one table", "two files"])

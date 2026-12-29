@@ -12686,6 +12686,31 @@
             ],
             "title": "Amount Difference"
           },
+          "covers_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Accounts"
+          },
+          "covers_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Rows"
+          },
           "judged": {
             "anyOf": [
               {
