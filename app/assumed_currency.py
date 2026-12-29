@@ -373,7 +373,8 @@ def keep(case_id, lent, joined, asked):
     kept = {flow_id: (lent[flow_id], False, True) for flow_id in told}
     for groups, one in ((asked, False), (joined, True)):
         for members in groups:
-            if not all(flow_id in lent for flow_id in members):
+            # A row the user said the currency of states it, for the other party's book too.
+            if not all(flow_id in lent and flow_id not in told for flow_id in members):
                 kept |= {copy: (lent[flow_id], one, copy in told) for flow_id in members if flow_id in lent
                          for copy in prints.get(flow_id, set()) | {flow_id} if copy in lent}
     _write_lent(case_id, kept)
