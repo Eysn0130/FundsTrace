@@ -134,7 +134,7 @@ def test_a_proved_midnight_stays_beside_an_unknown_time_of_the_same_day(client, 
 
 @pytest.mark.parametrize("written, stated", [
     ("2026-03-02 00:00:00", "2026-03-02"), ("2026/03/02 00:00:00", "2026-03-02"), ("2026-03-02", "2026-03-02"),
-    ("20260302000000", "2026-03-02"), ("2026/03/02 10:00:00", "2026/03/02 10:00:00"),
+    ("20260302000000", "2026-03-02"), ("2026年3月2日10:00:00", "2026年3月2日10:00:00"), ("2026年3月2日00:00:00", "2026-03-02"), ("2026/03/02 10:00:00", "2026/03/02 10:00:00"),
     ("2026-03-02T00:00:00+08:00", "2026-03-02T00:00:00")])
 def test_a_row_that_waits_for_its_direction_is_listed_the_same_way(client, database, opened, written, stated):
     case = opened(table(line(2, "", "50.00").replace("2026-03-02 10:00:00", written)))
@@ -158,7 +158,9 @@ def test_the_source_share_file_and_a_marked_posting():
 
 def test_the_time_of_an_original_cell_the_program_cannot_read():
     assert transaction_time.written_cell("05/03/2024 00:00:00", None) == "05/03/2024"
-    assert transaction_time.written_cell("05/03/2024 10:00", None) == "05/03/2024 10:00"
+    assert transaction_time.written_cell("05.03.2024 00.00.00", None) == "05.03.2024"
+    for timed in ("05/03/2024 10:00", "05.03.2024 10.00.00", "05.03.2024 00.00.01"):
+        assert transaction_time.written_cell(timed, None) == timed
 
 
 @pytest.mark.parametrize("value, utc, shown", [

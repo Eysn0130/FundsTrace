@@ -90,7 +90,7 @@ def written_cell(raw, stamp, utc=None):
     """``written`` for the text of an original's own cell and the time ``stamp`` the program reads in it, if any."""
     if utc is None and stamp is not None and stamp.time() == datetime.min.time():
         return stamp.date().isoformat()
-    return raw if utc is not None or not isinstance(raw, str) else re.sub(r"(?<=\d)[ T]+0?0:00(?::00(?:\.0+)?)?$", "", raw.strip())
+    return raw if utc is not None or not isinstance(raw, str) else re.sub(r"(?<=\d)[ T]+0?0([:.])00(?:\100(?:\.0+)?)?$", "", raw.strip())
 
 
 def written_times(value):

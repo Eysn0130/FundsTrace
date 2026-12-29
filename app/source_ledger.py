@@ -1658,7 +1658,7 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
-    from . import table_import
+    from . import table_import, table_structure_reading
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     # A payment the table prints twice waits once, at its first print.
     asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
@@ -1685,12 +1685,14 @@ def _open_rows(case_id):
         clocks = [clock for clock in clocks if clock["role"] in ("transaction", "unspecified")]
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks}
         time = times.pop() if len(times) == 1 else None
+        with table_structure_reading.reading(True):  # As an import reads the cell now.
+            stamp = table_import._time(time) if time else None
         items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": time,
                       # As a file for a reader states it: an unknown time of day by its day alone.
                       "written_time": time and transaction_time.written_cell(
-                          time, table_import._time(time), next((clock["utc"] for clock in clocks if clock.get("utc")), None)),
+                          time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None)),
                       "note": question["reason"],
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items
