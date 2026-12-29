@@ -54,6 +54,10 @@ with TestClient(app) as client:
         "observation_count": 2, "confirmed_event_count": 0, "unresolved_observation_count": 2,
         "count": {"lower": 0, "upper": 2},
         "totals": [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "250.02"}]}
+    assert snapshot["results"]["source_snapshot"]["certainty"] == snapshot["case"]["stats"]["certainty"]
+    certainty = {"state": "settled", "confirmed": {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "250.02"}]}, "open": {"cnt": 0, "amount_totals": []}}
+    assert snapshot["case"]["stats"].get("certainty") in (certainty, {"state": "pending", "confirmed": None, "open": None})
+    del snapshot["results"]["source_snapshot"]["certainty"], snapshot["case"]["stats"]["certainty"]
     assert snapshot["case"]["stats"] == {"flows": 2, "funds": expected_funds,
         "statistics_policy": "selected-transactions-v1", "amount_total": "250.02", "undecided_groups": [],
         "amount_totals": [{"currency": "CNY", "amount": "250.02"}], "accounts": 2, "import_coverage": {

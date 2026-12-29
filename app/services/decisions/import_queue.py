@@ -545,7 +545,9 @@ def plan(case_id, import_id, preview, *, layout=None):
                     if cell["column"] in seen:
                         seen[cell["column"]].add(row, cell["value"])
             if last is not None and last > header:
-                wanted[member, header] = last, {n: uses for n, (_named, uses) in possible.items()}
+                # The other open columns only for the rows a remembered suggestion shows of them.
+                wanted[member, header] = last, {**{n: () for n in headings if n not in scope["decided"]},
+                                                **{n: uses for n, (_named, uses) in possible.items()}}
             opened.append((member, header, prefix, columns, scope, headings, possible, seen, all_status_held))
     whole = import_options.survey(session, wanted, lambda: _live(case_id, import_id, revision))
     if not _live(case_id, import_id, revision):
@@ -555,6 +557,8 @@ def plan(case_id, import_id, preview, *, layout=None):
         read = whole.get((member, header))
         spread = _spread(session, regions[(member, header)], profile, columns, scope, read, possible,
                          (reserved.get((member, header), {}), fixed.get((member, header), {}))) if read else {}
+        # Rows only, never what they hold.
+        scope["shown_rows"] = {n: column.first_rows for n, column in (read or {}).items()}
         for n, (named, uses) in possible.items():
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
@@ -632,6 +636,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
+            "shown_rows": {column: import_options.first_rows(region.rows, region.cells[column])},
             "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties", "silent")}}, {item.column: item.heading or "" for item in columns}))
     return asks
 
@@ -802,6 +807,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
     checks, granted, barred = {}, {}, set()  # barred: measured fields whose basis allows an offer only
+    settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
 
@@ -827,6 +833,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                            column_evidence=column_evidence.VERSION,
                            procedure=procedures.digest(heading_meaning.PARTY_ACCOUNT.procedure if scope.get("second_book")
                                                        else COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+            if not scope.get("second_book"):  # A column settled before these reviews were asked is asked again.
+                current["reviews"] = import_assessed.REVIEWS
         # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
         current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
@@ -1036,13 +1044,17 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                              else (import_columns.answer(provider, asked, active=active), False))
         if settled or isinstance(decision, str):
             return decision
+        # "No standard field" and "can't tell" end the question without a proof: two judges who share that mistake
+        # would leave a readable column unread, and no check of the program would show it. So the review always looks.
+        closing = () if scope.get("second_book") else (import_columns.NEW_COLUMN,)
         if evidence.binding["review"] == "none":
             if scope.get("second_book"):
                 if heading_meaning.HELD_OUT:  # A held-out run without a review model measures nothing.
                     return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
-            if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
-                                abstain=(import_columns.ABSTAIN,)):
+            # Without a review host the first answers are kept as they are, and marked so that they can be asked again.
+            if gates.reviewable(decision.first, gates.contested(decision.gate, closing), threshold=import_columns.THRESHOLD,
+                                abstain=(import_columns.ABSTAIN,), always=True):
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         second_book = bool(scope.get("second_book"))
@@ -1052,9 +1064,22 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             decision = replace(decision, counts={**decision.counts, "review_asked": 1,
                                                  **({"review_recovered": 1} if named_as["recovered"] else {})})
         else:
+            taken_back = gates.contested(decision.gate, closing)
+            if not gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,)) and (
+                    taken_back.reason in ("first_closing", "first_abstained")):
+                # Only `always` asks here: the judges settled the column. What they said stands where the review can't
+                # come to its end, and a table that can't be read whole isn't put to it.
+                region = _whole_region(case_id, import_id, scope)
+                if region is None or not active():
+                    return "stale"
+                if not region:
+                    return decision
+                settled_by["judges"] = decision
+            if new_column := taken_back is not decision.gate:
+                decision = replace(decision, gate=taken_back, payload=None)
             decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                           threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                          measured=review_measured, active=active)
+                                          measured=review_measured, active=active, always=True)
         if not active():
             return "stale"
         # Even an independent match is only a proposal. If we have no
@@ -1163,6 +1188,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 elif stands:
                     # Checked whole, under a unit whose review votes were measured.
                     pass
+                elif new_column and result.answer == import_columns.NEW_COLUMN:
+                    # Judges and review say the same: the column is kept as an extra one, which settles no field.
+                    pass
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
                       and decision.gate.reason == "confidence_below_gate"
@@ -1200,10 +1228,20 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         checks.clear()
         granted.clear()
         barred.clear()
+        settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
             return decision
         gate = decision.review_gate or decision.gate
+        ended = _outcome(gate.reason)[0]
+        if "judges" in settled_by and ended == "stale":
+            return "stale"
+        if "judges" in settled_by and not gate.passed and (
+                ended not in registry.SETTLED or gate.reason in ("investigation_tool_failed", "input_over_budget")):
+            # The review was asked beyond what the judges left open and didn't end, or a tool failed or the table was too
+            # long for it: their answer stays, marked so that the user can have it reviewed again.
+            decision = replace(settled_by["judges"], counts={**decision.counts, "review_pending": 1, f"review_{gate.reason}": 1})
+            gate = decision.gate
         if not gate.passed:
             return decision
         column, field = decision.payload["column"], decision.payload["field"]
@@ -1308,6 +1346,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
+            **_shown_rows(scope, column),
             **material(decision),
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
@@ -1503,6 +1542,12 @@ def _field_shape(field, column, region, profile):
     return "fits"
 
 
+def _shown_rows(scope, column):
+    """Where the values the user sees beside a suggestion stand in the original (import_shown_values)."""
+    rows = scope.get("shown_rows", {}).get(column)
+    return {"shown_rows": rows} if rows else {}
+
+
 def _stage(case_id, import_id, revision, position, staged):
     with db.transaction() as con:
         con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
@@ -1550,6 +1595,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
                                               "region_last_row", "preview_revision")},
         "field": field, "column": column, "heading_sha256": rows[0]["heading_sha256"], "header_sha256": header,
         "basis": REMEMBERED, "proof": {"kind": "none"}, "admission": "confirm_required",
+        **_shown_rows(scope, column),
         "first": [], "review": None, "material_sha256": header, "material_counts": {},
         "runtime_revision": None, "gate": {}})
     return column

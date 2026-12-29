@@ -36,6 +36,8 @@ def _ordered_group(group, account, metadata):
 LIMITED = "limited"
 # A destination step answered by a balance: nothing left the account before the time it names.
 RETAINED = "retained_until"
+# An equal amount or sum whose share of the anchor the balances bound short of the whole, and one they cannot check.
+SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -339,7 +341,8 @@ def proven(case_id, account, anchor, direction):
     The rule reads a fixed window of the account's own ledger in the anchor's
     currency: from the anchor up to the next record of its kind (the next
     inflow, for a destination; the previous outflow, for a source), at most
-    PROOF_WINDOW records, nearest first. Proved:
+    PROOF_WINDOW records, nearest first. Proved is one of these two, and only where the balances show
+    that the whole of it came from the anchor (for a source, that the whole anchor came from it; ``_by_balances``):
 
     * ``exact_amount``: exactly one record of the window has exactly the
       anchor's amount;
@@ -367,7 +370,23 @@ def proven(case_id, account, anchor, direction):
     are the records the rule considered.
     """
     with one_reading():
-        return _proven(case_id, account, anchor, direction)
+        return _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
+
+
+def _by_balances(case_id, account, anchor, decision, direction):
+    """An equal amount or sum is a candidate, no proof: other money of the account may have paid it. It stands only
+    where its least share is the whole (``_proof``). A share the balances bound short of that is the answer for a source,
+    which nothing reads further (``SHARED``, with its ``proof``). A destination waits for the reading of the originals, which
+    states the range of every payment of the window (``trace_route``). Unchecked balances leave either open (``SUM_ALONE``)."""
+    if decision["status"] != "proven":
+        return decision
+    proof = _proof(case_id, account, anchor, decision, direction)
+    if proof["grade"] == BALANCE_PROVEN:
+        return decision
+    if proof["balance"] == "unverified":
+        return {"status": "pending", "rule": SUM_ALONE, "rows": [], "candidates": decision["candidates"]}
+    return {"status": "none" if direction == "source" else "pending", "rule": SHARED, "rows": [],
+            "candidates": decision["candidates"], "shared": [str(row["id"]) for row in decision["rows"]], "proof": proof}
 
 
 _reading = threading.local()
@@ -1984,7 +2003,7 @@ OTHER_LEDGER = "other_ledger"
 # A unique amount match can be strong even when no part of the debit must
 # come from the selected credits. Scores are not percentages of principal.
 BALANCE_PROVEN, BALANCE_PARTIAL, AMOUNT_MATCH = "balance_proven", "balance_partial", "amount_match"
-GRADE_SCORES = {BALANCE_PROVEN: 100, BALANCE_PARTIAL: 70, AMOUNT_MATCH: 95}
+GRADE_SCORES = {BALANCE_PROVEN: 100, BALANCE_PARTIAL: 70, AMOUNT_MATCH: 0}
 
 
 def _figure(units, currency):

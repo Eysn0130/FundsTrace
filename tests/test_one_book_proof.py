@@ -40,7 +40,10 @@ def _moves(transfers=30, paid_to=(B,)):
                  (at + timedelta(hours=5), SOURCE, "合成来源", Decimal(400 + n), f"SYN-C{70301 + 7919 * n}")]
         theirs += [(at + timedelta(seconds=n % 40), A, "张三", amount, f"SYN-B{80407 + 6151 * n}"),
                    (at + timedelta(hours=9), f"{SHOP[:-4]}{7001 + 31 * n}", "合成商店", -Decimal(20 + n), f"SYN-D{80407 + 6151 * n}")]
-    return ours, theirs
+    # B buys twice on each of those days: what is paid at many hours of the day shows the holder's own book.
+    evenings = [(START + timedelta(days=2 * n, hours=12, minutes=7 * n), f"{SHOP[:-4]}{7001 + 31 * (n % 7)}", "合成商店", -Decimal(60 + n), f"SYN-E{80407 + 6151 * n}")
+                for n in range(transfers)]
+    return ours, theirs + evenings
 
 
 def _import(client, make_case, numbers, ours, theirs, *, short=True, lacking=()):
@@ -50,7 +53,7 @@ def _import(client, make_case, numbers, ours, theirs, *, short=True, lacking=())
     for place, number in enumerate(numbers):
         lines = _statement(number, "李四", theirs)
         if short and place:
-            del lines[4 * place + 2]  # a purchase
+            del lines[3 * place + 2]  # a purchase
         lines = [line for line in lines if (number, line.split(",")[8].strip()) not in lacking]
         text += "".join(lines)
     register(client, cid, ("b.csv", text.encode()), timeout=120)

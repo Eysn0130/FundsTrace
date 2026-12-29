@@ -1,6 +1,7 @@
 """Synthetic in-process API fixtures; never attach to an existing server."""
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 import pytest
@@ -94,8 +95,17 @@ def former_amount_sign_reading(monkeypatch):
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", False)
 
 
+def _still_at_work(request, what):
+    """The message for work that outlived its test. The stacks of all threads go to the log now: the next test may wait
+    for what that work holds and never end."""
+    import faulthandler
+    print(f"\n{what} outlived its test: {request.node.nodeid.encode('ascii', 'backslashreplace').decode()}", file=sys.__stderr__, flush=True)
+    faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+    return f"{what} outlived its test"
+
+
 @pytest.fixture
-def database(tmp_path, monkeypatch):
+def database(request, tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     _reset_first_screen()
     # A re-read starts at once after a test's own requests; the pauses have tests of their own.
@@ -124,15 +134,15 @@ def database(tmp_path, monkeypatch):
     upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database
     worker = upgrade_reread._worker
     assert upgrade_reread._running is None and (worker is None or not worker.is_alive()), (
-        "a background re-read outlived its test")
+        _still_at_work(request, "a background re-read"))
     # Background tracing refreshes finish on this database, never on the next test's.
     import threading
     for thread in threading.enumerate():
         if thread.name.startswith("trace-refresh") and thread is not threading.current_thread():
             thread.join(timeout=120)
-            assert not thread.is_alive(), "a background tracing refresh outlived its test"
+            assert not thread.is_alive(), _still_at_work(request, "a background tracing refresh")
     from app import account_identity
-    assert account_identity.stop(120), "a background reading of ledger identities outlived its test"
+    assert account_identity.stop(120), _still_at_work(request, "a background reading of ledger identities")
     with db._lock:
         if db._con is not None:
             db._con.close()

@@ -7,6 +7,10 @@ on:
     branches: [main, 'train/**']
     paths:
       - desktop/agent-guard/**
+      # Whatever opens a window or a session, and the Electron version, may ask outside by itself.
+      - desktop/*.cjs
+      - desktop/package.json
+      - desktop/package-lock.json
       - desktop/harness/workbench/data-guard.mjs
       - desktop/harness/workbench/share-guard.mjs
       - desktop/harness/workbench/ask-guard.mjs
@@ -15,13 +19,10 @@ on:
       - desktop/harness/tests/file-results.mjs
       - desktop/harness/workbench/gateway.mjs
       - desktop/harness/client/embed/**
-      - desktop/host-policy.cjs
       - desktop/harness/tests/ask-guard*
       - desktop/harness/tests/nothing-outside.mjs
       - desktop/harness/workbench/host.mjs
       - desktop/harness/workbench/profile-sync.mjs
-      - desktop/scratch.cjs
-      - desktop/source-copies.cjs
       - app/originals.py
       - tests/test_originals.py
       - tests/test_private_folders.py

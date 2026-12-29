@@ -1,4 +1,4 @@
-import type { ColumnUseDecisions, DirectionValues, ImportJob, ImportPreview, ImportSession, PartyColumn } from '../../../contracts/api-v1';
+import type { ColumnSuggestionValues, ColumnUseDecisions, DirectionValues, ImportJob, ImportPreview, ImportSession, PartyColumn } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
@@ -24,6 +24,8 @@ export interface ImportItem {
   /** An estimate (0-99) of the upload the running preview has interpreted, from its progress channel. */
   previewPercent?: number;
   columnDecisions?: ColumnUseDecisions['decisions'];
+  /** Original values of the suggested columns, by position. */
+  columnValues?: Record<string, ColumnSuggestionValues['columns'][number]['values']>;
   columnQuestions?: ColumnUseDecisions['questions'];
   columnsPending?: number;
   checkedColumns?: string[];
@@ -61,4 +63,4 @@ export interface ImportWorkflow {
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;
-  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;
+  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; valueRetryMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;

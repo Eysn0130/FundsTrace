@@ -20,7 +20,7 @@ OUTCOMES = ("adopted", "suggested", "undecided", "over_budget", "failed", "not_e
 SETTLED = frozenset({"adopted", "suggested", "undecided", "over_budget"})
 # Reasons the base records; a domain adds its own with register_reasons.
 _REASONS = {
-    "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
+    "first_disagree", "first_abstained", "first_closing", "confidence_invalid", "confidence_below_gate",
     "model_not_enabled", "model_error", "model_timeout", "model_interrupted", "decision_error", "runtime_failed",
     "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
@@ -193,7 +193,7 @@ _PAIR_TRACE = {
                    "counts_unequal", "lone_nearby", "both_ledgers_broken", "counter_records", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
                    "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
                    "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
-                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
+                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown", "balance_share", "equal_sum_alone",
                    "destination_withdrawn", "judgment_record_gone",
                    # A unit the user overturned, or whose calibration was withdrawn, writes nothing.
                    "assessed_paused", "assessed_withdrawn"},

@@ -21,7 +21,13 @@ One second, which one of the two writes more finely    as two rows of one second
 
 Rows of two files meet one to one, those that write most alike first. What one file lists several times within minutes are
 payments of their own and are never compared with each other. That two files agree otherwise keeps no pair quiet: each
-of them should list both payments."""
+of them should list both payments.
+
+A row that says 冲正 and nothing else of it, and repeats the way, number and balance of a payment, is no late print of that
+payment: ``case_reversals`` finds which one it takes back, or asks. The same holds for 冲账 with a minus and the payment's
+own number, which prove it there. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stands on payments as well and stays
+asked, and so does a pair where another earlier row may be the payment (``_taken_back``)."""
+import re
 from collections import defaultdict, deque
 from datetime import time, timedelta
 from functools import lru_cache
@@ -29,7 +35,7 @@ from heapq import merge
 from itertools import combinations, islice
 from typing import NamedTuple
 
-from . import account_identity, db
+from . import account_identity, db, table_amount_sign as sign
 from .services import import_posting_overlap
 
 # Rows that share a number or a balance are compared so far apart: clocks that differ stay within a day.
@@ -46,12 +52,15 @@ BOTH = "number and balance"
 
 
 class Pair(NamedTuple):
-    """Two flows that may be one payment: what they share (``kind``), whether that proves it, and how far apart they are."""
+    """Two flows that may be one payment: what they share (``kind``), whether that proves it, how far apart they are, and
+    whether they write two numbers that tell nothing: one is a counter's, a short one or a voucher's, or the two are of unlike
+    kinds (``same_side_pairs._BankNumbers``)."""
     left: int
     right: int
     kind: str
     one: bool
     apart: timedelta
+    counted: bool = False
 
 
 # The files whose rows state a flow; the sheets of one workbook are one file.
@@ -165,8 +174,40 @@ class _Slot:
         return any((there, here) in left for here, there in left)
 
 
+# The words a row that takes a payment back says of itself; another word beside one (冲正后重发, 冲销借款) says something else.
+_PLAIN = re.compile("(?:转账|转帐|交易)?(?:" + "|".join(sign.REVERSAL_WORDS) + ")(?:交易)?")
+_AGAIN = re.compile("[重补補再]")
+
+
+def _plain(text):
+    """Whether cells say that the row takes a payment back, and none of them says more of a reversal or a new payment."""
+    cells = [cell.strip() for cell in text.split("；") if cell.strip()]
+    return any(map(_PLAIN.fullmatch, cells)) and not any(
+        _AGAIN.search(cell) or not _PLAIN.fullmatch(cell) and (sign.reversal(cell) or sign.offset(cell)) for cell in cells)
+
+
+def _taken_back(slot, books, one, other):
+    """Whether the later of two rows takes a payment back, and of all rows before it only the earlier may be that payment.
+    Where the two write one number, that is what tells which rows may be, however long before."""
+    first, second = (one, other) if one["moment"] <= other["moment"] else (other, one)
+    number = second["number"] if first["number"] == second["number"] else ""
+    if first["back"] or not (second["back"] == "word" or second["back"] == "minus" and number):
+        return False
+    if number and any(moment < second["moment"] and moment != first["moment"] for moment in books.numbered[second["own"], second["paid"], number]):
+        return False
+    return not any(row["id"] != first["id"] and not row["back"] and second["moment"] - WITHIN < row["moment"] <= second["moment"]
+                   and (not number or row["number"] == number)
+                   and not (row["moment"] == first["moment"] and _alike(row, first) and slot.files[row["id"]].isdisjoint(slot.files[first["id"]]))
+                   for row in slot.rows)
+
+
 def _mark(row):
     return row["number"], row["balance"], row["other"], row["called"]
+
+
+def _marked(row):
+    """``_mark`` with all that tells how a row is weighed against another."""
+    return *_mark(row), row.get("kinds")
 
 
 @lru_cache(maxsize=100_000)
@@ -174,10 +215,23 @@ def _party(one, other):
     return account_identity.same_party(one, other)
 
 
+def _counted(one, other):
+    """Whether the number of one of the two is no number of the bank's own, or the two are of unlike kinds
+    (``same_side_pairs._two_of_a_kind``): two that differ then tell nothing."""
+    from .same_side_pairs import _two_of_a_kind
+    return one["counter"] or other["counter"] or bool(one["number"] and other["number"]) and "kinds" in one and "kinds" in other and not _two_of_a_kind(one["kinds"], other["kinds"])
+
+
+def _vouched_apart(one, other):
+    """Whether a row whose voucher stands in for its number states another voucher, or another number of one kind, than the other."""
+    from .same_side_pairs import _two_of_a_kind
+    return not (one["number"] and other["number"]) and "kinds" in one and "kinds" in other and _two_of_a_kind(one["kinds"], other["kinds"], issued=True)
+
+
 def _alike(one, other):
     """Whether nothing that both rows write tells them apart."""
-    return not any(one[field] not in ("", None) and other[field] not in ("", None) and one[field] != other[field]
-                   for field in ("number", "balance")) and _party((one["other"], one["called"]), (other["other"], other["called"])) != "apart"
+    return not _vouched_apart(one, other) and not any(one[field] not in ("", None) and other[field] not in ("", None) and one[field] != other[field]
+                   for field in (("balance",) if _counted(one, other) else ("number", "balance"))) and _party((one["other"], one["called"]), (other["other"], other["called"])) != "apart"
 
 
 class _Books:
@@ -202,10 +256,11 @@ class _Books:
             if row["balances"] > 1 or row["n"] == 1:
                 self.moves.add((row["own"], row["file"]))
         numbered = sorted({slot.rows[0]["own"] for slot in slots if any(row["number"] for row in slot.rows)})
-        lists = defaultdict(list)
+        lists, self.numbered = defaultdict(list), defaultdict(set)
         for row in db.q_raw(setup + " select own,file,moment,paid,number from placed where number<>''",
                             [case_id, numbered, case_id, case_id]) if numbered else ():
             lists[row["own"], row["file"]].append((row["moment"], row["paid"], row["number"]))
+            self.numbered[row["own"], row["paid"], import_posting_overlap.stated_trade_no({"trade_no": row["number"]})].add(row["moment"])
         # In each file by itself: the other file writes the same number at another time.
         self.issued = {}
         for place, listed in lists.items():
@@ -247,7 +302,7 @@ def _tell(one, other, books, files):
     party = _party((one["other"], one["called"]), (other["other"], other["called"]))
     real = numbers == "same" and all(any(row["number"] in books.issued.get((row["own"], file), ()) for file in files[row["id"]])
                                      for row in (one, other))
-    if numbers == "distinct":
+    if numbers == "distinct" and not _counted(one, other) or _vouched_apart(one, other):
         return (BALANCE, False) if even else None
     if real and even:
         return BOTH, not books.came_back(one, other)
@@ -287,7 +342,7 @@ def _matched(slot, books):
             for later in islice(listed, at + 1, None):
                 if later["moment"] - row["moment"] >= WITHIN or weighed == WEIGHED:
                     break
-                if _comparable(row, later) and slot.loose(row, later):
+                if _comparable(row, later) and slot.loose(row, later) and not _taken_back(slot, books, row, later):
                     weighed += 1
                     if (told := _tell(row, later, books, files)) and told[0] != TIME:
                         found[row["id"], later["id"]] = row, later, told
@@ -305,11 +360,11 @@ def _matched(slot, books):
     def told(one, other):
         """What two rows close in time share, or None. What they write is weighed once for all rows that write it."""
         first, second = (one, other) if (one["moment"], one["id"]) <= (other["moment"], other["id"]) else (other, one)
-        if not _comparable(first, second) or second["moment"] - first["moment"] > CLOSE:
+        if not _comparable(first, second) or second["moment"] - first["moment"] > CLOSE or _taken_back(slot, books, first, second):
             return None
         if _finer(first, second):
             return (found := _tell(first, second, books, files)) and found[0] == TIME and found or None
-        key = _mark(first), _mark(second), first["placed"], second["placed"]
+        key = _marked(first), _marked(second), first["placed"], second["placed"]
         if key not in said:
             said[key] = (found := _tell(first, {**second, "moment": first["moment"]}, books, files)) and found[0] == TIME and (TIME, False) or None
         return said[key] and books.overlap(first, second, files) and said[key] or None
@@ -380,7 +435,7 @@ def _in_turn(left, right, told):
     waiting, at, taken = {}, 0, []
     for one in left:
         while at < len(right) and right[at]["moment"] - one["moment"] <= CLOSE:
-            waiting.setdefault((_mark(right[at]), right[at]["placed"]), deque()).append(right[at])
+            waiting.setdefault((_marked(right[at]), right[at]["placed"]), deque()).append(right[at])
             at += 1
         for mark, rows in list(waiting.items()):
             while rows and one["moment"] - rows[0]["moment"] > CLOSE:
@@ -393,12 +448,32 @@ def _in_turn(left, right, told):
     return taken
 
 
-def pairs(case_id):
+def _backs(case_id, rows):
+    """{flow: how a file writes that it takes a payment back}: "word" for 冲正 and nothing else of it, "minus" for 冲账 with
+    a minus, "" for any other wording of a reversal."""
+    found = {}
+    for row in db.q_raw(f"""
+            select fs.flow_id,json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting
+            from (select unnest(?::bigint[]) id) l join flow_sources fs on fs.case_id=? and fs.flow_id=l.id
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where r.disposition in ('imported','duplicate') and contains(r.details_json,'"{sign.POSTING_FIELD}"')""", [sorted(rows), case_id]):
+        posting = sign.read_posting(row["posting"]) or {}
+        if row["role"] == "reversal" and not posting.get("offset"):
+            found[row["flow_id"]] = "word" if _plain(rows[row["flow_id"]]["summary"]) else ""
+        elif posting.get("offset"):
+            found[row["flow_id"]] = "minus" if posting["sign"] == "-" else ""
+    return found
+
+
+def pairs(case_id, bank=None):
     """Every ``Pair`` of the case."""
-    from .same_side_pairs import _filled, _vouched, _zeros_alone
+    from .same_side_pairs import _BankNumbers, _filled, _number_text, _vouched, _zeros_alone
     legs, files = _legs(case_id)
     listed = defaultdict(list)
     for row in legs:
+        # Told below, for the rows that are left: until then a number that differs makes no twin.
+        row["counter"] = False
         listed[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
     slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
     if not slots:
@@ -407,24 +482,35 @@ def pairs(case_id):
     _filled(case_id, list(rows.values()))
     zeros = _zeros_alone(case_id, {row["id"] for row in rows.values() if row["balance"] == 0})
     vouched = _vouched(case_id, {row["id"] for row in rows.values() if row["number"]})
+    bank = bank or _BankNumbers(case_id)
+    bank.read({row["own"] for row in rows.values() if row["number"]})
+    backs = _backs(case_id, rows)
     for row in rows.values():
+        row["back"] = backs.get(row["id"], "")
         number = import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
-        row["number"] = number if number.strip("0") and row["id"] not in vouched else ""
+        row["stated"] = number if number.strip("0") else ""
+        row["number"] = row["stated"] if row["id"] not in vouched else ""
         row["balance"] = None if row["id"] in zeros else row["balance"]
+        row["counter"] = bool(row["number"]) and not bank.issued(row["own"], row["number"], row["moment"])
         row["placed"] = frozenset(files[row["id"]])
+    numbered = [row for slot in slots if len({row["stated"] for row in slot.rows} - {""}) > 1 for row in slot.rows if row["stated"]]
+    bank.read_kinds(row["id"] for row in numbered)
+    for row in numbered:
+        row["kinds"] = bank.kinds[row["id"]]
     slots = [slot for one in slots if (slot := _Slot(one.rows, files)).open()]
     if not slots:
         return []
     books = _Books(case_id, slots)
-    return [Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"])
+    return [Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"],
+                 _number_text(one["stated"], other["stated"]) == "distinct" and (_counted(one, other) or not bank.of_a_kind(one["id"], other["id"])))
             for slot in slots for one, other, kind, proved in _matched(slot, books)]
 
 
-def compared(case_id):
+def compared(case_id, bank=None):
     """``(full, partial, rows)`` for ``same_side_pairs._groups``: one payment by rule, and what is asked. Rows of sources
     that keep their own rules, that bear a verified voucher or belong to a confirmed event stay as they are."""
     from .same_side_pairs import _confirmed, _numbers_differ, _rows
-    if not (near := pairs(case_id)):
+    if not (near := pairs(case_id, bank)):
         return set(), set(), {}
     flows = {flow_id for pair in near for flow_id in pair[:2]}
     rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
@@ -437,7 +523,7 @@ def compared(case_id):
         both = [rows[flow_id] for flow_id in ends]
         if any(left["scope"] and right["scope"] and left["scope"] != right["scope"] for left in both[0] for right in both[1]):
             continue
-        differ = _numbers_differ(*both)
+        differ = _numbers_differ(*both, counted=pair.counted)
         if differ and pair.kind == TIME:
             continue
         (full if pair.one and not differ else partial).add(ends)

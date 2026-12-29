@@ -937,6 +937,10 @@ def names_party(entries):
     return {entry["member_path"] for entry in entries if entry["field"] == import_party_proof.FIELD}
 
 
+# Which first answers the review is asked about: also two sure ones that name no field.
+REVIEWS = "reviews-new-and-none-v1"
+
+
 def question(narrowed, second_book=False):
     """The question version a unit is calibrated under: packet, options and this check. A second-book question also
     asks the first models what the heading names. The review answers on the program's lines, which are part of it."""
@@ -947,7 +951,7 @@ def question(narrowed, second_book=False):
         # A unit is named without a plus sign.
         return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION, evidence))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
-    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}|{evidence}"
+    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}|{evidence}|{REVIEWS}"
 
 
 def _reader(session, request, profile):

@@ -20,11 +20,12 @@ def test_minute_bounds_in_both_directions(client, make_case, credit, debit, orde
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
     incoming, outgoing = ids[B, A, "100.00"], ids[A, C, "100.00"]
-    for direction, anchor, peer in (("target", incoming, outgoing), ("source", outgoing, incoming)):
+    for direction, anchor in (("target", incoming), ("source", outgoing)):
         decision = trace(client, cid, anchor, direction)
         if ordered:
-            assert decision["picked_ids"] == [peer]
-            assert decision["decision"]["status"] == "proven"
+            # The order is known, and no balance says what paid for it.
+            assert decision["picked_ids"] == []
+            assert decision["decision"] == {"status": "pending", "rule": "equal_sum_alone"}
         else:
             assert decision["picked_ids"] == []
             assert decision["decision"]["status"] == "pending"
@@ -50,9 +51,9 @@ def test_compact_zero_seconds_is_an_instant_in_both_directions(client, make_case
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     incoming, outgoing = ids[B, A, "100.00"], ids[A, C, "100.00"]
-    for direction, anchor, peer in (("target", incoming, outgoing), ("source", outgoing, incoming)):
+    for direction, anchor in (("target", incoming), ("source", outgoing)):
         result = trace(client, cid, anchor, direction)
-        assert result["picked_ids"] == [peer] and result["decision"]["status"] == "proven"
+        assert result["picked_ids"] == [] and result["decision"] == {"status": "pending", "rule": "equal_sum_alone"}
 
 
 def test_old_minute_window_rechecks_after_reopen(client, make_case, monkeypatch):
@@ -77,6 +78,7 @@ def test_old_minute_window_rechecks_after_reopen(client, make_case, monkeypatch)
     assert tracing.needs_refresh(cid)
     tracing.refresh_all()
     view = graph(client, cid)
-    assert not view["trace_stale"] and not view["trace_pending"]
-    assert set(view["tracked_ids"]) == {int(incoming), int(outgoing)}
+    # The order is known now; no balance says what paid for the payment.
+    assert not view["trace_stale"] and [dot["reason"] for dot in view["trace_pending"]] == ["equal_sum_alone"]
+    assert view["tracked_ids"] == [int(incoming)]
     assert not tracing.needs_refresh(cid)
