@@ -36,6 +36,10 @@ pub struct Sample {
     pub driver_ok: bool,
     pub sm: u16,
     pub cuda_binary_compatible: bool,
+    #[serde(default)]
+    pub cuda124_image: bool,
+    #[serde(default)]
+    pub cuda135_image: bool,
     pub vulkan_supported: bool,
 }
 
@@ -54,7 +58,8 @@ impl Sample {
             fresh: self.age_ms <= 1000,
             driver_verified: self.driver_ok && self.driver > 0,
             vulkan_ok: self.vulkan_supported,
-            cuda_ok: self.cuda_binary_compatible,
+            cuda124_ok: self.cuda_binary_compatible && self.cuda124_image,
+            cuda135_ok: self.cuda_binary_compatible && self.cuda135_image,
             sm: self.sm,
             driver: self.driver,
             on_ac: self.on_ac,
@@ -196,6 +201,8 @@ mod tests {
             driver_ok: true,
             sm: 86,
             cuda_binary_compatible: true,
+            cuda124_image: true,
+            cuda135_image: true,
             vulkan_supported: true,
         }
     }

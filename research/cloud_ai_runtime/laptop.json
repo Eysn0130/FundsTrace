@@ -29,6 +29,8 @@
     "driver_ok": true,
     "sm": 86,
     "cuda_binary_compatible": true,
+    "cuda124_image": true,
+    "cuda135_image": true,
     "vulkan_supported": true
   }]
 }

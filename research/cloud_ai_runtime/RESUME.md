@@ -5,20 +5,22 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M16 Verify repeated scoped chat and preserve missing source refusals
-Parent c460fd71fa585ac50cb64588ab88860f1810bab7. Verify this candidate with git rev-parse HEAD and remote.
-M14 binary in the M15 isolated collector. Both ABBA arms 24/24 correct,
-identical answers and budgets. Native host first content P50/P95 seconds
-18.57/30.83 uncached vs 2.32/29.34 scoped. Correct per wall minute
-2.69 vs 6.16. 6264 of 9822 cached, none across scope changes. Peak up
-0.74 GiB. A/B/A DSH histories serial vs resident matched 9/9 ranks, six
-vs two starts but 0/3 grounded replies on both. Keep refusals. RESULTS.md.
-Active /workspace/ft5 session 23235 (wait cell 552 then collect returned
-session ID) ik-no-cache and mrs BF16/F16 diagnostics, then live-probe.log,
-m16-build.log, verified.json, lifetime/circuit/faults-m16 in dev. New
-Rust and experimental CLI files intentionally still in progress. Preserve
-all changes. Next check build, pilot logs and monitors, correct live CLI
-driver, run multi-session, Q profiles and frozen blind collection.
+### M17 Verify pre-exec cleanup, per-role recovery and laptop policy matrix
+Parent bb305b654340bd17ce253ed4fb43714ac3e18967. Verify this candidate with git rev-parse HEAD and remote.
+Binary 784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450.
+21 Rust including 7488 simulated vectors, Clippy, 31 Python. Published
+model, server, DSH and Node metadata rechecked, see evidence/verified.json.
+Missing D3 mount blocked third pair and allowed retrieval. Supervisor
+death during loading and serving reaped both groups. Independent restart
+matched direct bytes. 27/27 explicit dispositions, duplicate ID refused.
+No survivor, no OOM. See evidence/resilience.json. BF16 and F16 both hit
+the 13 GiB virtual limit. ik no-RAM-cache diagnostic completed unqualified.
+New experimental live CLI pilot first failed session setup twice due to
+returned setup value, fixed and dry denial passed. Session 98675 in
+/workspace/ft5/dev runs live-memory then live-source. Check results before
+claiming credit. Next finish scoped multi-session DSH, preemption/revocation,
+recheck new binary, controlled ik and Q profiles, commit blind spec then
+collect and reveal. Keep every failure and earlier controls.
 
 ## Permanent priority · ordinary Windows laptops
 

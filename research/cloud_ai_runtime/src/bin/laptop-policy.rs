@@ -2,6 +2,18 @@
 use ft_lab::laptop::{simulate, Vector};
 use std::io::{self, Read};
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--matrix"] {
+        println!(
+            "{}",
+            ft_lab::matrix::matrix().expect("simulation invariant")
+        );
+        return;
+    }
+    if !args.is_empty() {
+        eprintln!("use --matrix or provide one simulation on stdin");
+        std::process::exit(2);
+    }
     let mut input = Vec::new();
     io::stdin()
         .take(65537)

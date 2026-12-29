@@ -111,6 +111,26 @@ impl Job {
     }
 }
 
+/// Count consecutive unexpected failures of a role. A successful sibling
+/// may neither hide a defective role nor be disabled by it.
+#[derive(Default)]
+pub struct Circuit(HashMap<&'static str, u8>);
+
+impl Circuit {
+    pub fn failed(&mut self, role: &'static str) {
+        let n = self.0.entry(role).or_default();
+        *n = n.saturating_add(1);
+    }
+    pub fn completed(&mut self, role: &'static str) {
+        self.0.remove(role);
+    }
+    pub fn blocked(&self, lane: Lane) -> bool {
+        lane.roles()
+            .iter()
+            .any(|r| self.0.get(r).copied().unwrap_or(0) >= 2)
+    }
+}
+
 #[derive(Default)]
 pub struct Queue {
     live: HashMap<u64, (u64, Option<(Scope, Lane)>)>,
@@ -290,6 +310,24 @@ mod tests {
     }
     fn job(id: u64, s: Scope, l: Lane) -> Job {
         Job::new(id, l, s, "x".into(), 5000, Instant::now()).unwrap()
+    }
+    #[test]
+    fn circuit_is_local_to_the_broken_role() {
+        let mut c = Circuit::default();
+        c.failed(D3);
+        assert!(!c.blocked(Lane::Pair));
+        c.completed(D1);
+        c.failed(D3);
+        assert!(c.blocked(Lane::Pair));
+        assert!(!c.blocked(Lane::Chat));
+        c.failed(Q);
+        c.completed(Q);
+        c.failed(Q);
+        assert!(!c.blocked(Lane::Review));
+        c.failed(Q);
+        assert!(c.blocked(Lane::Chat));
+        assert!(c.blocked(Lane::Review));
+        assert!(!c.blocked(Lane::Lookup));
     }
     #[test]
     fn fairness() {

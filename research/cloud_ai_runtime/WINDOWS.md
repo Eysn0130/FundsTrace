@@ -112,3 +112,27 @@ Require three kinds of proof for an accelerated row. First, the attested child l
 | GTX 10 and CUDA 13, or an unknown driver with a named RTX adapter | Refuse that backend even with ample free memory |
 
 These are expected decisions. Policy tests remain unexecuted.
+
+## Offline policy exercise
+
+[The Rust cross-product](src/matrix.rs) and [summary](evidence/laptops.json)
+are entirely simulated. The 13 inventory examples, including CPU-only, cross
+3 host capacities, 2 logical contexts, 1 or 2 slots, 3 chassis states and
+16 operating conditions for 7,488 vectors. CUDA 12.4 and 13.5 now require
+separate compatible-image flags in addition to the verified driver, SM and
+identity checks. Missing flags deny that family. Integrated devices are
+listed first in the hybrid fixtures. No shared-memory input is accepted.
+The measured GGUF header has 32 blocks, attention every fourth block,
+4 KV heads and 256 elements for each key and value. The dense F16 KV floor
+is 1,024 MiB per 32K slot. The shared physical context stays at 32K even
+for a 16K review budget. The illustrative additional slot charge is 1,536
+MiB. No simulator estimate is a calibrated allocation bound.
+
+With the illustrative available-display vectors on 16 GiB hosts, the
+highest fitting layer counts are 8, 16, 24 and 33 at 4, 6, 8 and 16 GiB
+respectively. Those numbers come from invented memory envelopes and serve
+only to test the rejection logic. Do not send them to a model server.
+The busy-display, missing-identity, battery, hot, TGP, pending allocation
+and integrated-only probes admitted no offload. RAM pressure, exhausted
+commit and import holds also denied CPU. The CPU-to-device choice remains
+unavailable to the live Linux scheduler. No Windows or GPU job ran.

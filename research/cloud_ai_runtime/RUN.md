@@ -199,3 +199,44 @@ python3 -B "$P/alternate.py" "$R" ik qwen35-9b "$R/dev/input" "$R/dev/ik_qwen35-
 
 The dedicated comparison driver cannot choose a foreign engine for a Rust
 request. Preserve the 13 GiB process address-space limit on this VM.
+
+## Rechecking inputs and cleanup
+
+```sh
+python3 -B "$P/provenance.py" "$R" --download
+"$R/target/release/laptop-policy" --matrix
+for name in lifetime circuit faults; do
+  python3 -B "$P/isolate.py" "$R" "$R/dev/$name-recheck" "$name"
+done
+python3 -B "$P/resilience_report.py" "$R/dev" -recheck
+```
+
+The metadata download fetches only public publisher records if absent.
+Retain the pinned Node distribution as `$R/node.tar.xz`. A later offline
+check can omit `--download`. [Verification receipt](evidence/verified.json)
+includes role, immutable revision, bytes, digest, GGUF header fields,
+publisher README digest, release identity, reviewed Node, npm, CLI and the
+local inventory. It excludes templates, token tables and binaries.
+See [the original notices](../../THIRD_PARTY_NOTICES.md#L33-L40) and
+[Liquid AI terms](https://huggingface.co/LiquidAI/d1-2B-GGUF/blob/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/LICENSE)
+including the revenue threshold in sections 1 and 5 before any commercial
+deployment. No license or distribution permission is inferred here.
+
+The fault suites require the isolated namespace. The circuit test omits
+a read-only mount and never modifies the verified D3 file. It expects
+two failed starts, refusal of the third pair and a successful unrelated
+embedding. An open circuit requires a new verified supervisor for retry.
+A duplicate submission receives a negative acknowledgement and cannot
+replace its live predecessor. The lifetime test kills the owned supervisor
+during startup and during an active pair. A private subreaper collects the
+adapters and servers. The new host starts from the original complete packet
+and compares both native digests to the direct control.
+
+The separate in-memory CLI diagnostic uses an ephemeral 32K profile and
+a lab driver in place of the one-shot entry. It leaves the official CLI,
+Cordis services, model transport, event store and MCP implementation
+unchanged. Two sessions use separate grants and complete native histories.
+Allow only one live turn and verify the CLI event sequence at return.
+An initial plugin setup callback mistakenly returned its installation
+result to the Harness commit hook. The corrected callback returns nothing.
+Probe runs deliberately deny dispatch and count as no model results.

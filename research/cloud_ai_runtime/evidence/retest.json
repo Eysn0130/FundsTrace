@@ -1,0 +1,183 @@
+{
+  "qualified": false,
+  "ik_build": {
+    "sha256": "54ab7c4b10ed9e738eba309a81f5fe4f2d7b319356b2d4b0db0c277384310106",
+    "bytes": 60860336,
+    "source": "a542e96c6b4cad8965abea59b962f86bd39a7645",
+    "codegen": "07d75dd66192f4401d71b7e499c414fc907a593c6f05641542236b055a3cb324",
+    "license_sha": "153f7caf00796585022b1984edc8c80e5d885c58a68a832ef7bc198696e56380",
+    "options": [
+      "-G",
+      "Ninja",
+      "-S",
+      "/src",
+      "-B",
+      "/build",
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DLLAMA_BUILD_TESTS=OFF",
+      "-DLLAMA_BUILD_SERVER=ON",
+      "-DLLAMA_BUILD_EXAMPLES=ON",
+      "-DLLAMA_CURL=OFF",
+      "-DGGML_NATIVE=ON",
+      "-DGGML_CUDA=OFF",
+      "-DBUILD_SHARED_LIBS=OFF"
+    ]
+  },
+  "experiments": {
+    "ik-no-cache": {
+      "identity": {
+        "engine": "ik_llama.cpp a542e96c6b4cad8965abea59b962f86bd39a7645",
+        "worker_sha": "54ab7c4b10ed9e738eba309a81f5fe4f2d7b319356b2d4b0db0c277384310106",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b",
+        "startup": "ik-no-cache"
+      },
+      "exit": 0,
+      "failure_detail": null,
+      "file_sha": "82eb414950fa872dc73be692ec6a62550df57b1b9cd4a41419ecf3864a9a10cd",
+      "diagnostic_sha": "f3e199817cacff630887cfbae4955c15f177ff3607a69d9d320d43b026883717",
+      "comparisons": [
+        {
+          "stage": "blind",
+          "correct": false,
+          "exact_answer": true,
+          "ms": 12451.029274,
+          "tools": 0,
+          "material": [
+            "fa49e63a3f4ab49f95843b837fb422e24f28b0efa7bfbe10c6124125fdf0a353"
+          ],
+          "same_request": [
+            true
+          ],
+          "usage": [
+            {
+              "completion_tokens": 6,
+              "prompt_tokens": 343,
+              "total_tokens": 349,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            }
+          ],
+          "first_upstream_ms": 10953.952731
+        },
+        {
+          "stage": "front",
+          "correct": true,
+          "exact_answer": true,
+          "ms": 34348.612375,
+          "tools": 1,
+          "material": [
+            "984f622e4b61f95244e38b7df31d86a330fceb8911292000bbf8e9e58053ecb0",
+            "a5e10c52010e5ca7978d11c2ed81bd5c37a566a95258951445a5e79f3ce06e0d"
+          ],
+          "same_request": [
+            true,
+            false
+          ],
+          "usage": [
+            {
+              "completion_tokens": 36,
+              "prompt_tokens": 331,
+              "total_tokens": 367,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            },
+            {
+              "completion_tokens": 9,
+              "prompt_tokens": 403,
+              "total_tokens": 412,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            }
+          ],
+          "first_upstream_ms": 15455.997274
+        }
+      ],
+      "wire": [
+        {
+          "status": 200,
+          "request": "fa49e63a3f4ab49f95843b837fb422e24f28b0efa7bfbe10c6124125fdf0a353",
+          "response": "7b73482cdce9f4d6eac1abeefb766fcaf2503dc1e63fec294210ca52b15ffae2",
+          "bytes": 1184,
+          "ms": 11362.386701,
+          "first_ms": {
+            "content": 9933.597528
+          },
+          "peak_kib": 6848036,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "984f622e4b61f95244e38b7df31d86a330fceb8911292000bbf8e9e58053ecb0",
+          "response": "49111be219f6294f42e65d9706abed88db54ad3d0fd5eacbe9df8546914ebc00",
+          "bytes": 724,
+          "ms": 19343.998625,
+          "first_ms": {
+            "tool_calls": 14234.190884
+          },
+          "peak_kib": 6898952,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "ee84495a3470c9dd956ed64dad5ce7b7030a21077fa55e77bc0f35913eebabf0",
+          "response": "6621290cdda9dfd8259e19f502a36488cf395b1684bf0eb2ab95177f8788b1d8",
+          "bytes": 1074,
+          "ms": 13693.607692,
+          "first_ms": {
+            "content": 11435.48905
+          },
+          "peak_kib": 6899196,
+          "pid": 3
+        }
+      ],
+      "ready": {
+        "start_ms": 4563.29318,
+        "pid": 3,
+        "models": [
+          "qwen35-9b"
+        ],
+        "peak_kib": 6748372,
+        "argv": "baabf3ed13642745b1b047e1727665a4c26d9c4ada209405d691fbf36e66d35c"
+      },
+      "elapsed_ms": 51454.321793
+    },
+    "mrs-bf16": {
+      "identity": {
+        "engine": "mistral.rs v0.9.5 CPU",
+        "worker_sha": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b",
+        "startup": "mrs-bf16"
+      },
+      "exit": 1,
+      "failure_detail": "memory allocation of 18874368 bytes failed",
+      "file_sha": "5014a5677184a0a27f9f83a92eee271e47e7a0d173730b9fae6539dae3822c7c",
+      "diagnostic_sha": "a0c2366cf38ecce5dfb41e968c9f5226e09a02fdf0c5def59155499b3814f5a5",
+      "comparisons": [],
+      "wire": [],
+      "failure": "challenger stopped",
+      "stage": null
+    },
+    "mrs-f16": {
+      "identity": {
+        "engine": "mistral.rs v0.9.5 CPU",
+        "worker_sha": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b",
+        "startup": "mrs-f16"
+      },
+      "exit": 1,
+      "failure_detail": "memory allocation of 18874368 bytes failed",
+      "file_sha": "549a0845e2ea46bd0798519e7da5c9bdfff5ee3543bf95171e2fb157f529cb7b",
+      "diagnostic_sha": "07dc0a684b11279fcd9ac5d693925f0e4601cfa7d8f6f49805be31d88c7d5c8d",
+      "comparisons": [],
+      "wire": [],
+      "failure": "challenger stopped",
+      "stage": null
+    }
+  }
+}

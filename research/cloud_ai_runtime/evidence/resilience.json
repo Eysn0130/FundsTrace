@@ -1,0 +1,596 @@
+{
+  "lifetime": {
+    "pin": {
+      "program": "lifetime",
+      "args": [],
+      "code": {
+        "ft-lab": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+        "worker.py": "522b301ee05647260cf93e8867154db8b7cad8ad45de7158b4ce1901b18c41b6",
+        "stage.py": "a73baa4a0cc6495c7354a850d08aabfac6e1ced30ba904dce71363cc76cf6908",
+        "harness.py": "f6699ab2d6695fba0756a2079b0a04ffce2d856d4267e69efc4b72503d172d6b",
+        "driver.py": "1b3f19bc0537bf69977fc7f8cea86ae65f69efccf92e8b55d9333399041e078e",
+        "meter.py": "9c511899f4fba7f80b37f433463bdda58225f25c4cf3e4c09fa23520ee38ca91",
+        "lifetime.py": "f8c9ab7ae66bd002f7f3798986a517e6d458d68a3cf2dc3c2a6ccd3e1dee1ddb",
+        "faults.py": "79791e35c27656d551963baf7fbbad5c4b0538d564141354e3307fd876f2cfa0"
+      },
+      "meter": {
+        "arm_wall_ms": 18876.047,
+        "exit": 0,
+        "samples": 370,
+        "sampled_tree_kib": 4694332,
+        "sampled_anon_kib": 1100240,
+        "sampled_servers_kib": 4629984,
+        "individual_max_kib": {
+          "python3": 38752,
+          "ft-lab": 1920,
+          "llama-server": 2753172
+        },
+        "child_max_kib": 2752844,
+        "cpu_s": 46.15746,
+        "major_faults": 0,
+        "immediate_survivors": 0,
+        "survivors": 0
+      },
+      "receipts": "6caca0accf4e6ecfbea897374099269b16a0cba496f2ece6a6d9693a6fda8a8b"
+    },
+    "rows": [
+      {
+        "phase": "loading",
+        "workers": [
+          {
+            "role": "d1-2b",
+            "generation": 1,
+            "pid": null,
+            "adapter": 6
+          },
+          {
+            "role": "d3-nano",
+            "generation": 2,
+            "pid": null,
+            "adapter": 8
+          }
+        ],
+        "subreaped": [
+          [
+            6,
+            -9
+          ],
+          [
+            8,
+            -9
+          ]
+        ],
+        "elapsed_ms": 1.712129
+      },
+      {
+        "phase": "inference",
+        "workers": [
+          {
+            "role": "d1-2b",
+            "generation": 1,
+            "pid": 16,
+            "adapter": 12
+          },
+          {
+            "role": "d3-nano",
+            "generation": 2,
+            "pid": 27,
+            "adapter": 14
+          }
+        ],
+        "subreaped": [
+          [
+            12,
+            -9
+          ],
+          [
+            14,
+            -9
+          ],
+          [
+            27,
+            -9
+          ],
+          [
+            16,
+            -9
+          ]
+        ],
+        "elapsed_ms": 62.289658
+      },
+      {
+        "restart": true,
+        "input": "859eb777eca6372a3c13747e49e051592b0d08ea55c4d8bb01bb02e5d6feee92",
+        "scope": "ae6a3baf72c10274e1fba6254bc543931314cd5552dde8f5c14942128fd1cb0c",
+        "workers": [
+          {
+            "role": "d1-2b",
+            "generation": 1,
+            "pid": 46,
+            "adapter": 42
+          },
+          {
+            "role": "d3-nano",
+            "generation": 2,
+            "pid": 56,
+            "adapter": 44
+          }
+        ],
+        "outputs": {
+          "d1-2b": "8b50fa091e13bc3dc60ce5d652e1fa27185ecabd8b6ff6b7e6e5adb47f578243",
+          "d3-nano": "ffbd14dcf11ec923b7c06b3bb5be412ab3e7447f8c98b51c6cd6fa023471557e"
+        },
+        "footprint": {
+          "binary": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+          "mode": "paired",
+          "samples": 414,
+          "sampled_rss_kib": 4675280
+        }
+      }
+    ]
+  },
+  "circuit": {
+    "pin": {
+      "program": "circuit",
+      "args": [],
+      "code": {
+        "ft-lab": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+        "worker.py": "522b301ee05647260cf93e8867154db8b7cad8ad45de7158b4ce1901b18c41b6",
+        "stage.py": "a73baa4a0cc6495c7354a850d08aabfac6e1ced30ba904dce71363cc76cf6908",
+        "harness.py": "f6699ab2d6695fba0756a2079b0a04ffce2d856d4267e69efc4b72503d172d6b",
+        "driver.py": "1b3f19bc0537bf69977fc7f8cea86ae65f69efccf92e8b55d9333399041e078e",
+        "meter.py": "9c511899f4fba7f80b37f433463bdda58225f25c4cf3e4c09fa23520ee38ca91",
+        "circuit.py": "2ac43ad44445ab7f204f754fa0be9d9990192561a145410d3c6af5c4eb016f14",
+        "faults.py": "79791e35c27656d551963baf7fbbad5c4b0538d564141354e3307fd876f2cfa0"
+      },
+      "meter": {
+        "arm_wall_ms": 2943.061,
+        "exit": 0,
+        "samples": 58,
+        "sampled_tree_kib": 1646576,
+        "sampled_anon_kib": 996536,
+        "sampled_servers_kib": 1605024,
+        "individual_max_kib": {
+          "python3": 33032,
+          "ft-lab": 1996,
+          "llama-server": 1605024
+        },
+        "child_max_kib": 1604884,
+        "cpu_s": 3.886994,
+        "major_faults": 0,
+        "immediate_survivors": 0,
+        "survivors": 0
+      },
+      "receipts": "8860e5bfd34ee3d1e3dd4b18450a5bebc1dd2ee9033cd582a1210711a7b436a5"
+    },
+    "rows": [
+      {
+        "outcome": {
+          "id": 1,
+          "status": "worker_failed",
+          "elapsed_ms": 119,
+          "completed_legs": 0
+        },
+        "starts": 2
+      },
+      {
+        "outcome": {
+          "id": 2,
+          "status": "worker_failed",
+          "elapsed_ms": 92,
+          "completed_legs": 0
+        },
+        "starts": 4
+      },
+      {
+        "outcome": {
+          "id": 3,
+          "status": "circuit_open"
+        },
+        "starts": 4
+      },
+      {
+        "role": "qwen3-embedding-06b",
+        "worker": {
+          "pid": 16,
+          "birth": "888990",
+          "role": "qwen3-embedding-06b",
+          "weight": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+          "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+          "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+          "slots": 1,
+          "build": "b12548-f8caa5ea3",
+          "params": "4968ea33e0935f05d234b17e6e9f1beddd25c56d1e859cff42da0d613752264a",
+          "threads": 4,
+          "context": 8192,
+          "verify_ms": 906.759186,
+          "load_ms": 1533.629586,
+          "peak_kib": 1604712
+        },
+        "response": "6198419f2ebcca0896bc0cd06570e336be2bfe1abf5faa56476f72b3f2c574fd",
+        "footprint": {
+          "binary": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+          "mode": "paired",
+          "samples": 4,
+          "sampled_rss_kib": 1628864
+        }
+      }
+    ]
+  },
+  "faults": {
+    "pin": {
+      "program": "faults",
+      "args": [],
+      "code": {
+        "ft-lab": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+        "worker.py": "522b301ee05647260cf93e8867154db8b7cad8ad45de7158b4ce1901b18c41b6",
+        "stage.py": "a73baa4a0cc6495c7354a850d08aabfac6e1ced30ba904dce71363cc76cf6908",
+        "harness.py": "f6699ab2d6695fba0756a2079b0a04ffce2d856d4267e69efc4b72503d172d6b",
+        "driver.py": "1b3f19bc0537bf69977fc7f8cea86ae65f69efccf92e8b55d9333399041e078e",
+        "meter.py": "9c511899f4fba7f80b37f433463bdda58225f25c4cf3e4c09fa23520ee38ca91",
+        "faults.py": "79791e35c27656d551963baf7fbbad5c4b0538d564141354e3307fd876f2cfa0"
+      },
+      "meter": {
+        "arm_wall_ms": 105976.404,
+        "exit": 0,
+        "samples": 2081,
+        "sampled_tree_kib": 4695016,
+        "sampled_anon_kib": 1100128,
+        "sampled_servers_kib": 4631520,
+        "individual_max_kib": {
+          "python3": 40012,
+          "ft-lab": 2104,
+          "llama-server": 2753996
+        },
+        "child_max_kib": 2753728,
+        "cpu_s": 196.703276,
+        "major_faults": 0,
+        "immediate_survivors": 0,
+        "survivors": 0
+      },
+      "receipts": "16abb499fa86784061f9094eb4d8a6191839d5fdb1fab6e9c4414d6bd65614a6"
+    },
+    "rows": [
+      {
+        "id": 1,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 2,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 3,
+        "status": "insufficient_memory",
+        "expected": "insufficient_memory",
+        "elapsed_ms": 0,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 6,
+        "status": "cancelled",
+        "expected": "cancelled",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 5,
+        "status": "timeout",
+        "expected": "timeout",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "duplicate": {
+          "ack": "submit",
+          "ok": false,
+          "reason": "duplicate"
+        }
+      },
+      {
+        "id": 7,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 8,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 4,
+        "status": "cancelled",
+        "expected": "cancelled",
+        "elapsed_ms": 3977,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 9,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": 4047,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 10,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 11,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": 1,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 12,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 13,
+        "status": "pressure",
+        "expected": "pressure",
+        "elapsed_ms": 3899,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 14,
+        "status": "pressure",
+        "expected": "pressure",
+        "elapsed_ms": 3963,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 15,
+        "status": "worker_failed",
+        "expected": "worker_failed",
+        "elapsed_ms": 3937,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 16,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 14097.552,
+        "queue_ms": 0.027,
+        "completed_legs": null,
+        "generations": [
+          14,
+          13
+        ]
+      },
+      {
+        "id": 17,
+        "status": "timeout",
+        "expected": "timeout",
+        "elapsed_ms": 124,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 18,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 14860.636,
+        "queue_ms": 0.091,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "id": 20,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 25494.769,
+        "queue_ms": 14860.562,
+        "completed_legs": null,
+        "generations": [
+          16,
+          15
+        ]
+      },
+      {
+        "id": 19,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 35745.854,
+        "queue_ms": 25494.939,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "id": 21,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 45896.049,
+        "queue_ms": 35745.556,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "rotation": [
+          18,
+          20,
+          19,
+          21
+        ]
+      },
+      {
+        "id": 22,
+        "status": "preempted",
+        "expected": "preempted",
+        "elapsed_ms": 95,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 24,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 2890.745,
+        "queue_ms": 95.512,
+        "completed_legs": null,
+        "generations": [
+          17
+        ]
+      },
+      {
+        "interactive_wait_ms": 2891.943715
+      },
+      {
+        "id": 23,
+        "status": "held",
+        "expected": "held",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 25,
+        "status": "held",
+        "expected": "held",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 26,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 2776.903,
+        "queue_ms": 0.068,
+        "completed_legs": null,
+        "generations": [
+          18
+        ]
+      },
+      {
+        "id": 27,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 20172.347,
+        "queue_ms": 20013.465,
+        "completed_legs": null,
+        "generations": [
+          18
+        ]
+      },
+      {
+        "status": {
+          "ack": "status",
+          "workers": [
+            {
+              "role": "qwen3-embedding-06b",
+              "generation": 18,
+              "pid": 224,
+              "adapter": 222
+            }
+          ],
+          "held": false,
+          "active": null,
+          "starts": 18,
+          "sampled_rss_kib": 4677188,
+          "samples": 2870,
+          "reserve_mib": 0
+        },
+        "footprint": {
+          "binary": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+          "mode": "paired",
+          "samples": 2870,
+          "sampled_rss_kib": 4677188
+        }
+      }
+    ]
+  },
+  "summary": {
+    "binary": "784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450",
+    "outcomes": {
+      "stale": 5,
+      "invalid_request": 3,
+      "insufficient_memory": 1,
+      "cancelled": 2,
+      "timeout": 2,
+      "pressure": 2,
+      "worker_failed": 1,
+      "ok": 8,
+      "preempted": 1,
+      "held": 2
+    },
+    "expected": 27,
+    "rotation": [
+      18,
+      20,
+      19,
+      21
+    ],
+    "rotation_queue_ms": {
+      "p50": 14860.562,
+      "p95": 35745.556
+    },
+    "rotation_ms": {
+      "p50": 25494.769,
+      "p95": 45896.049
+    },
+    "post_grace_wait_ms": 20013.465,
+    "foreground_ms": 2891.943715,
+    "restart_byte_parity": true
+  }
+}

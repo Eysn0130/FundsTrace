@@ -112,7 +112,22 @@ impl Worker {
             "import runpy,sys;sys.path.insert(0,sys.argv[1]);",
             "del sys.argv[1];runpy.run_module('worker',run_name='__main__')"
         );
-        let mut child = Command::new("python3")
+        let mut cmd = Command::new("python3");
+        let parent = std::process::id() as i32;
+        // Install the parent-death signal before exec, including the gap
+        // before Python can import its adapter. Only syscalls in this hook.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd
             .process_group(0)
             .args(["-IB", "-c", loader])
             .arg(script.parent().unwrap())
@@ -178,7 +193,8 @@ struct Runtime {
     idle: Duration,
     cache: bool,
     stream: bool,
-    failures: u32,
+    circuit: Circuit,
+    last_submission: u64,
     reserve_mib: u64,
     rss_peak: u64,
     samples: u64,
@@ -310,6 +326,12 @@ impl Runtime {
                 body,
                 ms,
             } => {
+                if id <= self.last_submission {
+                    // Do not deliver a second terminal result under a live ID.
+                    emit(json!({"ack":"submit","ok":false,"reason":"duplicate"}));
+                    return true;
+                }
+                self.last_submission = id;
                 if self.held {
                     fail(id, "held");
                     return true;
@@ -399,12 +421,11 @@ impl Runtime {
         }
         if w.info.is_none() {
             if !owned(&self.root, &v, r, w.threads, w.child.id()) {
-                self.failures += 1;
+                self.circuit.failed(r);
                 self.end("attestation_failed");
                 return;
             }
             w.info = Some(v);
-            self.failures = 0;
             return;
         }
         let Some(a) = self.active.as_mut() else {
@@ -472,6 +493,7 @@ impl Runtime {
             self.end("worker_identity_lost");
             return;
         }
+        self.circuit.completed(r);
         w.since = Instant::now();
         a.replies
             .insert(r, json!({"generation":g,"worker":w.info,"result":v}));
@@ -539,7 +561,7 @@ impl Runtime {
                 }
             }
             if let Some(j) = self.queue.pop(self.grace > Instant::now()) {
-                if self.failures >= 2 {
+                if self.circuit.blocked(j.lane) {
                     fail(j.id, "circuit_open");
                     return;
                 }
@@ -640,7 +662,7 @@ impl Runtime {
                         }
                     }
                     Err(_) => {
-                        self.failures += 1;
+                        self.circuit.failed(r);
                         self.end("spawn_failed");
                         return;
                     }
@@ -816,7 +838,8 @@ fn main() {
         idle: Duration::from_secs(300),
         cache,
         stream,
-        failures: 0,
+        circuit: Circuit::default(),
+        last_submission: 0,
         reserve_mib: 0,
         rss_peak: 0,
         samples: 0,
@@ -832,9 +855,7 @@ fn main() {
             Ok(Event::Command(Err(_), _)) => emit(json!({"error":"bad_command"})),
             Ok(Event::Dead(r, g)) => {
                 if rt.workers.get(r).is_some_and(|w| w.generation == g) {
-                    if rt.workers[r].info.is_none() {
-                        rt.failures += 1
-                    }
+                    rt.circuit.failed(r);
                     rt.workers.remove(r);
                     if rt
                         .active

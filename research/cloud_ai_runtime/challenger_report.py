@@ -9,6 +9,8 @@ from stage_challengers import IK
 
 NOTES={'mistral_qwen3-embedding-06b':'Embedding models do not support GGUF or GGML format',
        'mistral_qwen35-9b':'cannot seed the CPU rng with set_seed',
+       'mrs-bf16':'memory allocation of 18874368 bytes failed',
+       'mrs-f16':'memory allocation of 18874368 bytes failed',
        'mrs_diag':'memory allocation of 18874368 bytes failed'}
 
 

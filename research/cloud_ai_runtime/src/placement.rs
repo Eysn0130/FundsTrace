@@ -22,7 +22,8 @@ pub struct Device {
     pub fresh: bool,
     pub driver_verified: bool,
     pub vulkan_ok: bool,
-    pub cuda_ok: bool,
+    pub cuda124_ok: bool,
+    pub cuda135_ok: bool,
     pub sm: u16,
     pub driver: u32,
     pub on_ac: bool,
@@ -102,8 +103,8 @@ impl Device {
         let compatible = match b {
             Backend::Cpu => false,
             Backend::Vulkan => self.vulkan_ok,
-            Backend::Cuda124 => self.cuda_ok && self.driver >= 55178 && self.sm >= 61,
-            Backend::Cuda135 => self.cuda_ok && self.driver >= 58000 && self.sm >= 75,
+            Backend::Cuda124 => self.cuda124_ok && self.driver >= 55178 && self.sm >= 61,
+            Backend::Cuda135 => self.cuda135_ok && self.driver >= 58000 && self.sm >= 75,
         };
         if !compatible {
             return None;
@@ -204,7 +205,8 @@ mod tests {
             fresh: true,
             driver_verified: true,
             vulkan_ok: true,
-            cuda_ok: true,
+            cuda124_ok: true,
+            cuda135_ok: true,
             sm: 86,
             driver: 59000,
             on_ac: true,

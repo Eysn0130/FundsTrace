@@ -14,6 +14,10 @@ PROGRAMS={
  'products':('products.py','workloads.py','cli_box.py'),
  'limits':('limits.py','dialogue.py','workloads.py','faults.py'),
  'faults':('faults.py',),
+ 'lifetime':('lifetime.py','faults.py'),
+ 'circuit':('circuit.py','faults.py'),
+ 'live':('live.py','live_box.py','live_plugin.mjs','sessions.py','workloads.py',
+         'citation.py','skill_probe.mjs','cli_box.py'),
  'probe':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py','check_box.py'),
 }
 
@@ -48,12 +52,12 @@ def run(root,out,program,*params):
         expose(stage)
         expose(PROFILE.absolute())
     roles={'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
-           'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
+           'circuit':[FIRST[0],EMBED],'lifetime':list(FIRST),'live':[QWEN,EMBED],'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
     for role in roles:
         expose(root/(role+'.gguf'))
     entry='check_box.py' if program=='probe' else program+'.py'
     argv=[root]
-    if program in ('ablate','faults','products'):
+    if program in ('ablate','faults','products','lifetime','circuit'):
         expose(root/'dev/input','/packets')
         argv.append('/packets')
     argv+=['/results/receipts',*params]

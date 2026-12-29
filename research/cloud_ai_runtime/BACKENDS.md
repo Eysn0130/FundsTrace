@@ -75,3 +75,9 @@ No alternative is approved for adoption, score transfer or deployment.
   as b12548. Process start to completion took 104.09 s. All reported cache
   hits were zero, yet logs showed default RAM checkpoint retention. This
   run is diagnostic only. The last request includes a fresh tool call ID.
+
+[Follow-ups](evidence/retest.json) kept the same GGUFs and limit. The BF16
+and F16 mistral.rs probes selected their requested types and failed the same
+allocation. ik with `--cache-ram 0` completed the two Qwen stages in 51.45 s.
+This cross-run difference is confounded by separate process launches,
+page-cache state and variable service time. Use a controlled repeated trial.

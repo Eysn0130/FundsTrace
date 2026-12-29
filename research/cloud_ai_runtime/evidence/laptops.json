@@ -1,0 +1,233 @@
+{
+    "simulation_only": true,
+    "hardware_qualified": false,
+    "vectors": 7488,
+    "simulated_adapter_options": 6180,
+    "counts_order": [
+        "vectors",
+        "cpu_eligible",
+        "any_offload_eligible"
+    ],
+    "conditions": {
+        "available": [
+            468,
+            390,
+            208
+        ],
+        "battery": [
+            468,
+            390,
+            0
+        ],
+        "commit_pressure": [
+            468,
+            0,
+            0
+        ],
+        "display_busy": [
+            468,
+            390,
+            0
+        ],
+        "driver_12_only": [
+            468,
+            390,
+            208
+        ],
+        "hot": [
+            468,
+            390,
+            0
+        ],
+        "import": [
+            468,
+            0,
+            0
+        ],
+        "integrated_only": [
+            468,
+            390,
+            0
+        ],
+        "missing_12_image": [
+            468,
+            390,
+            208
+        ],
+        "missing_13_image": [
+            468,
+            390,
+            208
+        ],
+        "pending": [
+            468,
+            390,
+            0
+        ],
+        "power_limit": [
+            468,
+            390,
+            0
+        ],
+        "ram_pressure": [
+            468,
+            0,
+            0
+        ],
+        "stale": [
+            468,
+            390,
+            0
+        ],
+        "unverified_driver": [
+            468,
+            390,
+            0
+        ],
+        "wrong_luid": [
+            468,
+            390,
+            0
+        ]
+    },
+    "laptop_16_gib_examples": [
+        {
+            "fixture": "CPU only",
+            "assumed_gib": 0,
+            "cpu": true,
+            "numeric_24_layer_baseline": null,
+            "highest_illustrative_layers": {}
+        },
+        {
+            "fixture": "GTX 10 Pascal",
+            "assumed_gib": 4,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 8,
+                "Vulkan": 8
+            }
+        },
+        {
+            "fixture": "GTX 16 Turing",
+            "assumed_gib": 4,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 8,
+                "Cuda135": 8,
+                "Vulkan": 8
+            }
+        },
+        {
+            "fixture": "RTX 20 Turing",
+            "assumed_gib": 6,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 16,
+                "Cuda135": 16,
+                "Vulkan": 16
+            }
+        },
+        {
+            "fixture": "RTX 3050",
+            "assumed_gib": 4,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 8,
+                "Cuda135": 8,
+                "Vulkan": 8
+            }
+        },
+        {
+            "fixture": "RTX 3050",
+            "assumed_gib": 6,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 16,
+                "Cuda135": 16,
+                "Vulkan": 16
+            }
+        },
+        {
+            "fixture": "RTX 3050 Ti",
+            "assumed_gib": 4,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 8,
+                "Cuda135": 8,
+                "Vulkan": 8
+            }
+        },
+        {
+            "fixture": "RTX 3060",
+            "assumed_gib": 6,
+            "cpu": true,
+            "numeric_24_layer_baseline": false,
+            "highest_illustrative_layers": {
+                "Cuda124": 16,
+                "Cuda135": 16,
+                "Vulkan": 16
+            }
+        },
+        {
+            "fixture": "RTX 3070",
+            "assumed_gib": 8,
+            "cpu": true,
+            "numeric_24_layer_baseline": true,
+            "highest_illustrative_layers": {
+                "Cuda124": 24,
+                "Cuda135": 24,
+                "Vulkan": 24
+            }
+        },
+        {
+            "fixture": "RTX 3070 Ti",
+            "assumed_gib": 8,
+            "cpu": true,
+            "numeric_24_layer_baseline": true,
+            "highest_illustrative_layers": {
+                "Cuda124": 24,
+                "Cuda135": 24,
+                "Vulkan": 24
+            }
+        },
+        {
+            "fixture": "RTX 3080",
+            "assumed_gib": 8,
+            "cpu": true,
+            "numeric_24_layer_baseline": true,
+            "highest_illustrative_layers": {
+                "Cuda124": 24,
+                "Cuda135": 24,
+                "Vulkan": 24
+            }
+        },
+        {
+            "fixture": "RTX 3080",
+            "assumed_gib": 16,
+            "cpu": true,
+            "numeric_24_layer_baseline": true,
+            "highest_illustrative_layers": {
+                "Cuda124": 33,
+                "Cuda135": 33,
+                "Vulkan": 33
+            }
+        },
+        {
+            "fixture": "RTX 3080 Ti",
+            "assumed_gib": 16,
+            "cpu": true,
+            "numeric_24_layer_baseline": true,
+            "highest_illustrative_layers": {
+                "Cuda124": 33,
+                "Cuda135": 33,
+                "Vulkan": 33
+            }
+        }
+    ]
+}
