@@ -1,140 +1,199 @@
-<p align="center"><a href="../README.md">简体中文</a> &nbsp;·&nbsp; <a href="README.en.md">English</a> &nbsp;·&nbsp; <strong>繁體中文</strong></p>
+<p align="center"><a href="../README.md">🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</a> &thinsp;<a href="README.en.md">🇺🇸&#160;English</a> &thinsp;<a href="README.ja.md">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp;<a href="README.fr.md">🇫🇷&#160;Français</a> &thinsp;<a href="README.ru.md">🇷🇺&#160;Русский</a> &thinsp;<a href="README.pt-BR.md">🇧🇷&#160;Português</a> &thinsp;<a href="README.ko.md">🇰🇷&#160;한&#8288;국&#8288;어</a> &thinsp;<strong>🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</strong></p>
 
-<h1 align="center"><img src="../../docs/brand/icons/icon-256.png" width="64" height="64" alt=""> <br>循迹 FundsTrace</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>在圖上追蹤金流，逐筆核對原始交易。</strong><br>桌面金流追蹤與案件分析 · 0.2.1</p>
+<p align="center"><strong>在本機查看資金流向，沿連線查回原始對帳單。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官網</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/docs.html"><strong>使用指南</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html"><strong>Windows 下載</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
 
-<a href="assets/workspace.webp">
-  <picture>
-    <source media="(max-width: 700px)" srcset="assets/linked-mobile.webp">
-    <img src="assets/linked.webp" alt="工作畫面中選取的帳戶連線與對應交易明細，箭頭標示付款方向。" width="1200">
-  </picture>
-</a>
+<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="循迹完整桌面。左側關係圖中有一支青色箭頭，右側 Agent 的命令選單已展開，焦點停在權限。" width="1200"></a></p>
 
-<p align="center"><sub>循迹 0.2.1 工作畫面實拍 · 模擬資料<br><a href="assets/workspace.webp">查看完整工作畫面</a> · <a href="assets/source.webp">原始紀錄截圖</a></sub></p>
+<p align="center"><sub>左側選取轉帳關係，右側開啟 Agent 命令選單。 簡體中文介面實拍，使用合成資料。<br><a href="assets/commands.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent 命令選單</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">完整操作演示</a></sub></p>
 
-把不同帳戶的交易放在同一張圖上。箭頭指向收款方，連線上的金額與筆數可以逐筆查證。
+## 關係圖旁的 Agent
 
-## 對照不同格式的交易欄位
+在圖旁就能請循迹助手查某一天的交易、核對轉帳金額，或找出原始紀錄的位置。
 
-匯入銀行與支付機構的 Excel、CSV 或可辨識的 PDF 對帳單。依照欄位對應表，核對時間、帳號、金額及收支方向。匯入紀錄分別列出已匯入、重複及待核對的資料，方便回查來源檔案。
+模型選擇查詢工具，金額由程式計算。畫布的案件查詢工具只開放給獲准讀取全案的本機模型。查詢範圍可能包含畫布外的交易。
 
-<a href="assets/mapping.webp"><img src="assets/mapping.webp" width="620" alt="匯入面板列出原始欄名、對應欄位及辨識狀態。"></a>
+<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="左側選取連線，右側開啟 Agent 並輸入問題，停在送出前。" width="1200"></picture></a></p>
 
-[查看欄位對應](assets/mapping.webp) · [匯入與復原](../../docs/import-lifecycle.md)
+<p align="center"><sub>此處手動選擇了「仅可查看」。問題已輸入，尚未送出。<br><a href="assets/agent.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">操作錄影</a></sub></p>
 
-**核對雙方帳簿**
+> 助手預設為「完全权限」，可以存取本機檔案與網路。外部模型、外掛程式和 MCP 服務可能將內容傳出電腦。啟用前請確認權限、接收方與傳送範圍。
 
-付款方的支出與收款方的入帳可能來自同一筆轉帳。確認後統計只計一次，雙方的原始紀錄都會保留。證據不足時仍分開計算，待確認的紀錄另行列出。金額依幣別分開計算，保留小數點後兩位。
+<p><a href="../../docs/case-database-tools.md">案件查詢權限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">助手權限</a></p>
+
+## 一條連線包含哪些轉帳？
+
+箭頭從付款帳戶指向收款帳戶。選取連線並按 Enter，就能在圖旁查看筆數、總額與各筆明細。
+
+<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="完整畫布中，反白的連線對應右側的兩筆轉帳。" width="1200"></picture></a></p>
+
+<p align="center"><sub>同方向的轉帳，在圖旁逐筆展開。<br><a href="assets/canvas.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">操作錄影</a></sub></p>
+
+從「追踪核对」開啟「明细」，即可核對原始檔名、列號和欄位值。
 
 <details>
-<summary>付款方向與統計方式</summary>
+<summary>查看原始列</summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/payments-zh-TW-dark.svg">
-  <img src="assets/payments-zh-TW.svg" width="480" alt="付款帳戶指向收款帳戶。雙方各有一筆紀錄，確認同筆後依幣別計一次，未確認時分開計算。">
-</picture>
+<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="完整視窗中的原始紀錄列出檔名、工作表、原始列號與收支欄位。" width="1200"></picture></a></p>
 
-同筆認定示意 · 保留雙方原始紀錄
+<p align="center"><sub>原始紀錄保留匯入當時的欄位值。<br><a href="assets/source-row.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">操作錄影</a></sub></p>
 
 </details>
 
-## 沿帳戶往來追查來源與去向
+## 沿箭頭看資金分流與匯集
 
-從一筆交易往前查來源、往後看去向。在圖上找出金流分散與匯集的帳戶，用迴圈偵測找出繞回起點的路徑。
+順著箭頭查看款項轉往何處，反向追溯來源，找出多條路徑匯入的帳戶。
 
-設定時間範圍，依時間順序重播有時間紀錄的交易。路徑相通無法證明同一筆資金依序流轉，各段金額也不能相加當作本金。
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="付款方向示意圖。帳戶 A 分別轉帳給 B 和 C，B 和 C 又分別轉帳給 D。箭頭只表示付款方向。"></picture></p>
 
-路徑與迴圈搜尋有範圍與數量限制，結果未必涵蓋所有路徑。 [金額與幣別規則](../../docs/money-contract.md)
+<p align="center"><sub>付款方向示意圖 · 分流與匯集</sub></p>
 
-**為不同的查核工作保留各自的畫布**
+依交易時間重播，核對轉帳的先後順序。也可用迴路偵測找出回到起點的路徑。
 
-同一案件可儲存多張畫布。將相關帳戶分組、加入註記、固定位置，切換檢視時便能保留整理好的關係圖。 [查看分析工具](assets/analytics.webp)
+<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="完整桌面視窗依交易時間重播，逐步加入當時已發生的轉帳。" width="1200"></picture></a></p>
 
-## 從連線查回原始交易列
+<p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/timeline.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">操作錄影</a></sub></p>
 
-選取連線，按 Enter 開啟「资金流向」。按「追踪核对」，再按交易旁的「明细」，核對原始檔名、列號與欄位。若原始檔仍在，可按「查看原件」繼續核對。
+路徑相連，無法證明沿途流動的是同一筆錢，也不能據此認定款項性質。路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
 
-<a href="assets/source.webp"><img src="assets/record.webp" alt="原始紀錄顯示來源檔案、原始列號、交易序號、雙方帳號及收支方向。" width="380"></a>
+<details>
+<summary>更多完整視窗實拍</summary>
 
-[查看資金流向面板](assets/details.webp) · [原始紀錄截圖](assets/source.webp) · [從關係圖到原始紀錄](assets/flow-zh-TW.svg)
+<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="循迹完整視窗。左側列出交易明細，右側以箭頭呈現帳戶往來。" width="1200"></a></p>
 
-## 查核助手回答所引用的資料
+<p align="center"><sub>左側比對交易明細，右側查看帳戶往來。</sub></p>
 
-在 Agent 面板中，經授權的本機模型可透過唯讀工具查詢本案交易。搜尋知識庫或閱讀 Wiki 條目，再循引文核對原文。
+<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="完整的循迹桌面。資金從左到右分流與匯集，青色箭頭標示選取的帳戶關係。" width="1200"></a></p>
 
-規則無法判定時，啟用的 2+1 核對會由兩個本機模型獨立判斷。意見不同或信心不足時，由 DeepSeek Harness 協調複審，程式還須重新讀取原始檔查證。未通過的項目保留給人工核對。2+1 複審須視作業系統版本、本機模型及執行設定而定。
+<p align="center"><sub>線寬隨金額變化，青色標示選取的關係。</sub></p>
 
-[案件查核工具](../../docs/case-database-tools.md) · [知識庫引文](../../docs/knowledge/background-lookup.md) · [查核與複審條件](../../docs/decision-acceptance.md)
+每張畫布都能分別整理帳戶、加註說明與保留配置。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 
-## 匯出前，先確認範圍
+</details>
 
-PNG、PDF 及互動式 HTML 關係圖保留目前顯示範圍。Excel 包含目前畫布上的全部追蹤交易，即使部分連線已隱藏。在「全案分析」產生 HTML 報告時，程式會依上次分析成功的參數重新計算。
+## 兩份對帳單，同一筆轉帳
 
-[查看匯出設定](assets/export.webp) · [工作環境指南](../../docs/workspace-guide.md)
+將銀行與支付機構的 Excel、CSV 或可辨識的 PDF 對帳單放在一起，逐欄核對時間、帳號、金額與收支方向。
+
+如果付款方與收款方都留有紀錄，確認是同一筆轉帳後只計一次，雙方原始紀錄都會保留。尚未確認的紀錄分別計算，金額依幣別分開加總。
+
+<details>
+<summary>在匯入結果中逐欄比對原始欄名。</summary>
+
+<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="完整視窗中的匯入結果並排列出原始欄名、辨識出的欄位和原始值。" width="1200"></a></p>
+
+<p align="center"><sub>在匯入結果中逐欄比對原始欄名。</sub></p>
+
+<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="案件與匯入頁面在完整視窗中列出帳戶、交易時間、收支方向與金額。" width="1200"></a></p>
+
+<p align="center"><sub>交易明細表保留每筆轉帳的收支方向。</sub></p>
+
+</details>
+
+<p><a href="../../docs/import-lifecycle.md">匯入與復原</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額與幣別</a></p>
+
+## 沿 Wiki 引文查回原文
+
+安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>
+
+<p align="center"><sub>知識庫與 Wiki 引文的查核路徑</sub></p>
+
+若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
+
+## 2+1 何時需要複核？
+
+欄位用途、兩筆紀錄是否為同一筆轉帳，以及資金去向，都先由規則判斷。
+
+啟用 2+1 後，兩個本機模型會各自判斷符合條件且有原件可查的未決項目。若意見不同或信心不足，可由 DeepSeek Harness 協調複核。
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/review-dark.svg"><img src="assets/figures/zh-TW/review.svg" width="680" alt="兩個本機模型各自判斷，必要時再複核一次。採用結果前仍須查證原件。"></picture></p>
+
+程式須重新讀取原件並查證，才能採用結果。仍待釐清的項目留給使用者核對。
+
+2+1 取決於 Windows 版本、本機模型與執行環境。0.2.1 原始碼的 Windows 設定預設關閉隔離複核。 <a href="../../docs/decision-acceptance.md">複核條件</a>
+
+## 匯出關係圖與交易明細，範圍有何不同？
+
+- PNG、PDF 及互動式 HTML 關係圖只包含目前顯示的範圍。
+- Excel 包含這張畫布追蹤的所有交易，也包含隱藏連線對應的明細。
+- 全案 HTML 報告會依上次成功分析的參數重新計算。
+
+<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="完整視窗中的匯出選單列出關係圖和交易明細的格式，目前選取 Excel。" width="1200"></picture></a></p>
+
+<p align="center"><sub>匯出前請核對範圍，特別是已隱藏的連線。<br><a href="assets/range.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">操作錄影</a></sub></p>
+
+分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
+
+簡體中文介面實拍取自 0.2.1 原始碼的合成預覽。可安裝的版本請以下載頁為準。 <a href="assets/walkthrough.mp4?raw=1">完整操作演示</a>
 
 ## 在 Windows 上使用循迹
 
-[Windows 版本與下載](https://fundstrace.cn/download.html) · [GitHub 最新發行版](https://github.com/Eysn0130/FundsTrace/releases/latest) · [系統需求](https://fundstrace.cn/download.html#hardware) · [安裝與升級說明](../../docs/desktop-delivery.md)
+<p><a href="https://fundstrace.cn/download.html">Windows 下載</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">已發布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">系統需求</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">安裝與升級</a></p>
 
-請在版本頁核對 Windows x64 安裝檔及對應說明。使用未簽章的預覽版前，先確認來源與校驗值。
+下載頁列出已發布的 Windows x64 版本與系統需求。如安裝程式未簽署，執行前請確認來源與校驗值。
 
-升級前先關閉程式，備份資料目錄和原始檔。0.2.1 使用獨立的 `data-v2` 目錄，不會自動移轉舊 `data` 目錄裡的案件。
+升級前請先結束程式，備份資料目錄與原件。0.2.1 使用獨立的 <code>data-v2</code> 目錄，不會自動移轉舊 <code>data</code> 目錄中的案件。
 
-**哪些資料留在這部電腦？**
+案件儲存在本機。<code>.fundcase</code> 案件包不含上傳的原件，請另外備份。匯入與追蹤無須使用模型。本機推論的模型可另行下載或離線匯入。 <a href="https://fundstrace.cn/docs.html#data">資料與備份</a>
 
-案件資料儲存在本機。移轉用的 `.fundcase` 案件包不含上傳的原始檔，請另外備份。一般匯入與追蹤無須下載模型。本機模型的權重可另外下載或離線匯入。
+## 循迹如何在本機運作
 
-外部模型、外掛或 MCP 服務可能將所選內容傳到外部。啟用前請確認服務提供者、權限及傳送範圍，分享匯出檔前請檢查敏感欄位。 [資料與備份](https://fundstrace.cn/docs.html#data)
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/layers-dark.svg"><img src="assets/figures/zh-TW/layers.svg" width="760" alt="Electron 管理視窗與本機服務，介面透過 FastAPI 存取 Python 案件服務。DuckDB 儲存案件資料，原件另存。"></picture></p>
 
-## 桌面工作環境如何運作
+<p align="center"><sub>桌面與本機資料路徑示意</sub></p>
 
-- [Electron](https://www.electronjs.org/) 管理視窗和本機 Python 服務。[G6](https://g6.antv.antgroup.com/) 繪製帳戶關係，[React](https://react.dev/) 提供案件與匯入面板。
-- [FastAPI](https://fastapi.tiangolo.com/) 提供案件介面，[DuckDB](https://duckdb.org/) 儲存案件資料。[Rust](https://rust-lang.org/) 模組處理部分 XLSX 儲存格及匯入暫存編解碼，其餘交由 Python 處理。
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) 提供本機推論執行環境。Agent 面板採用 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）。案件外掛透過 Skills 提供查核步驟，透過 MCP 提供唯讀查核工具。
-- 知識庫採用 [WeKnora](https://github.com/Tencent/WeKnora) Lite。
+- <a href="https://www.electronjs.org/">Electron</a> 管理視窗和本機 Python 服務。<a href="https://g6.antv.antgroup.com/">G6</a> 繪製帳戶關係圖，<a href="https://react.dev/">React</a> 建構案件與匯入面板。
+- <a href="https://fastapi.tiangolo.com/">FastAPI</a> 提供案件介面，<a href="https://duckdb.org/">DuckDB</a> 儲存案件資料。<a href="https://rust-lang.org/">Rust</a> 模組處理部分 XLSX 儲存格與匯入暫存資料的編解碼。
+- <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> 在本機執行模型推論。知識庫採用 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite。
+- 助手使用 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）。畫布外掛透過 Skills 提供查證步驟，透過 MCP 提供唯讀的案件查詢工具。
 
-[助手與外掛設定](../../desktop/harness/policy/README.md) · [元件與第三方聲明](../../THIRD_PARTY_NOTICES.md)
-
-<details>
-<summary>原始碼、架構與貢獻</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-zh-TW-dark.svg">
-  <img src="assets/architecture-zh-TW.svg" width="480" alt="Electron 管理視窗和本機 Python 服務。G6 與 React 透過 FastAPI 存取案件服務，DuckDB 儲存案件資料，上傳的原始檔另存。">
-</picture>
-
-本機資料流程示意 · 另行確認連網服務權限
-
-[架構與演進](../../docs/evolution.md) · [介面規格](../../docs/api-contract.md) · [金額與幣別規則](../../docs/money-contract.md) · [效能量測方法](../../docs/performance.md) · [設計驗收](../../design-qa.md) · [品牌資源](../../docs/brand/README.md)
-
-</details>
+<p><a href="../../docs/evolution.md">架構與演進</a> &nbsp;·&nbsp; <a href="../../docs/api-contract.md">API 規格</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">第三方聲明</a></p>
 
 <details>
-<summary>從原始碼執行一次性模擬預覽</summary>
+<summary>原始碼與文件</summary>
 
-在儲存庫根目錄使用 Python 3.11、Node 22.22.1 和 uv。開啟終端機顯示的本機網址，結束預覽後會清除暫存資料。
+<p><a href="../../design-qa.md">設計驗收</a> &nbsp;·&nbsp; <a href="../../docs/performance.md">效能測試方法</a> &nbsp;·&nbsp; <a href="../../docs/brand/README.md">品牌素材</a> &nbsp;·&nbsp; <a href="../../docs/source-boundaries.md">原始碼與資料規範</a> &nbsp;·&nbsp; <a href="../../CONTRIBUTING.md">貢獻指南</a></p>
 
-```sh
+**從原始碼執行合成預覽**
+
+以下指令適用於 POSIX 終端機。在儲存庫根目錄使用 Python 3.11、Node 22.22.1 與 uv。開啟終端機顯示的本機網址。按 Ctrl+C 結束時，暫存資料會一併清除。
+
+~~~sh
 uv venv --python 3.11
 uv pip sync requirements-dev.lock
 npm --prefix frontend ci
 npm --prefix frontend run build
 .venv/bin/python scripts/preview_synthetic.py
-```
-
-[開發與貢獻](../../CONTRIBUTING.md)
+~~~
 
 </details>
 
-## 使用授權
+## 參與貢獻
 
-循迹採用《循迹 FundsTrace 社区使用与源码许可协议 1.0》，可檢視原始碼，以簡體中文原文為準。個人學習、研究及非商業個人分析免費。
+對帳單有一欄辨識錯誤，或是指南裡有一段難以理解？歡迎告訴我們。
 
-依一般條款，機構試用或部署、商業使用及對外提供線上服務須先取得書面授權。散布修改版須公開完整對應原始碼並保留聲明，既有 MIT 權利、特別授權及第三方授權仍有效。
+- <a href="https://github.com/Eysn0130/FundsTrace/issues">回報問題</a> · 請提供作業系統、軟體版本、重現步驟、預期結果與實際結果。只附上足以重現問題的最小合成資料。請勿提交真實交易明細、原件、金鑰或本機資料目錄。
+- <a href="../../CONTRIBUTING.md">貢獻指南</a> · 修改程式前先讀貢獻指南與原始碼及資料規範。每次聚焦一個問題，附上對應測試與驗證結果。外部貢獻須另行確認授權範圍。 <a href="../../docs/source-boundaries.md">原始碼與資料規範</a>
 
-[簡體中文授權原文及英文參考譯文](../../LICENSE) · [授權說明與聯絡方式](../../docs/licensing.md) · [開發與貢獻](../../CONTRIBUTING.md) · [分享循迹](share.md#zh-tw)
+感謝每一位協助重現問題、核對對帳單格式、改進程式和文件的貢獻者。
 
-<sub>關係圖、表格及原始紀錄均取自 0.2.1 原始碼的模擬預覽。 截圖保留軟體的簡體中文介面。</sub>
+<a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub 貢獻者</a> &nbsp; <a href="#star-history"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/star-link-dark.svg"><img src="assets/star-link.svg" width="173" alt="查看星號歷史"></picture></a>
+
+## 授權條款
+
+循迹依《循迹 FundsTrace 社区使用与源码许可协议 1.0》提供原始碼，以簡體中文原文為準。個人學習、研究及非商業個人分析可免費使用。依一般條款，機構試用或使用、商業用途及向第三方提供線上服務，皆須事先取得書面許可。
+
+散布修改版須保留聲明並公開完整的對應原始碼。歷來的 MIT 授權、第三方權利與特別授權繼續有效。
+
+<p><a href="../../LICENSE">中文授權原文與英文參考譯文</a> &nbsp;·&nbsp; <a href="../../docs/licensing.md">條款說明與授權聯絡方式</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">第三方聲明</a> &nbsp;·&nbsp; <a href="share.md#zh-tw">分享循迹</a></p>
+
+## Star History
+
+<p align="center"><a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/stars-dark.svg"><img src="assets/stars.svg" width="580" alt="GitHub 星號數。2026 年 11 月 1 日為 3，12 月 1 日為 6，12 月 29 日為 7。"></picture></a></p>
+
+<p align="center"><sub>三個日期的公開星號數，折線只連接觀測點。 <a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date">在 Star History 查看</a></sub></p>

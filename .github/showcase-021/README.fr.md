@@ -1,0 +1,199 @@
+<p align="center"><a href="../README.md">🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</a> &thinsp;<a href="README.en.md">🇺🇸&#160;English</a> &thinsp;<a href="README.ja.md">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp;<strong>🇫🇷&#160;Français</strong> &thinsp;<a href="README.ru.md">🇷🇺&#160;Русский</a> &thinsp;<a href="README.pt-BR.md">🇧🇷&#160;Português</a> &thinsp;<a href="README.ko.md">🇰🇷&#160;한&#8288;국&#8288;어</a> &thinsp;<a href="README.zh-TW.md">🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</a></p>
+
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
+
+<p align="center"><strong>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</strong></p>
+
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Démo</strong></a></p>
+
+<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="Sur le bureau complet, une flèche turquoise est sélectionnée à gauche. Le menu de l’Agent met en évidence les autorisations à droite." width="1200"></a></p>
+
+<p align="center"><sub>Une liaison est sélectionnée à gauche. Le menu de l’Agent est ouvert à droite. Interface en chinois. Toutes les opérations présentées sont fictives.<br><a href="assets/commands.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Commandes de l’Agent</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Démonstration complète</a></sub></p>
+
+## L’Agent à côté du graphe
+
+Gardez le graphe à l’écran et demandez à l’Agent de retrouver les opérations d’une journée, de vérifier un montant ou de localiser une écriture.
+
+Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seuls les modèles locaux autorisés à lire l’ensemble du dossier peuvent interroger les données du canevas. La recherche peut inclure des opérations absentes du graphe.
+
+<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Une liaison est sélectionnée à gauche. À droite, une question est saisie dans le volet Agent sans être envoyée." width="1200"></picture></a></p>
+
+<p align="center"><sub>Le mode lecture seule a été choisi manuellement. La question n’a pas été envoyée.<br><a href="assets/agent.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+> Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.
+
+<p><a href="../../docs/case-database-tools.md">Accès aux données du dossier</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Autorisations de l’Agent</a></p>
+
+## Quels virements se cachent derrière une liaison ?
+
+La flèche va du compte émetteur au compte bénéficiaire. Sélectionnez-la et appuyez sur Entrée. Le nombre de virements, leur total et leur détail s’affichent à côté du graphe.
+
+<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="La fenêtre complète montre le lien sélectionné et les deux virements correspondants dans le volet de droite." width="1200"></picture></a></p>
+
+<p align="center"><sub>Les virements dans le même sens s’affichent un à un à côté du graphe.<br><a href="assets/canvas.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+Dans « 追踪核对 », ouvrez « 明细 » pour vérifier le nom du fichier, le numéro de ligne et les valeurs d’origine.
+
+<details>
+<summary>Retrouver la ligne d’origine</summary>
+
+<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="La fiche d’origine indique le fichier, la feuille, le numéro de ligne et le sens de l’opération dans la fenêtre complète." width="1200"></picture></a></p>
+
+<p align="center"><sub>La fiche conserve les valeurs telles qu’elles figuraient à l’importation.<br><a href="assets/source-row.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+</details>
+
+## Où les flux se séparent et se rejoignent
+
+Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez le trajet pour voir d’où proviennent les versements reçus par un même compte.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="A verse des fonds à B et à C. B et C font chacun un versement à D. Les flèches indiquent uniquement le sens du paiement."></picture></p>
+
+<p align="center"><sub>Sens des paiements · Séparation et convergence des flux</sub></p>
+
+Rejouez les opérations dans l’ordre chronologique. La recherche de cycles repère les trajets qui reviennent au compte de départ.
+
+<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="Relecture en plein cadre. Les virements s’ajoutent au graphe à mesure que leur heure est atteinte." width="1200"></picture></a></p>
+
+<p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/timeline.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements. La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
+
+<details>
+<summary>Autres captures en plein cadre</summary>
+
+<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="Fenêtre complète de FundsTrace. Les opérations figurent à gauche et les liens entre comptes à droite." width="1200"></a></p>
+
+<p align="center"><sub>Comparez les opérations à gauche avec les relations entre comptes à droite.</sub></p>
+
+<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="Bureau complet de FundsTrace. Les flux se divisent et se rejoignent de gauche à droite. La flèche turquoise marque la liaison sélectionnée." width="1200"></a></p>
+
+<p align="center"><sub>L’épaisseur du trait varie avec le montant. Le turquoise signale la sélection.</sub></p>
+
+Chaque canevas garde ses propres groupes de comptes, ses notes et sa disposition. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
+
+</details>
+
+## Un virement présent sur deux relevés
+
+Réunissez les relevés de banques et de prestataires de paiement au format Excel, CSV ou PDF pris en charge. Vérifiez colonne par colonne la date et l’heure, le compte, le montant et le sens de l’opération.
+
+Après confirmation que le débit et le crédit correspondent au même virement, FundsTrace le compte une seule fois et conserve les deux écritures d’origine. Les écritures non rapprochées restent distinctes. Les totaux sont calculés séparément pour chaque devise.
+
+<details>
+<summary>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</summary>
+
+<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="La fenêtre d’importation affiche côte à côte les en-têtes d’origine, les champs reconnus et les valeurs source." width="1200"></a></p>
+
+<p align="center"><sub>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</sub></p>
+
+<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="L’écran des dossiers et des imports aligne les comptes, les dates, les heures, le sens et les montants." width="1200"></a></p>
+
+<p align="center"><sub>Le tableau conserve le sens de chaque virement.</sub></p>
+
+</details>
+
+<p><a href="../../docs/import-lifecycle.md">Importation et reprise</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Montants et devises</a></p>
+
+## Du Wiki au document d’origine
+
+Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>
+
+<p align="center"><sub>Comment retrouver une référence du Wiki dans les pièces du dossier</sub></p>
+
+Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume. <a href="../../docs/knowledge/background-lookup.md">Vérification des références</a>
+
+## Quand faut-il un nouvel examen en mode 2+1 ?
+
+Des règles servent d’abord à identifier les colonnes, à rapprocher deux écritures et à déterminer la destination des fonds.
+
+Quand le mode 2+1 est activé, deux modèles locaux examinent séparément les points admissibles qui restent à trancher sur pièces. En cas de désaccord ou de confiance insuffisante, DeepSeek Harness peut coordonner un nouvel examen.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/review-dark.svg"><img src="assets/figures/fr/review.svg" width="680" alt="Deux avis indépendants, suivis si nécessaire d’un nouvel examen. L’original doit être vérifié avant toute validation."></picture></p>
+
+Le logiciel doit relire et vérifier l’original avant de retenir un résultat. Les points non résolus restent à examiner par une personne.
+
+Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configuration. Dans les sources de la version 0.2.1 pour Windows, le réexamen en environnement isolé est désactivé par défaut. <a href="../../docs/decision-acceptance.md">Conditions de réexamen</a>
+
+## Que contient chaque export ?
+
+- Les graphes PNG, PDF et HTML interactif reproduisent la vue affichée.
+- Le fichier Excel contient toutes les opérations suivies sur ce canevas, même celles qui correspondent à des liens masqués.
+- Le rapport HTML du dossier entier relance le calcul avec les paramètres de la dernière analyse réussie.
+
+<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="La fenêtre complète présente les formats d’export du graphe et des opérations. Excel est sélectionné." width="1200"></picture></a></p>
+
+<p align="center"><sub>Vérifiez le périmètre avant d’exporter, notamment les liens masqués.<br><a href="assets/range.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
+
+L’interface chinoise a été capturée à partir des sources 0.2.1 en mode de démonstration avec des données fictives. Consultez la page de téléchargement pour connaître les versions disponibles. <a href="assets/walkthrough.mp4?raw=1">Démonstration complète</a>
+
+## Utiliser FundsTrace sous Windows
+
+<p><a href="https://fundstrace.cn/download.html">Télécharger pour Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Versions publiées</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">Configuration requise</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation et mise à niveau</a></p>
+
+La page de téléchargement indique les versions Windows x64 publiées et la configuration requise. Si le programme d’installation n’est pas signé, vérifiez sa provenance et sa somme de contrôle avant de l’exécuter.
+
+Avant toute mise à niveau, quittez l’application et sauvegardez le répertoire de données ainsi que les originaux. La version 0.2.1 utilise un répertoire distinct, <code>data-v2</code>. Les dossiers de l’ancien répertoire <code>data</code> ne migrent pas automatiquement.
+
+Les dossiers restent sur votre ordinateur. Une archive <code>.fundcase</code> ne contient pas les fichiers d’origine importés. Sauvegardez-les séparément. L’importation et le suivi fonctionnent sans modèle. Pour l’inférence locale, téléchargez les modèles séparément ou importez-les hors ligne. <a href="https://fundstrace.cn/docs.html#data">Données et sauvegardes</a>
+
+## Fonctionnement sur votre ordinateur
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/layers-dark.svg"><img src="assets/figures/fr/layers.svg" width="760" alt="Electron gère le bureau et le service local. L’interface appelle le service Python via FastAPI. Les données sont conservées dans DuckDB, à part des originaux."></picture></p>
+
+<p align="center"><sub>Architecture du bureau et des données locales</sub></p>
+
+- <a href="https://www.electronjs.org/">Electron</a> gère les fenêtres et le service Python local. <a href="https://g6.antv.antgroup.com/">G6</a> dessine les relations entre comptes. Les volets des dossiers et des imports utilisent <a href="https://react.dev/">React</a>.
+- <a href="https://fastapi.tiangolo.com/">FastAPI</a> fournit l’API des dossiers. <a href="https://duckdb.org/">DuckDB</a> conserve leurs données. Des modules en <a href="https://rust-lang.org/">Rust</a> traitent certaines cellules XLSX et encodent ou décodent les données temporaires d’importation.
+- <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> exécute les modèles en local. La base documentaire utilise <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite.
+- L’Agent utilise <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH). L’extension du canevas propose des procédures de vérification via les Skills et des outils de consultation du dossier en lecture seule via MCP.
+
+<p><a href="../../docs/evolution.md">Architecture et évolution</a> &nbsp;·&nbsp; <a href="../../docs/api-contract.md">Contrat de l’API</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">Mentions relatives aux tiers</a></p>
+
+<details>
+<summary>Sources et documentation</summary>
+
+<p><a href="../../design-qa.md">Vérification de l’interface</a> &nbsp;·&nbsp; <a href="../../docs/performance.md">Mesure des performances</a> &nbsp;·&nbsp; <a href="../../docs/brand/README.md">Éléments de marque</a> &nbsp;·&nbsp; <a href="../../docs/source-boundaries.md">Périmètre des sources et des données</a> &nbsp;·&nbsp; <a href="../../CONTRIBUTING.md">Guide de contribution</a></p>
+
+**Essai local avec des données fictives**
+
+Dans un terminal POSIX à la racine du dépôt, utilisez Python 3.11, Node 22.22.1 et uv. Ouvrez l’adresse locale affichée. Ctrl+C arrête le programme et supprime les données temporaires.
+
+~~~sh
+uv venv --python 3.11
+uv pip sync requirements-dev.lock
+npm --prefix frontend ci
+npm --prefix frontend run build
+.venv/bin/python scripts/preview_synthetic.py
+~~~
+
+</details>
+
+## Contribuer
+
+Une colonne mal reconnue ? Un passage du guide difficile à comprendre ? Vos retours nous aident dans les deux cas.
+
+- <a href="https://github.com/Eysn0130/FundsTrace/issues">Signaler un problème</a> · Indiquez le système, la version de l’application, les étapes à suivre, le résultat attendu et le résultat obtenu. Joignez uniquement le minimum de données fictives nécessaire. Excluez toute transaction réelle, tout original, tout secret et tout répertoire local de données.
+- <a href="../../CONTRIBUTING.md">Guide de contribution</a> · Lisez au préalable le guide de contribution et les règles relatives aux sources et aux données. Limitez chaque modification à un problème et joignez les tests ainsi que leurs résultats. Les droits accordés pour toute contribution externe doivent être confirmés séparément. <a href="../../docs/source-boundaries.md">Périmètre des sources et des données</a>
+
+Merci à toutes les personnes qui reproduisent les anomalies, vérifient les formats de relevés, améliorent le code ou précisent la documentation.
+
+<a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">Contributeurs sur GitHub</a> &nbsp; <a href="#star-history"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/star-link-dark.svg"><img src="assets/star-link.svg" width="173" alt="Voir l’historique des étoiles"></picture></a>
+
+## Licence
+
+Le code source de FundsTrace est consultable selon la licence « 循迹 FundsTrace 社区使用与源码许可协议 1.0 ». Le texte chinois fait foi. L’étude personnelle, la recherche et l’analyse personnelle non commerciale sont gratuites. Selon les conditions générales, les essais et l’utilisation par une organisation, les usages commerciaux et les services en ligne destinés à des tiers exigent une autorisation écrite préalable.
+
+La diffusion d’une version modifiée impose de conserver les mentions et de publier le code source complet correspondant. Les licences MIT antérieures, les droits des tiers et les autorisations spéciales restent en vigueur.
+
+<p><a href="../../LICENSE">Texte chinois et traduction anglaise indicative</a> &nbsp;·&nbsp; <a href="../../docs/licensing.en.md">Conditions et contact pour les licences</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">Mentions relatives aux tiers</a> &nbsp;·&nbsp; <a href="share.md#fr">Partager FundsTrace</a></p>
+
+## Star History
+
+<p align="center"><a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/stars-dark.svg"><img src="assets/stars.svg" width="580" alt="Étoiles sur GitHub en 2026. Trois le 1er novembre, six le 1er décembre et sept le 29 décembre."></picture></a></p>
+
+<p align="center"><sub>Trois relevés publics du nombre d’étoiles. La ligne relie uniquement les observations. <a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date">Voir sur Star History</a></sub></p>

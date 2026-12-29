@@ -1,79 +1,173 @@
-# 循迹 FundsTrace · 分享素材 / Press kit / 分享素材
+# 循迹 FundsTrace · 分享素材 / Press kit
 
-[简体中文](#zh-cn) · [English](#en) · [繁體中文](#zh-tw)
+[简体中文](#zh-cn) · [English](#en) · [日本語](#ja) · [Français](#fr) · [Русский](#ru) · [Português](#pt-br) · [한국어](#ko) · [繁體中文](#zh-tw)
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-night.jpg"><img src="assets/card-day.jpg" width="1200" alt="循迹 FundsTrace"></picture>
 
 ## zh-cn
 
-### 循迹 FundsTrace 0.2.1 · 资金追踪与流水核对
-
-[![循迹标志和合成工作台图谱局部，选中的连线指向收款账户。](assets/social-zh-CN.jpg)](assets/social-zh-CN.jpg)
-
-[分享图 · 1280 × 640 JPG](assets/social-zh-CN.jpg) · [返回项目首页](../README.md)
+### 循迹 FundsTrace · 资金追踪与案件分析
 
 **短文案**
 
-选中一条连线，核对背后的每笔转账。循迹 FundsTrace 把账户图谱和原始流水连在一起。 https://fundstrace.cn/
+图里的一条线，可能对应账单里的好几笔。用循迹在本机展开转账，查回每一笔的原始行。 [fundstrace.cn](https://fundstrace.cn/)
 
-**产品介绍**
+**产品简介**
 
-用循迹把不同账户的流水放到一张图上，沿付款方向查找分流与汇集，按时间回放，再从明细核对原始行。整理好的画布可以导出图谱和追踪流水。
-
-[使用指南](https://fundstrace.cn/docs.html) · [Windows 版本与下载](https://fundstrace.cn/download.html)
+两份账单都记下的同一笔转账，确认后只计一次。循迹保留双方原始记录，在图旁展开明细，就能逐笔核对文件名、行号和字段。
 
 **图片替代文字**
 
-循迹标志和合成工作台图谱局部，选中的连线指向收款账户。
+循迹 FundsTrace 图标与透光玻璃字标
 
-玻璃透镜为设计插图，工作台截图使用合成数据。
+- 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
 
----
+[返回首页](../README.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载](https://fundstrace.cn/download.html)
 
 ## en
 
-### FundsTrace 0.2.1 · Trace payments and verify source records
-
-[![FundsTrace icon and a synthetic graph detail with a selected arrow pointing to the payee.](assets/social-en.jpg)](assets/social-en.jpg)
-
-[Social image · 1280 × 640 JPG](assets/social-en.jpg) · [Back to the project](README.en.md)
+### 循迹 FundsTrace · Transaction tracing and case analysis
 
 **Short post**
 
-Select a connection and check the payments behind it. FundsTrace links the account graph to the original statement rows. https://fundstrace.cn/
+One line on a graph can stand for several transfers. Open it in FundsTrace and check each transfer against its source row, right on your computer. [fundstrace.cn](https://fundstrace.cn/)
 
 **Product description**
 
-Bring statements from multiple accounts into one graph with FundsTrace. Follow transfers as they split or converge, replay them over time and inspect the original rows. Export the graph or the tracked transactions for review.
+A transfer recorded by both parties counts once after confirmation. FundsTrace keeps both originals. Expand a connection to check the source file, row and field values for each transfer.
 
-[User guide](https://fundstrace.cn/docs.html) · [Windows versions and downloads](https://fundstrace.cn/download.html)
+**Image description**
 
-**Image alt text**
+FundsTrace icon and translucent glass lettering
 
-FundsTrace icon and a synthetic graph detail with a selected arrow pointing to the payee.
+- 1280 × 640 · GitHub · [Day](assets/card-day.jpg) · [Night](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [Day](assets/share-day.jpg) · [Night](assets/share-night.jpg)
 
-The glass lens is an illustration. Workspace screenshots use synthetic data.
+[Back to the project](README.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows downloads](https://fundstrace.cn/download.html)
 
----
+## ja
+
+### 循迹 FundsTrace · 資金の追跡と案件の分析
+
+**短い紹介文**
+
+グラフの一本の線が、複数の振込を表すことがあります。FundsTrace なら手元のパソコンでその線を開き、一件ずつ元の行までたどれます。 [fundstrace.cn](https://fundstrace.cn/)
+
+**製品の概要**
+
+双方の明細に記録された振込は、同じ取引だと確認してから 1 件として数えます。FundsTrace は両方の記録を残し、グラフの横でファイル名、行番号、各項目を照合できます。
+
+**画像の代替テキスト**
+
+循迹 FundsTrace のアイコンと光を透かすガラスの文字
+
+- 1280 × 640 · GitHub · [昼](assets/card-day.jpg) · [夜](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [昼](assets/share-day.jpg) · [夜](assets/share-night.jpg)
+
+[プロジェクトに戻る](README.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版のダウンロード](https://fundstrace.cn/download.html)
+
+## fr
+
+### 循迹 FundsTrace · Suivi des flux et analyse des dossiers
+
+**Message court**
+
+Une seule ligne sur le graphe peut représenter plusieurs virements. Avec FundsTrace, retrouvez sur votre ordinateur la ligne de relevé qui correspond à chacun. [fundstrace.cn](https://fundstrace.cn/)
+
+**Présentation**
+
+Un débit et un crédit confirmés comme le même virement ne comptent qu’une fois. FundsTrace garde les deux écritures. Ouvrez le détail d’une liaison pour vérifier le fichier, la ligne et les valeurs d’origine.
+
+**Texte alternatif**
+
+Icône de FundsTrace et nom en lettres de verre translucide
+
+- 1280 × 640 · GitHub · [Jour](assets/card-day.jpg) · [Nuit](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [Jour](assets/share-day.jpg) · [Nuit](assets/share-night.jpg)
+
+[Retour au projet](README.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Télécharger pour Windows](https://fundstrace.cn/download.html)
+
+## ru
+
+### 循迹 FundsTrace · Отслеживание платежей и анализ дел
+
+**Короткий текст**
+
+Одна линия на графе может объединять несколько переводов. Откройте её в FundsTrace и сверьте каждый перевод с исходной строкой на своём компьютере. [fundstrace.cn](https://fundstrace.cn/)
+
+**Описание продукта**
+
+Если списание и зачисление подтверждены как один перевод, FundsTrace учитывает его один раз. Обе исходные записи сохраняются. Рядом с графом можно проверить имя файла, номер строки и значения полей.
+
+**Описание изображения**
+
+Значок FundsTrace и надпись из полупрозрачного стекла
+
+- 1280 × 640 · GitHub · [День](assets/card-day.jpg) · [Ночь](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [День](assets/share-day.jpg) · [Ночь](assets/share-night.jpg)
+
+[К проекту](README.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Скачать для Windows](https://fundstrace.cn/download.html)
+
+## pt-br
+
+### 循迹 FundsTrace · Rastreamento de transações e análise de casos
+
+**Texto curto**
+
+Uma linha no grafo pode representar várias transferências. Abra a ligação no FundsTrace para conferir, no seu computador, a linha de origem de cada transferência. [fundstrace.cn](https://fundstrace.cn/)
+
+**Apresentação**
+
+Um débito e um crédito confirmados como a mesma transferência contam uma vez. O FundsTrace mantém os dois registros. Confira o arquivo, a linha e os valores de origem nos detalhes ao lado do grafo.
+
+**Texto alternativo**
+
+Ícone do FundsTrace e letras em vidro translúcido
+
+- 1280 × 640 · GitHub · [Dia](assets/card-day.jpg) · [Noite](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [Dia](assets/share-day.jpg) · [Noite](assets/share-night.jpg)
+
+[Voltar ao projeto](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Baixar para Windows](https://fundstrace.cn/download.html)
+
+## ko
+
+### 循迹 FundsTrace · 자금 추적과 사건 분석
+
+**한 줄 소개**
+
+그래프의 선 하나가 여러 이체를 나타낼 수 있습니다. FundsTrace에서 선을 열고 내 PC에서 거래를 한 건씩 원본 행과 대조하세요. [fundstrace.cn](https://fundstrace.cn/)
+
+**제품 소개**
+
+양쪽 명세서의 기록이 같은 이체로 확인되면 한 건으로 집계합니다. FundsTrace는 두 기록을 모두 보관하며, 그래프 옆에서 파일 이름과 행 번호, 필드를 한 건씩 대조할 수 있습니다.
+
+**이미지 대체 텍스트**
+
+循迹 FundsTrace 아이콘과 반투명 유리 글자
+
+- 1280 × 640 · GitHub · [낮](assets/card-day.jpg) · [밤](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [낮](assets/share-day.jpg) · [밤](assets/share-night.jpg)
+
+[프로젝트로 돌아가기](README.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows용 다운로드](https://fundstrace.cn/download.html)
 
 ## zh-tw
 
-### 循迹 FundsTrace 0.2.1 · 金流追蹤與交易核對
-
-[![循迹圖示與模擬工作畫面局部，所選連線指向收款帳戶。](assets/social-zh-TW.jpg)](assets/social-zh-TW.jpg)
-
-[分享圖 · 1280 × 640 JPG](assets/social-zh-TW.jpg) · [返回專案首頁](README.zh-TW.md)
+### 循迹 FundsTrace · 資金追蹤與案件分析
 
 **短文案**
 
-選取一條連線，逐筆核對相關轉帳。循迹 FundsTrace 串起帳戶關係圖與原始交易紀錄。 https://fundstrace.cn/
+圖上的一條線可能對應好幾筆轉帳。用循迹在本機展開連線，逐筆查回原始列。 [fundstrace.cn](https://fundstrace.cn/)
 
-**產品介紹**
+**產品簡介**
 
-用循迹把不同帳戶的交易放在同一張圖上，沿付款方向找出分散與匯集的金流，依時間重播，再從明細核對原始列。整理好的畫布可匯出關係圖與追蹤交易。
-
-[使用指南](https://fundstrace.cn/docs.html) · [Windows 版本與下載](https://fundstrace.cn/download.html)
+雙方對帳單記錄的同一筆轉帳，確認後只計一次。循迹保留雙方原始紀錄，在圖旁展開明細，就能逐筆核對檔名、列號和欄位。
 
 **圖片替代文字**
 
-循迹圖示與模擬工作畫面局部，所選連線指向收款帳戶。
+循迹 FundsTrace 圖示與透光玻璃字標
 
-玻璃透鏡為設計插圖，工作畫面截圖使用模擬資料。
+- 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
+- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
+
+[返回首頁](README.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載](https://fundstrace.cn/download.html)

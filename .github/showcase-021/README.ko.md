@@ -1,0 +1,199 @@
+<p align="center"><a href="../README.md">🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</a> &thinsp;<a href="README.en.md">🇺🇸&#160;English</a> &thinsp;<a href="README.ja.md">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp;<a href="README.fr.md">🇫🇷&#160;Français</a> &thinsp;<a href="README.ru.md">🇷🇺&#160;Русский</a> &thinsp;<a href="README.pt-BR.md">🇧🇷&#160;Português</a> &thinsp;<strong>🇰🇷&#160;한&#8288;국&#8288;어</strong> &thinsp;<a href="README.zh-TW.md">🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</a></p>
+
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
+
+<p align="center"><strong>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</strong></p>
+
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
+
+<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="전체 화면 왼쪽의 그래프에는 선택한 청록색 화살표가, 오른쪽 Agent에는 권한 항목이 강조된 명령 메뉴가 보입니다." width="1200"></a></p>
+
+<p align="center"><sub>왼쪽에서 이체 경로를 선택하고 오른쪽에서 Agent 명령 메뉴를 열었습니다. 중국어 화면을 촬영했습니다. 화면 속 거래는 모두 합성 데이터입니다.<br><a href="assets/commands.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent 명령 메뉴</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">전체 시연</a></sub></p>
+
+## 그래프 옆에서 Agent에 질문하기
+
+그래프를 보면서 특정 날짜의 거래를 찾거나 이체 금액을 확인하고 원본에서 거래가 기록된 위치를 물어볼 수 있습니다.
+
+모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.
+
+<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="왼쪽 연결선이 선택된 상태에서 오른쪽 Agent를 열고 질문을 입력합니다. 보내지는 않습니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>보기 전용 모드를 직접 선택했습니다. 질문은 아직 보내지 않았습니다.<br><a href="assets/agent.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+> Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.
+
+<p><a href="../../docs/case-database-tools.md">사건 조회 권한</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent 권한</a></p>
+
+## 선 하나에 어떤 이체가 포함될까요?
+
+화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다.
+
+<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="전체 창에서 선택한 선에 해당하는 이체 두 건이 오른쪽에 표시됩니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>같은 방향의 이체를 그래프 옆에서 한 건씩 살펴봅니다.<br><a href="assets/canvas.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.
+
+<details>
+<summary>원본 행 보기</summary>
+
+<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="원본 기록을 연 전체 창에 파일 이름과 시트, 원본 행 번호, 입출금 구분이 표시됩니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>데이터를 가져올 때의 필드 값이 원본 기록에 남습니다.<br><a href="assets/source-row.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+</details>
+
+## 자금이 갈라지고 모이는 지점
+
+화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="계좌 A가 B와 C에 각각 이체하고, B와 C는 각각 D에 이체합니다. 화살표는 지급 방향만 나타냅니다."></picture></p>
+
+<p align="center"><sub>지급 방향 도식 · 분기와 합류</sub></p>
+
+시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.
+
+<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="시간순으로 재생 중인 전체 창. 거래 시각에 맞추어 이체가 그래프에 추가됩니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/timeline.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
+
+<details>
+<summary>다른 전체 화면 보기</summary>
+
+<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="FundsTrace 전체 창에서 왼쪽에는 거래 목록이, 오른쪽에는 계좌 사이의 이체 방향을 표시한 그래프가 보입니다." width="1200"></a></p>
+
+<p align="center"><sub>왼쪽에서 거래 내역을 대조하고 오른쪽에서 계좌 관계를 살펴봅니다.</sub></p>
+
+<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="FundsTrace 전체 화면. 이체가 왼쪽에서 오른쪽으로 나뉘고 모이며 청록색 화살표가 선택한 연결을 표시합니다." width="1200"></a></p>
+
+<p align="center"><sub>선의 굵기는 금액에 따라 변합니다. 청록색은 선택한 선입니다.</sub></p>
+
+캔버스마다 계좌를 묶고 메모를 추가하며 배치를 저장할 수 있습니다. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
+
+</details>
+
+## 두 거래 명세서에 기록된 한 건의 이체
+
+은행이나 결제업체의 Excel, CSV 또는 지원되는 PDF 명세서를 모아 날짜와 시간, 계좌 번호, 금액, 입출금 방향을 열별로 대조합니다.
+
+보낸 쪽의 출금과 받은 쪽의 입금이 같은 이체로 확인되면 한 건으로 집계하고 양쪽 기록을 모두 보존합니다. 확인하지 못한 기록은 따로 집계합니다. 금액은 통화별로 합산합니다.
+
+<details>
+<summary>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</summary>
+
+<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="가져오기 결과 창에 원래 열 이름, 인식된 필드와 원본 값이 나란히 보입니다." width="1200"></a></p>
+
+<p align="center"><sub>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</sub></p>
+
+<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="전체 사건 및 가져오기 화면에 계좌, 거래 시각, 입출금 방향, 금액이 행별로 보입니다." width="1200"></a></p>
+
+<p align="center"><sub>거래 목록에는 각 이체의 입출금 방향이 남습니다.</sub></p>
+
+</details>
+
+<p><a href="../../docs/import-lifecycle.md">가져오기와 복구</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">금액과 통화</a></p>
+
+## Wiki 인용에서 원문까지
+
+지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
+
+<p align="center"><sub>지식 베이스와 Wiki의 인용 확인 과정</sub></p>
+
+위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
+
+## 2+1에서 재검토가 필요한 경우
+
+열의 용도, 두 기록이 같은 거래인지 여부, 자금의 도착지는 규칙을 먼저 적용해 판정합니다.
+
+2+1이 활성화되면 원본을 확인할 수 있는 미결 항목 중 조건에 맞는 건을 로컬 모델 두 개가 독립적으로 판단합니다. 의견이 다르거나 확신도가 낮으면 DeepSeek Harness가 재검토를 조율할 수 있습니다.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/review-dark.svg"><img src="assets/figures/ko/review.svg" width="680" alt="로컬 모델 두 개가 따로 판단하고 필요할 때만 재검토합니다. 결과 반영 전 원본을 검증합니다."></picture></p>
+
+프로그램이 원본을 다시 읽어 검증해야 결과를 반영할 수 있습니다. 결론을 내리지 못한 항목은 사람이 확인합니다.
+
+2+1은 Windows 빌드, 로컬 모델과 실행 환경 설정에 따라 달라집니다. 0.2.1 소스의 Windows 설정에서는 격리된 환경의 재검토가 기본으로 꺼져 있습니다. <a href="../../docs/decision-acceptance.md">재검토 조건</a>
+
+## 형식에 따라 달라지는 내보내기 범위
+
+- PNG, PDF 및 대화형 HTML 그래프에는 현재 표시된 범위가 담깁니다.
+- Excel에는 숨긴 선에 해당하는 거래까지 이 캔버스에서 추적한 거래가 모두 포함됩니다.
+- 사건 전체의 HTML 보고서는 마지막으로 성공한 분석 설정을 사용해 다시 계산합니다.
+
+<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="전체 창의 내보내기 메뉴에 그래프와 거래 내역 형식이 보이고 Excel이 선택되어 있습니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>내보내기 전에 숨긴 선을 포함해 범위를 확인하세요.<br><a href="assets/range.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
+
+중국어 화면은 0.2.1 소스에서 합성 데이터 미리 보기를 실행해 촬영했습니다. 설치 가능한 버전은 다운로드 페이지에서 확인하세요. <a href="assets/walkthrough.mp4?raw=1">전체 시연</a>
+
+## Windows에서 사용하기
+
+<p><a href="https://fundstrace.cn/download.html">Windows용 다운로드</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">배포 버전</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">설치 및 업그레이드</a></p>
+
+다운로드 페이지에서 배포된 Windows x64 버전과 시스템 요구 사항을 확인하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.
+
+업그레이드 전에는 프로그램을 종료하고 데이터 폴더와 원본을 백업하세요. 0.2.1에서는 별도의 <code>data-v2</code> 폴더를 사용합니다. 기존 <code>data</code> 폴더의 사건은 자동으로 옮겨지지 않습니다.
+
+사건은 내 PC에 저장됩니다. <code>.fundcase</code> 파일에는 업로드한 원본이 들어 있지 않으므로 따로 백업하세요. 가져오기와 추적에는 모델이 필요 없습니다. 로컬 추론용 모델은 별도로 내려받거나 오프라인으로 가져올 수 있습니다. <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a>
+
+## 내 PC에서 실행되는 구조
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/layers-dark.svg"><img src="assets/figures/ko/layers.svg" width="760" alt="Electron이 창과 로컬 서비스를 관리하고, 인터페이스는 FastAPI를 통해 Python 서비스에 연결됩니다. 사건 데이터는 DuckDB에, 원본 파일은 별도로 보관합니다."></picture></p>
+
+<p align="center"><sub>데스크톱과 로컬 데이터 경로</sub></p>
+
+- <a href="https://www.electronjs.org/">Electron</a>이 창과 로컬 Python 서비스를 관리합니다. <a href="https://g6.antv.antgroup.com/">G6</a>로 계좌 관계를 그리고 <a href="https://react.dev/">React</a>로 사건과 가져오기 패널을 구성합니다.
+- <a href="https://fastapi.tiangolo.com/">FastAPI</a>가 사건 API를 제공하고 <a href="https://duckdb.org/">DuckDB</a>가 사건 데이터를 저장합니다. <a href="https://rust-lang.org/">Rust</a> 모듈은 일부 XLSX 셀을 처리하고 가져오기 단계의 임시 데이터를 인코딩하거나 디코딩합니다.
+- <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>가 로컬 추론을 실행합니다. 지식 베이스에는 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite를 사용합니다.
+- Agent는 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>(DSH)를 사용합니다. 캔버스 플러그인이 Skills로 검증 절차를, MCP로 읽기 전용 사건 조회 도구를 제공합니다.
+
+<p><a href="../../docs/evolution.md">아키텍처와 변경 과정</a> &nbsp;·&nbsp; <a href="../../docs/api-contract.md">API 규격</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">제3자 고지</a></p>
+
+<details>
+<summary>소스 및 문서</summary>
+
+<p><a href="../../design-qa.md">디자인 검증</a> &nbsp;·&nbsp; <a href="../../docs/performance.md">성능 측정 방법</a> &nbsp;·&nbsp; <a href="../../docs/brand/README.md">브랜드 자료</a> &nbsp;·&nbsp; <a href="../../docs/source-boundaries.md">소스와 데이터의 범위</a> &nbsp;·&nbsp; <a href="../../CONTRIBUTING.md">기여 안내</a></p>
+
+**소스에서 합성 데이터로 미리 보기**
+
+저장소 루트에서 POSIX 셸과 Python 3.11, Node 22.22.1, uv를 사용합니다. 터미널에 표시된 로컬 주소를 여세요. Ctrl+C로 종료하면 임시 데이터가 삭제됩니다.
+
+~~~sh
+uv venv --python 3.11
+uv pip sync requirements-dev.lock
+npm --prefix frontend ci
+npm --prefix frontend run build
+.venv/bin/python scripts/preview_synthetic.py
+~~~
+
+</details>
+
+## 기여하기
+
+명세서 열을 잘못 인식하거나 이해하기 어려운 안내가 있다면 알려 주세요.
+
+- <a href="https://github.com/Eysn0130/FundsTrace/issues">문제 제보</a> · 운영체제와 앱 버전, 재현 절차, 예상한 결과와 실제 결과를 적어 주세요. 재현에 꼭 필요한 최소한의 합성 데이터만 첨부하세요. 실제 거래 내역, 원본, 인증 정보, 로컬 데이터 폴더는 제출하지 마세요.
+- <a href="../../CONTRIBUTING.md">기여 안내</a> · 코드를 수정하기 전에는 기여 안내와 소스 및 데이터 규칙을 확인하세요. 한 번에 한 가지 문제만 다루고 관련 테스트와 검증 결과를 첨부해 주세요. 외부 기여에 대한 권리 허용 범위는 별도로 확인해야 합니다. <a href="../../docs/source-boundaries.md">소스와 데이터의 범위</a>
+
+문제를 재현하고 명세서 형식을 확인하며 코드와 문서를 개선해 주시는 모든 분께 감사드립니다.
+
+<a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub 기여자</a> &nbsp; <a href="#star-history"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/star-link-dark.svg"><img src="assets/star-link.svg" width="173" alt="스타 추이 보기"></picture></a>
+
+## 라이선스
+
+FundsTrace의 소스는 「循迹 FundsTrace 社区使用与源码许可协议 1.0」에 따라 공개됩니다. 중국어 원문이 우선합니다. 개인 학습, 연구, 비상업적인 개인 분석은 무료입니다. 일반 조건에 따라 기관의 시험 사용이나 이용, 상업적 이용 및 제3자를 위한 온라인 서비스에는 사전 서면 허가가 필요합니다.
+
+수정본을 배포하려면 고지 사항을 유지하고 해당 버전의 전체 소스를 공개해야 합니다. 기존 MIT 허가, 제3자의 권리와 별도 허가는 계속 유효합니다.
+
+<p><a href="../../LICENSE">중국어 라이선스 원문과 영문 참고 번역</a> &nbsp;·&nbsp; <a href="../../docs/licensing.en.md">라이선스 안내 및 문의</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">제3자 고지</a> &nbsp;·&nbsp; <a href="share.md#ko">FundsTrace 공유하기</a></p>
+
+## Star History
+
+<p align="center"><a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/stars-dark.svg"><img src="assets/stars.svg" width="580" alt="GitHub 스타 수는 2026년 11월 1일 3개, 12월 1일 6개, 12월 29일 7개였습니다."></picture></a></p>
+
+<p align="center"><sub>세 날짜의 공개 스타 수입니다. 선은 관측값만 연결합니다. <a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date">Star History에서 보기</a></sub></p>

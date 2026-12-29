@@ -1,140 +1,199 @@
-<p align="center"><strong>简体中文</strong> &nbsp;·&nbsp; <a href="showcase-021/README.en.md">English</a> &nbsp;·&nbsp; <a href="showcase-021/README.zh-TW.md">繁體中文</a></p>
+<p align="center"><strong>🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</strong> &thinsp;<a href="showcase-021/README.en.md">🇺🇸&#160;English</a> &thinsp;<a href="showcase-021/README.ja.md">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp;<a href="showcase-021/README.fr.md">🇫🇷&#160;Français</a> &thinsp;<a href="showcase-021/README.ru.md">🇷🇺&#160;Русский</a> &thinsp;<a href="showcase-021/README.pt-BR.md">🇧🇷&#160;Português</a> &thinsp;<a href="showcase-021/README.ko.md">🇰🇷&#160;한&#8288;국&#8288;어</a> &thinsp;<a href="showcase-021/README.zh-TW.md">🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</a></p>
 
-<h1 align="center"><img src="../docs/brand/icons/icon-256.png" width="64" height="64" alt=""> <br>循迹 FundsTrace</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/title-dark.webp"><img src="showcase-021/assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>在图上追踪资金，逐笔核对原始流水。</strong><br>本地资金追踪与案件分析 · 0.2.1</p>
+<p align="center"><strong>在本机看资金流向，沿连线查回原始账单。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官网</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/docs.html"><strong>使用指南</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html"><strong>Windows 下载</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/walkthrough.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
 
-<a href="showcase-021/assets/workspace.webp">
-  <picture>
-    <source media="(max-width: 700px)" srcset="showcase-021/assets/linked-mobile.webp">
-    <img src="showcase-021/assets/linked.webp" alt="工作台上选中的账户连线与对应的转账明细，箭头指示付款方向。" width="1200">
-  </picture>
-</a>
+<p align="center"><a href="showcase-021/assets/commands.webp"><img src="showcase-021/assets/agent-desktop.webp" alt="循迹完整桌面。左侧账户图谱中一条箭头呈青色，右侧 Agent 已展开命令菜单，焦点停在权限一项。" width="1200"></a></p>
 
-<p align="center"><sub>循迹 0.2.1 工作台实拍 · 合成数据<br><a href="showcase-021/assets/workspace.webp">查看完整工作台</a> · <a href="showcase-021/assets/source.webp">原始记录截图</a></sub></p>
+<p align="center"><sub>左侧选中转账关系，右侧展开 Agent 命令菜单。 中文界面实拍，使用合成数据。<br><a href="showcase-021/assets/commands.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/commands-motion.webp?raw=1">Agent 命令菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/walkthrough.mp4?raw=1">完整操作演示</a></sub></p>
 
-把不同账户的流水放到一张图上。箭头指向收款方，沿连线可以核对每笔转账。
+## 图谱旁的 Agent
 
-## 把不同格式的流水对齐
+查某一天的流水、核对转账金额，或找出它在账单里的位置，都可以问循迹助手。
 
-导入银行和支付机构的 Excel、CSV 或可识别的 PDF 账单。在字段映射中核对时间、账号、金额和收支方向。导入记录分别列出已导入、重复和待核对的行，方便回查问题出在哪份文件。
+模型选择查询工具，程序负责计算金额。画布的案件查询工具只对获准读取全案的本机模型开放，查询可能包括图外流水。
 
-<a href="showcase-021/assets/mapping.webp"><img src="showcase-021/assets/mapping.webp" width="620" alt="导入面板并列显示原始表头、对应字段和识别状态。"></a>
+<p align="center"><a href="showcase-021/assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/askdraft.webp"><img src="showcase-021/assets/agent.webp" alt="左侧是选中的连线，右侧打开 Agent 后输入问题，停在发送前。" width="1200"></picture></a></p>
 
-[查看字段映射](showcase-021/assets/mapping.webp) · [导入与恢复](../docs/import-lifecycle.md)
+<p align="center"><sub>演示时手动选择了「仅可查看」。问题已输入，未发送。<br><a href="showcase-021/assets/agent.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/askdraft.webp?raw=1">操作录像</a></sub></p>
 
-**核对双方账本**
+> 助手初始设置为「完全权限」，可访问本机文件和网络。外部模型、插件和 MCP 服务可能把内容发出本机。启用前请核对权限、接收方和发送范围。
 
-付款方的支出和收款方的入账可能是同一笔转账。确认后统计只计一次，双方原始记录仍可查。证据不足时仍分开计数，待认定的记录单独列出。金额按币种分别计算，精确到分。
+<p><a href="../docs/case-database-tools.md">案件查询权限</a> &nbsp;·&nbsp; <a href="../desktop/harness/policy/README.md">助手权限</a></p>
+
+## 一条连线里，有哪几笔转账？
+
+箭头从付款账户指向收款账户。选中连线按 Enter，笔数、总额和明细就在图旁。
+
+<p align="center"><a href="showcase-021/assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/inspect.webp"><img src="showcase-021/assets/canvas.webp" alt="完整画布中，一条高亮连线对应右侧的两笔流水。" width="1200"></picture></a></p>
+
+<p align="center"><sub>同一方向的转账，在图旁逐笔展开。<br><a href="showcase-021/assets/canvas.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inspect.webp?raw=1">操作录像</a></sub></p>
+
+沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
 
 <details>
-<summary>付款方向与统计口径</summary>
+<summary>查看原始行</summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/payments-zh-CN-dark.svg">
-  <img src="showcase-021/assets/payments-zh-CN.svg" width="480" alt="付款账户指向收款账户。双方各记一条，确认同笔后按币种计一次，未确认时仍分开统计。">
-</picture>
+<p align="center"><a href="showcase-021/assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/verify.webp"><img src="showcase-021/assets/source-row.webp" alt="完整窗口内的原始记录列出文件名、工作表、原始行号和收支字段。" width="1200"></picture></a></p>
 
-同笔认定示意 · 双方原始记录始终保留
+<p align="center"><sub>原始记录保留了导入时的字段值。<br><a href="showcase-021/assets/source-row.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/verify.webp?raw=1">操作录像</a></sub></p>
 
 </details>
 
-## 沿账户往来追查来源和去向
+## 沿箭头看分流与汇合
 
-从一笔转账出发，查上游来源和下游去向。沿箭头找出分流与汇集的账户，用环路检测查找回到起点的路径。
+沿箭头往前看分流，往回查来源，找出多条路径汇入的账户。
 
-设定时间窗口，按先后顺序回放带时间的流水。账户相连不能证明同一笔资金依次流转，各段金额也不能相加当作本金。
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/branches-dark.svg"><img src="showcase-021/assets/branches.svg" width="710" alt="付款方向示意。账户 A 分别向 B 和 C 转账，B 和 C 又分别向 D 转账。箭头只表示付款方向。"></picture></p>
 
-路径和环路搜索受跳数、搜索范围和结果数量限制。 [金额与币种规则](../docs/money-contract.md)
+<p align="center"><sub>付款方向示意 · 分流与汇合</sub></p>
 
-**在多张画布上分别核对**
+按时间回放，核对转账的先后顺序。用环路检测找出回到起点的路径。
 
-同一案件可保存多张画布。把关注的账户分组、加注释、固定布局，切换视角时保留整理好的关系图。 [查看分析工具](showcase-021/assets/analytics.webp)
+<p align="center"><a href="showcase-021/assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/playback.webp"><img src="showcase-021/assets/timeline.webp" alt="时间播放的完整桌面窗口。每到一个交易时刻，图上就补入截至当时的转账。" width="1200"></picture></a></p>
 
-## 从一条连线查到原始行
+<p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/timeline.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/playback.webp?raw=1">操作录像</a></sub></p>
 
-选中连线，按 Enter 打开「资金流向」。点「追踪核对」，再点目标流水旁的「明细」，核对原文件名、行号和字段。如果原件仍在，可点「查看原件」对照原文。
-
-<a href="showcase-021/assets/source.webp"><img src="showcase-021/assets/record.webp" alt="原始记录列出来源文件、原行位置、交易流水号、双方账号和收支标志。" width="380"></a>
-
-[查看资金流向面板](showcase-021/assets/details.webp) · [原始记录截图](showcase-021/assets/source.webp) · [从图谱到原始记录](showcase-021/assets/flow-zh-CN.svg)
-
-## 核对助手回答的依据
-
-在 Agent 面板中，可授权本机模型用只读工具查询本案流水。用知识库检索资料或阅读 Wiki 条目，再沿引文核对原文。
-
-规则无法判定时，2+1 核对由两个本地模型分别给出判断。意见不一或把握不足时，由 DeepSeek Harness 协调复审，程序还须回读原件核证。未通过的项目留待人工核对。2+1 复审取决于系统版本、本地模型和运行配置。
-
-[案件查证工具](../docs/case-database-tools.md) · [知识库引文](../docs/knowledge/background-lookup.md) · [核对与复审条件](../docs/decision-acceptance.md)
-
-## 导出前，先看范围
-
-PNG、PDF 和交互式 HTML 图谱保留当前显示范围。Excel 包含当前画布的全部追踪流水，即使部分连线已经隐藏。在「全案分析」生成 HTML 报告时，程序会按上次分析成功时的参数重新计算。
-
-[查看导出设置](showcase-021/assets/export.webp) · [工作台指南](../docs/workspace-guide.md)
-
-## 在 Windows 上使用循迹
-
-[Windows 版本与下载](https://fundstrace.cn/download.html) · [GitHub 最新发布版](https://github.com/Eysn0130/FundsTrace/releases/latest) · [设备要求](https://fundstrace.cn/download.html#hardware) · [安装与升级说明](../docs/desktop-delivery.md)
-
-在版本页核对 Windows x64 安装包和对应说明。使用未签名预览版前，请先确认来源和校验值。
-
-升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 `data-v2` 目录，不会自动迁入旧 `data` 目录里的案件。
-
-**哪些资料留在本机？**
-
-案件数据保存在本机。迁移用的 `.fundcase` 案件包不含上传原件，请另行备份。普通导入和追踪无需下载模型。本地模型的权重另行下载或离线导入。
-
-外部模型、插件或 MCP 服务可能发送所选内容。启用前核对服务方、权限和发送范围，分享导出文件前检查敏感字段。 [数据与备份](https://fundstrace.cn/docs.html#data)
-
-## 桌面工作台如何运行
-
-- [Electron](https://www.electronjs.org/) 管理窗口和本机 Python 服务。[G6](https://g6.antv.antgroup.com/) 绘制账户关系，[React](https://react.dev/) 负责案件与导入面板。
-- [FastAPI](https://fastapi.tiangolo.com/) 提供案件接口，[DuckDB](https://duckdb.org/) 存储案件数据。[Rust](https://rust-lang.org/) 模块处理部分 XLSX 单元格和导入暂存编解码，其余交回 Python。
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) 提供本机推理服务。Agent 面板采用 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）。案件插件通过 Skills 提供查证步骤，通过 MCP 提供只读查证工具。
-- 知识库使用 [WeKnora](https://github.com/Tencent/WeKnora) Lite。
-
-[助手与插件配置](../desktop/harness/policy/README.md) · [组件与第三方声明](../THIRD_PARTY_NOTICES.md)
+路径相连不代表流转的是同一笔钱，也不能据此判断资金性质。路径和环路的结果受搜索范围、跳数和结果上限约束。
 
 <details>
-<summary>源码、架构与贡献</summary>
+<summary>更多整窗实拍</summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/architecture-zh-CN-dark.svg">
-  <img src="showcase-021/assets/architecture-zh-CN.svg" width="480" alt="Electron 管理窗口和本机 Python 服务。G6 与 React 通过 FastAPI 使用案件服务，DuckDB 保存案件数据，上传原件单独存放。">
-</picture>
+<p align="center"><a href="showcase-021/assets/overview.webp?raw=1"><img src="showcase-021/assets/overview.webp" alt="循迹完整窗口。左侧列出流水，右侧用有向连线展示账户往来。" width="1200"></a></p>
 
-本机数据路径示意 · 使用联网服务前请检查权限
+<p align="center"><sub>左侧对照流水，右侧查看账户往来。</sub></p>
 
-[架构与演进](../docs/evolution.md) · [接口契约](../docs/api-contract.md) · [金额与币种规则](../docs/money-contract.md) · [性能测量方法](../docs/performance.md) · [设计验收](../design-qa.md) · [品牌资源](../docs/brand/README.md)
+<p align="center"><a href="showcase-021/assets/hero.webp?raw=1"><img src="showcase-021/assets/hero.webp" alt="完整的循迹桌面。转账从左向右分流、汇合，青色箭头标出选中的账户关系。" width="1200"></a></p>
+
+<p align="center"><sub>线宽随金额变化，青色标出选中的关系。</sub></p>
+
+每张画布都能单独整理账户、添加注释、保留布局。 <a href="../docs/workspace-guide.md">工作台指南</a>
 
 </details>
 
+## 两份账单，同一笔转账
+
+把银行和支付机构的 Excel、CSV 或可识别的 PDF 账单放在一起，逐列核对时间、账号、金额和收支方向。
+
+付款和收款两边都记了账，确认是同一笔后只计一次，两边的原始记录都保留。未确认的记录分开计数，金额按币种分别汇总。
+
 <details>
-<summary>从源码运行一次性合成预览</summary>
+<summary>导入回执里可以逐列对照原始表头。</summary>
 
-在仓库根目录使用 Python 3.11、Node 22.22.1 和 uv。打开终端打印的本机地址，退出后临时数据会清除。
+<p align="center"><a href="showcase-021/assets/intake.webp?raw=1"><img src="showcase-021/assets/intake.webp" alt="导入回执的完整窗口，原始表头、识别出的字段和原始值并排列出。" width="1200"></a></p>
 
-```sh
+<p align="center"><sub>导入回执里可以逐列对照原始表头。</sub></p>
+
+<p align="center"><a href="showcase-021/assets/ledger.webp?raw=1"><img src="showcase-021/assets/ledger.webp" alt="案件与导入页面在完整桌面窗口中按行列出账户、交易时间、方向和金额。" width="1200"></a></p>
+
+<p align="center"><sub>案件流水表保留每笔转账的收付方向。</sub></p>
+
+</details>
+
+<p><a href="../docs/import-lifecycle.md">导入与恢复</a> &nbsp;·&nbsp; <a href="../docs/money-contract.md">金额与币种</a></p>
+
+## 读完 Wiki，回到原文
+
+安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
+
+<p align="center"><sub>知识库与 Wiki 的引文路径示意</sub></p>
+
+引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
+
+## 2+1 何时需要复审？
+
+列的用途、两条记录是否同笔、资金去向，先由规则判断。
+
+启用 2+1 后，两个本机模型对有原件可查的未决项分别判断。意见不一或把握不足时，可由 DeepSeek Harness 协调复审。
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/review-dark.svg"><img src="showcase-021/assets/figures/zh-CN/review.svg" width="680" alt="2 代表两个本机模型独立判断，1 代表必要时进行的额外复审。仍须回读原件核证。"></picture></p>
+
+程序须回读原件并核证，才能采用结果。仍无定论的，留给人核对。
+
+2+1 取决于 Windows 版本、本机模型与运行配置。0.2.1 源码中的 Windows 配置默认关闭隔离复审。 <a href="../docs/decision-acceptance.md">复审条件</a>
+
+## 图谱和流水，导出范围有什么不同？
+
+- PNG、PDF 和交互式 HTML 图谱按当前显示范围导出。
+- Excel 包含这张画布追踪的全部流水，隐藏连线下的记录也在其中。
+- 全案 HTML 报告按上次分析成功时的参数重新计算。
+
+<p align="center"><a href="showcase-021/assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/exportchoice.webp"><img src="showcase-021/assets/range.webp" alt="完整窗口里的导出菜单列出图谱和流水格式，当前选中 Excel。" width="1200"></picture></a></p>
+
+<p align="center"><sub>导出前先核对范围，尤其是已隐藏的连线。<br><a href="showcase-021/assets/range.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/exportchoice.webp?raw=1">操作录像</a></sub></p>
+
+分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
+
+循迹 FundsTrace 的中文界面实拍来自 0.2.1 源码的合成预览。可安装版本以下载页为准。 <a href="showcase-021/assets/walkthrough.mp4?raw=1">完整操作演示</a>
+
+## 在 Windows 上使用
+
+<p><a href="https://fundstrace.cn/download.html">Windows 下载</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">已发布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">设备要求</a> &nbsp;·&nbsp; <a href="../docs/desktop-delivery.md">安装与升级</a></p>
+
+下载页列出已发布的 Windows x64 版本和系统要求。遇到未签名的安装包，请先确认来源并核对校验值。
+
+升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 <code>data-v2</code> 目录，不会自动迁入旧 <code>data</code> 中的案件。
+
+案件保存在本机。<code>.fundcase</code> 案件包不含上传的原件，请另行备份。导入和追踪无需模型。本机推理所需的模型可另行下载或离线导入。 <a href="https://fundstrace.cn/docs.html#data">数据与备份</a>
+
+## 循迹怎样在本机运行
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/layers-dark.svg"><img src="showcase-021/assets/figures/zh-CN/layers.svg" width="760" alt="本机架构分三层。Electron 管理窗口，界面采用 G6 和 React。FastAPI 连接 Python 服务。DuckDB 存储案件数据，原件另存。"></picture></p>
+
+<p align="center"><sub>桌面与本机数据路径示意</sub></p>
+
+- <a href="https://www.electronjs.org/">Electron</a> 管理窗口和本机 Python 服务。<a href="https://g6.antv.antgroup.com/">G6</a> 绘制关系图，<a href="https://react.dev/">React</a> 构建案件与导入面板。
+- <a href="https://fastapi.tiangolo.com/">FastAPI</a> 提供案件接口，<a href="https://duckdb.org/">DuckDB</a> 保存案件数据。<a href="https://rust-lang.org/">Rust</a> 模块处理部分 XLSX 单元格和导入暂存数据的编解码。
+- <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> 运行本机模型，知识库采用 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite。
+- 助手使用 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）。画布插件通过 Skills 提供查证步骤，通过 MCP 提供只读的案件查询工具。
+
+<p><a href="../docs/evolution.md">架构与演进</a> &nbsp;·&nbsp; <a href="../docs/api-contract.md">接口约定</a> &nbsp;·&nbsp; <a href="../THIRD_PARTY_NOTICES.md">第三方声明</a></p>
+
+<details>
+<summary>源码与文档</summary>
+
+<p><a href="../design-qa.md">设计验收</a> &nbsp;·&nbsp; <a href="../docs/performance.md">性能测试方法</a> &nbsp;·&nbsp; <a href="../docs/brand/README.md">品牌资源</a> &nbsp;·&nbsp; <a href="../docs/source-boundaries.md">源码与数据边界</a> &nbsp;·&nbsp; <a href="../CONTRIBUTING.md">贡献指南</a></p>
+
+**从源码运行合成预览**
+
+以下命令适用于 POSIX 终端。在仓库根目录使用 Python 3.11、Node 22.22.1 和 uv。打开终端输出的本机地址。按 Ctrl+C 退出，临时数据随之清除。
+
+~~~sh
 uv venv --python 3.11
 uv pip sync requirements-dev.lock
 npm --prefix frontend ci
 npm --prefix frontend run build
 .venv/bin/python scripts/preview_synthetic.py
-```
-
-[开发与贡献](../CONTRIBUTING.md)
+~~~
 
 </details>
 
-## 使用许可
+## 参与贡献
 
-循迹采用《循迹 FundsTrace 社区使用与源码许可协议 1.0》，属于源码可见软件，以中文许可原文为准。个人学习、研究和非商业个人分析免费。
+发现一列账单识别有误，或是一段说明不够清楚？欢迎告诉我们。
 
-一般条款下，机构试用或部署、商业使用及向第三方提供在线服务须事先取得书面许可。分发修改版须公开完整对应源码并保留通知，历史 MIT、特别授权与第三方许可仍然有效。
+- <a href="https://github.com/Eysn0130/FundsTrace/issues">反馈问题</a> · 报告问题时，请写明系统、版本、复现步骤、预期与实际结果。只附最小的合成数据。请勿提交真实流水、原件、密钥或本机数据目录。
+- <a href="../CONTRIBUTING.md">贡献指南</a> · 改代码前先读贡献指南和源码边界。每次改动聚焦一个问题，附相应测试与验证结果。外部贡献需另行确认授权范围。 <a href="../docs/source-boundaries.md">源码与数据边界</a>
 
-[中文许可原文与英文参考译文](../LICENSE) · [许可说明与授权联系](../docs/licensing.md) · [开发与贡献](../CONTRIBUTING.md) · [分享循迹](showcase-021/share.md#zh-cn)
+谢谢每一位复现问题、核对账单格式、改进代码和文档的贡献者。
 
-<sub>图谱、表格与原始记录均来自 0.2.1 源码的合成预览。</sub>
+<a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub 贡献者</a> &nbsp; <a href="#star-history"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/star-link-dark.svg"><img src="showcase-021/assets/star-link.svg" width="173" alt="查看星标历史"></picture></a>
+
+## 许可
+
+循迹按《循迹 FundsTrace 社区使用与源码许可协议 1.0》提供源码，以中文原文为准。个人学习、研究和非商业个人分析免费。按一般条款，机构试用或使用、商业用途以及面向第三方的在线服务均须事先取得书面许可。
+
+分发修改版须保留通知并公开完整对应源码。历史 MIT 授权、第三方权利和特别授权继续有效。
+
+<p><a href="../LICENSE">中文许可原文</a> &nbsp;·&nbsp; <a href="../docs/licensing.md">许可说明与授权联系</a> &nbsp;·&nbsp; <a href="../THIRD_PARTY_NOTICES.md">第三方声明</a> &nbsp;·&nbsp; <a href="showcase-021/share.md#zh-cn">分享循迹</a></p>
+
+## Star History
+
+<p align="center"><a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/stars-dark.svg"><img src="showcase-021/assets/stars.svg" width="580" alt="GitHub 星标数。2026 年 11 月 1 日为 3，12 月 1 日为 6，12 月 29 日为 7。"></picture></a></p>
+
+<p align="center"><sub>三个日期的公开星标数，连线仅连接观测点。 <a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date">在 Star History 查看</a></sub></p>

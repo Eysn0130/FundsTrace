@@ -1,140 +1,199 @@
-<p align="center"><a href="../README.md">简体中文</a> &nbsp;·&nbsp; <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-TW.md">繁體中文</a></p>
+<p align="center"><a href="../README.md">🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</a> &thinsp;<strong>🇺🇸&#160;English</strong> &thinsp;<a href="README.ja.md">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp;<a href="README.fr.md">🇫🇷&#160;Français</a> &thinsp;<a href="README.ru.md">🇷🇺&#160;Русский</a> &thinsp;<a href="README.pt-BR.md">🇧🇷&#160;Português</a> &thinsp;<a href="README.ko.md">🇰🇷&#160;한&#8288;국&#8288;어</a> &thinsp;<a href="README.zh-TW.md">🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</a></p>
 
-<h1 align="center"><img src="../../docs/brand/icons/icon-256.png" width="64" height="64" alt=""> <br>循迹 FundsTrace</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Trace payments on a graph. Verify the original entries.</strong><br>Desktop transaction tracing · 0.2.1</p>
+<p align="center"><strong>Trace payments on your PC, right back to the original statement.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Website</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html"><strong>Windows downloads</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Tour</strong></a></p>
 
-<a href="assets/workspace.webp">
-  <picture>
-    <source media="(max-width: 700px)" srcset="assets/linked-mobile.webp">
-    <img src="assets/linked.webp" alt="A selected connection on the account graph and its transaction details. Arrows show the direction of payment." width="1200">
-  </picture>
-</a>
+<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="The entire desktop. A turquoise arrow is selected on the account graph. In the Agent panel on the right, the command menu is open with Permissions highlighted." width="1200"></a></p>
 
-<p align="center"><sub>FundsTrace 0.2.1 workspace · Synthetic data<br><a href="assets/workspace.webp">View full workspace</a> · <a href="assets/source.webp">Original record screenshot</a></sub></p>
+<p align="center"><sub>A transfer link is selected on the left. The Agent menu is open on the right. Chinese interface, captured using synthetic data.<br><a href="assets/commands.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent commands</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Full walkthrough</a></sub></p>
 
-Map statements from multiple accounts on one graph. Arrows point to the payee. Open a connection to check the payments behind its total.
+## Ask the Agent
 
-## Match columns across statements
+Keep the graph in view while you ask the assistant to find transfers by date, check amounts or locate source records.
 
-Import bank and payment statements from Excel, CSV or supported PDFs. Check how the columns map to time, account, amount and payment direction. The import history separates imported, duplicate and pending rows so you can trace issues to the file they came from.
+The model selects a query. The software calculates the amounts. The canvas query tools require a local model authorized to read the entire case. That can include transactions outside the canvas.
 
-<a href="assets/mapping.webp"><img src="assets/mapping.webp" width="620" alt="The import panel pairs each original column with its mapped field and recognition status."></a>
+<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="With a link selected on the left, the Agent opens on the right. A question is typed and left unsent." width="1200"></picture></a></p>
 
-[View column mapping](assets/mapping.webp) · [Imports and recovery](../../docs/import-lifecycle.md)
+<p align="center"><sub>View only was selected manually. The question is still a draft.<br><a href="assets/agent.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Watch the recording</a></sub></p>
 
-**Reconcile both sides of a payment**
+> The assistant starts with full permissions, including access to local files and the network. External models, plugins and MCP services may send content off your computer. Check permissions, recipients and the scope of any transfer before you enable them.
 
-A debit and a credit can describe the same transfer. Once confirmed, it counts once in the totals and both original entries remain available. Unresolved entries count separately and are flagged for review. Amounts are calculated separately by currency to two decimal places.
+<p><a href="../../docs/case-database-tools.md">Case query permissions</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Assistant permissions</a></p>
+
+## From the total to the source row
+
+An arrow points from the paying account to the receiving account. Select it and press Enter to see the count, total and individual transfers beside the graph.
+
+<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="A highlighted line in the full window corresponds to two transfers in the right panel." width="1200"></picture></a></p>
+
+<p align="center"><sub>Transfers in the same direction, itemized beside the graph.<br><a href="assets/canvas.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Watch the recording</a></sub></p>
+
+In 追踪核对, choose 明细 to check the source file, row number and original field values.
 
 <details>
-<summary>Payment direction and counting rules</summary>
+<summary>See the source row</summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/payments-en-dark.svg">
-  <img src="assets/payments-en.svg" width="480" alt="The arrow runs from payer to payee. Count both entries separately until they are confirmed as one payment. Keep currencies separate.">
-</picture>
+<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="The original record shows the source file, sheet, row number and debit or credit entry within the full window." width="1200"></picture></a></p>
 
-Counting diagram · Both source entries are retained
+<p align="center"><sub>The record preserves the field values as they appeared at import.<br><a href="assets/source-row.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Watch the recording</a></sub></p>
 
 </details>
 
-## Trace incoming and outgoing payments
+## Where payments split and converge
 
-Start from a transaction and trace payments in either direction. See where transfers split or converge, and use cycle detection to find routes back to the starting account.
+Follow outgoing payments to see where a path branches. Trace incoming payments to find accounts that receive transfers along several routes.
 
-Set a time window and replay timestamped payments in order. A connected path alone does not prove that the same funds travelled along it. Adding the amounts across hops does not give the principal.
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="Account A pays B and C. B and C each pay D. Arrows show payment direction only."></picture></p>
 
-Path and cycle searches have scope and result limits. They may omit other paths. [Amount and currency rules](../../docs/money-contract.md)
+<p align="center"><sub>Payment directions · Branching and convergence</sub></p>
 
-**Keep separate canvases for different lines of inquiry**
+Replay transactions in time order. A separate cycle search finds paths that return to the starting account.
 
-Save multiple canvases in one case. Group accounts, add notes and pin positions so you can return to each view without rearranging the graph. [View analysis tools](assets/analytics.webp)
+<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="A full-window replay adds transfers to the graph as each transaction time is reached." width="1200"></picture></a></p>
 
-## From a connection to the source row
+<p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/timeline.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Watch the recording</a></sub></p>
 
-Select a connection and press Enter to open the payment details (资金流向). Choose 追踪核对, then Details (明细) next to a transaction to check the source filename, row number and fields. If the file is still available, choose 查看原件 to inspect the original.
-
-<a href="assets/source.webp"><img src="assets/record.webp" alt="The original record shows its filename, row number, transaction ID, accounts and direction." width="380"></a>
-
-[View payment details](assets/details.webp) · [Original record screenshot](assets/source.webp) · [From graph to source](assets/flow-en.svg)
-
-## Verify the assistant’s sources
-
-In the Agent panel, an authorised local model can query case transactions through read-only tools. Search the knowledge base or read Wiki entries, then follow citations to check the source material.
-
-When rules leave a decision open, 2+1 checks use two independent local assessments. DeepSeek Harness coordinates a review if the assessments disagree or confidence is low. The software checks the source again before accepting a result. Unresolved items remain for manual review. 2+1 review depends on the OS build, local models and configuration.
-
-[Case review tools](../../docs/case-database-tools.md) · [Knowledge base citations](../../docs/knowledge/background-lookup.md) · [Review criteria](../../docs/decision-acceptance.md)
-
-## Check the scope before exporting
-
-PNG, PDF and interactive HTML graphs use the current view. Excel includes all transactions tracked on the canvas, even when some connections are hidden. Generating an HTML report in 全案分析 reruns the case analysis with the last successful settings.
-
-[View export settings](assets/export.webp) · [Workspace guide](../../docs/workspace-guide.md)
-
-## Run FundsTrace on Windows
-
-[Windows downloads](https://fundstrace.cn/download.html) · [Latest GitHub release](https://github.com/Eysn0130/FundsTrace/releases/latest) · [System requirements](https://fundstrace.cn/download.html#hardware) · [Installation and upgrades](../../docs/desktop-delivery.md)
-
-Check the release notes for the Windows x64 installer. Verify the source and checksum before running an unsigned preview.
-
-Quit the app and back up the data directory and originals before upgrading. Version 0.2.1 uses a separate `data-v2` directory. It does not automatically migrate cases from `data`.
-
-**What stays on your computer?**
-
-Case data lives on your computer. A `.fundcase` transfer omits uploaded originals, so back them up separately. Basic imports and tracing work without model downloads. Download local model weights separately or import them offline.
-
-External models, plugins or MCP services may send selected content off the device. Check the provider, permissions and data scope first. Review exports for sensitive fields before sharing. [Data and backups](https://fundstrace.cn/docs.html#data)
-
-## Inside the desktop app
-
-- [Electron](https://www.electronjs.org/) manages the window and local Python service. [G6](https://g6.antv.antgroup.com/) draws account relationships. [React](https://react.dev/) powers the case and import panels.
-- [FastAPI](https://fastapi.tiangolo.com/) exposes the case API. [DuckDB](https://duckdb.org/) stores case data. [Rust](https://rust-lang.org/) handles a subset of XLSX cells and the import staging codec, with Python handling the remaining cases.
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) provides the local inference runtime. The Agent panel uses [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). Its case plugin supplies review instructions through Skills and read-only case tools through MCP.
-- The knowledge base uses [WeKnora](https://github.com/Tencent/WeKnora) Lite.
-
-[Agent and plugin configuration](../../desktop/harness/policy/README.md) · [Components and notices](../../THIRD_PARTY_NOTICES.md)
+A connected path alone cannot establish that the same funds moved through every account or what the payments were for. Path and cycle searches are limited by scope, hop count and a cap on results.
 
 <details>
-<summary>Source, architecture and contributing</summary>
+<summary>More full-window captures</summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-en-dark.svg">
-  <img src="assets/architecture-en.svg" width="480" alt="Electron manages the window and local Python service. G6 and React use the case service through FastAPI. DuckDB holds case data. Uploaded originals are stored separately.">
-</picture>
+<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="The full FundsTrace window shows transactions on the left and arrows between accounts on the right." width="1200"></a></p>
 
-Local data flow · Check permissions for connected services separately
+<p align="center"><sub>Compare the transactions on the left with the account graph on the right.</sub></p>
 
-[Architecture and evolution](../../docs/evolution.md) · [API contract](../../docs/api-contract.md) · [Amount and currency rules](../../docs/money-contract.md) · [Performance methodology](../../docs/performance.md) · [Design QA](../../design-qa.md) · [Brand assets](../../docs/brand/README.md)
+<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="The complete FundsTrace desktop. Transfers branch and converge from left to right. A turquoise arrow marks the selected link." width="1200"></a></p>
+
+<p align="center"><sub>Line width reflects the amount. Turquoise marks the selection.</sub></p>
+
+Each canvas keeps its own account groups, notes and layout. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 
 </details>
 
+## When both sides record a transfer
+
+Bring together Excel, CSV and supported PDF statements from banks and payment providers. Check the time, account, amount and direction against the original columns.
+
+Once you confirm that a debit and a credit represent the same transfer, FundsTrace counts it once and retains both records. Unconfirmed entries count separately. Totals stay separate by currency.
+
 <details>
-<summary>Run a disposable synthetic preview from source</summary>
+<summary>Compare each mapped field with the heading on the original statement.</summary>
 
-Use Python 3.11, Node 22.22.1 and uv at the repository root. Open the local URL printed in the terminal. Closing the preview removes its temporary data.
+<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="The full import receipt shows original column headings, mapped fields and source values side by side." width="1200"></a></p>
 
-```sh
+<p align="center"><sub>Compare each mapped field with the heading on the original statement.</sub></p>
+
+<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="The full window shows the case table with accounts, transaction times, directions and amounts." width="1200"></a></p>
+
+<p align="center"><sub>The table retains the debit or credit direction of each transfer.</sub></p>
+
+</details>
+
+<p><a href="../../docs/import-lifecycle.md">Import and recovery</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Amounts and currencies</a></p>
+
+## From a Wiki citation to the original
+
+With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
+
+<p align="center"><sub>How citations in the knowledge base and Wiki work</sub></p>
+
+A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
+
+## When does 2+1 need another review?
+
+Rules check what a column means, whether two records describe the same transfer and where funds went.
+
+With 2+1 enabled, two local models independently assess eligible unresolved items with original records. If they disagree or confidence is low, DeepSeek Harness can coordinate a further review.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/review-dark.svg"><img src="assets/figures/en/review.svg" width="680" alt="Two local models make independent assessments. A third review is conditional. The original must still be verified."></picture></p>
+
+FundsTrace must reread and verify the source before accepting a result. Anything still unresolved goes to manual review.
+
+2+1 depends on the Windows build, local models and runtime settings. The 0.2.1 Windows configuration leaves isolated review off by default. <a href="../../docs/decision-acceptance.md">Review requirements</a>
+
+## What goes into each export?
+
+- PNG, PDF and interactive HTML graphs show the current view.
+- Excel includes all transactions traced on this canvas, even those behind hidden lines.
+- The case-wide HTML report reruns the analysis with the settings from the last successful run.
+
+<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="The full window shows graph and transaction export formats with Excel selected." width="1200"></picture></a></p>
+
+<p align="center"><sub>Check the scope before you export, especially for hidden connections.<br><a href="assets/range.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Watch the recording</a></sub></p>
+
+Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
+
+The Chinese interface was captured using the synthetic preview from the 0.2.1 source. See the downloads page for available builds. <a href="assets/walkthrough.mp4?raw=1">Full walkthrough</a>
+
+## Using FundsTrace on Windows
+
+<p><a href="https://fundstrace.cn/download.html">Windows downloads</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Published releases</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">System requirements</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation and upgrades</a></p>
+
+See the downloads page for published Windows x64 builds and system requirements. For an unsigned installer, verify the source and checksum before running it.
+
+Before upgrading, quit the app and back up the data directory and original files. Version 0.2.1 keeps cases in a separate <code>data-v2</code> directory. It does not automatically migrate cases from <code>data</code>.
+
+Cases are stored locally. A <code>.fundcase</code> archive omits uploaded originals, so back up those files separately. Importing and tracing need no model. For local inference, download the models separately or import them offline. <a href="https://fundstrace.cn/docs.html#data">Data and backups</a>
+
+## How FundsTrace runs locally
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/layers-dark.svg"><img src="assets/figures/en/layers.svg" width="760" alt="Architecture diagram. Electron manages the desktop and service. The interface calls a Python case service through FastAPI. DuckDB stores case data separately from source documents."></picture></p>
+
+<p align="center"><sub>The desktop and its local data paths</sub></p>
+
+- <a href="https://www.electronjs.org/">Electron</a> manages the windows and local Python service. <a href="https://g6.antv.antgroup.com/">G6</a> draws account relationships. <a href="https://react.dev/">React</a> powers case and import panels.
+- <a href="https://fastapi.tiangolo.com/">FastAPI</a> exposes the case API. <a href="https://duckdb.org/">DuckDB</a> stores case data. <a href="https://rust-lang.org/">Rust</a> modules handle a subset of XLSX cells and encode and decode staged import data.
+- <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> runs local inference. The knowledge base uses <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite.
+- The assistant uses <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH). Its canvas plugin supplies review procedures through Skills and read-only case queries through MCP.
+
+<p><a href="../../docs/evolution.md">Architecture and evolution</a> &nbsp;·&nbsp; <a href="../../docs/api-contract.md">API contract</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">Third-party notices</a></p>
+
+<details>
+<summary>Source and documentation</summary>
+
+<p><a href="../../design-qa.md">Design checks</a> &nbsp;·&nbsp; <a href="../../docs/performance.md">Performance test methods</a> &nbsp;·&nbsp; <a href="../../docs/brand/README.md">Brand assets</a> &nbsp;·&nbsp; <a href="../../docs/source-boundaries.md">Source and data boundaries</a> &nbsp;·&nbsp; <a href="../../CONTRIBUTING.md">Contribution guide</a></p>
+
+**Run a synthetic preview from source**
+
+Use a POSIX shell at the repository root with Python 3.11, Node 22.22.1 and uv. Open the local URL printed in the terminal. Press Ctrl+C to exit and clear temporary data.
+
+~~~sh
 uv venv --python 3.11
 uv pip sync requirements-dev.lock
 npm --prefix frontend ci
 npm --prefix frontend run build
 .venv/bin/python scripts/preview_synthetic.py
-```
-
-[Contributing](../../CONTRIBUTING.md)
+~~~
 
 </details>
 
+## Contributing
+
+A column mapped incorrectly? A sentence in the guide left you guessing? We welcome reports of both.
+
+- <a href="https://github.com/Eysn0130/FundsTrace/issues">Report an issue</a> · Include your operating system, app version, steps to reproduce, expected behavior and actual result. Use the smallest synthetic input that shows the problem. Keep real statements, source documents, secrets and local data directories out of submissions.
+- <a href="../../CONTRIBUTING.md">Contribution guide</a> · Before changing code, read the contribution guide and data boundaries. Keep each change focused and include relevant tests and results. External contributions require separate confirmation of the rights granted. <a href="../../docs/source-boundaries.md">Source and data boundaries</a>
+
+Thank you to everyone who reproduces bugs, checks statement formats, improves the code or clarifies the docs.
+
+<a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub contributors</a> &nbsp; <a href="#star-history"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/star-link-dark.svg"><img src="assets/star-link.svg" width="173" alt="View star history"></picture></a>
+
 ## License
 
-FundsTrace is source-available under the FundsTrace Community Use and Source License 1.0. The Chinese text governs. Personal learning, research and non-commercial personal analysis are free.
+FundsTrace is source-available under the FundsTrace Community Use and Source License 1.0. The Chinese text governs. Personal study, research and noncommercial personal analysis are free. Under the general terms, institutional trials or use, commercial use and online services for third parties require prior written permission.
 
-Under the general terms, institutional trials or deployments, commercial use and online services for others require prior written permission. Distributing a modified version requires full corresponding source and retained notices. Earlier MIT rights, special grants and third-party licenses remain in effect.
+Distributing a modified version requires retaining notices and publishing the complete corresponding source. Historical MIT grants, third-party rights and special grants remain in effect.
 
-[Chinese license and English reference translation](../../LICENSE) · [Terms and licensing contacts](../../docs/licensing.en.md) · [Contributing](../../CONTRIBUTING.md) · [Share FundsTrace](share.md#en)
+<p><a href="../../LICENSE">Chinese license with English translation</a> &nbsp;·&nbsp; <a href="../../docs/licensing.en.md">Terms and licensing contact</a> &nbsp;·&nbsp; <a href="../../THIRD_PARTY_NOTICES.md">Third-party notices</a> &nbsp;·&nbsp; <a href="share.md#en">Share FundsTrace</a></p>
 
-<sub>The graph, tables and source records are from a synthetic run of the 0.2.1 source build. Screenshots show the Simplified Chinese interface.</sub>
+## Star History
+
+<p align="center"><a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/stars-dark.svg"><img src="assets/stars.svg" width="580" alt="GitHub stars in 2026. Three on November 1, six on December 1 and seven on December 29."></picture></a></p>
+
+<p align="center"><sub>Three public star counts. The line connects observations only. <a href="https://www.star-history.com/#Eysn0130/FundsTrace&amp;Date">View on Star History</a></sub></p>
