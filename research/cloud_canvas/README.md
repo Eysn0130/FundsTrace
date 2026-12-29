@@ -46,6 +46,7 @@ python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
+python -B "$R/cancel_lab.py" --wasm "$W" --rounds 20 --relations --retirement
 python -B "$R/reader_lab.py" --wasm "$W" --capture --appendix
 python -B "$R/reader_lab.py" --wasm "$W" --n 8000
 python -B "$R/precision_lab.py" --wasm "$W" --reader
@@ -127,6 +128,8 @@ For a dense camera, `--placements 40` compares the Rust plan with a full JavaScr
 In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen coordinates, styles, transforms, arrowheads and text bounds on the opening and both edits. `--roam` then checks another four cameras. `--move` additionally shifts an unrelated endpoint at publication to test the ordering of dependent route updates. The separate coverage sweep uses actual G6 shape commands and independently subdivides curves to find viewport crossings. Its checks for omitted or invisible elements, label placement and unambiguous hit owners are separate from its reported overlaps, tiny type and boundary clipping.
 
 For a dense camera, `--ink` measures pixel contrast, shared glyphs and paint differences before placement, after placement, on undo and on redo. `--capture` includes the same checks plus temporary screenshots. Use `--regional` to reproduce the older partial redraw. See [the pixel method and limitations](DIAGNOSTICS.md#visible-path-and-text-controls-after-m14).
+
+With `--relations`, the interruption test also covers the account's directed relationship list. Add `--retirement` to watch weak references to replaced page lists, DOM rows and actions, drawer owners, roots and server response rows. It takes two garbage collections before and after the experiment. The active graph owns relationship objects independently of the list, so those objects stay outside the retired response check. Browser heap, DOM and listener counts can change even when all the sampled objects are gone.
 
 For the source import test, `--all-originals` uses the current aggregate review to read every original in sequence from the server, then verifies archive, member path, source row and every column in order. Use one relationship with at most 512 paired events. The separate 513-event check exercises the server limit and the individual pages without requesting a partial aggregate. The exhaustive run can take a long time.
 

@@ -63,6 +63,7 @@ class HoldOneBody:
 
 ARM = """mode=>{
   const source=ledgerLab.current,fetch=window.fetch;
+  window.readRetirement?.capture(source,mode);
   const sample=window.interrupted={source,mode,start:performance.now(),first:true};
   window.fetch=function(url,options) {
     if (sample.first && String(url).includes('/api/flows')) {
@@ -94,10 +95,11 @@ REPLACE = """async next=>{
   const active=live.root.querySelector('[aria-pressed=true]').dataset.kind;
   if (active!==s.mode || live.root.querySelector('[aria-busy]').getAttribute('aria-busy')!=='false')
     throw Error('replacement not active');
-  const table=document.querySelector('#edgeTbody tr[data-flow-id]') || live.root.querySelector('tbody tr[data-flow]');
+  const table=document.querySelector('#edgeTbody tr[data-flow-id]') ||
+    live.root.querySelector('tbody tr[data-flow],tbody tr[data-relation]');
   if (!table?.getBoundingClientRect().width) throw Error('replacement table hidden');
-  const rendered=Array.from(table.parentElement.children,tr=>tr.dataset.flowId || tr.dataset.flow);
-  const ids=live.rows.map(row=>String(row.id));
+  const rendered=Array.from(table.parentElement.children,tr=>tr.dataset.flowId || tr.dataset.flow || tr.dataset.relation);
+  const ids=live.rows.map(row=>s.mode==='relations'?edgeKey(row):String(row.id));
   if (JSON.stringify(rendered)!==JSON.stringify(ids)) throw Error('table differs from accepted page');
   delete window.interrupted;
   return {ids,readUntilCancel:t-s.start,signal:s.aborted-t,
@@ -120,14 +122,17 @@ def trials(page, queue, fan, mode, rounds):
             """async ([p,mode])=>{
           const pager=ledgerLab.current;
           if (!await pager.read(p,mode)) throw Error('missing control');
-          return pager.rows.map(row=>String(row.id));
+          return pager.rows.map(row=>mode==='relations'?edgeKey(row):String(row.id));
         }""",
             [next_page, mode],
         )
         assert len(keys) == (50 if next_page == 2 else 1)
         assert len(set(keys)) == len(keys)
         left = 13000 if fan else 12000
-        assert all(left < int(k) <= left + 501 for k in keys)
+        if mode == 'relations':
+            assert fan and set(keys) <= {f'Root3=>Peer{i}' for i in range(1, 502)}
+        else:
+            assert all(left < int(k) <= left + 501 for k in keys)
         expected[next_page] = keys
     assert set(expected[2]).isdisjoint(expected[11])
     for i in range(rounds):
@@ -154,6 +159,50 @@ def trials(page, queue, fan, mode, rounds):
     )
 
 
+def watch_replaced(page):
+    session = page.context.new_cdp_session(page)
+    session.send('Performance.enable')
+    page.evaluate("""()=>{
+      const samples=[];
+      window.readRetirement={
+        capture(owner,mode) {
+          const row=document.querySelector('#edgeTbody tr[data-flow-id]') || owner.root.querySelector('tbody tr');
+          if(!row || !owner.rows.length) throw Error('missing prior page');
+          samples.push({mode,owner:new WeakRef(owner),root:new WeakRef(owner.root),
+            list:new WeakRef(owner.rows),row:new WeakRef(row),action:new WeakRef(row.querySelector('button')),
+            // Relationship data belongs to the live graph and is expected
+            // to survive. Observation and event responses belong to pages.
+            dto:mode==='relations'?null:new WeakRef(owner.rows[0])});
+        },
+        check() {
+          const retained={};
+          for(const field of ['owner','root','list','row','action','dto']){
+            retained[field]=samples.flatMap((s,i)=>s[field]?.deref()?[i]:[]);
+          }
+          return {pages:samples.length,retained};
+        }
+      };
+    }""")
+
+    def collect():
+        # Never force collection during cancellation latency measurement.
+        page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))")
+        for _ in range(2):
+            session.send('HeapProfiler.collectGarbage')
+        report = page.evaluate('readRetirement.check()')
+        report.update(
+            {
+                v['name']: v['value']
+                for v in session.send('Performance.getMetrics')['metrics']
+                if v['name'] in ('JSHeapUsedSize', 'Nodes', 'JSEventListeners')
+            }
+        )
+        print(json.dumps(report), flush=True)
+        return report
+
+    return collect
+
+
 def run(args):
     from app import main
 
@@ -171,6 +220,9 @@ def run(args):
             page.on('pageerror', lambda exc: errors.append(str(exc)))
             page.goto(url + '/lab/')
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+            collect = watch_replaced(page) if args.retirement else None
+            if collect:
+                collect()
             for fan in (False, True):
                 if fan:
                     page.evaluate("showNodeDrawer('Root3')")
@@ -179,10 +231,16 @@ def run(args):
                 page.wait_for_function('ledgerLab.current?.members.length===501')
                 for mode in ('events', 'observations'):
                     trials(page, queue, fan, mode, args.rounds)
+                if fan and args.relations:
+                    trials(page, queue, fan, 'relations', args.rounds)
                 page.evaluate('closeDrawer()')
                 assert page.evaluate('!ledgerLab.current')
             stats = page.evaluate('ledgerLab.stats')
-            assert stats['aborted'] == stats['stale'] == 4 * args.rounds and stats['denied'] == 0, stats
+            count = (4 + int(args.relations)) * args.rounds
+            assert stats['aborted'] == stats['stale'] == count and stats['denied'] == 0, stats
+            if collect:
+                final = collect()
+                assert final['pages'] == count and not any(final['retained'].values()), final
             assert not queue and not errors, (queue, errors)
             print(stats, flush=True)
             browser.close()
@@ -194,6 +252,10 @@ def run(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--rounds', type=int, default=10)
+    cli.add_argument('--relations', action='store_true', help='include node to relationship paging')
+    cli.add_argument(
+        '--retirement', action='store_true', help='test replaced page ownership after closing drawers'
+    )
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
