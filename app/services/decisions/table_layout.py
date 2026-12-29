@@ -69,7 +69,7 @@ def columns(rows, profile, at):
     reading = shape.reading
     if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 100 or table_question.doubt(shape, rows) or not table_question.money_held(
             shape, rows, shape.moved) or set(table_question.figures(shape, rows)) - {
-            reading.amount, reading.received, reading.paid, reading.balance}:
+            reading.amount, reading.received, reading.paid, reading.balance} - table_question.explained(shape, rows):
         return {}
     if reading.kind == "split" and (_OUT.search(shape.headings.get(reading.received, ""))
                                     or _IN.search(shape.headings.get(reading.paid, ""))):

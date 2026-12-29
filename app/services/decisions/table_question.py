@@ -42,6 +42,9 @@ DOCUMENTS = {
     "OTHER": "别的表：存货、保函、工资表、费用清单、汇总表等",
 }
 ROW_TEXTS = 8
+# Rows and different sums a relation must hold in before it explains a figure, and different values of its first part.
+EXPLAINED, VARIED = 5, 4
+FEE = re.compile(r"费|税|佣金|\b(?:fees?|charges?|commission|tax|duty)\b", re.I)
 HEADING_CHARS, LINES_CHARS = 60, 200
 # Debit and credit name a side of a ledger, and whose ledger it is no heading says: a bank's debit is money out, a
 # company's own cash book writes money in there. Not asked; the balance alone tells which side is which.
@@ -98,6 +101,71 @@ def figures(shape, rows):
     return found
 
 
+def explained(shape, rows):
+    """The figures beside the payment that arithmetic accounts for in every row: they make up the very sum that moved
+    the balance (gross less fee, units times price), or stand at one distance from the balance, or never change.
+
+    Only towards that sum. Where the sum itself is a factor or a part of a further figure, the chain may be one of
+    units or of principal and the money may stand elsewhere: nothing is explained then, and the words are asked.
+    Principal and interest make a total just as a payment and its fee make the gross sum, so there the part taken off
+    has to be a fee by its heading."""
+    reading = shape.reading
+    main = {reading.amount, reading.received, reading.paid, reading.fee, reading.balance} - {None}
+    beside = [column for column in figures(shape, rows) if column not in main]
+    if not beside or reading.scale != 100 or reading.fee:
+        return set()
+    cell = lambda row, column: table_shape.money(rows[row].get(column))
+    figure = {column: {row: abs(cell(row, column) or Decimal(0)) for row in shape.postings} for column in beside}
+    ways = [column for column in (reading.amount, reading.received, reading.paid) if column]
+    moved = {row: sum(abs(cell(row, column) or Decimal(0)) for column in ways) for row in shape.postings}
+    if any(len([column for column in ways if cell(row, column)]) != 1 for row in shape.postings):
+        return set()
+
+    def made(whole, parts, how):
+        """Whether ``how`` of the parts gives ``whole`` in every row that has any of them, often enough to be no chance."""
+        told = [row for row in shape.postings if any(part[row] for part in parts)]
+        return len({whole[row] for row in told}) >= EXPLAINED and len(told) >= EXPLAINED and all(
+            all(len({part[row] for row in told}) >= VARIED for part in parts[:1]) and how(whole[row], *(part[row] for part in parts))
+            for row in told)
+
+    # As far off as the coarser part was rounded when it was printed; a whole number is a count.
+    half = lambda sum_: Decimal(5).scaleb(at - 1) if (at := sum_.as_tuple().exponent) < 0 else Decimal(0)
+
+    def times(whole, one, other):
+        off = {part: half(part) * two for part, two in ((one, other), (other, one)) if half(part) == max(half(one), half(other))}
+        return one and other and abs(one * other - whole) <= half(whole) + max(off.values())
+    plus = lambda whole, one, other: one and whole == one + other
+    fee = lambda whole, gross, less: gross and less < gross and whole in (gross - less, gross + less)
+    for one in beside:
+        if made(figure[one], (moved,), lambda whole, part: whole == part):
+            continue  # the same sum once more
+        for other in beside:
+            if one != other and (made(figure[one], (moved, figure[other]), times)
+                                 or not FEE.search(shape.headings.get(other, "")) and made(figure[one], (moved, figure[other]), plus)):
+                return set()
+    found, sums, named = set(), [moved], HELD.fullmatch(_UNIT.sub("", shape.headings.get(reading.balance, "").split("·")[-1]))
+    for column in beside:
+        after = [cell(row, column) for row in shape.postings]
+        held = [cell(row, reading.balance) for row in shape.postings]
+        apart = {one - two for one, two in zip(after, held) if one is not None and two is not None}
+        # The balance before the payment stands beside the one after it.
+        before = None not in after and None not in held and all(abs(two - one) == moved[row] for row, one, two in zip(shape.postings, after, held))
+        if len(after) >= EXPLAINED and None not in after and (len(set(after)) == 1 or named and (
+                before or None not in held and len(apart) == 1)):  # else the words have to say which is the balance
+            found.add(column)
+        elif made(moved, (figure[column],), lambda whole, part: whole == part):
+            found.add(column)
+    while sums:
+        whole = sums.pop()
+        for one in beside:
+            for other in beside:
+                if one != other and not {one, other} <= found and (
+                        made(whole, (figure[one], figure[other]), fee) or one < other and made(whole, (figure[one], figure[other]), times)):
+                    found |= {one, other}
+                    sums += [figure[one]]
+    return found
+
+
 def _coded(cells):
     """Whole numbers that are no sums: a flag of few values, a count of the rows, a clock written without colons."""
     figures_ = [int(re.sub(r"\D", "", cell) or 0) for cell in cells]
@@ -116,9 +184,11 @@ def asks(shape, rows, order="forward"):
     names = "、".join(quote(name, HEADING_CHARS) for _, name in sorted(shape.headings.items()))
     above = " ".join(str(text) for row in sorted(rows) if row < shape.header for _, text in sorted(rows[row].items())
                      if text is not None and str(text).strip() and str(text) not in shape.headings.values())
-    asked = []
+    asked, told = [], explained(shape, rows) if shape.reading else set()
     for column in figures(shape, rows):
         name = shape.headings.get(column)
+        if column in told:
+            continue
         if not name or len(name) > HEADING_CHARS or LEDGER.search(name) or shown_text.steers(name, guard):
             continue
         asked.append(Ask(column, f"{shown_text.PREFACE}一张账户流水表，每行是一笔交易。表上方写着：{quote(above, LINES_CHARS) if above else '（没有文字）'}。"
@@ -291,8 +361,9 @@ def check(shape, rows, said, *, reviewed=None):
     if book != "BANK" and not (book == "CASH" and CASH_BOOK.search(_above(shape, rows))):
         return Checked("suggest", "not_an_accounts_book", {})
     # Units with their stock, points, frozen sums and a loan's principal close a chain of their own beside the money.
+    told = explained(shape, rows)
     for column in figures(shape, rows):
-        if column not in expected_ and said.get(column) in (None, "SUM", "IN", "OUT", "OWED"):
+        if column not in told and column not in expected_ and said.get(column) in (None, "SUM", "IN", "OUT", "OWED"):
             return Checked("suggest", "another_sum_beside", {})
     for column, fits in expected_.items():
         if column not in ledger and said.get(column) not in fits:

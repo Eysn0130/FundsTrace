@@ -218,3 +218,27 @@ def test_a_balance_under_an_unknown_heading_counts_where_the_rows_state_their_wa
 
 def test_a_statement_is_no_bill():
     assert not table_shape.read(titled(NAMES, title="合成银行 对账单")).owed and table_shape.read(titled(NAMES, title="合成 账单")).owed
+
+
+def side(text, digits="0.01"):
+    return str(Decimal(text).quantize(Decimal(digits)))
+
+
+PRICE = lambda *row: f"{1 + row[4] % 7}.{137 + row[4] * 61}"
+FEE = lambda *row: f"{row[4] % 5 + 1}.35"
+
+
+@pytest.mark.parametrize("columns,told", [
+    ({"件": lambda text, *row: side(Decimal(text) / Decimal(PRICE(text, *row))), "单": PRICE, "划转": SUM}, {2, 3}),
+    ({"毛": lambda text, *row: side(Decimal(text) + Decimal(FEE(text, *row))), "通道费": FEE, "划转": SUM}, {2, 3}),
+    ({"毛": lambda text, *row: side(Decimal(text) + Decimal(FEE(text, *row))), "利息": FEE, "划转": SUM}, set()),
+    ({"外": lambda text, *row: side(Decimal(text) * Decimal(PRICE(text, *row)), "0.00001"), "单": PRICE, "划转": SUM}, set()),
+    ({"限": lambda *_: "50000.00", "划转": SUM}, {2}), ({"划转": SUM, "余额": AFTER, "用": lambda text, way, before, after, place: side(after + 500)}, {4}),
+    ({"用": lambda text, way, before, after, place: side(after + 500 + place // 4), "划转": SUM}, set()),
+    ({"毛": lambda text, *row: side(Decimal(text) + (Decimal(FEE(text, *row)) if row[3] else 9)), "通道费": FEE, "划转": SUM}, set()),
+], ids=["units-times-price", "gross-less-fee", "principal-and-interest", "the-sum-is-a-factor", "a-limit", "available", "available-changes", "one-row-off"])
+def test_a_figure_beside_is_explained_only_by_a_relation_every_row_bears_out(columns, told):
+    sheet = titled({**columns, "余额": AFTER})
+    shape = table_shape.read(sheet)
+    assert question.explained(shape, sheet) == told
+    assert not {ask.column for ask in question.asks(shape, sheet)} & told
