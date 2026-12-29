@@ -214,8 +214,32 @@ def test_under_a_heading_nobody_reads_both_count_and_ask(told, said):
 def test_a_correction_of_the_books_asks_once_where_a_payment_before_it_fits(told, said):
     for options in ({}, {"balance": False}, {"heading": "备注"}, {"first": "账务调整"}):
         assert told(workbook(*ABOVE, *statement(said, **options))) == ["counts", "counts", "asks", "counts"], options
-    for options in ({"amount": "11.00", "after": "1001.00"}, {"name": "某某商贸有限公司", "number": "6000990000000000099"}):
-        assert told(workbook(*ABOVE, *statement(said, **options))) == ["counts"] * 4, options
+    # A bank may name another party on the correction, or its own subject.
+    assert told(workbook(*ABOVE, *statement(said, name="某某商贸有限公司", number="6000990000000000099"))) == ["counts", "counts", "asks", "counts"]
+    assert told(workbook(*ABOVE, *statement(said, amount="11.00", after="1001.00"))) == ["counts"] * 4
+
+
+@pytest.mark.parametrize("said", ["冲账", "冲帐", "沖賬", "冲借", "冲贷", "账务调整", "调账", "消费撤销/退货", "撤销/退款"])
+def test_one_rule_for_every_word_that_may_undo_a_payment(told, said):
+    """Two shapes seen: a payment stands between, or the correction comes the next day and names another party or none."""
+    first = [["2025-03-01", "09:00:00", "贷", "50.00", "1000.00", "", "", "转账"], ["2025-03-01", "14:30:00", "借", "10.00", "990.00", "合成乙", PARTY, "货款"]]
+    between = ["2025-03-01", "15:00:00", "借", "7.00", "983.00", "合成丙", "6000990000000000022", "货款"]
+    back = lambda day, clock, after, name="", number="", amount="10.00", way="贷": [day, clock, way, amount, after, name, number, said]
+    proven = said in ("冲账", "冲帐", "沖賬")
+    assert told(workbook(*ABOVE, HEADS, *first, between, back("2025-03-01", "17:00:00", "993.00"))) == ["counts", "counts", "counts", "asks"]
+    for name, number in (("", ""), ("合成丁", "6000990000000000033")):
+        assert told(workbook(*ABOVE, HEADS, *first, back("2025-03-02", "07:30:00", "1000.00", name, number))) == ["counts", "counts", "asks"], name
+    # A week is the limit; and it undoes only what stands before it, of its amount, the other way.
+    assert told(workbook(*ABOVE, HEADS, *first, between, back("2025-03-08", "09:00:00", "993.00"))) == ["counts", "counts", "counts", "asks"]
+    assert told(workbook(*ABOVE, HEADS, *first, between, back("2025-03-09", "15:00:00", "993.00"))) == ["counts"] * 4
+    assert told(workbook(*ABOVE, HEADS, *first, between, back("2025-03-02", "09:00:00", "973.00", way="借"))) == ["counts"] * 4
+    assert told(workbook(*ABOVE, HEADS, *first, between, back("2025-03-02", "09:00:00", "993.01", amount="10.01"))) == ["counts"] * 4
+    later = [["2025-03-01", "09:00:00", "贷", "10.00", "1010.00", "", "", said], ["2025-03-02", "09:00:00", "借", "10.00", "1000.00", "合成乙", PARTY, "货款"],
+             ["2025-03-03", "09:00:00", "贷", "50.00", "1050.00", "", "", "转账"]]
+    assert told(workbook(*ABOVE, HEADS, *later)) == ["counts"] * 3
+    # Where 冲账 has its proof the pair still goes out: the same party, the balance back, the same day.
+    pair_ = told(workbook(*ABOVE, HEADS, *first, back("2025-03-01", "14:31:00", "1000.00", "合成乙", PARTY)))
+    assert pair_ == (["counts", "pair", "pair"] if proven else ["counts", "counts", "asks"])
 
 
 def purchase(said, *others, day="2025-03-03", name="", amount="10.00"):
@@ -257,7 +281,7 @@ def test_the_question_names_every_purchase_it_may_mean(client, make_case):
     reasons = [row["reason"] for row in db.q("""select json_extract_string(details_json, '$.possible_reversal_reason') as reason from import_records
         where source_id in (select source_id from flows where case_id=?)""", [case]) if row["reason"]]
     top = len(ABOVE) + 1
-    assert reasons == [sign.EITHER_BESIDE.format(f"原第 {top + 2}、{top + 3}、{top + 5} 行", "其中一笔")]
+    assert reasons == [sign.UNDOES_BESIDE.format(f"原第 {top + 2}、{top + 3}、{top + 5} 行", "其中一笔")]
     assert len(db.q("select amount from flows where case_id=?", [case])) == 7
 
 
@@ -270,7 +294,7 @@ def test_the_correction_names_the_payment_and_its_row(client, make_case):
     from app import db
     reasons = [row["reason"] for row in db.q("""select json_extract_string(details_json, '$.possible_reversal_reason') as reason from import_records
         where source_id in (select source_id from flows where case_id=?)""", [case]) if row["reason"]]
-    assert reasons == [sign.ADJUSTED_BESIDE.format(f"原第 {len(ABOVE) + 3} 行")]
+    assert reasons == [sign.UNDOES_BESIDE.format(f"原第 {len(ABOVE) + 3} 行", "那一笔")]
     assert sorted(str(row["amount"]) for row in db.q("select amount from flows where case_id=?", [case])) == ["10.00", "10.00", "5.00", "50.00"]
 
 

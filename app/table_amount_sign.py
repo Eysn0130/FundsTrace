@@ -299,8 +299,9 @@ PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这
 CAME_MINUS_REASON = "标志写“出”而金额带负号，余额、冲正字样或同样写法的行显示是收入，与标志不符，已按收入计入"
 CARD_WORD_REASON = "本表写明是信用卡账单，但余额、收付标志和交易类型都没有证明这些行的方向；暂按摘要写的消费、还款计入"
 CARD_ROW_REASON = "本行写的消费、还款与正负号在本账单里的含义相反，两样只有一样对，已按较可靠的一样暂定方向计入"
-ADJUSTED_BESIDE = "本行写有冲借、冲贷或账务调整字样，金额、对方与{}相同，余额也对得上，可能是把那一笔冲掉；原表没有写明，两行已照常计入"
-EITHER_BESIDE = "本行写的类别兼指撤销和退货、退款，没有写明是哪一种；之前同一账户有金额相同的{}，可能是把{}撤销，各行已照常计入"
+# One question for 冲账, 冲借, 冲贷, 账务调整, 调账 and a label of two kinds (消费撤销/退货), wherever the original isn't proven.
+UNDOES_BESIDE = ("本行写有冲账、冲借、调账或撤销与退货并列一类字样，没有写明是不是冲掉前面的一笔；"
+                 "之前七天内同一账户有金额相同、收付相反的{}，可能是把{}冲掉，各行已照常计入")
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
@@ -3330,15 +3331,15 @@ def _party(fact):
 
 
 def _adjusted_beside(facts, paired, ledgers):
-    """{(path, row) of a row that says 账务调整, 冲借 or the like: what is asked about it}: the nearest payment before it
-    that it may undo, of one book, amount and party, moved the other way, at most a week before, and the balance is what
-    stood before it. Where a row writes no balance both have to name the party, a day apart at most. A label that stands
-    for a reversal or a refund (消费撤销/退货) names every such payment, whatever the balance. All of them count."""
+    """{(path, row) of a row that says 冲账, 账务调整, 冲借 or 消费撤销/退货 and has no proven original: what is asked about it}:
+    every payment of its book before it that it may undo, of its amount and moved the other way. Neither the balance nor
+    the party has to fit: other payments stand between, and banks name another party or none on the correction. All of
+    them count. A bank corrects its books within the week (ADJACENT_DAYS, the limit a 冲正 has); beyond it equal
+    amounts of rents and wages would ask."""
     found = {}
     for fact in facts:
         key = fact["path"], fact["row"]
-        either = fact.get("undoes_or_returns")
-        if not (fact.get("adjusts") or either) or _says(fact) or key in paired or not _pairable(fact):
+        if not (fact.get("adjusts") or fact.get("undoes_or_returns") or fact.get("offset") and _later_words()) or fact.get("reversal") or key in paired or not _pairable(fact):
             continue
         fitting = []
         went = ledgers.went(fact) or ledgers.way(fact)
@@ -3346,23 +3347,14 @@ def _adjusted_beside(facts, paired, ledgers):
         for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
             if _days(other, fact) > ADJACENT_DAYS:
                 break
-            if (other is fact or other["amount"] != fact["amount"] or _says(other) or (other["path"], other["row"]) in paired
-                    or not _pairable(other) or not went or ledgers.way(other) != _turned(went) or not _may_be_one(other, fact)
+            if (other is fact or other["amount"] != fact["amount"] or other.get("reversal") or (other["path"], other["row"]) in paired
+                    or not _pairable(other) or not went or ledgers.way(other) != _turned(went)
                     or ledgers.moment(other) == ledgers.moment(fact) and ledgers.place(other) > ledgers.place(fact)):
                 continue
-            if either:
-                fitting.append(other["row"])
-                continue
-            if None in (ledgers.balance(other), ledgers.balance(fact)):
-                fits = _same_party(other, fact) and _days(other, fact) <= 1
-            else:
-                fits = ledgers.returned(other, fact)
-            if fits:
-                found[key] = ADJUSTED_BESIDE.format(f"原第 {other['row']} 行")
-                break
+            fitting.append(other["row"])
         if fitting:
             named = "、".join(str(row) for row in sorted(fitting)[-20:])
-            found[key] = EITHER_BESIDE.format(f"原第 {named} 行" + (f"等 {len(fitting)} 笔" if len(fitting) > 20 else ""),
+            found[key] = UNDOES_BESIDE.format(f"原第 {named} 行" + (f"等 {len(fitting)} 笔" if len(fitting) > 20 else ""),
                                               "那一笔" if len(fitting) == 1 else "其中一笔")
     return found
 
@@ -5609,7 +5601,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     for key, row in _named_beside(facts, paired, ledgers).items() if PAIRS else ():
         (held_marks if watched_rows[key] else marks).setdefault(key, {"why": NAMED_BESIDE.format(f"第 {row} 行")})
     for key, why in _adjusted_beside(facts, {**paired, **rescue}, ledgers).items() if PAIRS else ():
-        (held_marks if watched_rows[key] else marks).setdefault(key, {"why": why})
+        mark = (held_marks if watched_rows[key] else marks).setdefault(key, {"why": why})
+        if not mark.get("suspect"):  # A 冲账 whose own words, number or balance point at one row asks about that one already.
+            mark.setdefault("why", why)
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     for found, pairs in ((rivals, paired), (held_rivals, rescue)):
         for key, row in found.items():
