@@ -60,7 +60,5 @@ if __name__ == '__main__':
     parser.add_argument('--base', action='store_true')
     parser.add_argument('--reuse', action='store_true')
     parser.add_argument('--rounds', type=int, default=1)
-    parser.add_argument(
-        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
-    )
+    parser.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     run(parser.parse_args())

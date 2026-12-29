@@ -130,9 +130,7 @@ if __name__ == '__main__':
     cli.add_argument('--n', type=int, default=8000)
     cli.add_argument('--cycles', type=int, default=5)
     cli.add_argument('--interval', type=int, default=1)
-    cli.add_argument(
-        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
-    )
+    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     cli.add_argument('--base', action='store_true')
     cli.add_argument('--reuse', action='store_true')
     cli.add_argument('--strict', action='store_true')

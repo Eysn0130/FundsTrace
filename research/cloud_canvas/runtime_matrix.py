@@ -129,9 +129,7 @@ if __name__ == '__main__':
     cli.add_argument('--sizes', type=int, nargs='+', default=[7999, 8000, 8001])
     cli.add_argument('--report', type=Path)
     cli.add_argument('--reuse', action='store_true')
-    cli.add_argument(
-        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
-    )
+    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     args = cli.parse_args()
     if args.all_tools:
         args.reuse = True

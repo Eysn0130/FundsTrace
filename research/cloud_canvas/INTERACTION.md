@@ -155,3 +155,52 @@ python -B "$R/binding_lab.py" --wasm "$W" --n 8000 --stream
 The served controls used the unchanged V6 Wasm. Workbench smoke at 72 and 8000 produced two patches each and zero fallbacks. The 72-account interleaving test passed reordered responses, both A→B→A switches, a superseded add, an actual 409 and a held write across a switch. A deliberately lost acknowledgement left one write and 73 members on reopen. At 8000, replacement of a full NDJSON read held after the first 39867 bytes left the latest graph in place. Cancellation was observed 2060.8 ms after replacement began and 0.7 ms after releasing the held read. These are distinct clocks and a single sample.
 
 Cold opening with the combined options at 72 matched all positions, current facts and saved camera. The 8000-account fractional-bend test passed the held, timeout, invalid and non-improving Worker cases. The final cold clone kept two automatic route changes and 11 placed labels. In the tested window 20 bodies and 40 text centers all picked correctly. The minimum measured font was 13 px. No overlap between text boxes or control occlusion was detected there.
+
+## Choosing a live caption behind a different pick
+
+Use `workbench.py --wasm "$W" --n 8000 --captions` or add `--all-tools`. In 视图, 视区标注 opens a native dialog for the currently visible text. The viewport index supplies possible items. The actual G6 text boxes determine inclusion. Each item keeps its own account or directed relationship key, including when positions or captions coincide. The search, page and detail actions operate on the current drawing. Closing, changing camera, changing publication or starting a new membership operation retires the list. The native account or relationship drawer remains the source of the details.
+
+```bash
+for n in 72 8000; do
+  python -B "$R/caption_lab.py" --wasm "$W" --n "$n" --rounds 20 --capture --faults
+  python -B "$R/caption_lab.py" --wasm "$W" --n "$n" --rounds 20 --capture --faults --compact --light
+done
+```
+
+The first 1280 × 720 light pilot failed. The original test span of 820 CSS pixels placed the coincident account pairs outside that plot. G6 yielded a wrong owner on a relationship but the account condition was untested. Repeated the test at both widths with the same 480-pixel span at zoom 1, and asserted all four endpoint texts and both relationship texts were fully visible. Dark is 1600 × 1000 at DPR 1. Light is 1280 × 720 at DPR 2. These configurations change size, color and DPR together.
+
+In all four coincident windows the G6 center owner differed for A0, A1 and A0 → A1. The list kept both A0 and A2, both A1 and A3, and both superposed outgoing relationships separately. The four native actions per window checked the A0 and A2 accounts and their outgoing relationships. They reached exactly the expected members, directions, currencies and strings, including EUR 9999999999999999.99. Each configuration rejected 15 retired actions and the corresponding detached buttons. Both large trials canceled a scan in progress. Closing preserved the camera, positions, complete control points, manual ratios, labels, tracked set and history count. These checks do not remove the original G6 pick ambiguity.
+
+The overview refits the same graph. The reference walks every visible G6 group directly. The check compared all text and identities in order, 50 per page, with no duplicate or missing entries. Each row's text ranges stayed inside the row and clear of the button. The body text measured 15 CSS px throughout. The minimum reported contrast includes the smaller account or endpoint heading, using computed foreground and opaque background colors. It does not estimate rasterized glyph coverage. Clipped counts refer to text crossing the original drawing boundary that was included in full in the dialog. The large fit's original tiny labels remain.
+
+| Accounts and display | View | Checked | Pages | Clipped | Minimum contrast |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 72 · dark | coincident | 40 | 1 | 0 | 7.34 |
+| 72 · dark | overview | 144 | 3 | 0 | 7.34 |
+| 72 · light | coincident | 28 | 1 | 7 | 5.13 |
+| 72 · light | overview | 144 | 3 | 0 | 5.13 |
+| 8000 · dark | coincident | 40 | 1 | 0 | 7.34 |
+| 8000 · dark | overview | 16000 | 320 | 0 | 7.34 |
+| 8000 · light | coincident | 29 | 1 | 8 | 5.13 |
+| 8000 · light | overview | 16000 | 320 | 0 | 5.13 |
+
+Timing uses 20 opens per row, alternating trusted Enter activation and mouse click. Values are **median / nearest-rank p95 / worst**, in milliseconds. Queue begins at the trusted click timestamp and ends at the capture handler. Ready runs from that same timestamp through the first update with a populated list and one more animation frame. Gap measures the longest interval per open from handler entry through those callbacks. Browser RSS sums the Chromium processes. Combined includes the Python runner and service at the same sample. These peaks cover the opens and the subsequent page-by-page checks.
+
+| Accounts and display | View | Queue | Ready | Frame gap | Browser MiB | Combined MiB | Sampler gap ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 72 · dark | coincident | 12.5 / 22.3 / 24.1 | 79.2 / 94.0 / 94.7 | 52.5 / 58.7 / 73.8 | 879 | 1161 | 147.5 |
+| 72 · dark | overview | 10.8 / 24.9 / 31.8 | 72.1 / 96.7 / 110.0 | 46.9 / 66.9 / 72.0 | 889 | 1183 | 138.3 |
+| 72 · light | coincident | 10.1 / 26.4 / 29.5 | 72.9 / 104.9 / 114.5 | 49.7 / 60.7 / 84.7 | 1010 | 1297 | 135.5 |
+| 72 · light | overview | 10.5 / 26.5 / 29.6 | 76.9 / 110.5 / 150.3 | 50.9 / 66.3 / 122.0 | 1026 | 1315 | 169.0 |
+| 8000 · dark | coincident | 9.4 / 23.7 / 34.2 | 81.7 / 125.3 / 161.7 | 52.5 / 103.3 / 121.4 | 1231 | 1540 | 157.2 |
+| 8000 · dark | overview | 11.8 / 30.9 / 60.3 | 194.3 / 242.7 / 264.1 | 111.6 / 143.5 / 159.3 | 1422 | 1748 | 271.3 |
+| 8000 · light | coincident | 10.8 / 25.6 / 33.3 | 83.3 / 108.4 / 110.9 | 52.6 / 72.0 / 80.6 | 1402 | 1710 | 138.3 |
+| 8000 · light | overview | 12.3 / 32.5 / 41.7 | 173.2 / 193.6 / 272.8 | 91.5 / 136.7 / 163.5 | 1633 | 1956 | 175.8 |
+
+The list made all 16000 entries addressable on both overview runs. The 163.5 ms worst frame gap at large scale remains a responsiveness risk. The tests exercise individual access. They do not establish simultaneous legibility on the original drawing.
+
+### Integration with the caption chooser
+
+The seven combined checks passed. Both drawer sizes and the original placement control remained accessible. At 7999 and 8000, after each add and removal the independently expected 502 incident actions were still present and six altered models were refused. A keyboard action opened the intended offscreen CNY 0.07 source. Two trusted cycles at 144 and eight editor changes at 72 passed the gesture and lifetime harnesses. The 72-account offline sweep retained 13 overlapping pairs and one of eight wide and three of 47 narrow sampled center misses. The same caption, number 83, accounted for all four misses and was still accessible by list. The stale export returned 409 without a download.
+
+The 144-account stable order Chromium control passed the strict comparison on both checkbox edits. On Linux Electron 44.7.2 both live pairs matched on pixels, models, camera, text, positions, owner and clarity despite two different wire and painting orders. Neither arm had a blocked center. The earlier Linux Electron mismatches remain in the record.

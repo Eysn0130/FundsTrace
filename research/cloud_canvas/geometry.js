@@ -222,6 +222,7 @@ window.installClearance = async url => {
     const result=await arrange();
     toast(result.moved.length?'已调整 '+result.moved.length+' 个金额位置':'已保留当前标注位置');
   };
+  const actions=window.createCanvasCaptionList?.(button) || button;
   const toolbar=document.getElementById('editorToolbar');
   const extra=document.getElementById('toolbarDisplayExtra');
   const ribbon=document.getElementById('ribbonLabels');
@@ -230,7 +231,7 @@ window.installClearance = async url => {
     // has vertical space for another row. Keep one live keyboard target.
     const inline=toolbar.dataset.tools==='inline' && !toolbar.classList.contains('is-collapsed');
     const target=inline?ribbon:extra;
-    if (button.parentElement!==target) target.append(button);
+    if (actions.parentElement!==target) target.append(actions);
   }
   new MutationObserver(placeControl).observe(toolbar,{attributes:true,attributeFilter:['data-tools','class']});
   placeControl();

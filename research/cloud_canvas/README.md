@@ -30,10 +30,15 @@ From the offline panel, choose 打印清单 to preview the exported accounts and
 
 Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. These presentation options operate alongside the Rust index.
 
-Add `--all-tools` to enable every optional workbench integration together. This enables the retained refresh, hover completion paint, precise snapshot with automatic curve checks, and optional HTML reader. Curve placement stays an explicit edit. The extra reader still requires choosing it in the export dialog.
+Use `--captions` for the live 视区标注 list on the View tab. Open it on a settled drawing with the detail drawer closed. It lists the current account and relationship text in top-to-bottom order at 50 per page. 边界处 identifies text crossing a canvas boundary. Search by endpoint, account or caption. Press 查看详情 to open the existing drawer for that specific item. This also works when several labels occupy the same point. Escape closes the list. A change of view, camera or publication retires the selection. Original positions, camera and hit order stay intact.
+
+Add `--all-tools` to enable every optional workbench integration together. This enables the retained refresh, hover completion paint, precise snapshot with automatic curve checks, live caption list and optional HTML reader. Curve placement stays an explicit edit. The extra reader still requires choosing it in the export dialog.
 
 ```bash
 python -B "$R/workbench.py" --wasm "$W" --n 72 --all-tools --smoke
+python -B "$R/caption_lab.py" --wasm "$W" --n 8000 --rounds 20 --faults --capture
+python -B "$R/caption_lab.py" --wasm "$W" --n 8000 --rounds 20 --faults --compact --light --capture
+python -B "$R/ui_lab.py" --wasm "$W" --all-tools --capture
 python -B "$R/interaction_lab.py" --wasm "$W" --n 72 --all-tools --cycles 3 --exports --offline --restore
 python -B "$R/reader_lab.py" --wasm "$W" --n 72 --all-tools --placed --appendix --capture --all-zones
 python -B "$R/curve_lab.py" --wasm "$W" --n 8000 --retire --require-change --require-clear --faults --iterations 2 --fractional --cold

@@ -4,7 +4,7 @@ window.auditWorkbenchTools=()=>{
   const keys=['prepareCanvasReuse','refineCanvasCurves','createCanvasAtlas','arrangeCanvasLabels'];
   const flags=['canvasHover','canvasLegend','canvasExact','canvasCamera','ledgerLab'];
   if (keys.some(k=>typeof window[k]!=='function') || flags.some(k=>!window[k]) ||
-      !document.querySelector('#labReaderChoice')) throw Error('missing workbench tool');
+      !document.querySelector('#labOpenCaptions') || !document.querySelector('#labReaderChoice')) throw Error('missing workbench tool');
   return true;
 };
 window.lab = (() => {

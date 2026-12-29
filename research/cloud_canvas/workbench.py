@@ -17,6 +17,7 @@ def mount(
     reader=False,
     settle_hover=False,
     curves=False,
+    captions=False,
     all_tools=False,
 ):
     from fastapi import HTTPException
@@ -25,7 +26,7 @@ def mount(
     if all_tools:
         if base:
             raise ValueError('Use --all-tools only on the candidate')
-        reuse = reader = settle_hover = curves = True
+        reuse = reader = settle_hover = curves = captions = True
     scripts = (
         'exact.js',
         'camera.js',
@@ -37,6 +38,8 @@ def mount(
         'start.js',
     )
 
+    if captions:
+        scripts += ('captions.js',)
     if curves:
         scripts += ('snapshot.js', 'curve_plan.js', 'curves.js')
     if settle_hover:
@@ -111,6 +114,7 @@ def main(args):
             reader=args.reader,
             settle_hover=args.settle_hover,
             curves=args.curves,
+            captions=args.captions,
             all_tools=args.all_tools,
         )
         server, thread, url, _ = serve(args.n, args.wasm)
@@ -133,8 +137,9 @@ def main(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument(
-        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+        '--captions', action='store_true', help='Read or choose any current G6 caption, including overlaps'
     )
+    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     cli.add_argument('--settle-hover', action='store_true', help='redraw once after leaving a graph target')
     cli.add_argument(
         '--curves', action='store_true', help='Check automatic curves in a worker after explicit placement'

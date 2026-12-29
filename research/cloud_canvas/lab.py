@@ -319,9 +319,7 @@ if __name__ == '__main__':
         help='order every server projection for a separate visual control',
     )
     parser.add_argument('--served', action='store_true', help='exercise the complete loopback candidate')
-    parser.add_argument(
-        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
-    )
+    parser.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     args = parser.parse_args()
     if args.all_tools:
         args.settle_hover = args.reuse = True

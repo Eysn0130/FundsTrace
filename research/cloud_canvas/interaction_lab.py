@@ -497,9 +497,7 @@ if __name__ == '__main__':
     cli.add_argument('--offline', action='store_true', help='also open the full HTML in an offline context')
     cli.add_argument('--restore', action='store_true')
     cli.add_argument('--cycles', type=int, default=0)
-    cli.add_argument(
-        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
-    )
+    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     cli.add_argument('--base', action='store_true')
     cli.add_argument('--browser', default='/usr/bin/chromium')
     with tempfile.TemporaryDirectory(prefix='canvas-input-') as folder:

@@ -217,7 +217,7 @@ def exercise_hub(args):
     from lab import seed_fan
     from interaction_lab import idle
 
-    mount(main.app, reuse=True)
+    mount(main.app, reuse=True, all_tools=args.all_tools)
     server, thread, url, _ = serve(args.hub, args.wasm, True)
     try:
         seed_fan(args.hub, 500)
@@ -231,6 +231,8 @@ def exercise_hub(args):
                 page.add_init_script(path=HERE / file)
             page.goto(url + '/lab/')
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+            if args.all_tools:
+                assert page.evaluate('auditWorkbenchTools()')
             page.evaluate('()=>{gestures.layout(false);lab.camera();}')
             idle(page)
             for step, added in enumerate([True, False], 1):
@@ -254,7 +256,7 @@ def exercise_hub(args):
 def run(args):
     from app import main, db
 
-    mount(main.app)
+    mount(main.app, all_tools=args.all_tools)
     server, thread, url, _ = serve(144, args.wasm, True)
     shots = Path(tempfile.mkdtemp(prefix='canvas-shots-')) if args.capture else None
     if shots:
@@ -280,6 +282,8 @@ def run(args):
                 try:
                     page.goto(url + '/lab/')
                     page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+                    if args.all_tools:
+                        assert page.evaluate('auditWorkbenchTools()')
                     page.evaluate('()=>{gestures.layout(false);lab.camera();}')
                     page.wait_for_timeout(350)
                     drawer(page, True, shots, tag)
@@ -317,6 +321,7 @@ if __name__ == '__main__':
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--capture', action='store_true')
+    cli.add_argument('--all-tools', action='store_true')
     cli.add_argument('--hub', type=int, help='test all 502 incident actions after each edit at this size')
     with tempfile.TemporaryDirectory(prefix='canvas-ui-') as tmp:
         os.environ['FUND_DATA_DIR'] = tmp

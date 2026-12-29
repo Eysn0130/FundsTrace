@@ -426,9 +426,7 @@ if __name__ == '__main__':
         help='Sweep the complete regional grid at both widths even for the largest graphs',
     )
     cli.add_argument('--appendix', action='store_true', help='print and verify the full text companion')
-    cli.add_argument(
-        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
-    )
+    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
     cli.add_argument('--n', type=int, default=72)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.set_defaults(base=False)
