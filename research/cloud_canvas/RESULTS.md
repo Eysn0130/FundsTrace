@@ -2,6 +2,8 @@
 
 All results here use generated records and temporary services on the designated Cloud machine. The baseline is `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. [Build and reproduce](README.md) from the repository root. [Earlier measurements](MEASUREMENTS.md), [the first complete served comparison](SERVED.md), [validation](VALIDATION.md) and [diagnostics](DIAGNOSTICS.md) describe different revisions. Their samples stay separate.
 
+See the [four-block live comparison](MATRIX.md) for 320 trusted edits, stage timings, failure locations and within-arm repeats.
+
 ## Scope and method
 
 - The original app owns every read, write, amount, identity, event, conflict, review and history decision. The isolated loopback route injects the research scripts into a response in memory. There is no production bundle change.
