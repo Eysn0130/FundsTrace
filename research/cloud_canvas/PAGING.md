@@ -91,3 +91,22 @@ The report reconstructs the cross-arm difference list from the complete recorded
 The five saved pilot logs reproduced every reported cross-arm difference. The within-arm checks found an additional result. At 80 accounts the second natural walk differed from the first in six fields per arm. Both changed the mixed bitmap, mixed and edge model style or geometry digests for edges, and mixed, edge and fan paint order. The ordered control changed the same six and also the paint order at the unknown camera, seven per arm. The ordered 80 run still passed every cross-arm check but the expanded strict report exited 1. The ordered 600 comparison had only a single walk and still exited 0.
 
 The native drawer close handler in [app.js](../../static/app.js) retains selection. Selecting a relationship or account can change stacking within a G6 layer. The old logs lack the selection and hover details at these cameras. The new probe records them by fixture role before the trusted click. A second comparison checks walk three and later against walk two in the same browser. The probe does not clear selection or change the camera sequence to align the results.
+
+## Selection on return and ordered boundary measurements
+
+The three-walk `--n 80 --size 51 --rounds 3 --blocks 1 --all-pages --stable-wire --strict --route-timing` control passed all 12 cross-arm view comparisons. Each arm completed 126 identified drawer requests. The observer separately counted 28 and 32 other requests in the full JS and Rust arms. Both started with no selection. The second and third walks reached the mixed view with the previous walk's unknown account selected. Each walk reached the edge, fan and unknown views with the mixed account, edge and fan selected respectively. No account hover was recorded there.
+
+The report's expanded strict check exited 1. Comparing the first walk to either later walk gave nine differences per arm each time, the seven from the earlier ordered trial and two new observations of the retained selection. Walks two and three agreed on every recorded field in each arm. This distinguishes a different initial state from drift within the repeated sequence. It does not explain every style or stacking change or remove the earlier failures.
+
+Run the same flags with `--n 7999` or `--n 8000`, changing size to 501 and rounds to one. All eight cross-arm view comparisons passed, including bitmap, captions, camera, membership, contents and sequences. The two strict reports exited 0. Each profile made 141 drawer requests with a total encoded body size of 7411419 bytes in the active windows. The four profiles had 41, 38, 36 and 39 other requests in table order. At 7999 all three graph replies were plain JSON. At 8000 each arm opened one NDJSON stream and made two base-referencing JSON reads. Both edits reused 7999 node rows and all 8000 relationship rows. This confirms the corrected boundary check.
+
+Openings are **single timings in ms**. Later pages include the 75 post-opening page actions across all modes, shown as median / p95 / worst. Active and full are peaks of simultaneous runner and browser RSS in MiB. Gap is the worst observed action frame in ms.
+
+| Accounts | Arm | Mixed | Edge | Fan | Unknown | Later pages | Gap | Active | Full |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 7999 | Full JS | 21021.6 | 1509.9 | 3686.7 | 7170.1 | 1067.2 / 2323.6 / 3609.3 | 510.0 | 1670.51 | 2479.06 |
+| 7999 | Rust | 18221.5 | 1502.5 | 4423.3 | 6167.9 | 1075.2 / 1864.5 / 1985.6 | 408.5 | 1753.09 | 2328.27 |
+| 8000 | Full JS | 11388.5 | 1500.9 | 3250.8 | 5305.2 | 862.9 / 1785.1 / 2107.7 | 149.1 | 1584.90 | 1747.25 |
+| 8000 | Rust | 11590.1 | 1754.4 | 4776.3 | 6337.8 | 1207.8 / 1960.8 / 2119.1 | 305.7 | 1609.32 | 1835.63 |
+
+The last drawer response on the mixed opening arrived at 20965.1, 18125.8, 11327.1 and 11536.8 ms from input. All four waits included the full account walk. Each profile had 13 more listeners after the initial walk. RSS gaps reached 524.0, 648.5, 261.3 and 282.2 ms. The fan camera still clipped 18 of 36 captions with two centers obstructed, plus one clipped caption each at the edge and unknown cameras. All measured text reached 13 px and every sampled G6 center had the intended owner. The matched, fixed-order controls do not establish a natural-order performance improvement.

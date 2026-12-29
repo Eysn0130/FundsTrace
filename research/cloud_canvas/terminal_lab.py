@@ -350,7 +350,7 @@ def check_unoriented(page, key, wanted):
     )
 
 
-def check_original(page, key, wanted):
+def check_original(page, key, wanted, *, filename='synthetic-terminal.csv'):
     if wanted['who'] == ['unknown']:
         return check_unoriented(page, key, wanted)
     row = page.locator(f'#labLedger tr[data-flow="{key}"]')
@@ -375,7 +375,6 @@ def check_original(page, key, wanted):
     assert response.ok, response.status
     (original,) = response.json()['originals']
     pos = wanted['origin']
-    filename = 'synthetic-terminal.csv'
     assert (original['filename'], original['source_row']) == (filename, pos), (
         original['filename'],
         original['source_row'],

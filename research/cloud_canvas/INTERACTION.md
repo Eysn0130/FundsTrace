@@ -338,3 +338,9 @@ Values below are **p95 / worst** in ms across 20 interruptions per row. Signal a
 | Node relationships | 0.40 / 0.40 | 32.90 / 44.50 | 59.38 / 67.22 | 1822.70 / 1927.10 |
 
 Collected heap rose from 23641300 to 23784684 bytes. Listener counts changed from 885 to 877 and DOM nodes from 6709 to 6707. Browser, runner and simultaneous sampled peaks were 791.09, 387.89 and 1171.55 MiB respectively, across 1366 samples with a 227.2 ms maximum gap. This cancellation experiment used the separate 501-entry fixture.
+
+## Terminal retry and binding controls
+
+After correcting the harness's sort-message lookup, the 51-terminal fault command completed on the same declared input with the stricter reader. Its 57 tracked entries, 12 pages, 120 row appearances, four nine-cell native originals and both 28-cell unknown originals passed. The mixed account retained incoming CNY 6.76 and EUR 0.02 and outgoing CNY 10.09 and EUR 6.50. The normal context returned 422 twice. Twenty-one account faults, eleven invalid registrations and 29 changed replies were refused. The three delayed account reads settled in 9.0, 8.5 and 5.4 ms. Release through settling for the manifest, registration, original, journal, last observation and drawer A→B→A took 20.6, 21.8, 34.3, 22.6, 26.2 and 8.0 ms respectively.
+
+The 72-account binding control retired reordered and switched reads, handled a 409 conflict, discarded a 200 write receipt after switching views and recovered one committed write after a lost receipt. Reopening showed 73 tracked entries. At 8000 the separate stream control requested a fresh NDJSON response. It held the first 39867 bytes, completed a replacement refresh, released the first chunk and observed cancellation 0.6 ms later. The first chunk took 1958.2 ms and retirement including the replacement took 1341.0 ms. No subsequent chunk was pulled through the observer, and both the replacement graph and its Rust epoch remained current.
