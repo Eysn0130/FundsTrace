@@ -237,7 +237,7 @@ def test_the_number_explained_as_the_books_own_keeps_the_transfer(client, make_c
     cid = _case(client, make_case, _a(PAY), _book(B, "", GOT))
     assert _facts(client, cid) == ONE
     accepted(client, cid, [_holders((B, NOTE, "合成乙"))], scope_bank=None)
-    assert _facts(client, cid) == (["card"], 1, 0)
+    assert _facts(client, cid) == (["mutual"], 1, 0)  # Now both rows name each other.
 
 
 def test_the_order_of_import_changes_nothing(client, make_case):
@@ -268,7 +268,7 @@ def test_a_fold_taken_back_stays_two_and_travels_with_the_case(client, make_case
 
 def test_only_the_one_record_is_read_as_the_book(client, make_case):
     """Another payment to the same number, with no receipt, keeps the number as its end."""
-    cid = _case(client, make_case, _a(PAY, ("2041-03-25 10:00:00", "出", NOTE, "70.00")), _book(B, "", GOT))
+    cid = _case(client, make_case, _a(PAY, ("2041-03-17 10:00:00", "出", NOTE, "70.00")), _book(B, "", GOT))
     assert _facts(client, cid) == (["named"], 2, 0)
     ends = {row["amount"]: row["payee_account"] for row in db.q_raw(
         "select cast(amount as int) amount,payee_account from effective_flows where case_id=? and self_account=payer_account and amount>2", [cid])}
