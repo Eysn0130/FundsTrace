@@ -9,7 +9,7 @@ from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, asked_column, by_field, models, staged  # noqa: F401
 from test_decisions_review import Answers, runtime  # noqa: F401
 from test_formula_results import _workbook
-from test_official_review_tools import agent_review, calls, gate
+from test_official_review_tools import agent_review, calls, gate, hands_in
 
 
 _HOLDER_ONLY = "收款人（单位或个人，不含产品）法定全称"
@@ -143,7 +143,7 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
                 return {"choice": "NONE"}
             self.bound = binding
             self.tools = {tool.name: tool for tool in kwargs["tools"]}
-            return agent_review(self, [calls("column_samples", {"column": 42}), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls("column_samples", {"column": 42}), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -167,7 +167,8 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     # The omitted column is read back as written: leading zeros and the blanks around a value stay.
     assert reply["content"] == '参照 R1C42表头=" 原参照 " 样值 ' + " ".join(
         f'R{i+1}C42=" 000{i}-' + "9" * 40 + ' "' for i in range(1, 4))
-    [receipt] = provider.official_review_receipt["tool_calls"]
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["target"] == {"column": 42} and receipt["mcp_method"] == "tools/call"
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[i, 42] for i in range(1, 5)]
     assert "原参照" not in repr(receipt) and "0001-" not in repr(receipt)
@@ -351,7 +352,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
             self.inquiry = prompt
             self.bound = binding
             self.tools = {tool.name: tool for tool in kwargs["tools"]}
-            return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -377,7 +378,8 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert "SYN-" not in repr(provider.turns)
     [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
     assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
-    [receipt] = provider.official_review_receipt["tool_calls"]
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["mcp_method"] == "tools/call"
     assert "000X" not in repr(receipt)
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [6, 3]]
@@ -435,7 +437,7 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
 
     data = f"交易时间,交易金额,标记,账号,{cn},{en}\n" + "".join(
         f"2026-01-01 10:0{i}:00,{i}.00,J,SYN-A,SYN-CN-{i},SYN-EN-{i}\n" for i in range(1, 9))
-    replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), gate.says({"answer": "NONE"})]
+    replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), hands_in("NONE")]
     with (gate._model([vote("direction")]) as (one, first), gate._model([vote("NEW")]) as (two, second),
           _model(replies, {"d1-2b": ("127.0.0.1", one), "d3-nano": ("127.0.0.1", two)}) as (provider, seen)):
         runtime(provider)
@@ -520,7 +522,7 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
             self.grant = {t.name: t for t in kwargs["tools"]}
             started.set()
             assert resume.wait(15)
-            return agent_review(self, [calls(tool, target), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls(tool, target), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -564,7 +566,8 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
         assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
     if tool == "column_samples":
         assert 'R1C42表头=" 原参照 "' in reply["content"] and 'R4C42=" 0003-' in reply["content"]
-    [receipt] = provider.official_review_receipt["tool_calls"]
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["mcp_method"] == "tools/call"
     if target.get("row") == 5:
         assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [5, 3]]

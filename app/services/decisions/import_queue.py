@@ -26,7 +26,7 @@ import zlib
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice
-from . import calibration, claims, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
+from . import calibration, claims, column_evidence, evidence_lines, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
 from . import procedures, review_trace, shown_text
 from .queue import Evidence, Pending, _outcome, for_app, runtime_revision
 
@@ -802,6 +802,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
     checks, granted = {}, {}
+    settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
 
@@ -824,8 +825,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if current["review"] != "none":
             from . import evidence_import
             current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
+                           column_evidence=column_evidence.VERSION,
                            procedure=procedures.digest(heading_meaning.PARTY_ACCOUNT.procedure if scope.get("second_book")
                                                        else COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+            if not scope.get("second_book"):  # A column settled before these reviews were asked is asked again.
+                current["reviews"] = import_assessed.REVIEWS
         # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
         current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
@@ -875,7 +879,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # The two first models' readings of the heading and what they allow (`heading_meaning`), of the running attempt.
     named_as = {}
 
-    def named(provider):
+    def party_lines():
+        """The program's lines about the column as the other party's account, read anew: none where the original cannot
+        be read whole, None when the preview moved on."""
+        region = _whole_region(case_id, import_id, scope)
+        if region is None or not active():
+            return None
+        return column_evidence.party_lines(case_id, region, target_column) if region else ()
+
+    def named(provider, evidence):
         """(the first answers of a second-book question, whether no review is asked). The two models
         are asked what the heading names, not which use the column has (heading_meaning); the program forms this
         question's answers from their readings."""
@@ -889,13 +901,21 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         measured = unit[2] and calibration.lookup(DOMAIN, import_assessed.CLAIM, import_party_proof.PATH, *unit[1:])
         plan = heading_meaning.plan(kind, readings, measured.first_threshold if measured else None)
         outcome = plan.outcome
-        named_as.update(readings=readings, outcome=outcome)
+        # Where the judges' lines stop the question, the case's books may still carry it without them: the review is
+        # then asked all the same, and its yes is an offer for the user, never written (`looked_at`). Where both judges
+        # surely name another meaning not even that: what the review found stays with the attempt. A held-out run
+        # asks about those cases in a pass of its own, after its counted part.
+        named_as.update(readings=readings, outcome=outcome, recovered=False)
+        if not plan.first_yes and not plan.ask_review and not heading_meaning.HELD_OUT and evidence.binding["review"] != "none":
+            if (lines := party_lines()) is None:
+                return "stale", True
+            named_as["recovered"] = column_evidence.bears_alone(lines)
         first = heading_meaning.Formed({
             tag: Choice(PARTY_FIELD if reading.meaning == kind.yes else import_columns.ABSTAIN,
                         0. if reading.meaning is None else reading.confidence) for tag, reading in readings.items()})
         if plan.first_yes:
             gate = gates.Gate(True, PARTY_FIELD, None)
-        elif not plan.ask_review:
+        elif not plan.ask_review and not named_as["recovered"]:
             # No review could change it: both name something else, or one gives the other party too little support or
             # names something else too surely (`may_write` says which).
             gate = gates.Gate(False, None, "first_abstained" if outcome.state == "agreed" and
@@ -907,9 +927,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                          ["threshold"], abstain=(import_columns.ABSTAIN,))
             if gate.passed:  # The two agree, but the form lets no agreement write without the review.
                 gate = gates.Gate(False, None, "review_not_yes")
-        return (import_columns.Decision(gate, first, asked.counts, asked.sha256,
+        # Marked in its counts: a table can ask about other columns as well, and a report has to tell them apart.
+        return (import_columns.Decision(gate, first, {**asked.counts, "party_question": 1}, asked.sha256,
                                         {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
-                not plan.ask_review)
+                not plan.ask_review and not named_as["recovered"])
 
     def path_ended(decision, reason, counts, accepts=False, **said):
         """The attempt after its review: `reason` why the review path gives no yes, None for a yes.
@@ -929,23 +950,44 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         return replace(decision, counts=counts, **said,
                        review_gate=gates.Gate(False, None, reason) if reason else gates.Gate(True, PARTY_FIELD, None))
 
+    def refused_by_program(decision, reason, counts, looked=None):
+        """The review of a second-book question that the program's own comparisons end, through the form's gate like every
+        other, so that a held-out run sees how it ended. Counted by its reason: a right column can be refused as well."""
+        gate = heading_meaning.review_gate(heading_meaning.PARTY_ACCOUNT, heading_meaning.Reviewed(
+            None, None, look=looked and looked.answer, looked=looked is not None, refused=reason), measured=True, cited=True)
+        return path_ended(decision, gate.reason, {**counts, **({f"review_look_{looked.answer.lower()}": 1} if looked else {})})
+
     def looked_at(provider, decision, tools, schemas, target, context, witness):
         """A second-book question after the first models left it open. The review looks at the table with its tools,
         then answers what the heading names in both option orders; a yes needs all three (`heading_meaning`), and
         the program's own proof."""
         kind, heading, table = heading_meaning.PARTY_ACCOUNT, headings[target_column], _table_headings(headings, target_column)
         first = heading_meaning.formed(kind, named_as["readings"])
+        # The program's comparisons, before the model looks: one against the column ends the question here, and no
+        # answer can bring it back (`evidence_lines`). The same lines stand in front of the look and of both answers.
+        if (lines := party_lines()) is None:
+            return "stale"
+        if not lines:
+            return path_ended(decision, "investigation_tool_failed", decision.counts)
+        if any(line.stands == evidence_lines.AGAINST for line in lines):
+            return refused_by_program(decision, evidence_lines.CONTRADICTED, decision.counts)
+        card = evidence_lines.cards({kind.yes: lines}, kind.meanings)
         looked = heading_meaning.look(provider, kind, heading, "several", replace(decision, first=first), tools, schemas,
-                                      target, active, context=context, witness=witness, table=table,
+                                      target, active, context=context, witness=witness, table=table, card=card,
+                                      verdict=evidence_lines.spec({kind.yes: lines}, column_evidence.needs),
                                       trace=review_trace.sink(DOMAIN, active))
         if looked is None or not active():
             return "stale"
         result = looked.result
-        counts = {**decision.counts, **result.counts,
+        counts = {**decision.counts, **result.counts, **evidence_lines.cited_counts(result.verdict.basis if result.verdict else ()),
+                  "rows_unchecked": column_evidence.rows_unchecked(lines),
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
             return path_ended(decision, looked.reason, counts)
-        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked, table=table)
+        if looked.answer == kind.yes and (refused := evidence_lines.refusal(
+                lines, result.verdict.basis if result.verdict else (), column_evidence.needs(lines))):
+            return refused_by_program(decision, refused, counts, looked=looked)
+        found = heading_meaning.ask_review(provider, kind, heading, "several", active, looked=looked, table=table, card=card)
         if found is None or not active():
             return "stale"
         if found.failure == "review_invalid" and not review.refused_answer(provider):
@@ -964,40 +1006,62 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # Without a measured unit nothing is written: the same yes is an offer, which the user confirms.
         offer = gate if measured else heading_meaning.review_gate(kind, found, measured=True, cited=cited)
         allowed, refusal = heading_meaning.may_write(kind, named_as["outcome"], review_yes=offer.passed, proved=check.supported)
+        if named_as["recovered"] and not (named_as["outcome"].state == "agreed" and named_as["outcome"].meaning != kind.yes):
+            # The judges are not for it: the review's yes stands on the books and is only offered. Two judges who agree
+            # on another meaning stop that too (`may_write`); the column stays open with what each of the three said.
+            allowed, refusal = offer.passed and check.supported, None if offer.passed else refusal
         # The proof is read again: a second book can be gone since the question was put.
         reason = offer.reason or (None if allowed else check.reason or refusal)
         if reason and result.unread and found.failure is None:
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
-        if not reason and gate.passed and not decision.gate.passed:
+        if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"]:
             granted[PARTY_FIELD] = entry_
         accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 
     def answered(provider, evidence):
-        decision, settled = (named(provider) if scope.get("second_book")
+        decision, settled = (named(provider, evidence) if scope.get("second_book")
                              else (import_columns.answer(provider, asked, active=active), False))
         if settled or isinstance(decision, str):
             return decision
+        # "No standard field" and "can't tell" end the question without a proof: two judges who share that mistake
+        # would leave a readable column unread, and no check of the program would show it. So the review always looks.
+        closing = () if scope.get("second_book") else (import_columns.NEW_COLUMN,)
         if evidence.binding["review"] == "none":
             if scope.get("second_book"):
                 if heading_meaning.HELD_OUT:  # A held-out run without a review model measures nothing.
                     return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
-            if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
-                                abstain=(import_columns.ABSTAIN,)):
+            # Without a review host the first answers are kept as they are, and marked so that they can be asked again.
+            if gates.reviewable(decision.first, gates.contested(decision.gate, closing), threshold=import_columns.THRESHOLD,
+                                abstain=(import_columns.ABSTAIN,), always=True):
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         second_book = bool(scope.get("second_book"))
         if second_book:
             if not review.ready(provider):
                 return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
-            decision = replace(decision, counts={**decision.counts, "review_asked": 1})
+            decision = replace(decision, counts={**decision.counts, "review_asked": 1,
+                                                 **({"review_recovered": 1} if named_as["recovered"] else {})})
         else:
+            taken_back = gates.contested(decision.gate, closing)
+            if not gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,)) and (
+                    taken_back.reason in ("first_closing", "first_abstained")):
+                # Only `always` asks here: the judges settled the column. What they said stands where the review can't
+                # come to its end, and a table that can't be read whole isn't put to it.
+                region = _whole_region(case_id, import_id, scope)
+                if region is None or not active():
+                    return "stale"
+                if not region:
+                    return decision
+                settled_by["judges"] = decision
+            if new_column := taken_back is not decision.gate:
+                decision = replace(decision, gate=taken_back, payload=None)
             decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                           threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                          measured=review_measured, active=active)
+                                          measured=review_measured, active=active, always=True)
         if not active():
             return "stale"
         # Even an independent match is only a proposal. If we have no
@@ -1063,13 +1127,23 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     return replace(reviewed_as, payload={"field": PARTY_FIELD, "column": asked.column})
                 procedure = procedures.block(COLUMN_PROCEDURE)
                 omitted = sorted(asked.review_columns - asked.shown_columns)
-                context = (f"首包最多展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
+                # What the whole column says for and against each use offered, made by the program before the model
+                # looks: a line against one ends it, whatever the model answers (`evidence_lines.refusal`).
+                region = _whole_region(case_id, import_id, scope)
+                if region is None or not active():
+                    return "stale"
+                if not region:
+                    return unavailable("source_unreadable")
+                lines = {use: column_evidence.use_lines(case_id, region, use, target_column, policy) for use in scope["fields"]}
+                spec = evidence_lines.spec(lines, column_evidence.needs)
+                context = (evidence_lines.cards(lines, asked.options)
+                           + f"首包最多展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
                            f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n"
                            + rows.brief())
                 result = investigate.agent(provider, decision, asked.text, asked.question,
                                            asked.options, tools, schemas, target, active,
                                            require_confidence=reviews_calibrated, supplement=context + procedure,
-                                           witness=witness,
+                                           witness=witness, verdict=spec,
                                            abstain=(import_columns.ABSTAIN,),
                                            trace=review_trace.sink(DOMAIN, active))
             except procedures.ProcedureMismatch:
@@ -1085,12 +1159,19 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
+                elif result.answer in lines and (refused := evidence_lines.refusal(
+                        lines[result.answer], result.verdict.basis if result.verdict else (), column_evidence.needs(lines[result.answer]))):
+                    # The program's own comparison speaks against the use, or the answer rests on none that speaks for it.
+                    reason = refused
                 elif result.answer == "direction" and not (result.terminal_matched and result.witness_delivered):
                     reason = "review_vote_unmeasured"
                 elif (stands := reviewed(result)) == "stale":
                     return "stale"
                 elif stands:
                     # Checked whole, under a unit whose review votes were measured.
+                    pass
+                elif new_column and result.answer == import_columns.NEW_COLUMN:
+                    # Judges and review say the same: the column is kept as an extra one, which settles no field.
                     pass
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
@@ -1117,6 +1198,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
                                counts={**decision.counts, **result.counts,
+                                       **evidence_lines.cited_counts(result.verdict.basis if result.verdict else ()),
                                        **({"review_column_delivered": target_column}
                                           if result.witness_delivered else {})})
         if decision.review_gate is not None and decision.review_gate.passed:
@@ -1127,10 +1209,20 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
         checks.clear()
         granted.clear()
+        settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
             return decision
         gate = decision.review_gate or decision.gate
+        ended = _outcome(gate.reason)[0]
+        if "judges" in settled_by and ended == "stale":
+            return "stale"
+        if "judges" in settled_by and not gate.passed and (
+                ended not in registry.SETTLED or gate.reason in ("investigation_tool_failed", "input_over_budget")):
+            # The review was asked beyond what the judges left open and didn't end, or a tool failed or the table was too
+            # long for it: their answer stays, marked so that the user can have it reviewed again.
+            decision = replace(settled_by["judges"], counts={**decision.counts, "review_pending": 1, f"review_{gate.reason}": 1})
+            gate = decision.gate
         if not gate.passed:
             return decision
         column, field = decision.payload["column"], decision.payload["field"]
