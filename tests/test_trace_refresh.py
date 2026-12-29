@@ -11,7 +11,7 @@ import pytest
 
 from app import foreground
 from app.services import tracing
-from test_proven_destinations import A, B, C, D, E, closed, graph, imported, rows_by, split, statement, trace
+from test_proven_destinations import A, B, C, D, E, closed, graph, imported, rows_by, statement, trace
 
 
 def traced_case(client, make_case, name):
@@ -479,9 +479,9 @@ def test_a_withdrawal_that_takes_an_automatic_step_off_says_so(client, database,
     and the anchor's review names why, not the bare status."""
     cid = make_case("SYN withdrawal notice")
     seed_c(client, cid)
-    paid, first = split(closed(B, ("2026-06-24 09:00:00", A, "进", "100.00"), ("2026-06-24 10:00:00", C, "出", "100.00")), 2)
-    imported(client, cid, first, "b1.csv", mark_own=True)
-    batch = imported(client, cid, paid, "b2.csv", mark_own=True)["result"]["batch_id"]
+    came = ("2026-06-24 09:00:00", A, "进", "100.00")
+    imported(client, cid, closed(B, came), "b1.csv", mark_own=True)
+    batch = imported(client, cid, closed(B, came, ("2026-06-24 10:00:00", C, "出", "100.00")), "b2.csv", mark_own=True)["result"]["batch_id"]
     assert chain_rows(client, database, cid) == {(A, B, "100.00"), (B, C, "100.00")}
     answer = client.delete(f"/api/batches/{batch}", params={"case_id": cid})
     assert answer.status_code == 200, answer.text

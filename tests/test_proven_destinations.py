@@ -7,6 +7,7 @@ is not drawn: the anchor keeps a dot that opens the trace review. After an
 import, destinations between main accounts are drawn without a click.
 Expected values come from the synthetic rows of each test.
 """
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
@@ -44,10 +45,14 @@ def closed(own, *rows, held="0.00"):
     return "".join(f"{line},{value}\n" for line, value in zip(statement(own, *rows).decode().splitlines(), balances, strict=True)).encode()
 
 
-def split(book, *rows):
-    """The table of ``closed`` as two files: the rows of these numbers, and the others."""
-    head, *lines = book.splitlines(keepends=True)
-    return tuple(head + b"".join(line for number, line in enumerate(lines) if (number in rows) is named) for named in (True, False))
+@contextmanager
+def drawn_by_amount(monkeypatch):
+    """A case traced before v38, when an equal amount was enough to draw. For what happens to a drawn payment whose
+    file goes: a payment in a file of its own is not proved by the balances of another."""
+    from app import ledger_navigation
+    with monkeypatch.context() as former:
+        former.setattr(ledger_navigation, "_by_balances", lambda case_id, account, anchor, decision, direction: decision)
+        yield
 
 
 def main_book(own, day):
@@ -582,20 +587,21 @@ def facts(client, cid):
             sorted((names[item["anchor_id"]], item["reason"]) for item in value["trace_pending"]))
 
 
-def test_a_withdrawn_destination_marks_its_anchor_and_returns_with_its_batch(client, make_case):
+def test_a_withdrawn_destination_marks_its_anchor_and_returns_with_its_batch(client, make_case, monkeypatch):
     """M1 (a): the proven destination's batch is withdrawn, then imported again."""
     cid = make_case("SYN destination withdrawn")
-    destination, rest = split(closed(A, ("2026-05-25 09:00:00", B, "进", "100.00"), ("2026-05-25 10:00:00", D, "出", "100.00")), 2)
-    imported(client, cid, rest, "a.csv")
+    imported(client, cid, statement(A, ("2026-05-25 09:00:00", B, "进", "100.00")), "a.csv")
+    destination = statement(A, ("2026-05-25 10:00:00", D, "出", "100.00"))
     batch = imported(client, cid, destination, "d.csv")["result"]["batch_id"]
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
-    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
-    before = facts(client, cid)
-    assert before == ([(A, D, "100.00"), (B, A, "100.00")], [])
+    with drawn_by_amount(monkeypatch):
+        assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
+    assert facts(client, cid) == ([(A, D, "100.00"), (B, A, "100.00")], [])
     assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
     assert facts(client, cid) == ([(B, A, "100.00")], [((B, A, "100.00"), "destination_withdrawn")])
     imported(client, cid, destination, "d.csv")
-    assert facts(client, cid) == before
+    # No balance is written: back, it is the one equal amount, and open.
+    assert facts(client, cid) == ([(B, A, "100.00")], [((B, A, "100.00"), "equal_sum_alone")])
 
 
 def test_a_withdrawn_competitor_returns_with_its_dot(client, make_case):
@@ -615,14 +621,14 @@ def test_a_withdrawn_competitor_returns_with_its_dot(client, make_case):
     assert facts(client, cid) == ([(B, A, "100.00")], [((B, A, "100.00"), "several_exact_amounts")])
 
 
-def test_withdrawing_the_anchor_keeps_the_receipt_of_a_retained_record(client, database, make_case):
+def test_withdrawing_the_anchor_keeps_the_receipt_of_a_retained_record(client, database, make_case, monkeypatch):
     """L3: a verification belongs to its record's original row, not to the anchor that led to it."""
     cid = make_case("SYN receipt outlives its anchor")
-    paid, came = split(closed(A, ("2026-05-27 09:00:00", B, "进", "100.00"), ("2026-05-27 10:00:00", D, "出", "100.00")), 2)
-    anchor_batch = imported(client, cid, came, "a.csv")["result"]["batch_id"]
-    imported(client, cid, paid, "d.csv")
+    anchor_batch = imported(client, cid, statement(A, ("2026-05-27 09:00:00", B, "进", "100.00")), "a.csv")["result"]["batch_id"]
+    imported(client, cid, statement(A, ("2026-05-27 10:00:00", D, "出", "100.00")), "d.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
-    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
+    with drawn_by_amount(monkeypatch):
+        assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
     count = "select count(*) n from trace_verifications where case_id=?"
     assert database.q_raw(count, [cid])[0]["n"] == 1
     assert client.delete(f"/api/batches/{anchor_batch}", params={"case_id": cid}).status_code == 200

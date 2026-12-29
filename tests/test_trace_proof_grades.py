@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from test_proven_destinations import A, B, C, D, E, NAMES, closed, imported, rows_by, split, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, drawn_by_amount, imported, rows_by, trace
 
 HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,交易币种,余额,摘要"
 
@@ -303,14 +303,16 @@ def test_coarse_utc_window_includes_millisecond_competitors_in_posting_order(cli
     assert evidence["other_entries"]["out"] == {"count": 1, "amount": "100.00"}
 
 
-def test_withdrawn_destination_stays_withdrawn_on_the_card(client, make_case):
+def test_withdrawn_destination_stays_withdrawn_on_the_card(client, make_case, monkeypatch):
+    from test_trace_barred_dot import statement
+
     cid = make_case("SYN withdraw traced debit")
-    paid, first = split(closed(A, ("2026-05-01 09:00:01", B, "进", "100.00"), ("2026-05-01 10:45:02", D, "出", "100.00")), 2)
-    imported(client, cid, first, "SYN-first.csv")
-    later = imported(client, cid, paid, "SYN-next.csv")
+    imported(client, cid, statement(A, ("2026-05-01 09:00:01", B, "进", "100.00")), "SYN-first.csv")
+    later = imported(client, cid, statement(A, ("2026-05-01 10:45:02", D, "出", "100.00")), "SYN-next.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     anchor = rows_by(client, cid)[(B, A, "100.00")]
-    assert trace(client, cid, anchor)["decision"]["status"] == "proven"
+    with drawn_by_amount(monkeypatch):
+        assert trace(client, cid, anchor)["decision"]["status"] == "proven"
     client.delete(f"/api/batches/{later['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
     [step] = _review(client, cid, anchor)["review"]["trace_steps"]
     assert (step["status"], step["rule"]) == ("pending", "destination_withdrawn")
