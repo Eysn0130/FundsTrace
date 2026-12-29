@@ -23,6 +23,7 @@ window.createCanvasLegend=collect=>{
   }
   function move(g,v) {
     clear();
+    if (document.getElementById('labHeaderSlot')?.contains?.(element)) return 'header';
     if (!g || g!==state.graph || v!==state.graphView || !v.index || g.destroyed ||
         !state.graphInited || state.screenFailed || !graphCameraInteractionAllowed() ||
         v.exportDepth || v.surfacePan || v.movingArcs || v.previewAccounts?.size || layoutJob ||

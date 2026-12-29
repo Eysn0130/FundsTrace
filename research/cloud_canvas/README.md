@@ -32,7 +32,7 @@ Use `--settle-hover` to request one guarded whole-canvas paint after leaving an 
 
 Use `--captions` for the live 视区标注 list on the View tab. Open it on a settled drawing with the detail drawer closed. It lists the current account and relationship text in top-to-bottom order at 50 per page. 边界处 identifies text crossing a canvas boundary. Search by endpoint, account or caption. Press 查看详情 to open the existing drawer for that specific item. This also works when several labels occupy the same point. Escape closes the list. A change of view, camera or publication retires the selection. Original positions, camera and hit order stay intact.
 
-Add `--all-tools` to enable every optional workbench integration together. This enables the retained refresh, hover completion paint, precise snapshot with automatic curve checks, live caption list and optional HTML reader. Curve placement stays an explicit edit. The extra reader still requires choosing it in the export dialog.
+Add `--all-tools` to enable the combined candidate used for the measurements. This enables the retained refresh, hover completion paint, precise snapshot with automatic curve checks, live caption list and optional HTML reader. Curve placement stays an explicit edit. The extra reader still requires choosing it in the export dialog.
 
 ```bash
 python -B "$R/workbench.py" --wasm "$W" --n 72 --all-tools --smoke
@@ -46,6 +46,10 @@ python -B "$R/test_frame.py"
 ```
 
 The served matrix and the pinned Linux renderer also support `--all-tools`. For example, use `matrix.py --wasm "$W" --served --all-tools --sizes 144 --rounds 1 --stable-wire`. These options leave the base arm in the application. When using `--scene-control`, both the full-index reference and the Rust arm use the requested scene options. `--all-zones` sweeps the regional grid at both widths even on the largest graph. This can take much longer than `--zones`, which samples the narrow endpoints at large sizes.
+
+### Optional browser header
+
+Add `--header-controls` on the workbench with `--all-tools`. In standard view with the sidebar open and minimap collapsed, use 画布工具置顶 to move the legend, zoom controls and query width separator into the browser header. Use it again to return them. A narrow or hidden browser header cannot host the controls. This is a separate trial outside the measured combination. See [direct pointer checks](PAGING.md#moving-the-existing-controls-into-the-browser-header).
 
 ### Optional curve and control checks
 

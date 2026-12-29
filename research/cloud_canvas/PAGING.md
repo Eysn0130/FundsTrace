@@ -123,3 +123,23 @@ These visits used the four original unit-zoom cameras on the same type of mixed 
 At 80 accounts all 21 visible caption appearances were available through the list. The edge camera clipped one label and the legend touched another at the fan. The two affected targets opened 52 entries between them and the three selected originals agreed with the generated statements. At 600 the four cameras showed 8, 3, 36 and 7 captions. There was one clipped caption each at the edge and unknown cameras. The fan clipped 18 captions and had **two additional covered centers**. A browser control could intercept the click even though G6 reported the intended item.
 
 The 22 affected entries reached all 1022 expected observation appearances and the 24 selected native articles. The chooser's list measured at least 15 px and 7.34:1 contrast. The 20 affected fan entries took 2546.1 / 3155.5 / 3160.1 ms from trusted chooser selection through their observation rows, as median / nearest-rank p95 / worst. This includes driver time and the change to observation mode. Each original opened afterward. Neither fan provided a safe placement for the live controls using the in-graph planner. The earlier legend overlap and both blocked centers remained. Separate access by list leaves the simultaneous readability and direct-pointer failures open.
+
+## Moving the existing controls into the browser header
+
+This extra workbench option was kept off for all matched page profiles. It follows the pinned Modern Web Guidance 1.0.2 on moving live elements without losing state, toolbar targets, layout and complex interactions. It uses feature-detected `moveBefore` on the existing controls. The target Chromium 152 supports that operation. The experiment requires a visible browser caption with enough space in the standard layout. The installed shell has no equivalent spare space reserved here.
+
+The first version moved only the legend and navigation panel. On the 80-account fan it cleared the one overlap. The 600-account test **failed**. The browser still intercepted one label center. A second diagnostic run found the native query width separator 0.54 CSS px into the graph at the target. The move had cleared both measured text box overlaps with the legend and navigation panel, leaving this separate hit failure.
+
+The revised toggle moves the same keyboard and pointer separator with the other controls. It checks header bounds and unchanged positions of the other header items, plot and focus. It restores original parents and sibling order on return. Narrow or hidden headers, expanding the minimap, a changed scene or binding and history edits retire the placement. Restoration waits for an active divider drag. No table scrollbar or handle hit areas have to be trimmed.
+
+```bash
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 80 --size 51 --rounds 3 --header-controls --capture
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --rounds 20 --header-controls --articles --capture
+```
+
+| Accounts | Moves | Text overlaps before → after | Blocked centers before → after | Input through two frames, median / p95 / worst ms | Queue p95 ms | Worst frame gap ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 80 | 3 | 1 → 0 | 0 → 0 | 38.0 / 57.4 / 57.4 | 22.7 | 24.6 |
+| 600 | 20 | 2 → 0 | 2 → 0 | 46.5 / 85.2 / 87.5 | 35.5 | 53.0 |
+
+Both trials alternated Enter and pointer activation and reversed every move. They kept the camera, G6 checks, pixels, label text, focus and exact control identities. The moved legend measured 14 px and the smallest navigation or resize target measured 26 px. Each formerly blocked center at 600 accepted a direct click on the unchanged drawing. Enter opened exactly the requested relationship. Both single observations and all nine cells of each original matched. Resizing by 20 px using the arrow keys, cancelling a 32 px drag, zooming and returning to 100%, expanding the minimap, narrowing the window, hiding the caption and a remove/add sequence passed. The 18 clipped labels and the 501 converging strokes are still present. The user still needs other cameras or the chooser to inspect these. These trials do not establish coverage at other positions or in the desktop shell.

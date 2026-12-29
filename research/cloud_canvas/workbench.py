@@ -19,6 +19,7 @@ def mount(
     curves=False,
     captions=False,
     all_tools=False,
+    header_controls=False,
 ):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
@@ -43,6 +44,11 @@ def mount(
         'start.js',
     )
 
+    # Opt in separately so matched comparisons keep their original UI.
+    if header_controls:
+        if base:
+            raise ValueError('Header controls require the workbench renderer')
+        scripts += ('header_controls.js',)
     if captions:
         scripts += ('captions.js',)
     if curves:
@@ -121,6 +127,7 @@ def main(args):
             curves=args.curves,
             captions=args.captions,
             all_tools=args.all_tools,
+            header_controls=args.header_controls,
         )
         server, thread, url, _ = serve(args.n, args.wasm)
         try:
@@ -144,7 +151,10 @@ if __name__ == '__main__':
     cli.add_argument(
         '--captions', action='store_true', help='Read or choose any current G6 caption, including overlaps'
     )
-    cli.add_argument('--all-tools', action='store_true', help='Enable all optional workbench integrations')
+    cli.add_argument('--all-tools', action='store_true', help='Enable the combined measured candidate')
+    cli.add_argument(
+        '--header-controls', action='store_true', help='Offer temporary controls in the browser header'
+    )
     cli.add_argument('--settle-hover', action='store_true', help='redraw once after leaving a graph target')
     cli.add_argument(
         '--curves', action='store_true', help='Check automatic curves in a worker after explicit placement'

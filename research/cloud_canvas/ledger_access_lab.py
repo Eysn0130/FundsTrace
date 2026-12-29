@@ -211,7 +211,12 @@ def inspect(page, args, accounts, records, edges):
 def run(args):
     from app import main
 
-    install(main.app)
+    if args.header_controls:
+        from workbench import mount
+
+        mount(main.app, all_tools=True, header_controls=True)
+    else:
+        install(main.app)
     server, thread, url, _ = serve(0, args.wasm)
     try:
         accounts, records, peers, number = prepare(url, args.n, args.size)
@@ -240,9 +245,20 @@ def run(args):
                     assert changed['ok'] and changed['status'] == 'confirmed'
                     idle(page)
                 before = full(page, records, nodes, edges, False)
-                total, visited = inspect(page, args, accounts, records, edges)
-                after = full(page, records, nodes, edges, False)
-                assert before == after and not errors, errors
+                if args.header_controls:
+                    from header_check import run as check_header
+
+                    total, visited = check_header(page, args, records, edges, key)
+                    after = full(page, records, nodes, edges, False)
+                    assert after['updates'] == before['updates'] + 2
+                    assert all(
+                        before[k] == after[k] for k in ('content', 'models', 'ids', 'nodes', 'edges', 'frame')
+                    )
+                else:
+                    total, visited = inspect(page, args, accounts, records, edges)
+                    after = full(page, records, nodes, edges, False)
+                    assert before == after
+                assert not errors, errors
                 emit(completed=total, entries=visited, articles=args.articles)
             finally:
                 browser.close()
@@ -258,6 +274,9 @@ if __name__ == '__main__':
     parser.add_argument('--rounds', type=int, default=5)
     parser.add_argument('--articles', action='store_true')
     parser.add_argument('--capture', action='store_true')
+    parser.add_argument(
+        '--header-controls', action='store_true', help='separate placement and direct input check'
+    )
     parser.add_argument('--browser', default='/usr/bin/chromium')
     args = parser.parse_args()
     if not 5 <= args.size <= 1000 or args.n < args.size + 16 or args.rounds < 1:
