@@ -79,3 +79,10 @@ def test_scoped_rival_order_and_missing_support():
     for row in (replace(rival, ref=""), replace(rival, serial=books.Q.serial),
                 replace(rival, memo="冲正"), replace(rival, ref=books.Q.ref), replace(rival, peer="")):
         assert not pairing.check(((books.P,), (books.Q, row)))["pairs"]
+
+
+def test_unreliable_account_tokens():
+    for token in ("000-000", "?", "未知", "SYN-***-12", "N/A", "   ", "甲"):
+        left = replace(books.P, peer=token)
+        right = replace(books.Q, owner=token)
+        assert not pairing.check(((left,), (right,)))["pairs"], token

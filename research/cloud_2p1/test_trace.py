@@ -50,3 +50,11 @@ def test_trace_card():
     assert state["全部候选出账"] == ["R1", "R2"]
     assert state["记录"]["R0"]["按列顺序的原值"][4:6] == ["0.05", "0.08"]
     assert state["记录"]["R2"]["按列顺序的原值"][7] == "000083"
+
+
+def test_masked_endpoint():
+    from dataclasses import replace
+    for name in ["000-000", "?", "未知", "SYN-***-12", "N/A", "   ", "甲"]:
+        window = replace(windows.BASE, rows=(windows.X, replace(windows.Y, peer=name), windows.Z))
+        result = tracing.trace(window)
+        assert not result["draw"] and result["status"] == "open_peer", name
