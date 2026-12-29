@@ -25,6 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M34 Restore offline compiler lookup in a separate driver
+Verified parent 06c315989c171a6108a87581f236defe63685b95.
+Cloud 2 bffa5f94ea8f38a8e8f4f4fcbf179596e73bd732 independently
+verified registered BA and our compiler inputs. Its M32 link failed.
+The local no-build probe reproduced the missing compiler. V2 adds one
+virtual link to the verified GCC 14.2.0. Inputs and M27 unchanged.
+48 checks including V4 work in progress. No build verdict yet.
+Reference AB active. Its collector will verify both orders then try the
+original M32 build. Preserve that attempt. Run rebuild_v2.py with fresh
+second_a, second_b, second_src, second_reg destinations. Compare mapped
+roots and separate 1.97.0 toolchain offline. Continue pinned AB then BA,
+vectors, mixed V3, placement V4 and relay V5. Preserve all pending work.
+Read the public interoperability handoff again and implement Rust use-time
+checks. Complete remaining M22 experiments, pilot and blind panel.
+
 ### M33 Add the FT25 runtime and retrieval crosswalk
 Verified parent 47d992bf436aeda19dbc4f5c5a070cbac521fce5. Read this
 checkpoint with git rev-parse HEAD and compare to the branch on origin.

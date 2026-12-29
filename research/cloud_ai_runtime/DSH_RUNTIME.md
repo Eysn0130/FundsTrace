@@ -398,3 +398,28 @@ empty destination for a repeat. Use `--mode move-source` and
 `--mode move-registry` in two more empty destinations to vary one path
 at a time. Preserve every receipt. Do not replace an active executable
 or infer acceptance from source equality.
+
+## Offline driver v2 · compiler lookup
+
+Use [rebuild_v2.py](ft25/rebuild_v2.py) alongside the original
+[rebuild.py](ft25/rebuild.py) with the same positional arguments set
+above. Use new destinations. Keep the first failure and its inputs.
+[Cloud 2](https://github.com/Eysn0130/FundsTrace/blob/bffa5f94ea8f38a8e8f4f4fcbf179596e73bd732/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+matched all inputs, then failed to link generic-array. The original
+namespace omitted Debian's alternatives link. A local, disconnected
+before and after probe confirmed that the compiler was absent and
+that one virtual link to the already verified compiler resolves it
+as GCC 14.2.0. No host configuration directory is shared.
+
+```sh
+python3 -B "$P/ft25/rebuild_v2.py" "$@"
+for run in a:canonical b:canonical src:move-source reg:move-registry
+do
+  python3 -B "$P/ft25/rebuild_v2.py" "$@" --mode "${run#*:}" \
+    --output "$R/ft25/second_${run%:*}" || exit 1
+done
+```
+
+The new driver checks the old driver's digest and the complete canonical
+input digest before each run. Its public output excludes paths. Compiler
+discovery alone does not establish a successful build or byte identity.
