@@ -559,3 +559,26 @@ def test_a_reversal_in_a_column_of_any_name_is_asked_about_but_no_place(upload):
     for heading in ("交易发生地", "交易网点名称", "商户名称", "交易地点"):
         counted, waits, records = upload(*reversed_book("转账", "合成撤销冲正", heading=heading))
         assert (sums(counted), waits, asked(records)) == (whole, {}, []), heading
+
+
+def lost_remark(heading, again, said, others="货款"):
+    head = ["账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", heading]
+    row = lambda day, amount, side, after, text: [OWN, f"2025-03-0{day} 09:30:0{day}", amount, side, PARTY, "合成乙", after, text]
+    return [head, row(1, "50.00", "进", "1000.00", others), row(2, "10.00", "出", "990.00", others), row(3, "20.00", "进", "1010.00", others),
+            [*head[:-1], again], row(4, "5.00", "出", "1005.00", others), row(5, "30.00", "进", "1035.00", said), row(6, "7.00", "出", "1028.00", others)]
+
+
+def test_a_reversal_below_a_repeated_heading_that_lost_the_remark_is_asked_about(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "20.00", 5: "-5.00", 6: "30.00", 7: "-7.00"}
+    for heading in ("摘要", "备注", "用途", "交易类型", "冲正标志"):
+        others = "" if heading == "冲正标志" else "货款"
+        for again in ("某某", "XQ"):
+            for said in ("冲正", "已撤销", "冲回"):
+                counted, waits, records = upload(*lost_remark(heading, again, said, others))
+                # Without PR 876 the rows below a heading that lost a word the rules read wait together.
+                assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, [6]), (heading, again, said)
+    # A word that names something else, a text that takes nothing back, and a column that never held a remark.
+    for heading, again, said in (("摘要", "商户名称", "冲正"), ("摘要", "交易地点", "撤销"), ("摘要", "某某", "未冲正"), ("摘要", "某某", "运费"),
+                                 ("某某", "XQ", "冲正"), ("开户网点", "某某", "冲正")):
+        counted, waits, records = upload(*lost_remark(heading, again, said))
+        assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, []), (heading, again, said)
