@@ -24,7 +24,7 @@ tables: the identities, every coinciding pair with its verdict or the reason
 no rule joins it, and the records that state one leg more than once.
 """
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
@@ -160,7 +160,11 @@ DAY_NUMBER = 4
 COUNTED_STEP = 10
 # One number that is the other with a few digits more, as an account and its sequence.
 NUMBER_STEM, NUMBER_TAIL = 12, 4
-# How many balances the few rows that two such exports share have to pass (``_short_book``).
+# Two savings plans or two loans of one holder bear such numbers too, and move alike month after month, but one way
+# only. So the rows both hold have to show so many postings each way, amounts and balances (zero aside) before the two
+# are counted as one without a question (``_kin_book``, 2026-12-29).
+KIN_EACH_WAY, KIN_AMOUNTS, KIN_BALANCES = 3, 5, 10
+# In how many balances two exports have to meet where one of them leaves out the seconds (``_roughly_coinciding``).
 SHORT_BALANCES = 3
 # Of rows that two keys state alike but for the number, or but for a balance one leaves out, how many amounts
 # (and balances) have the pair compared at all, and shown as a possible repeat where it is not joined: below,
@@ -682,7 +686,7 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False, b
     rows is one batch: where the two do not hold all of it alike, its rows
     count for nothing. ``renumbered``: no number of one stands in the other.
     ``unbalanced``: legs both state, one of the two without the balance.
-    ``related``: one own number is the other with a sequence (``_related``).
+    ``related``: one own number is the other with a sequence, and nothing in the case names them two (``kin`` in ``_joined``).
     """
     numbers = [{_serial(leg) for leg in side} - {""} for side in sides]
     torn = {_serial(leg) for legs in only for leg in legs} & numbers[0] & numbers[1]
@@ -717,7 +721,7 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False, b
             bars.append(("flat", every, WHOLE_FLAT))
     met = next(((name, held) for name, held, bar in bars if all(map(ge, held, bar))), (None, every))
     if (not met[0] and not renumbered and not all(only) and moving and not bare and min(balances, carried) >= CONTAINED_BALANCES
-            and (related or all(map(ge, own, (OWN_HOURS, OWN_DAYS))) and (len(_sides(legs)[1]) >= PAID_PARTIES or _one_number(legs, sides, batch))
+            and (related and _kin_book(legs) or all(map(ge, own, (OWN_HOURS, OWN_DAYS))) and (len(_sides(legs)[1]) >= PAID_PARTIES or _one_number(legs, sides, batch))
                  or all(map(ge, _paid(legs), (PAID_AMOUNTS, PAID_PARTIES))))):
         met = "contained", shown
     if met[0] and (_contradict(only) or _parted([leg for leg in alike if leg.balance is not None], only)):
@@ -761,6 +765,15 @@ def _same_rows(left, right, currency):
     return bool(left) and left == right and len({(leg.clock, leg.direction, leg.amount) for leg in left}) == left.total()
 
 
+def _kin_book(legs, balances=KIN_BALANCES):
+    """Whether ``legs``, alike in two exports whose numbers are kin (``_related``), are the dealings of one account and
+    not what a bank debits or pays to two accounts of one holder alike."""
+    legs = [leg for leg in legs if leg.amount]
+    ways = Counter(leg.direction > 0 for leg in legs)
+    return (min(ways[True], ways[False]) >= KIN_EACH_WAY and len({leg.amount for leg in legs}) >= KIN_AMOUNTS
+            and len({leg.balance for leg in legs} - {None, 0}) >= balances)
+
+
 def _identical(left, right, related):
     """Whether two exports in several currencies state exactly the same rows, each under a number that stands on
     it alone. No row speaks against the one book then, and the currencies are counted together: they are dealings
@@ -770,7 +783,7 @@ def _identical(left, right, related):
         return None
     legs = [leg for leg in left if leg.amount and _to_second(leg)]
     shown = _rows_show(legs)
-    return shown if all(map(ge, shown, WHOLE_FLAT)) or related and all(map(ge, shown[:2], WHOLE_FLAT)) else None
+    return shown if all(map(ge, shown, WHOLE_FLAT)) or related and all(map(ge, shown[:2], WHOLE_FLAT)) and _kin_book(legs, 0) else None
 
 
 # How ``_listed`` names its verdicts in their detail.
@@ -1342,16 +1355,33 @@ def _related(one, other):
             and long.startswith(short))
 
 
-def _short_book(left, right, stated):
+def _named_apart(case_id, left, right):
+    """Whether the case names two related numbers as two accounts: rows stand under a third number that is one of the two
+    with a sequence, or the reverse, or the rows of each print a card and none in common."""
+    stem = min(left, right, key=len)[:NUMBER_STEM]
+    owns = {row["own"] for row in _query("""select distinct self_account own from ledger_book_flows
+        where case_id=? and starts_with(self_account,?)""", [case_id, stem])}
+    if any(_related(own, number) for own in owns - {left, right} for number in (left, right)):
+        return True
+    cards = defaultdict(set)
+    for row in _query("""select distinct f.self_account own,c.own_card card from flow_source_cards c join ledger_book_flows f
+            on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=? and f.self_account in (?,?)
+            and coalesce(c.own_card,'')<>'' and c.own_card<>f.self_account""", [case_id, left, right]):
+        cards[row["own"]].add(row["card"])
+    return bool(cards[left] and cards[right]) and cards[left].isdisjoint(cards[right])
+
+
+def _short_book(left, right, stated, batch=_no_batch):
     """Whether two exports under an account number and that number with a sequence (``_related``) show the same few rows:
     neither holds a row of its own over the days both cover, each common row bears a second, a balance and a number that
-    stands on it alone, and the balances move. A balance of zero proves nothing and speaks against nothing. Too few to
-    call the numbers one account, but each row is one posting."""
+    stands on it alone and names no batch (``batch``), and together they show one account's dealings (``_kin_book``). A
+    balance of zero proves nothing and speaks against nothing. Too few to call the numbers one account, but each row is
+    one posting."""
     if stated.only_left or stated.only_right or stated.parted:
         return False
     common = list((Counter(left) & Counter(right)).elements())
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
-    return (len(common) == stated.shared and len({leg.balance for leg in common if leg.balance}) >= SHORT_BALANCES
+    return (len(common) == stated.shared and _kin_book(common) and not batch({_serial(leg) for leg in common})
             and all(_to_second(leg) and leg.balance is not None and leg.amount and _serial(leg) and all(side[_serial(leg)] == 1 for side in numbers)
                     for leg in common))
 
@@ -1947,13 +1977,21 @@ def _joined(case_id, withheld):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
     found, held, links, counted = {}, {}, [], {}
-    tables, written, cells_read, in_batches = _tables(case_id, keys), {}, set(), {}
+    tables, written, cells_read, in_batches, kindred = _tables(case_id, keys), {}, set(), {}, {}
 
     def one_table(left, right):
         """Whether a table that states one of two keys states the other as well, for all but a few of its rows."""
         ours, theirs = tables.get(left, {}), tables.get(right, {})
         return any(rows and sum(rows.get(table, 0) for table in ours.keys() & theirs.keys()) >= LISTED_SHARE * sum(rows.values())
                    for rows in (ours, theirs))
+
+    def kin(left, right):
+        """Whether one of two own numbers is the other with a sequence (``_related``), as two exports write one account.
+        They are two where one table states both, a third number of that stem holds rows, or the cards printed differ."""
+        if (left, right) not in kindred:
+            kindred[left, right] = (_related(left, right) and tables.get(left, {}).keys().isdisjoint(tables.get(right, {}))
+                                    and not _named_apart(case_id, left, right))
+        return kindred[left, right]
 
     def batch_of(left, right, legs, numbers):
         """Those of ``numbers`` that name a batch: what a third own number of the case writes beside them (``names_batch``)."""
@@ -2065,7 +2103,7 @@ def _joined(case_id, withheld):
                                     lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch)
                 by_files = None
                 if not (beside and (verdict := listed_as())) and not dealt:
-                    by_files = _copies_unpaired(ours, theirs, (taken.get(left), taken.get(right)), related=_related(left, right), batch=batch)
+                    by_files = _copies_unpaired(ours, theirs, (taken.get(left), taken.get(right)), related=kin(left, right), batch=batch)
                     verdict = beside and by_files.status == "same" and listed_as(proved=True) or None
                 if verdict:
                     reason = other_reason
@@ -2096,7 +2134,7 @@ def _joined(case_id, withheld):
             if reason is None and beside and (left, right) not in by_table:
                 # The rule for two files takes a blank counterparty for none that differs: rows of one table need more.
                 reason = "copy_union_open"
-            if (reason or "").startswith("copy_short_") and not beside and _related(left, right) and _short_book(ours, theirs, verdict):
+            if (reason or "").startswith("copy_short_") and not beside and kin(left, right) and _short_book(ours, theirs, verdict, batch):
                 reason = None
                 by_table.add((left, right))
                 not_one.add((left, right))
