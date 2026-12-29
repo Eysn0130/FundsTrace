@@ -3871,7 +3871,7 @@ def rebuild(case_id):
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
     folds = _with_copies(case_id, folds, _printed_again(printed, {flow_id for group in groups for flow_id in group["members"]}), apart)
     folds = _with_ledger_legs(case_id, folds, apart)
-    assumed_currency.settle(case_id, unstated.assumed, folds)
+    assumed_currency.settle(case_id, unstated, folds, {flow_id for *_, left, right, _, judged in pairs if judged is None for flow_id in (left, right)})
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
     # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
     # whose direction another file disproves stays asked about: the ledger does not tell which way its other number had it.

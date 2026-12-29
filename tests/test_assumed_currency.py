@@ -6,7 +6,7 @@ from itertools import permutations
 
 import pytest
 
-from app import account_identity, analysis_snapshot, db, same_side_pairs
+from app import account_identity, analysis_snapshot, db, same_side_pairs, source_ledger
 from test_near_times import DAY, account, zipped
 from test_unread_files import bring_in
 
@@ -108,7 +108,7 @@ def test_what_nothing_proves_counts_twice_and_is_one_question_for_the_two_files(
     numbered = rows(4, first=1155)
     add(4, numbered, [{**row, "number": str(int(row["number"]) + 550_000_000_000 * (turn + 1) ** 2)} for turn, row in enumerate(numbered)],
         ("number",), ({"USD": 4, "CNY": 4}, 0, 0))
-    # Only what has a partner is concerned: the rows before and after stay as they were booked.
+    # The rows before and after have no partner and stay as they were booked; the file asks for their currency (below).
     longer = rows(9, first=1166)
     add(9, longer[2:7], longer, ("number", "balance"), ({"USD": 5, "CNY": 4}, 0, 0))
     brought(client, case, usd, silent)
@@ -182,3 +182,22 @@ def test_one_book_under_two_own_numbers_is_asked(client, make_case):
     result = counted(case)
     assert {own: units for own, (units, _, _) in result.items()} == {card: {"USD": 6}, book: {"CNY": 6}}
     assert same_side_pairs.undecided_count(case) == 1 and sum(asked for _, asked, _ in result.values()) == 6
+
+
+def test_the_rows_a_proven_book_lists_alone_ask_one_question_for_the_file(client, make_case):
+    case, own, other, says = int(make_case("alone")), account(0), account(1), ("balance",)
+    longer, mixed = rows(9), rows(5, first=1122)
+    jobs = brought(client, case, {own: written(own, longer[2:7], "USD", says), other: written(other, mixed[:2], "USD")},
+                   {own: written(own, longer, NONE, says), other: written(other, mixed, NONE)})
+    asked = source_ledger.open_questions(case)
+    alone = [row["id"] for row in db.q_raw("""select id from flows where case_id=? and self_account=? and currency='CNY'
+        and amount in (select unnest(?::decimal(18,2)[])) order by id""", [case, own, [row["amount"] for row in (*longer[:2], *longer[7:])]])]
+    assert counted(case)[own] == ({"USD": 5, "CNY": 4}, 0, 0)
+    assert sorted(int(item["flow_id"]) for item in asked) == alone and {item["field"] for item in asked} == {"currency"}
+    # Four rows, one question; the other file is not proven to be the book, so only its two pairs are asked.
+    assert source_ledger.question_counts(asked) == {"CNY": 1} and same_side_pairs.undecided_count(case) == 1
+    assert [item["flow_id"] for item in source_ledger.open_questions(case, alone[:1])] == [str(alone[0])]
+    assert "同一原件的其他行已证明是 USD" in source_ledger.direction_question_note(case, alone[0])
+    assert "1 份原件没写币种，其他行已证明是外币，其中 4 条记录仍按人民币计入，币种待判定" in source_ledger.question_export_note(case)
+    withdraw(client, case, jobs, True)
+    assert not source_ledger.open_questions(case)
