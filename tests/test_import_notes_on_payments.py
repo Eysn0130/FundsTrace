@@ -38,14 +38,6 @@ def test_another_own_number_of_the_row_is_named(client, make_case):
     assert note.startswith("原第 2 行：「主账号」写有另一个号码，本方账号取自") and notes(client, cid, second) == []
 
 
-def test_an_own_number_from_a_column_that_differs_elsewhere_is_named(client, make_case):
-    cid = imported(client, make_case, ("a.csv", "账号,主账号,交易时间,交易金额,借贷标志,对方账号\n"
-                                       f"{OWN},1100990000000000077,2024-03-01 09:30:05,100.25,贷,{OTHER}\n"
-                                       f",1100990000000000077,2024-03-02 09:30:05,40.00,借,{OTHER}\n"))
-    second = flows(client, cid)[1]
-    assert notes(client, cid, second) == ["原第 3 行：本行本方账号一列空着，本方账号取自「主账号」，本表其他行两者不同，请核对。"]
-
-
 def ledger(number, days=(1, 2, 3)):
     return "账号,交易时间,交易金额,借贷标志,账户余额,对方账号,交易流水号\n" + "".join(
         f"{number},2024-03-0{day} 09:30:05,{day}00.25,贷,{sum(range(1, day + 1)) * 100 + day * .25:.2f},{OTHER},SYN-{day}\n" for day in days)

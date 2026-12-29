@@ -1,5 +1,6 @@
 """Money in and money out in two columns: both are read, or the rows wait; none is lost as a zero. Synthetic only."""
 import io
+from collections import Counter
 
 import pytest
 
@@ -116,7 +117,12 @@ def test_a_zero_is_passed_over_only_beside_columns_proved_to_hold_no_payment(zer
                f"6200990000000000001,2024-03-03,{zero},\"{second}\",6000990000000000013\n").encode()
         reasons = read(raw)["stats"]["reason_counts"]
         passed = "zero_amount" if zero else "missing_amount"
-        assert reasons == {"transaction_valid": 1, "missing_amount" if unread in held else passed: 2}, (unread, reasons)
+        # A code has no cents, no unit of money and no sign of currency.
+        codes = ("交易流水", "柜员代码", "凭证类型", "现金标志", "日志号", "传票号", "交易柜员号", "查询账号", "网点代码", "TXN_ID", "tellerNo")
+        sums = sum(cell not in ("100", "1250", "+100", "1234567890", "0.125万") for cell in (first, second)) if unread in codes else 0
+        expected = Counter({"transaction_valid": 1}) + Counter({"missing_amount" if unread in held else passed: 2 - sums}) + Counter(
+            {"missing_amount": sums})
+        assert reasons == dict(expected), (unread, reasons)
 
 
 def test_a_code_beside_a_zero_is_no_sum_only_where_its_heading_says_so():
@@ -292,7 +298,7 @@ _PAYS = "付 收 支 存 取 扣 退 还 汇 转 消费 充值 提现 合计 工
 
 
 @pytest.mark.parametrize("cell", [*(f"100{word}" for word in _BESIDE), *(f"{word}100" for word in _BESIDE), *(f"{word}40" for word in _PAYS),
-                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40",
+                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40", "1.250,00", "¥四十", "40/USD", "40½",
                                   *"USD(100) 金额(元)100 支出，40 支出了40 金额是100 100(美元) 100[JPY] JPY/100 付(40) (付)40 付/40 退税40 利息5 房租4000 净额40".split(),
                                   *"40已付 40余元 40多元 1万2千 四十整 4.000,00 DR40 100克朗 工资：5,000".split(), "received 40", "40 dollars", "Rs. 40", "deposit 40"])
 def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
@@ -303,7 +309,7 @@ def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
 
 @pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二 "
                                  "支付2024010112345678 转账6222024000000000000 尾号6222支付宝 POS消费001 共2笔 共3人 存3个月 7-11消费 贷1号 40pcs 5min "
-                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12".split())
+                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12 尾号0017转入 T+1到账 卡1转卡2 三元桥支付 三角洲消费".split())
 def test_a_word_with_a_numeral_in_it_is_no_sum(cell):
     from app import table_import
 
@@ -322,3 +328,20 @@ def test_a_total_that_names_a_payment_and_this_times_figure_may_be_one(heading):
     from app import table_import
 
     assert not table_import._names_no_money(heading)
+
+
+@pytest.mark.parametrize("heading", ["收款码", "付款码", "二维码", "交易码", "流水号", "客户类型"])
+@pytest.mark.parametrize("cell,waits", [("100.00", 1), ("1,250.00", 1), ("1.250,00", 1), ("¥40.00", 1), ("￥40", 1), ("0.00", 0), ("100", 0), ("12.5", 0), ("A1.00", 0)])
+def test_a_code_with_cents_or_a_currency_sign_holds_a_zero_row(heading, cell, waits):
+    cell = f'"{cell}"'
+    raw = (f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,{cell},6000990000000000011\n"
+           "6200990000000000001,2024-03-02,5.00,7,6000990000000000011\n").encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    assert plan["stats"]["reason_counts"].get("missing_amount", 0) == waits
+
+
+@pytest.mark.parametrize("heading", ["账户余额", "手续费", "单笔限额"])
+def test_a_balance_a_fee_or_a_limit_holds_no_zero_row(heading):
+    raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n".encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    assert not plan["stats"]["reason_counts"].get("missing_amount", 0)
