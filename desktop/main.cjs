@@ -172,7 +172,7 @@ else {
   app.commandLine.appendSwitch('dns-prefetch-disable');
   // Every new session starts to fetch a spelling dictionary, whatever its windows ask for. Only an empty language list
   // stops that; switching the checker off does not. macOS checks by itself and ignores the list.
-  app.on('session-created', created => { created.setSpellCheckerLanguages([]); created.setSpellCheckerEnabled(false); });
+  app.on('session-created', created => { created.setSpellCheckerEnabled(false); });
   app.on('second-instance', () => {
     const win = [...windows][0]; if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
   });
