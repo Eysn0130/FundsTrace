@@ -110,3 +110,16 @@ Openings are **single timings in ms**. Later pages include the 75 post-opening p
 | 8000 | Rust | 11590.1 | 1754.4 | 4776.3 | 6337.8 | 1207.8 / 1960.8 / 2119.1 | 305.7 | 1609.32 | 1835.63 |
 
 The last drawer response on the mixed opening arrived at 20965.1, 18125.8, 11327.1 and 11536.8 ms from input. All four waits included the full account walk. Each profile had 13 more listeners after the initial walk. RSS gaps reached 524.0, 648.5, 261.3 and 282.2 ms. The fan camera still clipped 18 of 36 captions with two centers obstructed, plus one clipped caption each at the edge and unknown cameras. All measured text reached 13 px and every sampled G6 center had the intended owner. The matched, fixed-order controls do not establish a natural-order performance improvement.
+
+## Reaching a caption at a clipped or obstructed location
+
+```bash
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 80 --size 51 --rounds 2 --articles --capture
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --rounds 5 --articles --capture
+```
+
+These visits used the four original unit-zoom cameras on the same type of mixed graph. Capture writes only to a fresh temporary directory. First the independent probe enumerated G6 text boxes, compared actual text and ownership and tested for clipping and overlapping DOM controls. It checked the list against every visible G6 caption at each camera. The separate control placement attempt required unchanged pixels, camera, model geometry, visible items, text and G6 center picks. The original positions were restored before attempting access. The chooser used real click or Enter and opened the declared account or directed edge. It checked the complete observation list and the smallest and largest ID's native original articles where requested. An expected single observation needed one such article. The before and after checks verified the publication, index, rendered models, camera, history count and manual geometry.
+
+At 80 accounts all 21 visible caption appearances were available through the list. The edge camera clipped one label and the legend touched another at the fan. The two affected targets opened 52 entries between them and the three selected originals agreed with the generated statements. At 600 the four cameras showed 8, 3, 36 and 7 captions. There was one clipped caption each at the edge and unknown cameras. The fan clipped 18 captions and had **two additional covered centers**. A browser control could intercept the click even though G6 reported the intended item.
+
+The 22 affected entries reached all 1022 expected observation appearances and the 24 selected native articles. The chooser's list measured at least 15 px and 7.34:1 contrast. The 20 affected fan entries took 2546.1 / 3155.5 / 3160.1 ms from trusted chooser selection through their observation rows, as median / nearest-rank p95 / worst. This includes driver time and the change to observation mode. Each original opened afterward. Neither fan provided a safe placement for the live controls using the in-graph planner. The earlier legend overlap and both blocked centers remained. Separate access by list leaves the simultaneous readability and direct-pointer failures open.
