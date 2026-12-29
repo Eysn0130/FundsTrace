@@ -794,9 +794,10 @@ def test_a_move_that_states_no_way_places_nothing_beside_it(client, make_case, t
         return set(state["tracked_ids"]), [dot["reason"] for dot in state["trace_pending"]]
     assert shown() == (paid, [])
     batch = imported(client, cid, _no_way(f"2026-05-19 {clock}"), "ends.csv")
-    # After the payment and before the next balance, the range cannot be read past it.
-    unread = ["equal_sum_alone"] if (ties, clock) == ("credit", "11:00:00") else []
-    assert shown() == (({int(anchor)}, ["order_unknown"]) if hidden else (paid, unread))
+    # After the payment and before the next balance, the range cannot be read past it. With no later receipt nothing ends
+    # the window, and a move that may have taken money out stands in it: the balances are not asked, and it stays open.
+    unread = (ties, clock) in (("credit", "11:00:00"), ("debit", "12:30:00"))
+    assert shown() == (({int(anchor)}, ["order_unknown"]) if hidden else ({int(anchor)}, ["equal_sum_alone"]) if unread else (paid, []))
     client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert shown() == (paid, [])
 
