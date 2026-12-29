@@ -774,12 +774,14 @@ test('a canvas whose ledgers wait is drawn again in place once its figures are o
   h.state.ctx = null; h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: 'pending' }; h.context.watchGraphAsking(); };
   await h.run(10000); assert.equal(h.loads.length, 1); assert.deepEqual(h.order, ['graph:caller', 'stats', 'rows:3:true']);
   assert.deepEqual(h.live(), [10000], 'one watch at a time');
+  // Compared without a finding: no figure changes, but what the canvas marks as unsettled is settled now.
+  h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: null }; h.context.watchGraphAsking(); };
   h.reply({ analysis_revision: 'r2', ledgers_unread: null }); await h.run(10000);
-  assert.equal(h.loads.length, 1); assert.deepEqual(h.live(), []);
+  assert.equal(h.loads.length, 2); assert.deepEqual(h.live(), []);
   // Another case is not drawn by the watch of the one before.
   h.state.lastGraph.ledgers_unread = 'pending'; h.context.watchGraphAsking(); h.state.caseId = 3;
   h.reply({ analysis_revision: 'r9', ledgers_unread: null }); await h.run(10000);
-  assert.equal(h.loads.length, 1); assert.deepEqual(h.live(), []);
+  assert.equal(h.loads.length, 2); assert.deepEqual(h.live(), []);
 });
 
 test('the watch is wired to the events that can start or end a question, and the rings to the camera', () => {

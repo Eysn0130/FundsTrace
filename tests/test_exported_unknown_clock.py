@@ -49,8 +49,8 @@ def graph(client, cid):
     return drawn, json.loads(re.search(r"^var DATA = (.*);$", page.text, re.M)[1])
 
 
-@pytest.mark.parametrize("written", ["2024-03-05", "2024-03-05 00:00:00"], ids=["day only", "midnight without a proof"])
-def test_every_file_states_the_day_alone(client, make_case, written):
+def test_every_file_states_the_day_alone(client, make_case):
+    written = "2024-03-05"
     cid = make_case("Synthetic unknown clock")
     source = imported(client, cid, HEADERS, ledger(written, TIMED, "2024-03-07", TIMED.replace("06", "08")))["source_id"]
     track(client, cid)
@@ -86,6 +86,33 @@ def test_every_file_states_the_day_alone(client, make_case, written):
     assert {edge["tmin"] for edge in drawn["edges"]} == {"2024-03-05 00:00:00", TIMED}
     assert {(edge["tmin"], edge["tmax"]) for edge in data["edges"]} == {("2024-03-05", "2024-03-07"),
                                                                        (TIMED, TIMED.replace("06", "08"))}
+
+
+def test_a_column_of_midnights_states_its_days_alone(client, make_case):
+    cid = make_case("Synthetic column of midnights")
+    imported(client, cid, HEADERS, ledger("2024-03-05 00:00:00", "2024-03-06 00:00:00", "2024-03-07 00:00:00"))
+    track(client, cid)
+    book = workbook(client, cid)
+    for name in ("追踪流水", "原始账簿观察"):
+        assert [row["交易时间"] for row in records(book[name])] == ["2024-03-05", "2024-03-06", "2024-03-07"]
+    assert not MIDNIGHT.search(analysis(client, cid))
+    drawn, data = graph(client, cid)
+    assert not any(edge.get("written_midnights") for edge in drawn["edges"]) and not MIDNIGHT.search(json.dumps(data["edges"]))
+
+
+def test_a_midnight_written_beside_other_clocks_stands_in_every_file(client, make_case):
+    cid = make_case("Synthetic written midnight")
+    midnight = "2024-03-05 00:00:00"
+    imported(client, cid, HEADERS, ledger(midnight, TIMED, "2024-03-07", TIMED.replace("06", "08")))
+    track(client, cid)
+    book = workbook(client, cid)
+    for name in ("追踪流水", "原始账簿观察"):
+        assert [row["交易时间"] for row in records(book[name])] == [midnight, TIMED, "2024-03-07", TIMED.replace("06", "08")], name
+    page = analysis(client, cid)
+    assert midnight in page and "（2024-03-07）" in page and "2024-03-07 00:00" not in page
+    drawn, data = graph(client, cid)
+    assert {edge["target"]: edge.get("written_midnights") for edge in drawn["edges"]} == {PEER: ["2024-03-05"], THIRD: None}
+    assert {(edge["tmin"], edge["tmax"]) for edge in data["edges"]} == {(midnight, "2024-03-07"), (TIMED, TIMED.replace("06", "08"))}
 
 
 def test_a_midnight_written_with_its_offset_stays(client, make_case):
@@ -133,9 +160,9 @@ def test_a_proved_midnight_stays_beside_an_unknown_time_of_the_same_day(client, 
 
 
 @pytest.mark.parametrize("written, stated", [
-    ("2026-03-02 00:00:00", "2026-03-02"), ("2026/03/02 00:00:00", "2026-03-02"), ("2026-03-02", "2026-03-02"),
-    ("20260302000000", "2026-03-02"), ("2026年3月2日10:00:00", "2026年3月2日10:00:00"),
-    ("2026年3月2日00:00:00", "2026-03-02"), ("2026/03/02 10:00:00", "2026/03/02 10:00:00"),
+    ("2026-03-02 00:00:00", "2026-03-02 00:00:00"), ("2026/03/02 00:00:00", "2026/03/02 00:00:00"), ("2026-03-02", "2026-03-02"),
+    ("20260302000000", "20260302000000"), ("2026年3月2日10:00:00", "2026年3月2日10:00:00"),
+    ("2026年3月2日00:00:00", "2026年3月2日00:00:00"), ("2026/03/02 10:00:00", "2026/03/02 10:00:00"),
     ("2026-03-02T00:00:00+08:00", "2026-03-02T00:00:00")])
 def test_a_row_that_waits_for_its_direction_is_listed_the_same_way(client, database, opened, written, stated):
     case = opened(table(line(2, "", "50.00").replace("2026-03-02 10:00:00", written)))
@@ -145,6 +172,14 @@ def test_a_row_that_waits_for_its_direction_is_listed_the_same_way(client, datab
     assert row["交易时间"].replace("T", " ") == stated.replace("T", " ")
     [listed] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
     assert "written_time" not in listed and (listed["trade_time"] == written or "+08:00" in written)  # the screen has its own words
+
+
+def test_a_row_that_waits_in_a_table_of_midnights_is_listed_by_its_day(client, database, opened):
+    case = opened(table(line(2, "", "50.00")).replace(b" 10:00:00", b" 00:00:00"))
+    flows = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=?", [case])]
+    assert client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": flows}).status_code == 200
+    [row] = records(workbook(client, case)["收付待定"])
+    assert row["交易时间"] == "2026-03-02"
 
 
 def test_the_source_share_file_and_a_marked_posting():

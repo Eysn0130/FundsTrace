@@ -109,20 +109,52 @@ def test_four_numbers_are_one_book_together(client, make_case, order):
 
 @pytest.mark.parametrize("numbers", [2, 3])
 @pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
-def test_a_book_whose_balance_never_moves_is_one_only_row_for_row(client, make_case, numbers, still):
-    rows = _busy(40)
+def test_a_book_whose_balance_never_moves_is_shown_by_the_banks_own_numbers_alone(client, make_case, numbers, still):
+    """However many parties the holder pays: a payroll in halves leaves two accounts the same rows, and only balances that
+    move tell them from one book, or the numbers the bank gave each payment, where four parties are paid (2026-12-29)."""
+    rows, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    few = [(stamp, COUNTERS[at % 6], *rest) for at, (stamp, _, *rest) in enumerate(rows)]
+    for name, book, cells in (("three parties paid", few, listed(few)), ("no number", rows, _change(listed(rows), range(40), 交易流水号=""))):
+        cid = make_case(name)
+        _apart(client, cid, [(own, cells) for own in NUMBERS[:numbers]], book * numbers)
+        assert undecided_count(cid) == 40, name
+    _once(client, make_case("six, and the bank's numbers"), [(own, listed(rows)) for own in NUMBERS[:numbers]], rows)
+
+
+@pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
+@pytest.mark.parametrize("other", ["a row written otherwise", "its last row left out"])
+def test_the_banks_own_numbers_show_a_still_book_row_for_row_only(client, make_case, still, other):
+    """One row written otherwise, or left out, and nothing shows one book: every row counts, those both lists hold are asked."""
+    cid, rows = make_case(), _busy(40)
     cells = _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
-    _once(client, make_case("alike"), [(own, cells) for own in NUMBERS[:numbers]], rows)
-    # One row written otherwise, or left out, and nothing shows it.
-    for number, other in enumerate((_change(cells, (7,), 摘要="往来"), cells[:-1])):
-        assert len(cells) + len(other) == 80 - number
-        _apart(client, make_case(f"other {number}"), [(ACCOUNT, cells), (THIRD, other)], rows + rows[:len(other)])
+    theirs = cells[:-1] if "last" in other else _change(cells, (7,), 摘要="往来")
+    _apart(client, cid, [(ACCOUNT, cells), (THIRD, theirs)], rows + rows[:len(theirs)])
+    assert undecided_count(cid) == len(theirs)
 
 
-@pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y-%m-%d %H:%M"])
-def test_a_clock_without_seconds_is_no_reason_to_hold_a_listing(client, make_case, form):
-    rows = _busy(60)
+@pytest.mark.parametrize("numbered", [True, False], ids=["the bank's numbers", "no number"])
+def test_a_book_paid_at_one_hour_a_day_counts_once_by_the_banks_own_numbers_alone(client, make_case, numbered):
+    """A company may pay its people at one hour a day from two accounts funded alike; one number the bank gave both rows
+    shows one payment (2026-12-29)."""
+    rows = [(START + timedelta(days=day), *rest) for day, (_stamp, *rest) in enumerate(_busy(40))]
+    cid, cells = make_case(), _rows(rows)
+    if numbered:
+        return _once(client, cid, [(own, cells) for own in NUMBERS[:2]], rows)
+    _apart(client, cid, [(own, _change(cells, range(40), 交易流水号="")) for own in NUMBERS[:2]], rows * 2)
+    assert undecided_count(cid) == 40
+
+
+def test_a_clock_to_the_minute_is_no_reason_to_hold_a_listing(client, make_case):
+    rows, form = _busy(60), "%Y-%m-%d %H:%M"
     _once(client, make_case(), [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows)
+
+
+def test_a_date_alone_shows_no_hour_and_so_no_one_book(client, make_case):
+    """A company may pay a few people from two accounts funded alike, and a date does not tell that from a holder who pays
+    at every hour (2026-12-29): the rows both list count under each number and are asked about."""
+    cid, rows, form = make_case(), _busy(60), "%Y-%m-%d"
+    _apart(client, cid, [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows + rows[10:40])
+    assert undecided_count(cid) == 30
 
 
 def test_several_currencies_are_compared_in_one(client, make_case):
@@ -147,15 +179,15 @@ def test_rows_of_its_own_in_a_listing_count(client, make_case):
 
 
 @pytest.mark.parametrize("alike", [1, 2, 6])
-def test_books_that_meet_in_a_few_rows_stay_two_and_count_those_rows_once(client, make_case, alike):
+def test_books_that_meet_in_a_few_rows_stay_two_and_those_rows_are_asked(client, make_case, alike):
     """Dozens of rows are each its own, so the accounts are two. A row alike in second, direction, amount, balance and
-    number is one posting all the same (ruling of 2026-12-24, 18:17; formerly counted under both)."""
+    number is no one posting by that alone: both count, and are asked (ruling of 2026-12-29)."""
     rows, others = _busy(60), [(stamp + timedelta(minutes=11), counter, side, amount + 3, balance + 7000, serial.replace("L", "M"))
                                for stamp, counter, side, amount, balance, serial in _busy(40)]
     case = make_case()
     register(client, case, _table("listed.csv", [(ACCOUNT, _rows(rows)), (THIRD, _rows(rows[:alike] + others[alike:]))]))
-    canvas = _check(client, case, 100 - alike, 100, _total(rows + others[alike:]))
-    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and not undecided_count(case)
+    canvas = _check(client, case, 100, 100, _total(rows + rows[:alike] + others[alike:]))
+    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and undecided_count(case) == alike
 
 
 def test_two_holders_of_rows_all_alike_stay_two(client, make_case):
@@ -165,7 +197,7 @@ def test_two_holders_of_rows_all_alike_stay_two(client, make_case):
 
 def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case):
     """What came in and went out again between two common rows breaks neither book's balances: two accounts still, and
-    each row alike in all five facts is one posting however many there are (ruling of 2026-12-24, 18:17)."""
+    each row alike in all five facts counts under both and is asked, however many there are (ruling of 2026-12-29)."""
     rows = _busy(100)
     def guests(book, at, amount, mark):
         stamp, balance = book[at][0], book[at][4]
@@ -174,23 +206,20 @@ def test_two_books_that_each_have_guests_of_their_own_stay_two(client, make_case
     mine, theirs = guests(rows, 30, 700, "SYN-G"), guests(rows, 60, 900, "SYN-H")
     case = make_case()
     register(client, case, _table("listed.csv", [(ACCOUNT, _rows(mine)), (THIRD, _rows(theirs))]))
-    canvas = _check(client, case, 104, 204, _total(mine + [row for row in theirs if row not in rows]))
-    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and not undecided_count(case)
+    canvas = _check(client, case, 204, 204, _total(mine + theirs))
+    assert {ACCOUNT, THIRD} <= set(canvas["nodes"]) and "same" not in _verdicts(case).values() and undecided_count(case) == 100
 
 
-def test_wages_alike_row_for_row_are_one_card_of_one_holder(client, make_case):
-    """The original writes no difference between two cards nobody uses and one card listed twice: one holder's are
-    one (ruling of 2026-12-24, 08:24). Fewer rows make no one account, and are one posting each (18:17)."""
+@pytest.mark.parametrize("months", [24, 10])
+def test_wages_alike_row_for_row_are_asked(client, make_case, months):
+    """The original writes no difference between two cards nobody uses and one card listed twice. One batch pays two cards
+    just so: nothing proves one book, and each row counts and is asked (ruling of 2026-12-29, in place of that of 2026-12-24)."""
     wages = [(START + timedelta(days=30 * month), COUNTERS[0], "贷", Decimal(5000), Decimal(5000 * (month + 1)), f"BATCH{20301001 + 7919 * month}")
-             for month in range(24)]
-    _once(client, make_case("two years"), [(own, _rows(wages)) for own in NUMBERS[:2]], wages)
-    case = make_case("ten months")
-    register(client, case, _table("listed.csv", [(own, _rows(wages[:10])) for own in NUMBERS[:2]]))
-    _check(client, case, 10, 20, _total(wages[:10]))
-    assert "same" not in _verdicts(case).values()
-    case = make_case("ten months without a holder")
-    register(client, case, _table("listed.csv", [(own, _change(_rows(wages[:10]), range(10), 本方户名="")) for own in NUMBERS[:2]]))
-    assert _counts(client, case)[0] == 20 and undecided_count(case) == 10 and "same" not in _verdicts(case).values()
+             for month in range(months)]
+    for holder in (None, ""):
+        case, rows = make_case(f"holder {holder}"), _rows(wages) if holder is None else _change(_rows(wages), range(months), 本方户名="")
+        register(client, case, _table("listed.csv", [(own, rows) for own in NUMBERS[:2]]))
+        assert _counts(client, case)[0] == 2 * months and undecided_count(case) == months and "same" not in _verdicts(case).values()
 
 
 FEW = (3, 11, 19, 27, 35)
@@ -198,16 +227,19 @@ FEW = (3, 11, 19, 27, 35)
 
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("change,form,extra,asked", [
-    ({}, None, 0, 0), ({"摘要": "往来"}, None, 0, 0), ({"对方户名": "合成商店"}, None, 5, 0),
-    ({"本方户名": "王五"}, None, 5, 0), ({"交易流水号": "SYN-OTHER1"}, None, 5, 0), ({"余额": "1.00"}, None, 5, 0),
+    ({}, None, 5, 5), ({"摘要": "往来"}, None, 5, 5), ({"对方户名": "合成商店"}, None, 5, 0),
+    ({"本方户名": "王五"}, None, 5, 0), ({"交易流水号": "SYN-L-{}"}, None, 5, 0), ({"交易流水号": "SYN-OTHER1"}, None, 5, 5), ({"余额": "1.00"}, None, 5, 0),
     ({"交易流水号": ""}, None, 5, 5), ({"余额": ""}, None, 5, 5), ({"本方户名": ""}, None, 5, 5),
     ({}, "%Y-%m-%d", 5, 5), ({}, "%Y-%m-%d %H:%M", 5, 5),
-], ids=["alike", "another text", "another counterparty", "another holder", "another number", "another balance", "no number", "no balance", "no holder", "day", "minute"])
+], ids=["alike", "another text", "another counterparty", "another holder", "another number", "one other number for all", "another balance", "no number", "no balance", "no holder", "day", "minute"])
 def test_a_few_rows_under_two_numbers_of_one_holder(client, make_case, change, form, extra, asked, turned):
-    """Five of forty rows stand under a second number: one posting where all five facts are written and alike, asked
-    where one is lacking, two where one differs or the holder does (ruling of 2026-12-24, 18:17)."""
+    """Five of forty rows stand under a second number: asked where all five facts are alike or one is
+    lacking, two where one differs or the holder does (ruling of 2026-12-29)."""
     rows, form = _busy(40), form or "%Y-%m-%d %H:%M:%S"
     few = _change([_rows(rows, form=form)[place] for place in FEW], range(5), **change)
+    if "{}" in change.get("交易流水号", ""):  # A number of its own for each row; one that all five bear is a batch and proves nothing.
+        for at in range(5):
+            few = _change(few, [at], 交易流水号=change["交易流水号"].format(31000007 + 7919 * at))
     if change.get("余额"):  # A balance that never moves says nothing: each row has another one of its own.
         for at in range(5):
             few = _change(few, [at], 余额=f"{at + 1}.00")
@@ -316,11 +348,12 @@ def test_a_crowd_of_payments_to_as_many_parties_is_asked_party_by_party(client, 
     assert undecided_count(case) == 70
 
 
-def test_three_numbers_that_list_a_row_count_it_once(client, make_case):
+def test_three_numbers_that_list_a_row_are_asked(client, make_case):
     rows = _busy(20)
     case = make_case("three")
     register(client, case, _table("three.csv", [(ACCOUNT, _rows(rows)), *((own, _rows(rows)[7:8]) for own in NUMBERS[1:3])]))
-    _check(client, case, 20, 22, _total(rows))
+    _check(client, case, 22, 22, _total(rows + rows[7:8] * 2))
+    assert undecided_count(case) == 1
 
 
 @pytest.mark.parametrize("heading", ["身份证号", "客户号", "凭证号", "柜员号", "交易网点", "本方开户行"])
@@ -371,11 +404,11 @@ def test_every_record_of_a_leg_names_the_whole_number_that_one_book_masks(client
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}, {"本方户名": ""}], ids=["no number", "no balance", "no holder"])
-def test_a_third_number_that_lacks_a_fact_is_asked_beside_the_posting_of_the_first_two(client, make_case, change):
+def test_a_third_number_that_lacks_a_fact_is_asked_beside_the_first_two(client, make_case, change):
     rows, case = _busy(20), make_case()
     one = _rows(rows)[7:8]
     register(client, case, _table("three.csv", [(ACCOUNT, _rows(rows)), (THIRD, one), (OTHER_CARD, _change(one, [0], **change))]))
-    _check(client, case, 21, 22, _total(rows + rows[7:8]))
+    _check(client, case, 22, 22, _total(rows + rows[7:8] * 2))
     assert undecided_count(case) == 1
 
 
@@ -394,12 +427,13 @@ def test_a_number_that_neither_proves_nor_contradicts_is_asked(client, make_case
     lambda rows: (rows[:7], rows[6:12]),
     lambda rows: ([row for at, row in enumerate(rows) if at % 2 == 0 or at in (5, 9)], [row for at, row in enumerate(rows) if at % 2 or at == 4]),
 ], ids=["one goes on from the other", "in turn"])
-def test_one_book_in_parts_under_two_numbers_counts_the_rows_both_list_once(client, make_case, parts):
+def test_one_book_in_parts_under_two_numbers_asks_about_the_rows_both_list(client, make_case, parts):
     rows, case = _busy(12), make_case()
     books = parts(_rows(rows))
     register(client, case, _table("parts.csv", list(zip(NUMBERS, books))))
-    _check(client, case, 12, sum(map(len, books)), _total(rows))
-    assert not undecided_count(case)
+    listed = [row for row in rows for book in books if row[5] in {cells[9] for cells in book}]
+    _check(client, case, len(listed), sum(map(len, books)), _total(listed))
+    assert undecided_count(case) == len(listed) - 12
 
 
 @pytest.mark.parametrize("numbers_first", [True, False])
@@ -409,11 +443,12 @@ def test_a_number_another_file_writes_tells_the_rows_whatever_the_order(client, 
              _table("blank.csv", [(ACCOUNT, _change(cells, range(14), 交易流水号=""))])]
     case = make_case()
     batches = [register(client, case, file)["batch_id"] for file in (files if numbers_first else files[::-1])]
-    _check(client, case, 14, 31, _total(rows))  # Every row of both files is an observation.
-    assert not undecided_count(case)
+    listed = rows + [rows[2], rows[6], rows[10]]
+    _check(client, case, 17, 31, _total(listed))  # Every row of both files is an observation.
+    assert undecided_count(case) == 3
     assert client.delete(f"/api/batches/{batches[numbers_first]}", params={"case_id": case}).status_code == 200
-    _check(client, case, 14, 17, _total(rows))
-    assert not undecided_count(case)
+    _check(client, case, 17, 17, _total(listed))
+    assert undecided_count(case) == 3
 
 
 def test_a_batch_of_one_second_to_many_numbers_of_one_holder_is_asked_once(client, make_case):
@@ -445,8 +480,8 @@ def test_the_holder_is_the_one_the_table_itself_writes(client, make_case, holder
     cells = _rows(_busy(8))
     files = [_table("both.csv", [(ACCOUNT, cells), (THIRD, cells[5:6])]),
              _table("other.csv", [(ACCOUNT, _change(cells, range(8), 本方户名=holder))])]
-    for _, count, asked in _in_every_order(client, make_case, files, 8, 0):
-        assert (count, asked) == (8, 0)
+    for first, count, asked in _in_every_order(client, make_case, files, 9, 1):
+        assert (count, asked) == ((9, 1) if first else (8, 0))
 
 
 def test_balances_of_other_files_show_two_postings_whatever_the_order(client, make_case):
@@ -458,21 +493,23 @@ def test_balances_of_other_files_show_two_postings_whatever_the_order(client, ma
     assert all(count == 9 for _, count, _ in _in_every_order(client, make_case, files, 9, 1))
 
 
-def test_tables_that_share_a_number_each_make_one_posting(client, make_case):
+def test_tables_that_share_a_number_ask_about_all_its_rows(client, make_case):
+    """Four numbers bear the row, two in each table: each counts, and one question holds those the tables tie together."""
     cells = _rows(_busy(8))
     files = [_table("first.csv", [(ACCOUNT, cells), (THIRD, cells[5:6])]),
              _table("second.csv", [(own, cells[5:6]) for own in NUMBERS[2:4]]),
              _table("third.csv", [(own, cells[5:6]) for own in (ACCOUNT, OTHER_CARD)])]
-    left = {0: 1, 1: 8, 2: 9}
-    for first, count, _ in _in_every_order(client, make_case, files, 8, 0):
-        assert count == left[first]
+    left = {0: (3, 1), 1: (10, 1), 2: (11, 1)}
+    for first, *found in _in_every_order(client, make_case, files, 11, 1):
+        assert tuple(found) == left[first]
 
 
 @pytest.mark.parametrize("number", ["", "0001234"], ids=["no number", "leading zeros"])
-def test_a_row_that_lacks_a_fact_holds_back_only_itself(client, make_case, number):
+def test_a_row_that_lacks_a_fact_is_asked_like_those_beside_it(client, make_case, number):
+    """Four rows under two numbers: neither the row without its number nor the three alike in all five facts are one by that."""
     cells, case = _change(_rows(_busy(12)), [4], 交易流水号="1234"), make_case()
     register(client, case, _table("few.csv", [(ACCOUNT, cells), (THIRD, _change(cells[4:8], [0], 交易流水号=number))]))
-    assert (_counted(client, case), undecided_count(case)) == (13, 1)
+    assert (_counted(client, case), undecided_count(case)) == (16, 4)
 
 
 @pytest.mark.parametrize("change", [{"交易流水号": ""}, {"余额": ""}], ids=["no number", "no balance"])

@@ -144,9 +144,8 @@ def test_an_open_direction_column_named_by_both_first_models_is_staged_for_confi
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    # The original counterparty heading is reserved for rule and manual review.
-    assert attempts(case) == {"c3": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
-                              "counter_name": ("undecided", "field_rule_only")}
+    # 对方 is read by rule from what its cells write, here names (ruling of 2026-12-28); the account is left to the user.
+    assert attempts(case) == {"c3": ("suggested", None), "counter_account": ("undecided", "field_rule_only")}
     assert len({port for port, _ in seen}) == 2 and len(seen) == 2
     assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
     sent = seen[0][1]
@@ -182,8 +181,7 @@ def test_a_rule_column_is_never_the_answer(client, make_case, models):
     case = make_case()
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case) == {"c3": ("undecided", "first_abstained"), "counter_account": ("undecided", "field_rule_only"),
-                              "counter_name": ("undecided", "field_rule_only")}
+    assert attempts(case) == {"c3": ("undecided", "first_abstained"), "counter_account": ("undecided", "field_rule_only")}  # 对方 is read by rule.
     assert db.q_raw("select position from import_column_decisions where case_id=?", [case]) == []
 
 
@@ -699,8 +697,8 @@ def test_rule_only_fields_never_reach_choices_or_retry(client, make_case, models
                         for _, text in seen)
     result = staged(client, cid, view).raise_for_status().json()
     assert [(d["column"], d["field"]) for d in result["decisions"]] == [(3, "direction")]
-    assert {q["field"] for q in result["questions"] if q["reason"] == "field_rule_only"} == {
-        "counter_name", "counter_account"}
+    # 对方 holds account numbers and is read by rule (ruling of 2026-12-28): the name alone is open.
+    assert {q["field"] for q in result["questions"] if q["reason"] == "field_rule_only"} == {"counter_name"}
     url = f"/api/v1/cases/{cid}/imports/{view['import_id']}/column-decisions"
     body = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv", "header_row": 1}
     assert client.post(url, json={**body, "field": "counter_account"}).status_code == 404
@@ -710,8 +708,9 @@ def test_rule_only_fields_never_reach_choices_or_retry(client, make_case, models
     other = preview(client, another, ACCOUNTS.replace("标记".encode(), "借贷标志".encode()))
     assert import_queue.settle(client.app, 10)
     assert not seen
-    assert other["column_questions"] == 2
-    assert set(attempts(another).values()) == {("undecided", "field_rule_only")}
+    # Nothing is left to ask here: 借贷标志 is the direction and 对方 the account, both by rule.
+    assert "column_questions" not in other
+    assert attempts(another) == {}
     assert staged(client, another, other).raise_for_status().json()["decisions"] == []
 
 @pytest.mark.parametrize("stop", ["switch", "expired"])

@@ -480,18 +480,23 @@ def import_coverage(case_id, *, known_excluded=None):
               + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, excluded])[0]
-    from . import source_ledger
+    from . import source_ledger, table_amount_sign
     with db.read_lock():
         # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
         excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
         # A table that was not read beside rows that count: no record of its own says so, the receipt of the import does.
+        # A restored case has no receipt: there the question that each row beside the table keeps says it.
         apart = db.q_raw("""select (select count(*) from event_members m join effective_flows f
                 on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict') event_conflicts,
               exists (select 1 from import_sessions i left join import_source_operations o on o.case_id=i.case_id and o.source_id=i.import_id
                 where i.case_id=? and i.stage='done' and coalesce(o.active,true)
-                  and len(json_extract(i.result_json,'$.table_summary.unread_regions[*].columns'))>0) beside""", [case_id] * 2)[0]
+                  and len(json_extract(i.result_json,'$.table_summary.unread_regions[*].columns'))>0)
+              or exists (select 1 from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+                where r.case_id=? and coalesce(o.active,true) and contains(r.details_json,?)
+                  and r.source_id not in (select import_id from import_sessions where case_id=? and import_id is not null)) beside""",
+            [case_id, case_id, case_id, table_amount_sign.OTHER_TABLE_REASON, case_id])[0]
         if row["table_proofs"]:
             conflicts = _table_cancellation_conflicts(case_id)
             if conflicts:

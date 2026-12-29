@@ -37,8 +37,9 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
     # N=1 lists the ledger's nearest candidate; the proof reads its own window
     # (F31 review, Mid 1), where 50.00 + 50.00 in posting order make the 100.00.
     assert tracked["detail"][0]["candidate_ids"] == [nearest["id"]]
-    assert tracked["detail"][0]["decision"] == {"status": "proven", "rule": "exact_sum"}
-    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"], nearest["id"], imported["SYN-B1-FARTHER"]["id"]}
+    # The book has no row before the three, so no balance shows that nothing else was there: the run stays open.
+    assert tracked["detail"][0]["decision"] == {"status": "pending", "rule": "equal_sum_alone"}
+    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"]}
 
 
 @pytest.mark.parametrize("closed", [False, True])

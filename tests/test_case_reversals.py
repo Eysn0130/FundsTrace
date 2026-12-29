@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from app import case_reversals, db, source_ledger
+from app import case_reversals, db, mirror_pairs, same_side_pairs, source_ledger
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "摘要", "交易流水号"]
@@ -206,9 +206,9 @@ def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
 @pytest.mark.parametrize("order", ["ab", "ba"])
 @pytest.mark.parametrize("twice", ["payment", "reversal", "both"])
 def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_case, twice, order, turned):
-    """One table repeats a row under another number of the same holder: one posting, so a pair takes both prints back,
-    and neither print answers a reversal of its own. The numbers are of a bank's form: a short one proves no posting
-    under two accounts (money-contract.md), so both prints would count and be asked about."""
+    """One table repeats a row under another own number. Five equal facts do not prove that to be one payment (ruling of
+    2026-12-29): the reversal takes one print back, and the other counts and is asked about, with its dot. Once the user
+    says that the two are one, a pair takes both back. Each of two reversals under the two numbers takes its own payment."""
     issued = dict(zip(("N1", "N2", "N3", "N4", "N5"), (
         "8317264059182736", "5920417736250918", "7743901826450137", "3168825094471206", "9402651738820453")))
     def listed(row, wanted):
@@ -217,7 +217,25 @@ def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_ca
     cid = make_case("两个号码 冲正")
     files = {"a": [*BEFORE, *listed(PAID, "payment")], "b": [*listed(BACK, "reversal"), *AFTER]}
     _load(client, cid, **{name: [[*row[:-1], issued[row[-1]]] for row in files[name]] for name in order})
-    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+    more = [flow for flow in _money_flows(client, cid) if flow not in LEFT]
+    if twice == "both":
+        assert not more and _dots(client, cid) == 0
+        return
+    # The number the pair was found under is the first one's: only that one's book holds both.
+    assert more == [("0000SYND", "0000SYNB", "300.00") if twice == "payment" else ("0000SYNB", "0000SYND", "300.00")]
+    assert _dots(client, cid) == 1 and same_side_pairs.undecided_count(cid) == 1
+
+    def answer(verdict):
+        [pair] = db.q_raw("select group_key,left_id,right_id from same_side_group_pairs where case_id=?", [int(cid)])
+        assert client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+            "group_key": pair["group_key"], "member_ids": [str(pair["left_id"]), str(pair["right_id"])], "verdict": verdict,
+            "analysis_revision": client.get(f"/api/v1/cases/{cid}/stats").json()["analysis_revision"]}).status_code == 200
+        return _money_flows(client, cid)
+    assert answer("same") == LEFT and _dots(client, cid) == 0
+    if turned:
+        return
+    assert answer("open") == sorted([*LEFT, *more]) and _dots(client, cid) == 1
+    assert answer("separate") == sorted([*LEFT, *more])
 
 
 def _copied(time="10:00:08", word="冲正", number="310020260103100008123", other=B):
@@ -244,6 +262,27 @@ def test_a_reversal_that_copies_its_payment_is_no_second_print_of_it(client, mak
     flows = _money_flows(client, cid)
     assert (len([flow for flow in flows if flow[2] == "100.00"]), len(flows), _dots(client, cid)) == (
         left, left + 2, int(bool(before) and "10:00:08" in back[0] and order != "one file"))
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("why,paid,back,left,asked", [
+    # The one earlier row is the payment, whatever else the 冲正 shares with it.
+    ("its number and balance", [_copied(word="")], [_copied("10:05:09")], 0, False),
+    ("no number", [_copied(word="", number="")], [_copied("10:05:09", number="")], 0, False),
+    # The first file has settled its pair, and the 冲正 comes again at another time: it counts, and is asked about.
+    ("the reversal twice", [_copied(word=""), _copied("10:05:09")], [_copied("10:05:41")], 1, True),
+    # The nearer of two rows of one number may be the payment, or the 冲正 without its word: never settled in silence.
+    ("two rows of one number", [_copied(word=""), _copied("10:04:30", "")], [_copied("10:05:09")], None, True)],
+    ids=lambda value: value if isinstance(value, str) else "")
+def test_a_reversal_minutes_after_its_payment_is_no_late_print_of_it(client, make_case, why, paid, back, left, asked, order):
+    """The way, number and balance are the payment's own, five minutes later and in another file (``near_times``)."""
+    cid, first = make_case("迟到的冲正"), _row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", "310020260102090000321")
+    last = _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", "310020260104110000456")
+    files = {"a": [first, *paid], "b": [*back, last]}
+    _load(client, cid, **{name: files[name] for name in order})
+    count = len([flow for flow in _money_flows(client, cid) if flow[2] == "100.00"])
+    seen = _dots(client, cid)
+    assert (left is None or count == left) and bool(seen) == asked, (why, count, seen)
 
 
 @pytest.mark.parametrize("order", ["ab", "ba", "abc", "cba", "bca"])
@@ -394,6 +433,29 @@ def test_a_restored_case_finds_the_pair_again(client, make_case):
     assert package.status_code == 200, package.text
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
     assert _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
+
+
+@pytest.mark.parametrize("folds", [False, True])
+def test_a_finding_of_an_earlier_program_is_made_again_at_the_start_without_the_originals(client, make_case, monkeypatch, folds):
+    """A restored case has no original to read again: what an earlier version found or missed is found anew."""
+    cid = make_case("旧版的冲正结论")
+    _load(client, cid, a=[*BEFORE, PAID], b=[BACK, *AFTER])
+    package = client.get(f"/api/cases/{cid}/export").content
+    restored = int(client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)}).json()["case_id"])
+    found = "select flow_id,role,paired from case_reversals where case_id=? order by all"
+    whole = db.q_raw(found, [restored])
+    assert whole
+    db.x("delete from case_reversals where case_id=?", [restored])
+    db.x("update mirror_state set policy='ledger-mirror-pairs-v64' where case_id=?", [restored])
+    if folds:  # The step before comes to the pairs first where the folds of one ledger changed, as after several versions.
+        db.x("update same_side_state set policy='' where case_id=?", [restored])
+        former = same_side_pairs.rebuild
+        monkeypatch.setattr(same_side_pairs, "rebuild", lambda case_id: former(case_id) or True)
+    same_side_pairs.ensure()
+    assert db.q_raw("select policy from mirror_state where case_id=?", [restored]) == [
+        {"policy": mirror_pairs.POLICY if folds else "ledger-mirror-pairs-v64"}]
+    mirror_pairs.ensure()
+    assert db.q_raw(found, [restored]) == whole and _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
 
 
 def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):
@@ -948,3 +1010,37 @@ def test_a_reversal_that_may_be_of_another_row_waits_in_two_files_as_in_one(clie
         _import(client, cid, f"{at}.csv", _csv(head, part))
     assert len(_money_flows(client, cid)) == left, why
     assert left == 1 or source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1, why
+
+
+SAID = {  # What a second print writes five minutes later, and how many of the two rows count and are asked about.
+    "冲正": (0, 0), "转账冲正": (0, 0), "冲正交易": (0, 0), "抹账": (0, 0),
+    "": (2, 1), "冲正后重发": (2, 1), "冲正重发": (2, 1), "已冲正重汇": (2, 1), "冲正业务手续费": (2, 1), "冲销借款": (2, 1), "冲账": (2, 1)}
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_only_a_row_that_says_the_reversal_alone_is_no_late_print(client, make_case, order):
+    """A wording that also stands on payments keeps the question whether the two rows are one: no payment is taken back,
+    and none counts twice, without a word of it. Each wording is an account of its own."""
+    from app import account_identity
+    cid, files, owns = make_case("只写冲正"), {"a": [], "b": []}, {}
+    for turn, word in enumerate(SAID):
+        own, number = f"6200990{turn * 7919 + 13:012}", f"3100202601031{turn * 7919 + 10081:08}"
+        owns[own] = word
+        files["a"] += [_row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", f"3100202601020{turn * 6007 + 321:08}", own),
+                       _row("01-10 10:00:08", "出", "100.00", "0.00", B, "", number, own)]
+        files["b"] += [_row("01-10 10:05:09", "出", "100.00", "0.00", B, word, number, own),
+                       _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", f"3100202601041{turn * 5003 + 456:08}", own)]
+    # Of a payment two days before and its 冲正, printed once more without the word, one number says that three rows are two.
+    early = "6200990900000000013"
+    files["a"] += [_row("01-08 10:00:08", "出", "100.00", "0.00", B, "", "310020260109900001234", early),
+                   _row("01-10 10:05:09", "出", "100.00", "0.00", B, "", "310020260109900001234", early)]
+    files["b"] += [_row("01-10 10:09:41", "出", "100.00", "0.00", B, "冲正", "310020260109900001234", early)]
+    _load(client, cid, **{name: files[name] for name in order})
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    flows = _money_flows(client, cid)
+    asked = {row["own"]: row["n"] for row in db.q_raw("""select f.self_account own,count(*) n from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id=p.left_id where p.case_id=? and p.judged is null group by 1""", [int(cid)])}
+    seen = {word: (sum(flow[0] == own and flow[2] == "100.00" for flow in flows), asked.get(own, 0)) for own, word in owns.items()}
+    assert seen == SAID
+    assert asked.get(early) == 1

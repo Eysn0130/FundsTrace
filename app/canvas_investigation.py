@@ -194,6 +194,25 @@ def _step_times(values, observed, mirrors):
     return result
 
 
+def _show_midnights(case_id, paths, flows, selected):
+    """Name the days whose midnight the originals write out, on each payment, step and hop check of ``paths``."""
+    from . import analytics
+    time_precision.show_midnights(case_id, flows, key="trade_time_entry_id")
+    checks = [check for path in paths for check in path.get("hop_checks", ())]
+    time_precision.show_midnights(case_id, [record for flow in flows for record in flow["provenance"]] + [
+        check[side + "_entry_provenance"] for check in checks for side in ("credit", "debit")
+        if side + "_entry_provenance" in check], key="flow_id")
+    shown = {flow["id"]: flow for flow in flows}
+    for path in paths:
+        for step in path["steps"]:
+            rows = [shown[flow_id] for flow_id in step["flow_ids"]]
+            days = {step[bound] for bound in ("first_time", "last_time") if step[bound + "_precision"] == "date"}
+            if written := sorted(day for day in days if all(day in row.get("written_midnights", ()) for row in rows
+                                 if row["trade_time_precision"] == "date" and row["trade_time_wall"][:10] == day)):
+                step["written_midnights"] = written
+    analytics.show_check_midnights(case_id, checks, selected)
+
+
 def _load(body, *, drawing=False):
     """The canvas's records inside the request, each payment once.
 
@@ -271,7 +290,7 @@ def _load(body, *, drawing=False):
     dated = [row["trade_time"] for row in scope_rows if row["trade_time"] is not None]
     summary = {
         "tracked_effective_count": len(rows), "scope_raw_count": len(graphable),
-        "scope_count": len(scope_rows), "selected_count": len(selected),
+        "scope_count": funds_projection.payments(scope_rows), "selected_count": funds_projection.payments(selected),
         # Each original observation without a zone, not each folded fact, stays out of a UTC window.
         "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
@@ -537,12 +556,14 @@ def paths(body):
     if body.currency is not None:
         summary["excluded_by_currency_count"] = sum(row["currency"] != body.currency for row in selected)
         selected = [row for row in selected if row["currency"] == body.currency]
+    # What a payment's receipts leave uncovered (a fee) stays with the payer: it is no step to the other account.
+    selected = [row for row in selected if not row.get("fact_rest")]
     if body.mode == "chronological":
         summary["excluded_undated_for_chronology_count"] = sum(row["trade_time"] is None for row in selected)
         summary["excluded_unknown_currency_for_chronology_count"] = sum(row["currency"] not in _ISO_CURRENCIES for row in selected)
         summary["excluded_nonpositive_for_chronology_count"] = sum(row["amount"] is None or row["amount"] <= 0 for row in selected)
         selected = [row for row in selected if row["trade_time"] is not None and row["currency"] in _ISO_CURRENCIES and row["amount"] is not None and row["amount"] > 0]
-    summary["selected_count"] = len(selected)
+    summary["selected_count"] = funds_projection.payments(selected)
     summary["funds"] = funds_projection.summarize_rows(selected)
     summary["transactions"] = funds_projection.transaction_fields(selected)
     summary["amount_totals"] = summary["transactions"]["amount_totals"]
@@ -659,7 +680,7 @@ def paths(body):
                                   "source_display_account": _display_account(source, metadata),
                                   "target_display_account": _display_account(target, metadata),
                                   "funds": funds_projection.summarize_rows(values),
-                                  "count": len(values), "undecided_groups": next(undecided),
+                                  "count": funds_projection.payments(values), "undecided_groups": next(undecided),
                                   "amount": funds_projection.transaction_fields(values)["amount_totals"][0]["amount"],
                                   "flow_ids": [str(row["id"]) for row in values],
                                   # Folded observations keep their own clock: mixed bases give no range.
@@ -698,13 +719,15 @@ def paths(body):
         summary["excluded_reversed_order_step_count"] = len(reversed_pairs)
         summary["excluded_order_counts_complete"] = reason is None
     evidence_ids = {row["id"] for _, steps, _ in found for _, _, _, values in steps for row in values}
+    flows = [_flow(row, mirrors, references, by_id, _display_record(row, mirrors))
+             for row in selected if row["id"] in evidence_ids]
+    _show_midnights(body.case_id, result, flows, selected)
     return {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
             "start_accounts": sorted(start_accounts), "end_accounts": sorted(end_accounts),
             "start_display_accounts": [_display_account(account, metadata) for account in sorted(start_accounts)],
             "end_display_accounts": [_display_account(account, metadata) for account in sorted(end_accounts)],
             "mode": body.mode, "currency": body.currency, "paths": result, "complete": reason is None,
-            "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors))
-                      for row in selected if row["id"] in evidence_ids],
+            "flows": flows,
             "truncation_reason": reason, "summary": summary,
             "completeness_scope": "simple_paths_within_requested_scope_window_currency_and_max_hops",
             "limits": {"max_hops": body.max_hops, "max_paths": body.max_paths, "search_steps": min(examined, MAX_SEARCH_STEPS),

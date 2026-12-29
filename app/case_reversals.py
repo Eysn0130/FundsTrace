@@ -107,12 +107,32 @@ def rebuild(case_id):
     # Whether a payment stands once or twice is still asked: until it is answered no reversal takes one of the two.
     waiting = _undecided(case_id, {flow_id for _, flow_id in found if flow_id})
     rows = [(*record, flow_id, *value[:4]) for (record, flow_id), value in found.items() if not value[4] & waiting]
+    rows += _prints_beside(case_id, rows)
     if rows:
         db.x("""insert into case_reversals(case_id,source_id,record_no,flow_id,role,paired,partner_source,partner_record)
                 select ?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[]),
                     unnest(?::varchar[]),unnest(?::bigint[])""",
              [case_id, *map(list, zip(*sorted(rows, key=lambda row: row[:2])))])
     return any(row[4] for row in rows)
+
+
+def _prints_beside(case_id, rows):
+    """The rows that count beside a paired one while the user is asked whether the two are one payment: one table lists it
+    under two own numbers that are not proved one book. The reversal took one print; the other may be the same payment, and is
+    asked about in its place (ruling of 2026-12-29). ``rows``: what ``rebuild`` found."""
+    taken = {flow_id: record for *record, flow_id, _, paired, _, _ in rows if paired and flow_id}
+    said = {row[2] for row in rows}
+    beside = {}
+    for row in db.q_raw("""select left_id,right_id from same_side_group_pairs where case_id=? and judged is null
+            and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[]))) order by left_id,right_id""",
+                        [case_id, sorted(taken), sorted(taken)]) if taken else ():
+        for one, other in ((row["left_id"], row["right_id"]), (row["right_id"], row["left_id"])):
+            if one in taken and other not in said:
+                beside.setdefault(other, taken[one])
+    return [(link["source_id"], link["source_row"], link["flow_id"], "print_beside", False, *beside[link["flow_id"]]) for link in db.q_raw(f"""
+        select s.flow_id,s.source_id,s.source_row from flow_sources s join import_sources p on p.case_id=s.case_id and p.source_id=s.source_id
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')} order by all""",
+        [case_id, sorted(beside)])] if beside else []
 
 
 def _accounts(case_id, keys, alone, kept, idle):
@@ -938,6 +958,9 @@ def note(case_id, flow_id):
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "equal_beside":
         return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
+    if row["role"] == "print_beside":
+        return (f"本行与{file}第 {row['source_row']} 行只有本方号码不同，那一行已随冲正退出统计；"
+                "两行是不是同一笔还没认定，本行照常计入，待判定。")
     if not row["reason_code"] or row["reason_code"] not in (sign.PAIRED, "matched_cancellation"):
         return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OFFSET_PARTY}；本行照常计入，待判定。"
     return (f"{file}第 {row['source_row']} 行与本行时间对得上、金额相同，在那份文件里已配成一对冲正；"

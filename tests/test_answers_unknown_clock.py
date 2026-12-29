@@ -71,6 +71,29 @@ def test_the_values_the_program_checks_and_the_review_reads_are_the_registered_o
     assert "2026-01-04 00:00:00" in case_database.query(snap, sql).text
 
 
+def _drilled(tools, handle):
+    text, _receipt = tools["case_db_drill"].run({"handle": handle})
+    head, line = text.splitlines()[:2]
+    return dict(zip(head.split(" | "), line.split(" | "), strict=True))
+
+
+@pytest.mark.parametrize("amount,time", [(1, "2026-01-04"), (2, "2026-01-04"), (3, "2026-01-04 10:00:00"), (6, "2026-01-06 00:00:00")])
+def test_one_transaction_opened_by_the_assistant_names_the_day_alone_and_the_review_reads_the_registered_time(client, snap, amount, time):
+    from test_case_database_drill import _ask, _canvas, _case_tools
+    scope = {"case_id": snap.case_id, "analysis_revision": snap.revision}
+    [[flow]] = case_database.query(snap, f"select flow_no from ledger_rows where amount={amount}").rows
+    canvas = _canvas(scope)
+    _ask(canvas, "schema")
+    opened = _drilled(canvas, str(flow))
+    assert (opened["time"], opened["source_time"]) == (time, time)
+    # The original's own cell still opens from that line.
+    assert "原值" in _ask(canvas, "drill", handle=opened["handle"])
+    review = _case_tools(client, snap.case_id)
+    summary = _ask(review, "summary", sql=f"select flow_no from ledger_rows where amount={amount}", by="currency")
+    registered = _drilled(review, summary.splitlines()[1].split(" | ")[0])
+    assert registered["time"] == (time if " " in time else time + " 00:00:00")
+
+
 def test_a_table_of_the_model_s_own_query_names_the_day_alone(snap):
     from app.services import canvas_flows
     facts = canvas_flows.Facts(question="都有哪些转账？")

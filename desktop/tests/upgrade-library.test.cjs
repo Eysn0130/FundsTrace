@@ -511,7 +511,9 @@ test('each old package restores its own flows, batch, tracking and both same-nam
   const expected = restoredExpectation(prior,{caseId:'8',canvases:[{id:'4'}],stats:{analysis_revision:'a'.repeat(32)}},'5');
   const actual = structuredClone(expected);
   Object.assign(actual.stats, {currency_counts:[{currency:'CNY',count:3},{currency:'USD',count:2}],
-    tmin:'2026-01-01 10:00:00',tmax:'2026-01-01 10:04:00',time_basis:'unqualified',undecided_groups:[]});
+    tmin:'2026-01-01 10:00:00',tmax:'2026-01-01 10:04:00',time_basis:'unqualified',undecided_groups:[],
+    certainty:{state:'settled',confirmed:{cnt:5,amount_totals:[{currency:'CNY',count:3,amount:'10000000000000000.02'},
+      {currency:'USD',count:2,amount:'50.30'}]},open:{cnt:0,amount_totals:[]}}});
   for (const row of actual.rows) { row.id = '9'+row.id; row.batch_id='42'; }
   actual.defaultTrackedIds = ids.map(id => '9'+id);
   for (const canvas of actual.canvases) {

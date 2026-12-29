@@ -380,7 +380,7 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
         return _seen(name, text, text_columns)
 
     pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
-                        by_number=bool(canvas), shown=None if canvas else seen)
+                        by_number=bool(canvas), shown=None if canvas else seen, days_alone=bool(canvas))
 
     def current(binding):
         nonlocal revoked
