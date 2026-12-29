@@ -7,11 +7,9 @@
 use pyo3::prelude::*;
 use serde_json::Value;
 
-fn simple_table(table: &Value) -> Option<&str> {
+fn simple_table<'a>(table: &'a Value, expected: &'a str) -> Option<&'a str> {
     if table["type"] != "BASE_TABLE"
-        || !table["table_name"]
-            .as_str()?
-            .eq_ignore_ascii_case("source_records")
+        || !table["table_name"].as_str()?.eq_ignore_ascii_case(expected)
         || !table
             .get("column_name_alias")
             .is_none_or(|a| a.is_null() || a.as_array().is_some_and(Vec::is_empty))
@@ -20,7 +18,7 @@ fn simple_table(table: &Value) -> Option<&str> {
     }
     match table.get("alias").and_then(Value::as_str) {
         Some(alias) if !alias.is_empty() => Some(alias),
-        _ => Some("source_records"),
+        _ => Some(expected),
     }
 }
 
@@ -33,6 +31,76 @@ fn column<'a>(item: &'a Value, alias: &str) -> Option<&'a str> {
         [base, name] if base.as_str()?.eq_ignore_ascii_case(alias) => name.as_str(),
         _ => None,
     }
+}
+
+/// A single direct reader of the always-copied posting columns. A whole
+/// row, column aliases on the source, a positional reference or another
+/// scope might depend on a field the smaller relation does not carry.
+/// This only chooses a physical projection. The host checks the original
+/// statement and its totals again on the locked copy before execution.
+#[pyfunction]
+pub(super) fn posting_query(tree: &str) -> bool {
+    fn accepts(node: &Value, alias: &str, tables: &mut usize) -> bool {
+        match node {
+            Value::Object(fields) => {
+                match node["type"].as_str() {
+                    Some("BASE_TABLE") => *tables += 1,
+                    Some("SUBQUERY" | "JOIN" | "CTE_NODE" | "SET_OPERATION_NODE") => return false,
+                    _ => {}
+                }
+                match node["class"].as_str() {
+                    Some("SUBQUERY" | "STAR" | "POSITIONAL_REFERENCE") => return false,
+                    Some("COLUMN_REF") => {
+                        let Some(name) = column(node, alias) else {
+                            return false;
+                        };
+                        if !matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "source_id"
+                                | "record_no"
+                                | "flow_no"
+                                | "time"
+                                | "amount"
+                                | "balance"
+                                | "currency"
+                                | "own_account"
+                                | "payer_account"
+                                | "payee_account"
+                                | "utc_time"
+                                | "fact_key"
+                                | "fact_amount"
+                                | "fact_currency"
+                                | "event_status"
+                                | "event_reason"
+                        ) {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+                fields.values().all(|child| accepts(child, alias, tables))
+            }
+            Value::Array(items) => items.iter().all(|child| accepts(child, alias, tables)),
+            _ => true,
+        }
+    }
+    let Ok(root) = serde_json::from_str::<Value>(tree) else {
+        return false;
+    };
+    let Some([statement]) = root["statements"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    let query = &statement["node"];
+    let Some(alias) = simple_table(&query["from_table"], "ledger_rows") else {
+        return false;
+    };
+    let mut tables = 0;
+    query["type"] == "SELECT_NODE"
+        && query["select_list"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+        && accepts(query, alias, &mut tables)
+        && tables == 1
 }
 
 fn inspect(node: &Value, alias: &str, clocks: &mut bool, tables: &mut usize) -> Option<()> {
@@ -131,7 +199,7 @@ pub(super) fn source_clocks(tree: &str) -> Option<Vec<i64>> {
     if query["type"] != "SELECT_NODE" || query["select_list"].as_array()?.is_empty() {
         return None;
     }
-    let alias = simple_table(&query["from_table"])?;
+    let alias = simple_table(&query["from_table"], "source_records")?;
     let (mut clocks, mut tables) = (false, 0);
     inspect(query, alias, &mut clocks, &mut tables)?;
     if tables != 1 {

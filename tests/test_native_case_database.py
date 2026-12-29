@@ -5,6 +5,7 @@ from app import account_identity, db, native
 from app.services import case_database as records
 from test_case_database import cases
 from test_case_database_drill import books
+from test_canvas_query import desktop
 from test_own_account_transfers import _card_stated, _csv, _import, BOOK, FLAGGED
 
 
@@ -247,3 +248,90 @@ def test_a_ledger_only_request_cannot_omit_an_unlinked_flow(cases, database, flo
     with pytest.raises(records.SnapshotError) as failed:
         records.snapshot(first, query="select amount from ledger_rows where false")
     assert failed.value.code == "ledger_incomplete" and "1 条" in str(failed.value)
+
+
+def test_posting_query_proves_the_whole_selection(database):
+    from app import duckdb_engine
+    with duckdb_engine.connect(config={"threads": 1}) as con:
+        def accepts(sql):
+            tree = records.check.check(con, sql, records.TABLES)
+            return native.core.posting_query(tree.tree)
+        assert accepts("select amount from ledger_rows where own_account='SYN' order by amount")
+        assert accepts('select s."FLOW_NO",min(s.amount) from LEDGER_ROWS s group by s.flow_no')
+        assert accepts("select count(*),max(fact_amount),min(balance) from ledger_rows")
+        assert accepts("select 'summary',cast(currency as varchar) from ledger_rows")
+        for sql in (
+            "select * from ledger_rows",
+            "select s.* from ledger_rows s",
+            "select ledger_rows from ledger_rows",
+            "select amount from ledger_rows amount",
+            "select s from ledger_rows s",
+            "select #2 from ledger_rows",
+            "select amount from ledger_rows s(amount)",
+            "select amount from ledger_rows where own_name is not null",
+            "select amount from ledger_rows order by trade_no",
+            "select max(amount) over (partition by peer_name) from ledger_rows",
+            "select amount from ledger_rows where flow_no in (select flow_no from ledger_rows)",
+            "with k as (select * from ledger_rows) select amount from k",
+            "select a.amount from ledger_rows a join ledger_rows b using(flow_no)",
+            "select flow_no from source_records",
+        ):
+            assert not accepts(sql), sql
+        assert not native.core.posting_query("{}")
+        assert not native.core.posting_query("invalid")
+
+
+def test_payment_columns_on_the_registered_ledger_keep_every_support_and_guard(
+        books, desktop, client, monkeypatch):
+    from test_canvas_query import binding, call, register
+    scope, _ = books
+    first = scope["case_id"]
+    assert account_identity.wait_idle(60)
+    records.release(first)
+    with monkeypatch.context() as reference:
+        reference.setattr(native, "core", None)
+        control = records.build(first)
+    monkeypatch.setattr(records, "LARGE", 0)
+    sql = """select source_id,record_no,flow_no,"time",amount,balance,currency,
+        own_account,payer_account,payee_account,utc_time,fact_key,fact_amount,fact_currency,
+        event_status,event_reason from ledger_rows order by flow_no"""
+    selected, certify = [], native.core.posting_query
+
+    def observe(tree):
+        allowed = certify(tree)
+        selected.append(allowed)
+        return allowed
+
+    monkeypatch.setattr(native.core, "posting_query", observe)
+    try:
+        grant = register(desktop, binding(client, scope))
+        question = "select amount from ledger_rows where own_account is not null order by amount"
+        text = call(desktop, grant, "query", sql=question)
+        assert selected.count(True) >= 2
+        assert text == records.query(control, question, leads_only=True, guard_totals=True).text
+        narrow = records.snapshot(first, query=sql)
+        assert narrow.scope == records._POSTINGS
+        assert narrow.rows == {"ledger_rows": control.rows["ledger_rows"]}
+        for statement in (sql, question, "select sum(amount) from ledger_rows",
+                          "select source_id,record_no,flow_no,amount from ledger_rows order by 3"):
+            def answer(snap):
+                try:
+                    return records.query(snap, statement, guard_totals=True)
+                except records.QueryError as error:
+                    assert error.code == "total"
+                    return str(error)
+            assert answer(narrow) == answer(control)
+        for statement in ("select * from ledger_rows", "select summary from ledger_rows", "select * from accounts"):
+            with pytest.raises(records.QueryError) as error:
+                records.query(narrow, statement)
+            assert error.value.code == "table"
+        all_fields = records.snapshot(first, query="select * from ledger_rows")
+        assert all_fields.scope == records._LEDGER
+        assert records.query(all_fields, "select * from ledger_rows") == records.query(control, "select * from ledger_rows")
+        assert records.snapshot(first, query=sql) is all_fields
+        complete = records.snapshot(first)
+        assert complete.scope == records._CASE and records.snapshot(first, query=sql) is complete
+        assert narrow.closed
+    finally:
+        records.release(first)
+        control.close()

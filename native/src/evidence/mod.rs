@@ -128,6 +128,7 @@ impl Relations {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(clocks::posting_query, m)?)?;
     m.add_function(wrap_pyfunction!(clocks::source_clocks, m)?)?;
     m.add_function(wrap_pyfunction!(clocks::transaction_second, m)?)?;
     m.add_class::<Relations>()?;

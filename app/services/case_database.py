@@ -101,29 +101,46 @@ _CHOSEN_SQL = """create temp table chosen as select l.id,l.source_id,l.record_no
 # written, and each snapshot of a revision must answer it alike. A conflicted observation stays searchable but is
 # outside the ordinary transaction totals. An event goes by one short, lossless label, which sets neither order nor
 # display preference: its lowest member.
-_LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,k.id flow_no,c.file,c.sheet,c.src_row,
+_ALL_FIELDS = """insert into ledger_rows by name select c.source_id,c.record_no,k.id flow_no,c.file,c.sheet,c.src_row,
     w."time",w.amount,w.balance,w.currency,
     case when k.own_transfer is not null then case k.own_transfer when 'out' then '出' when 'in' then '入' end
         when k.pays then '出' when k.gets then '入' end way,
-    w.own_account,w.own_name,b.self_source_card own_card,w.payer_account,w.payer_name,b.payer_bank,w.payee_account,w.payee_name,b.payee_bank,
+    w.own_account,w.own_name,{card}.self_source_card own_card,w.payer_account,w.payer_name,{card}.payer_bank,w.payee_account,w.payee_name,{card}.payee_bank,
     -- An end the ledger does not book (own_transfers, a placeholder) names no counterparty.
     case when k.pays then case when k.payee_booked then w.payee_account end
         when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
     case when k.own_transfer is not null then '本人账户内划转' when k.pays then w.payee_name when k.gets then w.payer_name end peer_name,
     w.summary,w.channel,w.trade_no,w.utc_time,
-    case when m.status='conflict' then null when f.fact_event_id is not null then 'event:'||e.member_no
+"""
+# The native checker only selects this physical schema when the entire
+# checked tree can read these columns. The source keys, conflict handling,
+# fact projection and guard against counting a payment twice are identical.
+_POSTING_SCHEMA = """create table ledger_rows (
+    source_id varchar not null, record_no bigint not null, flow_no bigint not null,
+    "time" timestamp, amount decimal(18,2), balance decimal(18,2), currency varchar,
+    own_account varchar, payer_account varchar, payee_account varchar, utc_time timestamp,
+    fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
+    event_status varchar, event_reason varchar, primary key (source_id, record_no))"""
+_POSTING_VALUES = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,
+    amount,balance,currency,self_account own_account,payer_account,payee_account from flows where case_id={case}"""
+_POSTING_FIELDS = """insert into ledger_rows by name select c.source_id,c.record_no,k.id flow_no,
+    w."time",w.amount,w.balance,w.currency,w.own_account,w.payer_account,w.payee_account,w.utc_time,
+"""
+_JOIN_FACTS = """    case when m.status='conflict' then null when f.fact_event_id is not null then 'event:'||e.member_no
          else 'flow:'||coalesce(f.fact_rep_id,k.id) end fact_key,
     case when m.status is distinct from 'conflict' then case when f.id is null then w.amount else f.fact_amount end end fact_amount,
     case when m.status is distinct from 'conflict' then case when f.id is null then w.currency else f.fact_currency end end fact_currency,
     m.status event_status,m.reason event_reason
-    from {sides} k join {written} w on w.id=k.id join {cards} b on b.id=k.id join chosen c on c.id=k.id
+    from {sides} k join {written} w on w.id=k.id {card_join}join chosen c on c.id=k.id
     left join {facts} f on f.id=k.id left join {members} m on m.id=k.id left join event_labels e on e.event_id=f.fact_event_id
-    where k.id between ? and ? and w.id between ? and ? and b.id between ? and ? order by k.id"""
-# The combined projection already has each standing row's cards. Reading
-# the very same wide file twice and joining it back by id adds no evidence.
-_COMBINED_LEDGER_SQL = _LEDGER_SQL.replace("join {cards} b on b.id=k.id ", "").replace(
-    " and b.id between ? and ?", "").replace("b.self_source_card", "k.self_source_card").replace(
-    "b.payer_bank", "k.payer_bank").replace("b.payee_bank", "k.payee_bank")
+    where k.id between ? and ? and w.id between ? and ?{card_bounds} order by k.id"""
+# When the cards are already in the side projection, do not join the
+# same wide file back to itself. Both paths still check every flow id.
+_NO_CARDS = _JOIN_FACTS.replace("{card_join}", "").replace("{card_bounds}", "")
+_LEDGER_SQL = _ALL_FIELDS.format(card="b") + _JOIN_FACTS.replace(
+    "{card_join}", "join {cards} b on b.id=k.id ").replace("{card_bounds}", " and b.id between ? and ?")
+_COMBINED_LEDGER_SQL = _ALL_FIELDS.format(card="k") + _NO_CARDS
+_POSTING_SQL = _POSTING_FIELDS + _NO_CARDS
 # A repeated delivery of a ledger is another support, not another observation.
 _SUPPORTS_SQL = """insert into source_records by name select r.source_id,r.record_no,l.id flow_no,s.file,r.sheet,r.src_row,r.disposition,r.reason_code
     from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
@@ -310,6 +327,10 @@ def _memory_budget():
     return max(MEMORY_FLOOR, min(db.spare_memory(), MEMORY_CAP))
 
 
+# A lower number includes every column in a higher one.
+_CASE, _LEDGER, _POSTINGS = range(3)
+
+
 @dataclass
 class Snapshot:
     case_id: int
@@ -331,9 +352,11 @@ class Snapshot:
     closing: bool = False  # Whoever still reads it stops (`release`).
     stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
 
+    scope: int = _CASE
+
     @property
     def ledger_only(self):
-        return self.rows.keys() == {"ledger_rows"}
+        return self.scope != _CASE
 
     def clocks(self, flows=None):
         """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
@@ -505,7 +528,7 @@ def _combine(reader, case_id):
     return count * 1024 + extra <= limit
 
 
-def _take(folder, case_id):
+def _take(folder, case_id, *, postings=False):
     """The parts of the case as files, in the caller's committed read: {name: how a statement reads it}."""
     # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
     reader = getattr(db._read_state, "connection", None) or db.con()
@@ -513,7 +536,11 @@ def _take(folder, case_id):
     parts, queries = {}, _PARTS.copy()
     if native.core:
         queries["records"] = _RECORD_CLOCKS
-        if _combine(reader, case_id):
+        if postings:
+            queries["sides"] = "select id from effective_flows where case_id={case}"
+            queries["written"] = _POSTING_VALUES
+            del queries["cards"]
+        elif _combine(reader, case_id):
             queries["sides"] = _SIDE_AND_CARDS
             del queries["cards"]
         for name in ("sides", "cards"):
@@ -594,10 +621,13 @@ def _clocks(connection, documents, flows=None, stop=lambda: False):
             connection.unregister("incoming")
 
 
-def _load(connection, case_id, *, ledger_only=False):
+def _load(connection, case_id, *, scope=_CASE):
     """Fill the snapshot from one committed read of the case; returns the revision it belongs to, the registered names and the registered layouts."""
     from .. import analysis_snapshot
-    schemas = (_SCHEMA["ledger_rows"],) if ledger_only else (*_SCHEMA.values(), *canvas_sums.TABLES.values())
+    ledger_only = scope != _CASE
+    schemas = (*_SCHEMA.values(), *canvas_sums.TABLES.values())
+    if ledger_only:
+        schemas = (_POSTING_SCHEMA if scope == _POSTINGS else _SCHEMA["ledger_rows"],)
     for table in schemas:
         connection.execute(table)
     folder = _folder() / f"{uuid.uuid4().hex}.parts"
@@ -605,7 +635,7 @@ def _load(connection, case_id, *, ledger_only=False):
     try:
         with analysis_snapshot.case_read_snapshot(case_id):
             revision, registry = _now(case_id)
-            parts = _take(folder, case_id)
+            parts = _take(folder, case_id, postings=scope == _POSTINGS)
             if not ledger_only:
                 _copy(connection, "pending_members", _PENDING_SQL, [case_id])
                 _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
@@ -619,8 +649,9 @@ def _load(connection, case_id, *, ledger_only=False):
         run(_CHOSEN_SQL)
         run("create temp table event_labels as select event_id,min(id) member_no from {members} where status='confirmed' group by event_id")
         combined = parts["cards"] == parts["sides"]
+        ledger = _POSTING_SQL if scope == _POSTINGS else _COMBINED_LEDGER_SQL if combined else _LEDGER_SQL
         for bounds in _stretches(connection, f"select id n from {parts['sides']}"):
-            run(_COMBINED_LEDGER_SQL if combined else _LEDGER_SQL, [*bounds] * (2 if combined else 3))
+            run(ledger, [*bounds] * (2 if combined else 3))
         # In the full copy flow_sides also has a primary key on flow_no.
         # Without it verify the same uniqueness explicitly, before publishing.
         standing = run("select count(*) from {sides}").fetchone()[0]
@@ -684,7 +715,7 @@ def _large(case_id):
     return db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] > LARGE
 
 
-def build(case_id, *, store="memory", ledger_only=False):
+def build(case_id, *, store="memory", scope=_CASE):
     """A new locked snapshot of the case's current ledger. ``store``: memory, or file (a
     temporary database under the data folder, removed on close and at the next start)."""
     if store not in ("memory", "file"):
@@ -699,7 +730,8 @@ def build(case_id, *, store="memory", ledger_only=False):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, registry, documents = _load(connection, case_id, ledger_only=ledger_only)
+        ledger_only = scope != _CASE
+        revision, registry, documents = _load(connection, case_id, scope=scope)
         later = not ledger_only and connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE
         if not ledger_only and not later:
             _clocks(connection, documents)
@@ -720,7 +752,7 @@ def build(case_id, *, store="memory", ledger_only=False):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later, scope=scope)
 
 
 def _registry(case_id):
@@ -743,14 +775,28 @@ def _ledger_request(sql):
     on an empty locked engine. The actual snapshot checks the tree again."""
     from .. import native
     if not native.core or not sql:
-        return False
+        return _CASE
     with duckdb_engine.connect() as parser:
         _bound(parser, MEMORY_FLOOR)
         _lock(parser)
         try:
-            return check.check(parser, sql, TABLES).tables == ("ledger_rows",)
+            checked = check.check(parser, sql, TABLES)
         except check.Rejected:
-            return False
+            return _CASE
+        if checked.tables != ("ledger_rows",):
+            return _CASE
+        return _POSTINGS if native.core.posting_query(checked.tree) else _LEDGER
+
+
+def _available(case_id, store, current, scope):
+    """Under the cache lock. Prefer an already complete copy at this revision."""
+    found = min((item for item in _cache.values()
+                 if item.case_id == case_id and (item.revision, item.registry) == current
+                 and (store is None or item.store == store) and item.scope <= scope
+                 and not item.closed and not item.closing), key=lambda item: item.scope, default=None)
+    if found is not None:
+        found.used = time.monotonic()
+    return found
 
 
 def snapshot(case_id, *, store=None, query=None):
@@ -759,25 +805,19 @@ def snapshot(case_id, *, store=None, query=None):
     with analysis_snapshot.registration_read(case_id):
         store = store or ("file" if _large(case_id) else "memory")
         current = _now(case_id)
-    key = case_id, store
     with _cache_lock:
-        found = _cache.get(key)
-        if found is not None and (found.revision, found.registry) == current and not found.closed:
-            found.used = time.monotonic()
+        if found := _available(case_id, store, current, _CASE):
             return found
-    # A cold SQL question on the ledger can arrive while a reread owns
-    # the writer. Copy every ledger column and row, including all facts and
-    # conflicts, without first computing unrelated canvas groupings. A full
-    # copy always wins. Never lend this one to schema, drill or summary.
-    ledger_only = store == "file" and _ledger_request(query)
-    if ledger_only:
-        key = case_id, store, "ledger_rows"
+    # A cold ledger question can arrive while a reread owns the writer.
+    # Keep every observation and fact, including conflicts, without first
+    # computing the canvas groupings. Schema, drill and summary need it all.
+    scope = _ledger_request(query) if store == "file" else _CASE
+    key = case_id, store, scope
+    if scope != _CASE:
         with _cache_lock:
-            found = _cache.get(key)
-            if found is not None and (found.revision, found.registry) == current and not found.closed:
-                found.used = time.monotonic()
+            if found := _available(case_id, store, current, scope):
                 return found
-    fresh = build(case_id, store=store, ledger_only=True) if ledger_only else build(case_id, store=store)
+    fresh = build(case_id, store=store, scope=scope) if scope != _CASE else build(case_id, store=store)
     try:
         with analysis_snapshot.registration_read(case_id):
             current = _now(case_id)
@@ -786,12 +826,9 @@ def snapshot(case_id, *, store=None, query=None):
         raise
     with _cache_lock:
         # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
-        newer = next((item for one, item in _cache.items() if one[0] == case_id and (item.revision, item.registry) == current and not item.closed
-                      and (ledger_only or not item.ledger_only)
-                      and (one == key or one == (case_id, store) or (fresh.revision, fresh.registry) != current)), None)
-        if newer is not None:
-            newer.used = time.monotonic()
-        elif (fresh.revision, fresh.registry) == current:
+        late = (fresh.revision, fresh.registry) != current
+        newer = _available(case_id, None if late else store, current, scope)
+        if newer is None and not late:
             # An earlier revision goes however it was kept: the case may have been a large one then.
             stale = [_cache.pop(one) for one in [*_cache] if one == key or one[0] == case_id and (_cache[one].revision, _cache[one].registry) != (fresh.revision, fresh.registry)]
             _cache[key] = fresh
@@ -799,7 +836,7 @@ def snapshot(case_id, *, store=None, query=None):
     if newer is not None:
         fresh.close()
         return newer
-    if (fresh.revision, fresh.registry) != current:
+    if late:
         # An older full copy must not evict a more recent ledger-only
         # one, nor can the latter answer a question about other tables.
         fresh.close()
@@ -950,6 +987,10 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
             if snap.ledger_only and checked.tables != ("ledger_rows",):
                 raise QueryError("table", "该读取只包含本案的生效流水。")
+            if snap.scope == _POSTINGS:
+                from .. import native
+                if not native.core or not native.core.posting_query(checked.tree):
+                    raise QueryError("table", "本次读取未含所需的全部流水字段。")
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
         snap.stopped = stopped = threading.Event()
