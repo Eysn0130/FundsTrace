@@ -272,7 +272,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
-          }) : <ImportCellValue>{revoked ? '—' : name || '—'}</ImportCellValue>}
+          }) : !party && <ImportCellValue>{revoked ? '—' : name || '—'}</ImportCellValue>}
             {flags?.values.map(row => <div className="ft-column-choice ft-direction-value" key={row.value}>
               <span>{row.value}<small>{row.rows} 行</small></span>
               <select aria-label={`“${row.value}”的收支含义，${location}`} disabled={disabled || item.phase !== 'ready' || !item.preview?.ready_evidence}
@@ -286,7 +286,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
                 <option value="">未指定</option>
                 {Object.entries(partyUses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
-              {party.waiting > 0 && <small>{party.waiting} 行</small>}
+              {!use && party.waiting > 0 && <small>{party.waiting} 行</small>}
             </div>}</td>
           <td data-reason={cell?.reason ?? undefined}
             data-tone={unsaid || party && !deciding && (!use || use === party.use && party.waiting > 0) ? 'warning' : party && !deciding ? 'success' : revoked ? 'muted' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
