@@ -428,6 +428,63 @@ def _late_day(parser, headers, profile, found, clocks):
         found["trade_time"] = [*trial["trade_time"], *items]
 
 
+def prefer_working_day(parser, headers, found, region_rows):
+    """Read 工作日期 with its own 工作时间 where 入帐时间 stands beside them: the day and the clock of one moment belong
+    together, and the day of the booking stays a note (administrator's mapping, ruling of 2026-12-29)."""
+    names = [parser._norm(parser._text(header)) for header in headers]
+    items = found.get("trade_time", ())
+    if (names.count("工作日期") != 1 or names.count("工作时间") != 1 or len(items) != 1 or items[0].get("index") is None
+            or not _BOOKED_AT.fullmatch(names[items[0]["index"]]) or found.get("time_part")):
+        return
+    day, clock = names.index("工作日期"), names.index("工作时间")
+    rows = [row for row in region_rows[0][region_rows[1]:] if row and len(row) == len(headers) and parser._posted_day(parser._text(row[day])) is not None]
+    clocks = [text for row in rows if (text := parser._text(row[clock]).strip())]
+    if clocks and all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text) for text in clocks):
+        found["trade_time"] = [{**items[0], "index": day, "source_name": parser._text(headers[day]), "booked_beside": items[0]["index"]}]
+
+
+def opening_way(parser, rows, header, candidates):
+    """{line: "in" or "out"} of the first payment of a book, by the balance the statement opens with (期初余额).
+
+    Read only where every later balance moves by its row's amount, in one order throughout, one own account at most is
+    written, one opening balance is stated, and it differs from the first balance by exactly the amount of that row."""
+    amounts, balances = candidates.get("amount", ()), candidates.get("balance", ())
+    if (len(amounts) != 1 or len(balances) != 1 or "index" not in amounts[0] or "index" not in balances[0]
+            or any(candidates.get(field) for field in ("direction", *_SIDES, "payer_account", "payee_account"))):
+        return {}
+    figure = lambda row, item: parser._money(parser._value(row, item), item)[0] if parser._text(parser._value(row, item)).strip() else None
+    stated, lines, owns = set(), [], set()
+    for row in rows[:header - 1]:
+        cells = [text for cell in row or () if (text := parser._text(cell).strip())]
+        for at, text in enumerate(cells):
+            if match := _OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", text)):
+                stated.add(parser._money(match[1] or (cells[at + 1] if at + 1 < len(cells) else ""), {"factor": 1})[0])
+    for line, row in enumerate(rows[header:], header + 1):
+        if not row or not any(parser._text(cell).strip() for cell in row):
+            continue
+        amount, balance = figure(row, amounts[0]), figure(row, balances[0])
+        if not amount and balance is not None and not lines and any(_OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", parser._text(cell).strip())) for cell in row):
+            stated.add(balance)
+        elif amount and balance is not None and any(parser._time(parser._value(row, item)) is not None for item in candidates.get("trade_time", ())):
+            lines.append((line, abs(amount), balance))
+            owns |= {text for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item and (text := parser._text(parser._value(row, item)).strip())}
+        elif amount or balance is not None:
+            break
+    if len(stated) != 1 or None in stated or len(lines) < 2 or len(owns) > 1:
+        return {}
+    [opening], steps = stated, list(zip(lines, lines[1:]))
+    down = all(abs(after[2] - before[2]) == after[1] for before, after in steps)
+    up = all(abs(after[2] - before[2]) == before[1] for before, after in steps)
+    if down == up:
+        return {}
+    line, amount, balance = lines[0] if down else lines[-1]
+    return {line: "in" if balance > opening else "out"} if abs(balance - opening) == amount else {}
+
+
+_OPENS_WITH = re.compile(r"(?:期初|上期|上日|昨日|上月|承前|承前页|上页|起始)(?:账户|帐户)?(?:余额|餘額|结余|結餘|结存|結存)\s*(?::\s*([-+]?[0-9][0-9,]*(?:\.[0-9]+)?)?)?\s*元?")
+_BOOKED_AT = re.compile("[入记過过][账帐](?:日期?|时间|日期时间)")
+
+
 def pair_clock(parser, headers, profile, found, region_rows, dated):
     """Give the one clock column of a table to its day (入账时间 09:30 beside 发生日期).
 

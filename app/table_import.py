@@ -3075,6 +3075,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 rows.append(table_unseen_headings.dated_rows(sys.modules[__name__], profile, found, region_rows, len(headers)))
             return rows[0] if rows else []
         if region_rows is not None:
+            table_unseen_headings.prefer_working_day(sys.modules[__name__], headers, found, region_rows)
             table_unseen_headings.pair_clock(sys.modules[__name__], headers, profile, found, region_rows, dated)
         table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
         if region_rows is not None:
@@ -12339,6 +12340,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 party_direction = "in"
         witness = (table_contracts.same_entry_direction(source_contract, amount, paired_before, after)
                    if sign is not None and not coded_native else None)
+        opened = None if witness or sign is None or coded_native or sign["status"] == table_amount_sign.DECIDED else amount_sign.get("opened")
+        if opened in sign["candidates"] if opened else False:
+            witness = opened
         if witness and not sign.get("forced") and (
                 sign["status"] != table_amount_sign.DECIDED and witness in sign["candidates"]
                 or sign["column"] and split_negative and witness != sign["direction"]):
@@ -12348,7 +12352,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             explicit_direction = sign["flag"] if sign["flag"] == witness else None
             direction = witness
             split_direction = None
-            notes["sign_convention"] = table_amount_sign.WITNESS_CONVENTION
+            notes["sign_convention"] = table_amount_sign.OPENED_CONVENTION if opened else table_amount_sign.WITNESS_CONVENTION
         elif (witness and sign["status"] == table_amount_sign.DECIDED and witness != sign["direction"]):
             # D4 item 6: a written, consistent direction stands; the balances
             # only record a breakpoint.
@@ -18026,7 +18030,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
     outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
         sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
-    coded_columns, carried_days = {}, {}
+    coded_columns, carried_days, opened_books = {}, {}, {}
     unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.clocks_and_parties() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
         text for sheet in sheets for row in sheet["rows"] if row
@@ -18959,6 +18963,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          table_structure_reading.clocks_and_parties() and not sign_card and sign_book["kind"] not in {"owed", "unclear"}),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pairs, sheet["path"], row, whole=True),
+                                 "opened": _carried(opened_books, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
+                                                    lambda: table_unseen_headings.opening_way(sys.modules[__name__], raw_rows, document["header_rows"][-1], candidates)).get(index)
+                                 if unsaid and document["header_rows"] and sign_book["kind"] is None and not sign_card else None,
                                  "stated_flags": {} if _row_answered(sheet["path"], index) else _stated_flags(
                                      sheet["path"], first_header(headers), candidates),
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
@@ -19117,6 +19124,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, candidates))[0]):
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[beside[0]['index']], profile))}"
                     structure_notes["clock"] = f"原表的时刻「{beside[1]}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"
+                if structure and result is not None and (beside := next((item["booked_beside"] for item in candidates.get("trade_time", ()) if "booked_beside" in item), None)) is not None:
+                    structure_notes["time"] = f"交易时间取自{_text(headers[candidates['trade_time'][0]['index']])}及其时刻；{_text(headers[beside])}写的是「{_text(row[beside])}」"
                 if structure and result is not None and any(
                         "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
                     structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"

@@ -208,6 +208,7 @@ BREAKPOINT_NOTE = "写明且一致的收付方向与余额链不符，方向不�
 SIGN_CONVENTION = "原金额符号：负为本方支出、正为本方收入（无收付标志）"
 AGREEING_CONVENTION = "收付标志与原金额符号一致：负为本方支出"
 WITNESS_CONVENTION = "按同笔前后账面余额认定收付方向"
+OPENED_CONVENTION = "本册写明的期初余额与本行余额之差正好是本行金额，按余额增减认定收付方向"
 RUNNING_CONVENTION = "按同一本方账簿的余额链（前后余额闭合）认定收付方向"
 COLUMN_CONVENTION = "收入／支出列与多数行反号的一行按该列反向：收入列负数为流出，支出列负数为流入"
 NOTATION_CONVENTION = "收入／支出列整列同号，符号只是写法，按列认定方向"
