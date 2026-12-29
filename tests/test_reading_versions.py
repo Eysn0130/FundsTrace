@@ -29,6 +29,9 @@ def test_every_version_up_to_the_present_one_may_be_recorded(name):
     if name == "table_structure":
         expected.remove("table-structure-reading-v15")
         expected.add("table-structure-62d3-v15")
+    if name == "posting_identity":
+        expected.remove("posting-identity-v13+unmapped-source-reference-v5")
+        expected.add("posting-identity-v13+unmapped-source-reference-v5+62d3")
     assert importer.SOURCE_READINGS[name] == expected
 
 

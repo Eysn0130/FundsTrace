@@ -27,7 +27,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from itertools import combinations, islice, product
 import json
 from operator import ge
@@ -44,7 +44,7 @@ from . import balance_chain, comparison_keys, counterparty, native
 # same_side_folds; a case read under v1 (stored only) is read again.
 # A derived policy, deliberately distinct from later upstream ledger identities.
 # Recheck earlier folds at cold open even when their original facts have not changed.
-POLICY = "ledger-identity-v2+62d3-clock-1"
+POLICY = "ledger-identity-v2+62d3-clock-2"
 
 
 class Bar(NamedTuple):
@@ -1676,6 +1676,68 @@ def _listed_together(records, tables):
     return bool(common)
 
 
+def _matching_runs(groups, opening, closing, print_rows):
+    """Return an occurrence index per observation if every active listing proves the same run.
+
+    A list of balances that comes back to one it visited cannot establish
+    the number of payments by its net change. Each original (table and own
+    number) must give one contiguous sequence, readable in only one direction
+    from or to a known external balance. Preserve every visit to the same
+    movement. Never use flow IDs or import order to choose between visits.
+    """
+    from .money import money_cents
+
+    if not groups or opening is None and closing is None:
+        return {}
+    listings = {}
+    for leg, records in groups:
+        if (leg.direction not in (-1, 1) or leg.balance is None or leg.amount is None or leg.amount <= 0
+                or len({peer for _, _, peer, _ in records}) != 1 or not counterparty.given(records[0][2])):
+            return {}
+        end = money_cents(leg.balance)
+        start = end - money_cents(leg.amount) * leg.direction
+        for flow, raw, _, member in records:
+            if not raw or not print_rows.get(flow):
+                return {}
+            for table, row in print_rows[flow]:
+                if row is None:
+                    return {}
+                listings.setdefault((table, raw, member), []).append((row, flow, leg, start, end))
+
+    def fits(run):
+        tick, point = run[0][2].low, run[0][3]
+        if opening is not None and point != opening:
+            return False
+        for _, _, leg, start, end in run:
+            tick = max(tick, leg.low)
+            if point != start or tick > leg.high:
+                return False
+            point = end
+        return point != run[0][3] and (closing is None or point == closing)
+
+    reference, aligned = None, {}
+    for run in listings.values():
+        run.sort(key=lambda item: item[0])
+        if any(r[0] != run[0][0] + i for i, r in enumerate(run)):
+            return {}
+        forward, backward = fits(run), fits(run[::-1])
+        if forward == backward:
+            return {}
+        if backward:
+            run.reverse()
+        signature = [row[2] for row in run]
+        if reference is None:
+            if len(set(signature)) == len(signature):
+                return {}
+            reference = signature
+        elif signature != reference:
+            return {}
+        for index, (_, flow, *_) in enumerate(run):
+            if aligned.setdefault(flow, index) != index:
+                return {}  # A former registration already collapsed different occurrences.
+    return aligned
+
+
 def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     """``{flow: (leg, held, ledger, payer, payee, beside)}``: records of one ledger that state one leg more
     than once, for a record counted with another the ends that leg is read by (``_ends``), and for one of
@@ -1826,6 +1888,21 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                 elif len(stated_here) > 1 and not runs_in:
                     if stamp not in simple:
                         simple[stamp] = _single_pass(stated_here)
+                        if not simple[stamp]:
+                            # Keep only intervals whose every movement has been
+                            # observed under multiple numbers. Every print,
+                            # not only the challenged movement, has to agree.
+                            placed = [(m, stated.get((stamp, m), ())) for m in stated_here]
+                            if all(len({r[3] for r in entries}) >= 2 and
+                                   len(entries) == sum(stated_here[m].values()) for m, entries in placed):
+                                earlier = instants[before] if before is not None else (set(), set())
+                                later = instants[after] if after is not None else (set(), set())
+                                opening = earlier[0] - earlier[1]
+                                closing = later[1] - later[0]
+                                if (opening or closing) and None not in opening | closing and (
+                                        len(opening) == int(before is not None)
+                                        and len(closing) == int(after is not None)):
+                                    intervals.append((placed, next(iter(opening), None), next(iter(closing), None)))
                     if not simple[stamp]:
                         check_listing.update(flow for flow, *_ in records)
             groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
@@ -1844,7 +1921,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
         and date_part('microsecond',trade_time)=0
         and (trade_time_utc is not null or trade_time<>trade_time::date)""", [*scope, books])}
     minutes = time_precision.whole_minutes(case_id, whole)
-    ambiguous, check_listing = set(), set()
+    ambiguous, check_listing, intervals = set(), set(), []
     written, stands, peers, holders = {}, {}, {}, {}
     with comparison_keys.rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
             serial,trade_time_utc as utc,own_name,
@@ -1919,6 +1996,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
             peer = row["self_account"]
             peer_books.add(joined.get(peer, (peer,))[0])
     supported, vouchers = set(), {}
+    print_rows = {flow: [] for placed, *_ in intervals for _, entries in placed for flow, *_ in entries}
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
     for start in range(0, len(flows), 16384):
         batch = flows[start:start + 16384]
@@ -1928,7 +2006,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                     join import_source_operations op
                         on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
                     where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])))
-                select fs.flow_id,fs.source_id,r.member_path,
+                select fs.flow_id,fs.source_id,r.member_path,r.source_row,
                 case when fs.flow_id in (select unnest(?::bigint[]))
                           or contains(r.details_json,'independent_voucher_reference')
                      then json_extract_string(r.details_json,'$.source_field_evidence') end cells,
@@ -1937,7 +2015,10 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                 from import_records r join links fs on r.source_id=fs.source_id and r.record_no=fs.source_row
                 where r.case_id=?""",
                             [case_id, batch, [flow for flow in batch if flow in serials], case_id]):
-            tables.setdefault(row["flow_id"], []).append((row["source_id"], row["member_path"]))
+            table = row["source_id"], row["member_path"]
+            tables.setdefault(row["flow_id"], []).append(table)
+            if row["flow_id"] in print_rows:
+                print_rows[row["flow_id"]].append((table, row["source_row"]))
             if row["cells"]:
                 cells = json.loads(row["cells"])
                 if extra := _vouchers(cells):
@@ -1948,8 +2029,17 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     # Spelling and card aliases can already have made two raw identifiers
     # one key before _joined. The alias cannot clear a holder conflict.
     conflicted = {key for key, names in holders.items() if _holder_conflict(names)}
+    ordered = {}
+    if intervals:
+        from .money import money_cents
+        for placed, opening, closing in intervals:
+            matched = _matching_runs(placed, money_cents(opening) if opening is not None else None,
+                                     money_cents(closing) if closing is not None else None, print_rows)
+            if matched and not balance_chain.off_chain(case_id, matched):
+                ordered.update(matched)
+        check_listing.difference_update(ordered)
     found = {}
-    for records, opening, continues, continued, ledger, _, several in _apart_in_each(groups, tables, peers):
+    for records, opening, continues, continued, ledger, _, several in _apart_in_each(groups, tables, peers, ordered):
         if several is not None:
             beside.update(dict.fromkeys(records, (several, ledger)))
             if len(records) == 1:
@@ -1981,7 +2071,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     return finish(found, written, stands, peers)
 
 
-def _apart_in_each(groups, tables, peers):
+def _apart_in_each(groups, tables, peers, ordered):
     """``groups`` with each that joined exports state several times apiece made one a posting, and last the
     first record of the group it was, or None where it is whole.
 
@@ -1992,6 +2082,13 @@ def _apart_in_each(groups, tables, peers):
     of one counterparty go together first, then those that name none.
     """
     for records, *rest in groups:
+        if ordered and all(flow in ordered for flow in records):
+            by_visit = {}
+            for flow, reading in records.items():
+                by_visit.setdefault(ordered[flow], {})[flow] = reading
+            for visit in by_visit.values():
+                yield (visit, *rest, None)
+            continue
         places = {}
         for flow, (raw, member) in records.items():
             for table in tables.get(flow, ()):
@@ -2232,7 +2329,10 @@ def _compared(case_id):
         _, places, _, segments = balance_chain._ledger_segments(case_id, withheld)
         for segment in {scope for pairs, _ in places.values() for scope, _ in pairs}:
             withheld.update(flow for _, _, flow in segments[segment][2])
-    with comparison_keys.reading(case_id):
+    # The largest stored cent value and even a bigint number of copies
+    # fit in 58 digits. A caller's display precision cannot round a link.
+    with localcontext() as arithmetic, comparison_keys.reading(case_id):
+        arithmetic.prec = max(arithmetic.prec, 58)
         found, held, links = _joined(case_id, withheld)
         _step()
         return found, held, _leg_folds(case_id, found, links, withheld=withheld)

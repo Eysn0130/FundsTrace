@@ -730,10 +730,11 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v11: number cells nobody can compare leave the balance after the posting to tell (_same_balance_posting).
 # v12 (user ruling of 2026-12-24): two rows that both write a transaction number, or a balance after the
 # posting, and write them differently are two postings, whatever text of theirs reads otherwise (_states_another).
-POSTING_IDENTITY_VERSION = 12
+# 62d3 v13: the running balance can require two equal payments under one batch number.
+POSTING_IDENTITY_VERSION = 13
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
-POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
+POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}+62d3"
 # From this duplicate reading on a commit reads every complete member with
 # its unnamed cells (``_capture_numbers``): a source recording it states the
 # unnamed text of its complete members, stored or none (review of 1866aa1, B1).
@@ -2233,6 +2234,122 @@ def _hold_historical_postings(candidates, records, posting, file_of, repeats, he
                     existing[pos] = selected
 
 
+def _paid_again(plan, rows, positions, held):
+    """A tight run of the same payment, its return and the payment again.
+
+    A batch number need not identify a payment. Check the actual running
+    balances on *both* sides of the printed run in either file order. The
+    surrounding postings must require all occurrences. A gap, another book,
+    a sign conflict or a reversal cannot supply a return.
+    """
+    from app.money import money_cents
+
+    if len(positions) < 2:
+        return False
+    first, last = min(positions), max(positions)
+    records = plan["records"]
+    if (first < 2 or last >= len(records) or last - first != 2 * (len(positions) - 1)
+            or set(positions) != set(range(first, last + 1, 2))):
+        return False
+    member = records[first - 1]["member_path"]
+    headings = [c.get("column") for c in plan.get("mapping_evidence", ())
+                if c.get("member_path") == member and c.get("field") == "balance"]
+    if not headings or not all(map(balance_chain.eligible_heading, headings)):
+        return False
+    book = rows[first].get("self_account")
+    currency = rows[first].get("currency")
+    if not book or not currency:
+        return False
+    run = []
+    previous = None
+    for pos in range(first - 1, last + 2):
+        record = records[pos - 1]
+        details = record.get("details") or {}
+        row = rows.get(pos)
+        if (not row or pos in held or record["member_path"] != member or record["record_no"] != pos
+                or previous is not None and record["source_row"] != previous + 1
+                or row.get("self_account") != book or row.get("currency") != currency
+                or balance_chain.reversal_break(details)
+                or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK):
+            return False
+        previous = record["source_row"]
+        clock = same_ledger_repeat.moment(row)
+        amount = same_ledger_repeat.decimal(row.get("amount"))
+        balance = same_ledger_repeat.decimal(row.get("balance"))
+        paid, received = row.get("payer_account") == book, row.get("payee_account") == book
+        if not clock or amount is None or amount <= 0 or balance is None or paid == received:
+            return False
+        (basis, start), dated = clock
+        end = (start.replace(hour=23, minute=59, second=59, microsecond=999999) if dated
+               else same_ledger_repeat.latest(start, details))
+        after = money_cents(balance)
+        before = after + (1 if paid else -1) * money_cents(amount)
+        run.append((basis, start, end, before, after))
+    if len({row[0] for row in run}) > 1 or run[1][3] == run[1][4]:
+        return False
+
+    def closes(ordered):
+        tick, balance = ordered[0][1], ordered[0][3]
+        for _, low, high, enters, leaves in ordered:
+            tick = max(tick, low)
+            if tick > high or balance != enters:
+                return False
+            balance = leaves
+        # With one print missing the two bounding balances would disagree.
+        return ordered[0][4] != ordered[-1][3]
+
+    return closes(run) or closes(run[::-1])
+
+
+def _same_visits(positions, rows, history):
+    """Narrow already eligible links to a unique visit of the same printed run.
+
+    A stable sort of two equal debits cross-links the originals when the
+    second export is newest first. Look up the complete run, including its
+    two bounding rows, in each registered member. A gap, a second occurrence
+    or any disagreement for that flow leaves no choice of a particular visit.
+    No historical number or flow order establishes a new link.
+    """
+    def identity(item):
+        return (importer._posting_key(item), item.get("self_account") or "", item.get("self_name") or "")
+
+    result = {i: set() for i in positions}
+    left, right = min(positions) - 1, max(positions) + 1
+    timeline = range(left, right + 1)
+    if not history or any(_key(rows[i]) not in history for i in timeline):
+        return result
+    runs = defaultdict(dict)
+    members = defaultdict(set)
+    for key in {_key(rows[i]) for i in timeline}:
+        for fid, old, source, member, _, number, _ in history[key]:
+            line = source, member
+            entry = fid, identity(old)
+            listed = runs[line]
+            if listed.setdefault(number, entry) != entry:
+                listed[number] = None
+            members[fid].add((line, number))
+    sequence = [identity(rows[i]) for i in timeline]
+    placed = defaultdict(lambda: defaultdict(set))
+    for line, listed in runs.items():
+        for start, entry in listed.items():
+            if not entry or entry[1] != sequence[0]:
+                continue
+            for step in (-1, 1):
+                if not all((part := listed.get(start + j * step)) and part[1] == expected
+                           for j, expected in enumerate(sequence)):
+                    continue
+                for i in positions:
+                    number = start + (i - left) * step
+                    fid = listed[number][0]
+                    placed[fid][i].add((line, number))
+    for fid, visits in placed.items():
+        if len(visits) == 1:
+            (i, matched), = visits.items()
+            if matched == members[fid]:
+                result[i].add(fid)
+    return result
+
+
 def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, *, evidence, container,
                          historical, implicit, alternatives, file_of, order):
     """Write rows the balance proves repeats of one posting of their own ledger as its duplicates (I7).
@@ -2975,6 +3092,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if _alternate(original_here, None) or archived and original_here is None:
                 loud_rows.append(index)
 
+        paid_again = {}
+        if within:
+            for indices in alike_rows.values():
+                if len(indices) > 1:
+                    places = [present[index][0]["_source_row"] for index in indices]
+                    if all(pos in by_position for pos in places) and _paid_again(plan, by_position, places, held):
+                        paid_again.update(_same_visits(places, by_position, history))
+
         def twins(row, path):
             number = row["_source_row"]
             if number not in twin_rows:
@@ -3354,6 +3479,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 relation = None
                 if (within and peer is not item and file_of(member) == file_of(peer_member)
                         and facts(item) == facts(peer)):
+                    if pos in paid_again and peer["_source_row"] in paid_again:
+                        separated(pos, ({}, {}), [], "同表", basis="apart", note=(
+                            "两条相同的收付记录之间余额已回到原值，前后余额须两次入账才相符，分别登记。"))
+                        continue
                     if not original or not other:
                         # A row that cannot be read is unknown: inside one file
                         # never one posting with another (H3).
@@ -3819,6 +3948,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         if leader in assigned:
                             continue
                         joinable = reading[leader][1]
+                        if leader in paid_again:
+                            # Preserve the full comparison in reading. Physical
+                            # replays took their own rows first. For new prints
+                            # the proof can narrow a choice, never add one.
+                            same = paid_again[leader].intersection(joinable)
+                            joinable = list(same) if len(same) == 1 else []
                         slot = next((slot for slot in [("flow", fid) for fid in joinable] + new_slots if slot not in used), None)
                         if slot is None:
                             slot = ("new", leader)
@@ -3851,7 +3986,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                slot[1] if slot[0] == "flow" else None)
                         if fid is not None:
                             plan.setdefault("_card_existing_postings", {})[pos] = fid
-                            if reading[pos][0] is None and len(reading[pos][1]) > 1:
+                            if pos not in paid_again and reading[pos][0] is None and len(reading[pos][1]) > 1:
                                 alternatives[pos] = reading[pos][1]
                         # The writer keeps one flow per posting of these facts.
                         plan.setdefault("_card_posting_keys", {})[pos] = (DISTINCT_REFERENCE, token, None, pos)

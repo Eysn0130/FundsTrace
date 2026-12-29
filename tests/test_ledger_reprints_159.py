@@ -52,7 +52,7 @@ def _money(cents):
     return Decimal(_price(cents))
 
 
-def _check_sources(case, truth, originals):
+def _check_sources(case, truth, originals, *, descending=()):
     """Check every printed occurrence, including two uploads of the very same bytes."""
     expected = Counter(hashlib.sha256(blob).hexdigest() for _, blob in originals)
     rows = db.q_raw("""
@@ -69,9 +69,13 @@ def _check_sources(case, truth, originals):
     assert Counter(digests.values()) == expected
     assert Counter((row["source_id"], row["source_row"]) for row in rows) == Counter(
         (source, offset + 2) for source in digests for offset in range(len(OWN) * len(truth)))
-    kept = defaultdict(set)
+    reverse = {hashlib.sha256(blob).hexdigest() for _, blob in descending}
+    kept, members = defaultdict(set), defaultdict(set)
     for row in rows:
         book, number = divmod(row["source_row"] - 2, len(truth))
+        if row["sha256"] in reverse:
+            number = len(truth) - 1 - number
+        members[number].add(row["id"])
         stamp, other, delta, balance, serial = truth[number]
         own = OWN[book]
         ends = (other, own) if delta > 0 else (own, other)
@@ -82,7 +86,7 @@ def _check_sources(case, truth, originals):
         kept[number].add(row["kept"])
     observed = {row["id"] for row in rows}
     assert {row["id"] for row in db.q_raw("select id from flows where case_id=?", [case])} == observed
-    assert all(ids <= observed for ids in kept.values())
+    assert all(ids <= members[n] for n, ids in kept.items())
     # A missing posting and a repeat can cancel out in both the count and total.
     assert len(kept) == len(truth)
     assert {n: len(ids) for n, ids in kept.items() if len(ids) != 1} == {}
@@ -168,3 +172,184 @@ def test_balance_path_needs_one_continuous_visit_in_clock_order():
             assert not account_identity._single_pass([a, b, *rest])
     assert not account_identity._single_pass([move(1, 2, 7), move(2, 3, 4)])
     assert not account_identity._single_pass([move(1, 2), move(2, 1)])
+
+
+def _twice(serial):
+    # The two debits share a time, amount and counterparty and both end at
+    # exactly the same balance. The intervening refund requires BOTH.
+    later = postings()[8:68]
+    point = later[0][3] - later[0][2]
+    return [(datetime(2040, 12, 1), later[0][1], delta, point + extra, ref)
+            for delta, extra, ref in [(70003, 10001, "SYN-SEED"), (-10001, 0, serial),
+                                      (10001, 10001, "SYN-RETURN"), (-10001, 0, serial)]] + later
+
+
+@pytest.mark.parametrize("serial", ["", "SYN-BATCH-1"])
+@pytest.mark.parametrize("descending", [False, True])
+def test_returned_and_paid_again(client, make_case, database, serial, descending):
+    case = make_case("SYN two identical debits")
+    truth = _twice(serial)
+    assert len(truth) == 64 and sum(abs(item[2]) for item in truth) == 1_908_655
+    title, blob = carrier("A", truth)
+    a = (title, blob.replace(b"20401201000000", b"2040-12-01"))
+    b = carrier("B", truth[::-1] if descending else truth)
+
+    def check(originals, cid=case):
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(60) and account_identity.unread(int(cid)) is None
+        _check_sources(cid, truth, originals, descending=[b] if descending else [])
+        stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+        assert (stats["flows"], stats["amount_totals"]) == (64, [{"currency": "CNY", "amount": "19086.55"}])
+
+    first = register(client, case, a)
+    check([a])
+    register(client, case, b)
+    check([a, b])
+    if descending:
+        cold_reopen(database)
+        check([a, b])
+        restored = import_package(client, exported(client, case)).raise_for_status().json()["case_id"]
+        check([a, b], restored)
+        assert withdraw(client, case, first) == 200
+        check([b])
+        register(client, case, a)
+        check([b, a])
+
+
+def test_matching_runs_needs_complete_agreeing_prints_and_an_outside_balance():
+    from decimal import localcontext
+
+    stamp = datetime(2041, 1, 1)
+
+    def move(before, after, second=0):
+        at = stamp + timedelta(seconds=second)
+        return account_identity._Movement(_money(abs(after - before)), _money(after),
+                                          1 if after > before else -1, at, at, "", (at, None))
+
+    def read(left, right, *, opening=103, closing=109, last=13, reuse=False):
+        rows, links = defaultdict(list), defaultdict(list)
+        for n, seq in enumerate((left, right)):
+            for i, leg in enumerate(seq):
+                flow = 4 * n + (1 if i == 3 and reuse and n == 0 else i)
+                if not links[flow]:
+                    rows[leg].append((flow, OWN[n], "9902000000000013", OWN[n]))
+                links[flow].append(((n, ""), last if n and i == 3 else 10 + i))
+        return account_identity._matching_runs(rows.items(), opening, closing, links)
+
+    a, b, c = move(103, 105), move(105, 103), move(105, 109)
+    seq = [a, b, a, c]
+    with localcontext() as ctx:
+        ctx.prec = 1
+        assert read(seq, seq[::-1]) == dict(enumerate([0, 1, 2, 3, 3, 2, 1, 0]))
+        assert read(seq, seq, opening=None)
+        assert read(seq, seq, closing=None)
+        assert not read(seq, seq, opening=None, closing=None)
+        assert not read(seq, seq, opening=102)
+        assert not read(seq, seq, closing=110)
+        assert not read(seq, seq, last=14)
+        assert not read(seq, seq, reuse=True)
+        assert not read(seq, seq[:2])
+        assert not read(seq, [a, b, c, a])
+        assert not read(seq, [a, b, a, c._replace(amount=_money(3))])
+        assert not read([a, b, a], [a, b, a], closing=105)  # ambiguous orientation
+        impossible = [a, b, a, move(105, 109, -1)]
+        assert not read(impossible, impossible)
+
+
+def test_distinct_prints_require_both_anchors_one_currency_and_no_reversal():
+    from copy import deepcopy
+    from decimal import localcontext
+
+    from app.services.import_posting_overlap import _paid_again
+
+    lines = [("贷", "10.00", "70.01"), ("借", "9.99", "60.02"), ("贷", "9.99", "70.01"),
+             ("借", "9.99", "60.02"), ("贷", "0.03", "60.05")]
+    rows = {}
+    for pos, (kind, amount, balance) in enumerate(lines, 1):
+        payer, payee = OWN if kind == "借" else OWN[::-1]
+        rows[pos] = dict(trade_time="2041-01-01", self_account=OWN[0], payer_account=payer,
+                         payee_account=payee, amount=amount, balance=balance, currency="CNY")
+    plan = {"records": [dict(member_path="a", record_no=i, source_row=i + 1) for i in rows],
+            "mapping_evidence": [dict(member_path="a", field="balance", column="余额")]}
+
+    def proves(*, row=None, detail=None, held=(), index=3, record=None):
+        data = deepcopy(plan)
+        data["records"][index - 1].update(details=detail, **(record or {}))
+        source = {**rows, index: {**rows[index], **(row or {})}}
+        return _paid_again(data, source, [2, 4], held)
+
+    with localcontext() as ctx:
+        ctx.prec = 1
+        assert proves()
+        assert _paid_again(plan, {6 - n: r for n, r in rows.items()}, [2, 4], set())
+        assert not _paid_again(plan, rows, [1, 3], set())
+        assert not _paid_again(plan, rows, [3, 5], set())
+        for value in ("USD", None, ""):
+            assert not proves(row={"currency": value})
+        for key, value in (("amount", "10.00"), ("balance", None), ("payer_account", OWN[0]),
+                           ("trade_time", "2041-01-02"), ("trade_time_utc", "2041-01-01"),
+                           ("self_account", OWN[1])):
+            assert not proves(row={key: value})
+        for index in range(1, 6):
+            assert not proves(index=index, row={"balance": "70.02"})
+            assert not proves(index=index, record={"member_path": "b"})
+            assert not proves(index=index, record={"source_row": 100})
+            assert not proves(index=index, detail={"source_book_kind": "liability"})
+            assert not proves(index=index, detail={"reversal_role": "reversal"})
+            assert not proves(held={index})
+        plan["mapping_evidence"][0]["column"] = "可用余额"
+        assert not proves()
+
+
+def test_matching_a_paid_again_row_must_bind_the_right_visit_in_every_print():
+    from app.services.import_posting_overlap import _key, _same_visits
+
+    a, b = OWN
+
+    def leg(own, peer, amount, after):
+        return dict(trade_time="2040-01-01", amount=Decimal(amount), balance=Decimal(after),
+                    currency="CNY", self_account=a, payer_account=own, payee_account=peer)
+
+    rows = dict(enumerate([leg(b, a, "10", "20"), leg(a, b, "5", "15"), leg(b, a, "5", "20"),
+                           leg(a, b, "5", "15"), leg(b, a, "7", "22")], 1))
+
+    def links(*orders):
+        history = defaultdict(list)
+        for source, order in enumerate(orders):
+            for n, fid in enumerate(order):
+                if fid:
+                    row = rows[fid]
+                    history[_key(row)].append((fid, row, source, "", None, n + 3, False))
+        return _same_visits([2, 4], rows, history)
+
+    expected = {2: {2}, 4: {4}}
+    empty = {2: set(), 4: set()}
+    assert links([5, 4, 3, 2, 1]) == expected
+    assert links([1, 2, 3, 4, 5], [5, 4, 3, 2, 1]) == expected
+    assert links([1, 2, 3, 4, 5], [5, 2, 3, 4, 1]) == empty
+    assert links([1, 2, 3, 2, 5]) == empty
+    assert links([1, 2, 0, 3, 4, 5]) == empty
+    assert links([1, 2, 3, 4, 5], [2, 4]) == empty
+
+
+def test_case_comparison_uses_the_last_cent_even_under_low_precision(monkeypatch):
+    from decimal import localcontext
+
+    monkeypatch.setattr(account_identity, "_covered_balances", lambda case: set())
+    from contextlib import nullcontext
+    monkeypatch.setattr(account_identity.comparison_keys, "reading", lambda case: nullcontext())
+    end = Decimal("845771243.73")
+    start = Decimal("845771243.72")
+    moment = datetime(2040, 1, 1)
+    item = account_identity._Movement(Decimal("0.01"), end, 1, moment, moment, "SYN", (moment, None))
+
+    def compared(*args, **kwargs):
+        assert account_identity._before(item) == start
+        return {}, {}, []
+
+    monkeypatch.setattr(account_identity, "_joined", compared)
+    monkeypatch.setattr(account_identity, "_leg_folds", compared)
+    with localcontext() as ctx:
+        ctx.prec = 5
+        account_identity._compared(1)
+        assert ctx.prec == 5

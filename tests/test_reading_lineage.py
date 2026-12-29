@@ -20,6 +20,9 @@ LEGACY = {"table_structure": "table-structure-reading-v14", "cell_reading": "cel
     {"_interpretation_generation": 88, "_readings": {"table_structure": 25, "amount_sign": 28}},
     {"_interpretation_generation": 50, "_reading_family": "different"},
     {"_interpretation_generation": 50},
+    {"_posting_identity_interpretation": 13},
+    {"_interpretation_generation": 51, "_reading_family": "fundstrace-62d3-v1",
+     "_posting_identity_interpretation": 14},
 ])
 def test_unknown_session_cannot_open_as_a_local_case(database, make_case, unknown):
     case = make_case("SYN incompatible")

@@ -41,6 +41,9 @@ def compatible_request(request, generation):
         return False
     version = saved.get("table_structure", request.get("_table_structure_reading"))
     direction = saved.get("amount_sign", request.get("_amount_sign_interpretation"))
+    posting = request.get("_posting_identity_interpretation")
+    if posting is not None and (type(posting) is not int or posting > 13 or posting == 13 and family != FAMILY):
+        return False
     if direction is not None and (type(direction) is not int or direction > 12):
         return False
     if version is None:
@@ -100,7 +103,7 @@ def check_database(con):
         raise IncompatibleDatabase(INCOMPATIBLE)
     if "request_json" in columns.get("import_sessions", ()):
         keys = ("_interpretation_generation", KEY, "_readings", "_table_structure_reading",
-                "_amount_sign_interpretation")
+                "_amount_sign_interpretation", "_posting_identity_interpretation")
         # DuckDB's ordinary JSON exception quotes part of the request.
         rows = con.execute("""select distinct try(json_extract(request_json, ?::varchar[])) from import_sessions
             where request_json is not null""", [["$." + key for key in keys]])
