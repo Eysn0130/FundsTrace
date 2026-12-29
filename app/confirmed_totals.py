@@ -17,6 +17,7 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 """
 from collections import defaultdict
 from decimal import Decimal, localcontext
+from functools import cached_property
 
 from . import db
 
@@ -195,6 +196,26 @@ def questions(case_id):
         return held[1]
 
 
+class Reading:
+    """The state and the questions of a case, looked up once for one answer: every function below takes it in place of the
+    case's id, and what asks for many rows or accounts hands one on. Not to be kept beyond that answer."""
+
+    def __init__(self, case_id):
+        self.case_id = int(case_id)
+
+    @cached_property
+    def state(self):
+        return state(self.case_id)
+
+    @cached_property
+    def questions(self):
+        return questions(self.case_id)
+
+
+def _read(case_id):
+    return case_id if isinstance(case_id, Reading) else Reading(case_id)
+
+
 def split(state, counted, part, counts=None):
     """``{state, confirmed, open}`` of a counted sum (``cnt``, ``amount_totals``) and its open part.
 
@@ -219,21 +240,24 @@ def split(state, counted, part, counts=None):
 
 def whole_case(case_id, counted, counts=None):
     """The split of the case's own sum."""
-    if (now := state(case_id)) != "settled":
-        return split(now, counted, {})
-    found = questions(case_id)
-    return split(now, counted, found.open_part(found.money.keys()), counts)
+    read = _read(case_id)
+    if read.state != "settled":
+        return split(read.state, counted, {})
+    found = read.questions
+    return split(read.state, counted, found.open_part(found.money.keys()), counts)
 
 
 def among(case_id, flow_ids):
     """The payments in question that these records state."""
-    fact_of = questions(case_id).fact_of
+    read = _read(case_id)
+    fact_of = read.questions.fact_of
     return {fact_of[flow] for flow in map(int, flow_ids) if flow in fact_of}
 
 
 def in_question(case_id):
     """The records of payments in question: a selection that holds none of them is confirmed as counted."""
-    return sorted(questions(case_id).fact_of)
+    read = _read(case_id)
+    return sorted(read.questions.fact_of)
 
 
 def open_among(case_id, flow_ids, within=None, account=False):
@@ -241,42 +265,46 @@ def open_among(case_id, flow_ids, within=None, account=False):
 
     ``within``: the records of the whole selection where ``flow_ids`` are one direction of it. ``account``: the sum is
     an account's own, so a row whose direction or party is asked is open too."""
-    if (now := state(case_id)) != "settled":
-        return now, {}
-    return now, questions(case_id).open_part(among(case_id, flow_ids), None if within is None else among(case_id, within), account)
+    read = _read(case_id)
+    if read.state != "settled":
+        return read.state, {}
+    return read.state, read.questions.open_part(among(read, flow_ids), None if within is None else among(read, within), account)
 
 
 def of_records(case_id, flow_ids, transactions):
     """The split of the payments of these records, counted by currency as ``funds_projection.currency_transactions`` does."""
+    read = _read(case_id)
     counted = {"cnt": sum(item["count"] for item in transactions),
                "amount_totals": [{"currency": item["currency"], "amount": item["amount"]} for item in transactions]}
-    if (now := state(case_id)) != "settled":
-        return split(now, counted, {})
-    return split(now, counted, questions(case_id).open_part(among(case_id, flow_ids)), {item["currency"]: item["count"] for item in transactions})
+    if read.state != "settled":
+        return split(read.state, counted, {})
+    return split(read.state, counted, read.questions.open_part(among(read, flow_ids)), {item["currency"]: item["count"] for item in transactions})
 
 
 def selected(case_id, source_sql, params, counted, counts=None):
     """The split of the sum of the records ``source_sql`` selects, a query that has an ``id``."""
-    if (now := state(case_id)) != "settled":
-        return split(now, counted, {})
-    return split(now, counted, questions(case_id).open_part(_selected(case_id, source_sql, params)), counts)
+    read = _read(case_id)
+    if read.state != "settled":
+        return split(read.state, counted, {})
+    return split(read.state, counted, read.questions.open_part(_selected(read, source_sql, params)), counts)
 
 
 def _selected(case_id, source_sql, params):
-    known = questions(case_id).fact_of
-    return among(case_id, [row["id"] for row in db.q_raw(
+    read = _read(case_id)
+    known = read.questions.fact_of
+    return among(read, [row["id"] for row in db.q_raw(
         f"select id from ({source_sql}) _chosen where id in (select unnest(?::bigint[]))", [*params, sorted(known)])]) if known else set()
 
 
 def of_account(case_id, account, counted, incoming, outgoing):
     """An account's splits: ``{certainty, in_certainty, out_certainty, questions_elsewhere}`` beside its counted sums."""
-    now = state(case_id)
-    if now != "settled":
-        return {**{key: split(now, empty, {}) for key, empty in (("certainty", counted), ("in_certainty", incoming), ("out_certainty", outgoing))},
+    read = _read(case_id)
+    if read.state != "settled":
+        return {**{key: split(read.state, empty, {}) for key, empty in (("certainty", counted), ("in_certainty", incoming), ("out_certainty", outgoing))},
                 "questions_elsewhere": 0}
-    found = questions(case_id)
+    found = read.questions
     every, received, made = found.ends.get(account, (_NONE, _NONE, _NONE))
-    return _of_account(now, found, every, received, made, counted, incoming, outgoing)
+    return _of_account(read.state, found, every, received, made, counted, incoming, outgoing)
 
 
 def _of_account(now, found, every, received, made, counted, incoming, outgoing):
@@ -289,31 +317,34 @@ def _of_account(now, found, every, received, made, counted, incoming, outgoing):
 def of_peers(case_id, account, peers):
     """Beside what an account received from each of its counterparties and paid them (``acct``): ``in_certainty`` and
     ``out_certainty`` where a question is open among those payments, or the statements are not compared."""
-    now, found = state(case_id), questions(case_id)
+    read = _read(case_id)
+    found = read.questions
     _, received, made = found.ends.get(account, (_NONE, _NONE, _NONE))
     for peer in peers:
         _, taken, given = found.ends.get(peer["acct"], (_NONE, _NONE, _NONE))
         for way, facts in (("in", received & given), ("out", made & taken)):
-            part = found.open_part(facts, account=True) if now == "settled" else {}
-            if part or now != "settled":
-                peer[f"{way}_certainty"] = split(now, {"cnt": peer[f"{way}_cnt"], "amount_totals": peer[f"{way}_totals"]}, part)
+            part = found.open_part(facts, account=True) if read.state == "settled" else {}
+            if part or read.state != "settled":
+                peer[f"{way}_certainty"] = split(read.state, {"cnt": peer[f"{way}_cnt"], "amount_totals": peer[f"{way}_totals"]}, part)
 
 
 def of_leaf(case_id, account, source_sql, params, counted, incoming, outgoing):
     """``of_account`` for a counterparty of the canvas known by name only: ``source_sql`` selects its records."""
-    if (now := state(case_id)) != "settled":
-        return of_account(case_id, account, counted, incoming, outgoing)
-    every, received, made = (_selected(case_id, f"select id from ({source_sql}) _leaf{where}", [*params, *own])
+    read = _read(case_id)
+    if read.state != "settled":
+        return of_account(read, account, counted, incoming, outgoing)
+    every, received, made = (_selected(read, f"select id from ({source_sql}) _leaf{where}", [*params, *own])
                              for where, own in (("", []), (" where payee_account=?", [account]), (" where payer_account=?", [account])))
-    return _of_account(now, questions(case_id), every, received, made, counted, incoming, outgoing)
+    return _of_account(read.state, read.questions, every, received, made, counted, incoming, outgoing)
 
 
 def open_by_account(case_id):
     """``{account: (whole, received, made)}`` as ``open_part`` gives them, for the accounts whose own sums hold an open
     part; none while nothing may be called confirmed, when an order goes by what is counted."""
-    if state(case_id) != "settled":
+    read = _read(case_id)
+    if read.state != "settled":
         return {}
-    found = questions(case_id)
+    found = read.questions
     parts = {account: (found.open_part(every, account=True), found.open_part(received, every, account=True),
                        found.open_part(made, every, account=True)) for account, (every, received, made) in found.ends.items()}
     return {account: part for account, part in parts.items() if any(part)}
@@ -322,10 +353,11 @@ def open_by_account(case_id):
 def waiting(case_id, selections):
     """For each selection of records, how many of its payments are in question for a reason that is not in it: the
     payment's possible twin is another one, or its own row is asked. Such a payment may not be what the selection says."""
-    found = questions(case_id)
+    read = _read(case_id)
+    found = read.questions
     result = []
     for flow_ids in selections:
-        facts = among(case_id, flow_ids) if found.fact_of else set()
+        facts = among(read, flow_ids) if found.fact_of else set()
         result.append(len(found._meeting(facts, found.money.keys() - facts) | facts & found.asked.keys()) if facts else 0)
     return result
 
@@ -334,21 +366,23 @@ def of_nodes(case_id, source, params, nodes):
     """Beside the sums of a drawing's accounts: ``in_certainty``, ``out_certainty`` and ``questions_elsewhere`` where an
     open question touches them. ``source``: the records the drawing counts, each payment once, on its standing record.
     While nothing may be called confirmed no account says anything: the drawing does (``ledgers_unread``)."""
-    if state(case_id) != "settled":
+    read = _read(case_id)
+    if read.state != "settled":
         return
-    received, made = _standing(case_id, source, params)
+    received, made = _standing(read, source, params)
     for node in nodes if received or made else ():
-        node.update(of_node(case_id, node, received.get(node["account"], ()), made.get(node["account"], ())))
+        node.update(of_node(read, node, received.get(node["account"], ()), made.get(node["account"], ())))
 
 
 def open_by_drawn_account(case_id, source, params):
     """``{account: (received, made)}`` as ``open_part`` gives them, for the accounts of the records ``source`` selects."""
-    if state(case_id) != "settled":
+    read = _read(case_id)
+    if read.state != "settled":
         return {}
-    received, made = _standing(case_id, source, params)
-    found, result = questions(case_id), {}
+    received, made = _standing(read, source, params)
+    found, result = read.questions, {}
     for account in received.keys() | made.keys():
-        ways = [among(case_id, way.get(account, ())) for way in (received, made)]
+        ways = [among(read, way.get(account, ())) for way in (received, made)]
         result[account] = tuple(found.open_part(facts, ways[0] | ways[1], account=True) for facts in ways)
     return result
 
@@ -356,21 +390,23 @@ def open_by_drawn_account(case_id, source, params):
 def of_sides(case_id, sides, row):
     """``in_certainty`` and ``out_certainty`` of a sum an original's own report states (``in_count``, ``in_amount``, ...,
     ``currency``). ``sides``: ``(direction, record)`` of the payments in question it counts."""
-    now, currency = state(case_id), row["currency"] or ""
-    ways = {way: among(case_id, [flow_id for side, flow_id in sides if side == way]) for way in ("in", "out")} if now == "settled" else {}
+    read = _read(case_id)
+    currency = row["currency"] or ""
+    ways = {way: among(read, [flow_id for side, flow_id in sides if side == way]) for way in ("in", "out")} if read.state == "settled" else {}
     result = {}
     for way in ("in", "out"):
-        part = questions(case_id).open_part(ways[way], ways["in"] | ways["out"], account=True) if ways else {}
-        result[way + "_certainty"] = split(now, {"cnt": row[way + "_count"], "amount_totals": [
+        part = read.questions.open_part(ways[way], ways["in"] | ways["out"], account=True) if ways else {}
+        result[way + "_certainty"] = split(read.state, {"cnt": row[way + "_count"], "amount_totals": [
             {"currency": currency, "amount": row[way + "_amount"]}]}, {key: found for key, found in part.items() if key == currency})
     return result
 
 
 def _standing(case_id, source, params):
     """The records payments in question stand on among those ``source`` selects, by the account that received and made."""
+    read = _read(case_id)
     from . import funds_projection
     received, made = defaultdict(set), defaultdict(set)
-    if known := in_question(case_id):
+    if known := in_question(read):
         for row in db.q_raw(funds_projection.totals_cte(f"select f.* from ({source}) f where f.id in (select unnest(?::bigint[]))")
                             + "select id,payer_account payer,payee_account payee from ordinary_facts", [*params, known]):
             received[row["payee"]].add(row["id"])
@@ -380,10 +416,11 @@ def _standing(case_id, source, params):
 
 def of_node(case_id, node, received, made):
     """What ``of_nodes`` adds to one account, by the records of the payments counted as received and as made."""
-    received, made = among(case_id, received), among(case_id, made)
+    read = _read(case_id)
+    received, made = among(read, received), among(read, made)
     if not (every := received | made):
         return {}
-    found = questions(case_id)
+    found = read.questions
     own = found.ends.get(node["account"], (every,))[0] | every
     result = {f"{way}_certainty": split("settled", {"cnt": node[f"{way}_cnt"], "amount_totals": node[f"{way}_totals"]}, part)
               for way, facts in (("in", received), ("out", made)) if (part := found.open_part(facts, every, account=True))}
@@ -394,5 +431,6 @@ def of_node(case_id, node, received, made):
 
 def is_open(case_id, flow_id):
     """Whether the record states a payment in question."""
-    found = questions(case_id)
+    read = _read(case_id)
+    found = read.questions
     return found.fact_of.get(int(flow_id)) in found.open_facts

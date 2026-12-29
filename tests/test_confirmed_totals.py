@@ -1,4 +1,5 @@
 """What is certain of a sum stands apart from what an open question may take away: one calculation, every screen."""
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 import io
@@ -10,7 +11,7 @@ import re
 import openpyxl
 import pytest
 
-from app import account_identity, confirmed_totals, db, table_amount_sign
+from app import account_identity, confirmed_totals, db, source_ledger, table_amount_sign
 from test_near_times import account, brought
 
 DAY = datetime(2025, 3, 3, 9, 17, 8)
@@ -302,6 +303,29 @@ def test_rows_that_follow_the_question_of_another_row_are_open_in_an_accounts_su
     note(rows[0], **{table_amount_sign.QUESTION: json.dumps({"policy": table_amount_sign.QUESTION_POLICY, "field": "direction", "candidates": ["in", "out"],
                                                              "cells": [], "reason": table_amount_sign.UNREACHED_REASON})})
     assert open_part(True) == {"CNY": (3, Decimal(600))} and open_part(False) == {}
+
+    def answered(**how):
+        note(rows[0], **{table_amount_sign.QUESTION: None, table_amount_sign.ANSWER: table_amount_sign.answer("in", []), "sign_convention": None, **how})
+        source_ledger._ROW_DIRECTIONS.clear()  # The rows are written past the revision here.
+        return open_part(True)
+    # An answer that leaves the asking row as it was read settles them all; one that turns it speaks against the others.
+    assert answered() == {}
+    assert answered(sign_convention=table_amount_sign.TURNED_ANSWER_CONVENTION) == {"CNY": (2, Decimal(500))}
+
+
+def test_an_answer_looks_the_questions_up_once(client, asked, monkeypatch):
+    """However many rows and accounts a page or the workbook states (review of #909)."""
+    looked = Counter()
+    for name in ("questions", "state"):
+        kept = getattr(confirmed_totals, name)
+        monkeypatch.setattr(confirmed_totals, name, lambda case_id, name=name, kept=kept: looked.update([name]) or kept(case_id))
+    rows = [int(row["id"]) for row in read(client, f"/api/v1/cases/{asked}/flows")["items"]]
+    assert client.post("/api/track", json={"case_id": asked, "flow_ids": rows}).status_code == 200
+    for path, params in ((f"/api/v1/cases/{asked}/flows", {}), ("/api/flows", {"case_id": asked}), ("/api/account-registry", {"case_id": asked, "with_activity": True}),
+                         ("/api/export/tracked.xlsx", {"case_id": asked, "canvas_id": 0}), ("/api/graph", {"case_id": asked, "canvas_id": 0})):
+        looked.clear()
+        assert client.get(path, params=params).status_code == 200, path
+        assert looked and max(looked.values()) <= 3, (path, looked)
 
 
 def test_an_unknown_amount_leaves_the_sum_unknown_and_the_count_known():

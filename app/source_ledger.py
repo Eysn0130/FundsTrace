@@ -1617,11 +1617,17 @@ def open_questions(case_id, flow_ids=None):
 
 def directions_asked_elsewhere(case_id, questions):
     """The counted records whose direction an open question put at another row of their table decides as well: a table asks
-    once, at one row, and each row that follows its answer names it (``table_amount_sign.DIRECTION_ASKED_BY``). A record is
+    once, at one row, and each row that follows its answer names it (``table_amount_sign.DIRECTION_ASKED_BY``). An answer that
+    turns the asking row leaves the rows that still name it open: they were read the way it denies. A record is
     settled where the counterparty's own ledger states the payment. ``questions``: ``open_questions`` of the case."""
-    from .table_amount_sign import DIRECTION_ASKED_BY
+    from .table_amount_sign import DIRECTION_ASKED_BY, TURNED_ANSWER_CONVENTION
     from .table_cancellation_links import active_support_sql
     asked = [item for item in questions if item["state"] in ("counted", "pending") and item["field"] in ("direction", "orientation")]
+    if told := _row_directions(case_id)[1]:
+        asked += [{**row, "flow_id": None} for row in db.q_raw("""select source_id,record_no from import_records where case_id=?
+            and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
+            and json_extract_string(details_json,'$.sign_convention')=?""",
+            [case_id, [row["source_id"] for row in told], [row["record_no"] for row in told], TURNED_ANSWER_CONVENTION])]
     if not asked:
         return set()
     found = {row["flow_id"] for row in db.q_raw(f"""with asked as materialized (

@@ -136,13 +136,13 @@ def _with_activity(cid, rows):
     empty = funds_projection.empty_source_summary()
     idle = {"total": empty, "incoming": empty, "outgoing": empty,
             "tmin": None, "tmax": None, "time_basis": "unqualified", "banks": []}
-    items = []
+    items, certain = [], confirmed_totals.Reading(cid)
     for row in rows:
         own = activity.get(row["account"], idle)
         items.append({**_item(row), "cnt": own["total"]["cnt"],
                       "in_cnt": own["incoming"]["cnt"], "in_totals": own["incoming"]["amount_totals"],
                       "out_cnt": own["outgoing"]["cnt"], "out_totals": own["outgoing"]["amount_totals"],
-                      **confirmed_totals.of_account(cid, row["account"], own["total"], own["incoming"], own["outgoing"]),
+                      **confirmed_totals.of_account(certain, row["account"], own["total"], own["incoming"], own["outgoing"]),
                       **{key: own[key] for key in ("tmin", "tmax", "time_basis", "banks")}})
     return items
 

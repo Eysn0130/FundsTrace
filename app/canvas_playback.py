@@ -163,7 +163,8 @@ class _Playback:
         self.waiting = (mirror_pairs.waiting_members(body.case_id, body.canvas_id)
                         | same_side_pairs.waiting_members(body.case_id, body.canvas_id))
         # The records in question; none while the statements are still being compared, when the drawing says so.
-        self.asked = (set(confirmed_totals.in_question(body.case_id)) if confirmed_totals.state(body.case_id) == "settled" else set())
+        self.certain = confirmed_totals.Reading(body.case_id)
+        self.asked = set(confirmed_totals.in_question(self.certain)) if self.certain.state == "settled" else set()
         rows, selected, mirrors, self.summary, date_only = canvas_investigation._load(body, drawing=True)
         drawn = draw(body.case_id, body.canvas_id, body)
         self.policy, self.date_only = canvas_investigation._resolution_metadata(body), date_only
@@ -484,7 +485,7 @@ class _View:
         node.update(funds_projection.source_directional_fields(incoming.transactions, outgoing.transactions))
         if playback.asked and not playback.asked.isdisjoint([*received, *made]):
             from . import confirmed_totals
-            node.update(confirmed_totals.of_node(playback.body.case_id, node, *(playback.asked.intersection(ids) for ids in (received, made))))
+            node.update(confirmed_totals.of_node(playback.certain, node, *(playback.asked.intersection(ids) for ids in (received, made))))
         if lines:
             node["terminal_subtotals"] = [
                 {"kind": kind, "direction": way, "label": label, **lines[kind, way].transactions,
