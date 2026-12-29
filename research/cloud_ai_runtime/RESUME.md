@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M46 Preserve the second mixed position and its original refusal
-Verified parent 70c64d0863926bba6b823f86d1f8d1940d39e5d6.
-M28 and M22 unchanged. Resident AB captured on 593ed2b1. Original
-reader refused incomplete stream. See ft25/MIXED.md and failure-only
-cut_trial.py. Receipt c9d955761b1a312bab79b5c36473be3cb3be1128dd61f57a07f73747d826b511.
-Window cut at 131073 bytes with 1207.615 s left. Issuer mixed stream
-rejected. No terminal results. Six judge byte matches, 12 deliveries,
-two correct foreground citations. First vocabulary rejection preserved.
-101 observer checks plus six comparison checks in progress passed.
-Peer c3512fde6ec57ec1e8527058cbb6711f88a3507b checked, replay unchanged.
-Resident BA active then serial BA. Keep both originals and any refusal.
-Complete paired_trials.py and test_paired_trials.py after all positions.
-Next V4 commitment probe only once the CPU workers exit. Run the fixed
-series, then V5, KB staging and M22 profiles, pilot and published blind
-commitment. Keep uncommitted KB staging tests and sources separate.
+### M47 Bind the Lite engine build to the repository lock
+Verified parent b2a8dff42cfd50de34d58c21b93bb15bb7838adc.
+M22, M28 and M43 inputs unchanged. Real mixed resident BA in progress
+then serial BA. Foreground pair correct on both citations. Preserve any
+reader refusal and private output, verify with trial_public.py or only
+for an incomplete stream with cut_trial.py. M46 published the resident
+AB failure unchanged. Complete paired_trials.py and test_paired_trials.py
+after all positions. Peer c3512fde6ec57ec1e8527058cbb6711f88a3507b checked.
+Next probe V4 against M44 only after mixed workers exit. Run all four
+positions, then V5 and the separate Lite exercise in ft25/KNOWLEDGE.md.
+kb_stage.py and kb_build.py passed nine offline controls, verified only
+the pinned tree metadata and Go release entry. No source download or
+engine use in this milestone. Stage sources and dependency graph before
+an isolated offline Linux build. Continue M22 profiles, fault and
+dialogue runs, then pilot and publish the fresh commitment before scoring.
 
 ## Permanent priority · ordinary Windows laptops
 

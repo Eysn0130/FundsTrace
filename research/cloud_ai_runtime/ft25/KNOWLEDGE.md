@@ -161,3 +161,75 @@ and issuer withdrawal invalidates the binding. Persist only denial history
 for cold reopen. No business permission, verdict or trusted citation
 can be acquired through a vector hit, matching digest or terminal reply.
 This adapter is separate from M27 and the unchanged V5 relay.
+
+## Separate Linux Lite engine exercise
+
+This is an optional CPU-only test of the real index, cold open and
+read-only MCP boundary. Run it after the registered mixed, placement
+and relay trials, without concurrent inference or a running business
+instance. It cannot alter either investigation, DSH prompts or any
+reader’s authority. No candidate may publish or promote knowledge.
+Do not treat source preparation, the relay test, vector similarity or
+a successful server start as a completed import.
+
+### Reproducible dependencies
+
+Use the [shipping lock](../../../scripts/knowledge/upstream.json) at
+`bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. Its SHA-256 is
+`b3bfe9fae9fb980e434a248e0a5103fd891a0f31784d0bab3eebcf28c731ff45`.
+The [source verifier](../kb_stage.py) checks the official
+[Lite commit](https://github.com/Tencent/WeKnora/commit/71c32af9273482e0dad013d0e3bea2f4d719516c)
+and [Go release list](https://go.dev/dl/?mode=json&include=all).
+The verified Git tree `8734dcc11e13e4dc963f621cabe3543ce24c46cb`
+has 467 directories below the root and 6,441 blobs totalling
+178,506,871 bytes. The Linux amd64 Go 1.26.12 archive is 67,114,759
+bytes with SHA-256
+`625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f`.
+Initial checks used cached official metadata only. Nine local tests
+cover paths, archive bounds, source decisions, module identities and
+an inert runtime layout. They do not execute a model or the engine.
+
+Use private scratch outside Git. Maintain a 7 GiB initial build disk
+reserve, 4 GiB minimum during compilation and a 16 GiB memory envelope.
+The initial anonymous plus kernel charge must be below 4 GiB. The
+[driver](../kb_build.py) limits Go to two jobs with a 1,800 MiB soft
+heap limit. Sampling every half-second cannot exclude transient peaks.
+No telemetry, alternate Go toolchain, Git dependency fetch or dynamic
+license exception is allowed. Only source retrieval and the exact
+locked dependency listing use the network. Builds use separate
+network namespaces and the existing build script's module and license
+checks. Preserve any rejected or partial step. Never reuse an attempt
+label or an output file.
+
+```sh
+set -eC
+mkdir -p "$R/kb"
+export TMPDIR="$R/kb"
+python3 -B -m unittest discover -s "$P" -p test_kb_stage.py
+python3 -B "$P/kb_stage.py" "$R/kb" metadata
+python3 -B "$P/kb_stage.py" "$R/kb" sources > "$R/kb/sources1.json"
+python3 -B "$P/kb_build.py" "$R/kb" fetch fetch1 > "$R/kb/fetch1.json"
+python3 -B "$P/kb_build.py" "$R/kb" build build1 > "$R/kb/build1.json"
+```
+
+Require every status to pass before use. Verify each Git blob, notice,
+license, overlay, Go file, module sum and the linked license report.
+Use the original Lite entry point, edition, tag, commit, registry flag,
+`sqlite_fts5` and CGO on Linux amd64. Use the pinned sqlite module
+header via a fixed read-only include mount. Recheck the complete Linux
+runtime tree before and after use. No binary, license bundle, module
+cache, private edition, raw log or local path belongs in a public
+receipt. Keep the Windows and desktop delivery gates separate.
+
+### Integration observation
+
+Use synthetic public source material only. Limit the server and relay
+to a fresh local network namespace with loopback. Mount one verified
+embedding model and no generator for the index-only path. Require the
+unmodified application to validate the original files, chunks, cold
+database and scoped MCP tools. Report real calls separately from
+protocol denials, worker starts, queue and engine waiting time. A
+failed lookup, stale grant, changed edition, duplicate source or
+partial read yields no citation. The application retains its own
+limits, retries and cold verification. Keep trial storage private
+and ephemeral. Use no published business head or existing user data.
