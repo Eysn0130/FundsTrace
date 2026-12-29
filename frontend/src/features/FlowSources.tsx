@@ -62,6 +62,7 @@ export function FlowSources({ caseId, flowId, client, scopeSignal, actions }: { 
         : source.row_kind === 'archive_record' ? `包成员「${source.member_path}」 · CSV 第 ${source.member_row} 条逻辑记录` : source.row_kind === 'worksheet_row' ? `工作表「${source.sheet}」 · 第 ${source.source_row} 行` : source.row_kind === 'csv_record' ? `CSV 第 ${source.source_row} 条逻辑记录（含表头和空记录）` : `来源位置 ${source.source_row}（行号口径未标定）`}</p>
       <p className="muted">{displayOperationalTime(source.imported_at)} · {source.size_bytes.toLocaleString('zh-CN')} 字节 · 解析器 {source.parser_version}</p>
       <div className="source-digest"><span>SHA-256</span><code>{source.sha256}</code></div>
+      {source.record_details?.currency_note && <p className="source-note">{source.record_details.currency_note}。</p>}
       <SourceFieldEvidence details={source.record_details} />
       {source.origin === 'package' ? <p className="source-note">案件包携带的来源元数据；包内不含原始上传文件。</p>
         : source.source_available ? <div><button className="source-download" disabled={!actions?.downloadSource || downloading === source.source_id} onClick={() => void download(source.source_id, source.filename)}>下载原始文件 <span aria-hidden="true">↓</span></button>{!actions?.downloadSource && <p className="source-note">宿主未提供原件下载能力。</p>}</div>

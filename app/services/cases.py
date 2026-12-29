@@ -347,6 +347,8 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
         shown = [row["flow_id"] for row in rows]
         originals = {row["id"]: row for row in raw_query(
             "select id,amount,balance,currency,self_account from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, shown])}
+        from .. import assumed_currency
+        unstated = assumed_currency.notes(cid, shown)
         states = {row["flow_id"]: row for row in raw_query(
             f"select flow_id,event_id,status,reason,pending_group from event_members where case_id=? and {named}", [cid, shown])}
         proofs = {row["event_id"]: row["evidence_json"] for row in raw_query(
@@ -379,13 +381,14 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                 pair_proof[field] = row["current_event_reason"]
             items.append({key: row[key] for key in ("source_id", "filename", "sha256", "size_bytes", "mode", "sheet",
                                                    "row_kind", "source_row", "parser_version", "disposition", "origin")})
+            currency, note = unstated.get(row["flow_id"], (row["observation_currency"], None))
             items[-1].update(observation_flow_id=str(row["flow_id"]),
                              observation_amount=amount(row["observation_amount"]) if row["observation_amount"] is not None else None,
                              observation_balance=amount(row["observation_balance"]) if row["observation_balance"] is not None else None,
-                             observation_currency=row["observation_currency"], observation_account=row["observation_account"])
+                             observation_currency=currency, observation_account=row["observation_account"])
             items[-1].update(mapping=json.loads(row["mapping_json"]), imported_at=row["imported_at"].isoformat(timespec="seconds") + "Z",
                              source_available=source_is_available(case_id, row["source_id"]), member_path=row["member_path"],
-                             member_row=row["member_row"], record_details={**(json.loads(row["details_json"]) if row["details_json"] else {}), **pair_proof,
+                             member_row=row["member_row"], record_details={**(json.loads(row["details_json"]) if row["details_json"] else {}), **pair_proof, **({"currency_note": note} if note else {}),
                                  **({"current_event_state": row["current_event_state"], "current_event_reason": row["current_event_reason"]}
                                     if (row["current_event_reason"] or '').startswith('single_posting_') else {}),
                                  **({"current_event_state": "unknown", "current_event_reason": "time_basis_incomparable"}
