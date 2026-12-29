@@ -251,6 +251,19 @@ def told_failure(heading, text):
     return bool(len(text) <= 5 or _HAN.search(text) or _english(text)) and _told(_heading(heading), text)
 
 
+_WORDS_ONLY = {"记录状态": "交易状态", "交易记录状态": "交易状态", "success_flag": "是否成功", "txn_status": "交易状态", "trans_status": "交易状态",
+               "trade_status": "交易状态", "result": "交易结果"}
+
+
+def plain_word(heading, text):
+    """The kind of a cell that says in words, under a heading taken for no status before (记录状态, success_flag,
+    txn_status, result), that its transaction failed or was withdrawn: "state". A code there says nothing by itself."""
+    name = _WORDS_ONLY.get(unicodedata.normalize("NFKC", heading or "").strip().lower().replace(" ", "_"))
+    if name and not _CODE.fullmatch(text.strip()) or name == "是否成功" and _plain(text) in YES | NO:
+        return "state" if status([(name, text, "state")]) == "not_happened" else None
+    return None
+
+
 def record_letter(heading, text):
     """Whether 记录状态 or 交易记录状态 writes the bare letter F or E, which a system may mean as failed or in error and which proves
     neither: the row counts and is asked about, as any status without its codebook."""

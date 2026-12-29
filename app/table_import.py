@@ -11706,7 +11706,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         for index, heading in amount_sign.get("report_columns", ()):
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
-            if text and (table_status.told_failure(heading, text)
+            if text and table_structure_reading.remark_columns() and (told := table_status.plain_word(heading, text)):
+                cells.append((heading, text, told))
+                status_places.append((index, heading))
+            elif text and (table_status.told_failure(heading, text)
                          or table_structure_reading.clocks_and_parties() and table_status.record_letter(heading, text)):
                 cells.append((heading, text, "other"))
                 status_places.append((index, heading))
@@ -12823,6 +12826,33 @@ def _names_the_direction(heading, profile):
     return any(item.get("index") == 3 for item in _candidates(headers, profile, region_rows=(rows, 1)).get("direction", ()))
 
 
+def _silent_notes(raw_rows, header, candidates, headers, cache, path, current, at_row):
+    """{row: why it is asked about} from the columns that tell of a cancellation or an original in a way no rule
+    settles (table_amount_sign.silent_notes), over the timed rows below this heading and its reprints."""
+    names = [_norm(_text(heading)) for heading in headers]
+    kinds = {index: kind for index, name in enumerate(names) if (kind := table_amount_sign.silent_heading(name))}
+    key = path, tuple(names)
+    if not kinds or not table_structure_reading.remark_columns():
+        return {}
+    if key not in cache:
+        cache[key], rows = {}, defaultdict(list)
+        numbers = [item["index"] for item in candidates.get("trade_no", ()) if "index" in item]
+        for number, cells in enumerate(raw_rows[header:], header + 1):
+            cells = current if number == at_row else cells
+            if not cells:
+                continue
+            if any(_norm(_text(cell)) == names[index] and at != index for index in kinds for at, cell in enumerate(cells)):
+                break  # Another heading moves the column.
+            if any(_time(_value(cells, item)) is not None for item in candidates.get("trade_time", ())):
+                own = next((text for index in numbers if index < len(cells) and (text := _text(cells[index]))), "")
+                for index in kinds:
+                    rows[index].append((number, _text(cells[index]) if index < len(cells) else "", own))
+        for index, kind in kinds.items():
+            for number, why in table_amount_sign.silent_notes(kind, _text(headers[index]), rows[index]).items():
+                cache[key].setdefault(number, why)
+    return cache[key]
+
+
 def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
     """What ``told`` finds in the flags of the timed rows, up to a header that moves their column; ``whole``: and
     again from where that column's own header returns."""
@@ -13364,7 +13394,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
-        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
+        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
@@ -17875,7 +17905,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
-    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin = [], set(), set(), {}, {}, {}, {}, {}, {}
+    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin, silent_notes = [], set(), set(), {}, {}, {}, {}, {}, {}, {}
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, seen_parties, first_headers = {}, {}, {}
 
@@ -18822,7 +18852,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
-                                 "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
+                                 "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)) or (
+                                     {"role": None, "why": why} if (why := _silent_notes(
+                                         raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                         candidates, headers, silent_notes, sheet["path"], row, index).get(index)) else None),
                                  "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
                                                             for column in _reversal_mark_columns(headers) if column < len(row))),
                                               _flag_mark(row, row_money_candidates))}

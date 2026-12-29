@@ -253,6 +253,13 @@ OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行�
 RETURNED_PARTY = "余额正好退回该行付款之前，但冲正写的对方不同"
 NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
 EQUAL_BESIDE = "{}冲正没有写明冲正哪一笔，已与时间更近的另一笔同额付款配对，被冲正的可能是本行"
+RARER_CODE = "{}一列写「{}」，与多数行不同，原表没有说明各代码的意思，不能认定本行是否有效"
+ONE_CODE = "{}一列全表只写「{}」，原表没有说明这个代码的意思；各行照常计入，本提示全表只出一次"
+EITHER_MARK = "{}一列写「{}」，没有说明是冲正还是补账"
+ORIGINAL_NAMED = "{}一列指向本表{}，没有写明是冲正还是退回"
+NAMED_AS_ORIGINAL = "本表{}的{}一列指向本行，没有写明是冲正还是退回"
+_ANSWERS = frozenset(("y", "n"))
+_DENIED_EITHER = re.compile("[未非不无無没沒]")
 REMARKS_DISAGREE = "一列备注写冲正、另一列写不是冲正，不能认定本行是冲正"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
 FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
@@ -301,13 +308,16 @@ FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
 
 # What the bank's own class of a posting, the whole cell, says of the account by itself: a purchase and cash
-# drawn are paid, a purchase returned is received, whatever the account is. 还款, 利息 and 转账 go either way.
+# drawn are paid, a purchase returned is received; beside signs it confirms them. By itself it decides only where it
+# names the direction (kind_states_way). 还款, 利息 and 转账 go either way.
 KIND_BASIS = "source_posting_kind_sign"
-KIND_CONVENTION = "原表没有收付标志，按本表余额或交易类型认定收付：消费、取现等为付出，退款、存入等为收入，其余按同一正负号含义"
+KIND_CONVENTION = "原表没有收付标志，按本表余额或交易类型认定收付：支出、取现等为付出，收入、存入等为收入，其余按同一正负号含义"
 _KIND_BESIDE = ("(?:POS机?|ATM机?|CRS|CDM|柜面|柜台|网点|网上|网络|线上|线下|互联网|手机|电话|自助|境内|境外|国内|国际|本地|异地|同城|本行|他行|跨行"
                 "|银联|联机|脱机|快捷|刷卡|扫码|二维码|无卡|有卡|小额|免密|信用卡|贷记卡|借记卡|银行卡|个人|一般|普通|人民币|外币|现金|商户)*")
 _KIND_PAID = re.compile(_KIND_BESIDE + "(?:消费|购物|消费支出|取现|取款|预借现金|支取|支出|付款|转出|转账转出|转账支出|汇出|年费|工本费"
                         "|(?:取现|取款|转账|汇款|分期|外汇)?手续费)(?:交易|类)?", re.IGNORECASE)
+_KIND_WAY = re.compile(_KIND_BESIDE + "(?:(?:消费|购物|转账|汇款|溢缴款)?(?:支出|收入|转出|转入|汇出|汇入)|转账转[出入]|取现|取款|支取|存入|存款|存现|付款|收款)(?:交易|类)?",
+                       re.IGNORECASE)
 _KIND_RECEIVED = re.compile(_KIND_BESIDE + "(?:(?:消费|购物)?(?:退货|退款)|退货退税|退货退款|退税|存入|存款|存现|收款|收入|转入|转账转入|转账收入"
                             "|汇入|代发工资|工资|溢缴款转入|返现)(?:交易|类)?", re.IGNORECASE)
 
@@ -349,13 +359,23 @@ _GIVEN_BACK = re.compile("返还|退还|减免")  # 手续费返还, 年费减�
 _CHARGES = frozenset(("手续费", "利息", "年费"))
 _INSTALMENT_CHARGE = re.compile("分期(?:付款)?(?=手续费|利息)")
 # A column marking reversals (D6) and the values that mark one.
-_MARKED = "(?:冲正|沖正|撤销|撤銷|冲销|沖銷|抹[账帐帳])"
+_MARKED = "(?:冲正|沖正|撤销|撤銷|冲销|沖銷|抹[账帐帳]|红冲|紅沖|反交易)"
 _MARK_HEADING = re.compile(f"(是否)?(已被?|被)?{_MARKED}(?:交易)?(标[志识记]|標[誌識記]|状态|狀態)?")
 _MARK_REVERSED = re.compile(f"(?:[该本]笔)?(?:交易)?(?:已经?被?|被){_MARKED}")
 _MARK_REVERSAL = re.compile(f"{_MARKED}(?:交易)?")
 # 是 under these says that the row takes another back; under any other such heading (是否撤销), that it was taken back.
-REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
-REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
+REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正", "反交易标志", "反交易标识",
+                                    "反交易标记", "是否反交易", "红冲标志", "红冲标识", "红冲标记", "是否红冲", "reversalflag", "isreversal",
+                                    "reversalindicator", "reversalind"))
+REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes", "true"))
+# A flag of corrections either way (冲补标志): it does not say whether the row takes one back or adds one.
+_EITHER_MARK_HEADING = re.compile("(?:冲补|補沖|补冲|冲正补账|补账冲正)(?:交易)?(?:标[志识记]|標[誌識記])|是否(?:冲补|补冲)")
+# A column of the number of an original: 原交易流水号, 被冲正流水号, 冲正原流水号, 冲销流水号.
+_ORIGINAL_NUMBER_HEADING = re.compile(
+    "(?:被?(?:冲正|冲销|撤销|抹账|红冲))?(?:的)?原(?:始)?(?:交易|业务|记账|核心|主机|系统)?(?:流水|交易|凭证|订单|参考)(?:编?号码?|序号)|"
+    "被?(?:冲正|冲销|撤销|抹账|红冲)(?:的)?(?:原)?(?:交易|业务)?(?:流水|交易)(?:编?号码?|序号)|(?:original|orig)(?:transaction|trans|txn|trade)?(?:no|number|id|ref|serial)")
+_SUCCESS_FLAG = re.compile("(?:is)?success(?:flag|ind|indicator)?|succeeded")
+_MARK_CODE = re.compile("[0-9]{1,2}|[a-z]")
 # Recognition: 撤销 names a reversal unless it revokes one of a closed list
 # of non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销,
 # 不可撤销) or sits in a row table_status reads as a limit action (撤销冻结,
@@ -374,6 +394,8 @@ NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失",
                                "申请", "登记", "协议", "合同", "额度", "限额", "授信")
 _NOT_REVOKED = re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
                           + "|".join(NON_TRANSACTION_REVOCATIONS) + ")"
+                          # A branch or an account that was closed (网点已撤销) says nothing of the payment.
+                          + r"|(?:网点|網點|[支分]行|分理处|分理處|储蓄所|儲蓄所|营业[部所]|營業[部所]|营业厅|分社|信用社|机构|機構|账户|帳戶|帐户)\s*[（(]?\s*(?:现|現|目前)?(?:已经?|已經|被|已被)(?:撤销|撤銷)(?!交易)"
                           + r"|(?:预约|挂失|止付|圈存|冻结|签约|绑定|登记|协议|合同|额度|限额|授信)\s*已?(?:撤销|撤銷)")
 # A reversal that did not go through, or not yet, took nothing back.
 _FAILED = re.compile("(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS) + r")\s*(?:交易|操作)?\s*(?:失败|失敗|未成功|不成功|未完成|处理中|待定|待确认)")
@@ -509,6 +531,8 @@ def blocked(text, negative):
 
 def mark_heading(name):
     """Whether a heading asks for a mark of reversals: 是否冲正, 冲正标志, 撤销状态, 是否已冲正."""
+    if name in REVERSAL_MARK_HEADINGS:
+        return True
     found = _MARK_HEADING.fullmatch(name)
     return bool(found and (found[1] or found[3]))
 
@@ -520,6 +544,48 @@ def marked(heading, value):
     if text in REVERSAL_MARK_VALUES or _MARK_REVERSAL.fullmatch(text):
         return "reversal" if heading in REVERSAL_MARK_HEADINGS else "reversed"
     return "reversed" if _MARK_REVERSED.fullmatch(text) else None
+
+
+def silent_heading(name):
+    """What a column no reading takes tells of its rows: "mark" (冲正标志), "either" (冲补标志), "success"
+    (success_flag), "original" (原交易流水号), else None."""
+    return ("mark" if mark_heading(name) else "either" if _EITHER_MARK_HEADING.fullmatch(name) else
+            "success" if _SUCCESS_FLAG.fullmatch(name) else "original" if _ORIGINAL_NUMBER_HEADING.fullmatch(name) else None)
+
+
+def silent_notes(kind, heading, rows):
+    """{row: why it is asked about} of such a column. ``rows``: (row, cell, own number) of each payment.
+
+    A code of a mark column (0, 1) is not explained by the table, so it takes nothing out. Where one value alone is
+    written, the table is told once; where they differ, each row with a rarer one. A number of an original that is
+    another payment's here asks about both."""
+    rows = [(row, re.sub(r"\s+", "", unicodedata.normalize("NFKC", cell or "")).lower(), number) for row, cell, number in rows]
+    notes = {}
+    if kind == "original":
+        bearing = defaultdict(list)
+        for row, _cell, number in rows:
+            if not placeholder_number(number):
+                bearing[re.sub(r"\s+", "", unicodedata.normalize("NFKC", number)).lower()].append(row)
+        for row, cell, number in rows:
+            others = [other for other in bearing.get(cell, ()) if other != row] if cell and not placeholder_number(cell) else ()
+            if others and row not in bearing[cell]:
+                notes.setdefault(row, ORIGINAL_NAMED.format(heading, f"第 {others[0]} 行"))
+                for other in others:
+                    notes.setdefault(other, NAMED_AS_ORIGINAL.format(f"第 {row} 行", heading))
+        return notes
+    if kind == "either":
+        notes.update((row, EITHER_MARK.format(heading, cell)) for row, cell, _number in rows
+                     if cell in REVERSAL_MARK_VALUES or re.search("冲|沖|补|補", cell) and not _DENIED_EITHER.match(cell))
+    codes = Counter(cell for _row, cell, _number in rows if _MARK_CODE.fullmatch(cell) and cell not in _ANSWERS)
+    if len(codes) == 1:
+        notes.setdefault(next(row for row, cell, _number in rows if cell in codes), ONE_CODE.format(heading, *codes))
+    elif codes:
+        most = codes.most_common(2)
+        usual = most[0][0] if most[0][1] > most[1][1] else None
+        for row, cell, _number in rows:
+            if cell in codes and cell != usual:
+                notes.setdefault(row, RARER_CODE.format(heading, cell))
+    return notes
 
 
 def action(text):
@@ -565,6 +631,12 @@ def names_interest(*texts):
 def earned(*texts):
     """Whether a posting's words can only name interest received."""
     return any(_EARNED.search(text or "") for text in texts) and not any(_NOT_EARNED.search(text or "") for text in texts)
+
+
+def kind_states_way(cells):
+    """Whether the class names the direction itself (支出, 转入, 汇出, 取款, 存款). A purchase, a fee, wages or a refund
+    does not: who holds the account decides it (a company's 代发工资 is paid; ruling of 2026-12-29)."""
+    return any(_KIND_WAY.fullmatch(re.sub(r"\s+", "", cell)) for cell in cells)
 
 
 def kind_way(cells):
@@ -5112,7 +5184,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
             if kind and fact.get("reversal"):
                 kind = _turned(kind)  # A reversal moves against the posting its class names.
             # Without signs a class speaks for its own row alone, and never before a balance that may be read.
-            typed = (kind if not both and not direction and fact["row"] not in denied
+            typed = (kind if fact.get("kind_states_way", True) and not both and not direction and fact["row"] not in denied
                      and (fact.get("by_card") or not balanced or plus == kind == "out") else None)
             written = "in" if fact["sign"] == "+" else "out"
             # Beside a row the table could not place, no balance is read; what they show still raises a question.
