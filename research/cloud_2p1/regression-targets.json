@@ -52,5 +52,13 @@
     "tests/test_trace_settled_routes.py::test_a_debit_that_empties_the_account_carries_the_whole_credit",
     "tests/test_trace_settled_routes.py::test_anything_short_of_one_emptying_debit_stays_a_range",
     "tests/test_trace_settled_routes.py::test_another_book_of_the_account_retracts_the_emptying_debit"
+  ],
+  "columns": [
+    "tests/test_decisions_import_columns.py",
+    "tests/test_decisions_import_proofs.py",
+    "tests/test_import_column_apply.py",
+    "tests/test_import_column_agreement.py",
+    "tests/test_import_column_decision.py",
+    "tests/test_import_column_values.py"
   ]
 }
