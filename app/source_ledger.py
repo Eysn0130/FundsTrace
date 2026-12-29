@@ -1411,19 +1411,24 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None):
 
 
 def reversal_suspects(case_id, flow_ids):
-    """Money observations whose row the strict reversal pairing refused to
-    pair (review H1): counted by their proven directions, marked for review."""
+    """Counted observations whose existing review dot opens a source note.
+
+    Unpaired reversals and an unbound payment beside this one need the
+    same original-row lookup. Only the former is a reversal in statistics.
+    """
     ids = sorted({int(value) for value in flow_ids})
     if not ids:
         return set()
     from .table_amount_sign import SUSPECT_FIELD
+    from .table_structure_reading import BESIDE_FIELD
     from .table_cancellation_links import active_support_sql
     return {str(row["flow_id"]) for row in db.q_raw(f"""
         select distinct fs.flow_id from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""", [case_id, ids])}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') or contains(r.details_json,'"{BESIDE_FIELD}"'))
+          and {active_support_sql('p')}""", [case_id, ids])}
 
 
 def attach_reversal_suspects(case_id, result):
@@ -1523,22 +1528,29 @@ def own_transfer_note(case_id, flow_id):
 
 
 def reversal_suspect_note(case_id, flow_id):
-    """The note a possible reversal pair's dot opens: the row and why."""
+    """Name both issues if two registrations mark the same counted row."""
+    from .table_structure_reading import BESIDE_FIELD, BESIDE_NOTE
     from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""
         select r.source_row,r.details_json from flow_sources fs
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where fs.case_id=? and fs.flow_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}
-        order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
-    if not rows:
-        return None
-    details = json.loads(rows[0]["details_json"])
-    reason = details.get(SUSPECT_REASON_FIELD, "")
-    # An unmatched reversal has no partner row: only this row is stated.
-    rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
-    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
+        where fs.case_id=? and fs.flow_id=? and {active_support_sql('p')}
+          and (contains(r.details_json,'"{SUSPECT_FIELD}"') or contains(r.details_json,'"{BESIDE_FIELD}"'))
+        order by r.source_id,r.record_no""", [case_id, int(flow_id)])
+    notes = {}
+    for row in rows:
+        details = json.loads(row["details_json"])
+        label = f"原第 {row['source_row']} 行"
+        if BESIDE_FIELD in details:
+            notes.setdefault(BESIDE_FIELD, f"{label}。{BESIDE_NOTE}")
+        if SUSPECT_FIELD in details:
+            reason = details.get(SUSPECT_REASON_FIELD, "")
+            # An unmatched reversal has no partner row: only this row is stated.
+            counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
+            notes.setdefault(SUSPECT_FIELD, f"{label}：{reason}。{counted}按余额等证明的方向计入（证明不了的待判定）。")
+    return " ".join(notes.values()) or None
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

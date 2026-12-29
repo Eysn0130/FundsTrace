@@ -27,8 +27,9 @@ def test_every_version_up_to_the_present_one_may_be_recorded(name):
     present, written, first = READINGS[name]
     expected = {written.format(number) for number in range(first, present + 1)}
     if name == "table_structure":
-        expected.remove("table-structure-reading-v15")
-        expected.add("table-structure-62d3-v15")
+        for number in (15, 16):
+            expected.remove(f"table-structure-reading-v{number}")
+            expected.add(f"table-structure-62d3-v{number}")
     if name == "cell_reading":
         expected.remove("cell-reading-v8")
         expected.add("cell-reading-62d3-v8")
@@ -41,8 +42,8 @@ def test_every_version_up_to_the_present_one_may_be_recorded(name):
 def test_a_structure_version_stands_at_its_own_number():
     structure = table_structure_reading
     expected = [f"table-structure-reading-v{number}" for number in range(1, 15)]
-    assert list(structure.POLICIES) == [*expected, "table-structure-62d3-v15"]
-    assert structure.VERSION == 15 and structure.session_reading(14) == 14
+    assert list(structure.POLICIES) == [*expected, "table-structure-62d3-v15", "table-structure-62d3-v16"]
+    assert structure.VERSION == 16 and structure.session_reading(14) == 14 and structure.session_reading(15) == 15
     assert structure.POLICY == structure.POLICIES[-1] and structure.session_reading(structure.VERSION) is True
 
 

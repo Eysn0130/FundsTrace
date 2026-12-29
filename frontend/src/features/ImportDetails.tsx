@@ -165,6 +165,7 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${shown(failure.member_path)}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.question_counts?.party_account_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.party_account_question} 行旁边还写有金额或另一张表。只计入已识别的交易，请核对原行及其余列。</p>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.export_limit_suspects ?? []).length > 0 && <p role="note">有 {summary.export_limit_suspects!.length} 处流水行数恰为整千，疑似受平台导出上限截断，请核对是否还有后续明细。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}

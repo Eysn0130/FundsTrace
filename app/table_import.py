@@ -1599,7 +1599,8 @@ _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "zero_basis",
-                            table_structure_reading.TOTAL_QUESTION_FIELD, identity_complement.COLUMNS_FIELD,
+                            table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.BESIDE_FIELD,
+                            identity_complement.COLUMNS_FIELD,
                             identity_complement.CONFLICT_FIELD, identity_complement.BALANCE_FIELD,
                             # Where a row stands in its PDF: page, and data row on that page.
                             "document_page", "document_line",
@@ -6547,6 +6548,44 @@ def _marks_only(item, row):
     writes a merchant or terminal field of a query feedback (review of af656bc1)."""
     return item.get("identity_fill") == "dot" or any(
         index < len(row) and _text(row[index]) for index in item.get("merchant_columns", ()))
+
+
+def _holder_cells(row, candidates):
+    """A number under the card heading may sit next to a holder's
+    name under 账户. Do not change the column map or erase either cell.
+    Only a literal number in this row allows this distinction.
+    """
+    corrected = {}
+    for side in ("self", "counter"):
+        key = side + "_account"
+        if not candidates.get(key):
+            continue
+        if not candidates.get(side + "_card") and len(candidates[key]) < 2:
+            continue
+        accounts, cards = _identity_columns(candidates, key)
+        if not accounts:
+            continue
+        values = [(item, _text(_value(row, item))) for item in (*accounts, *cards)]
+        if not any(text and _writes_number(text) and _literal_identity(text)
+                   and not _identity_placeholder(text) and not _marks_only(item, row)
+                   for item, text in values):
+            continue
+        holders = []
+        for item, text in values[:len(accounts)]:
+            if (not text or _writes_number(text) or _no_entry(text) or _identity_placeholder(text)
+                    or item.get("index") is None or not re.fullmatch(r"[^\W\d_].*[^\W\d_]", text)):
+                continue
+            title = _norm(_text(item.get("source_name")))
+            if re.search(r"[账帐卡]号(?:码)?$", title) and re.fullmatch(r"[A-Za-z]+(?:[-_][A-Za-z]+)+", text):
+                continue
+            holders.append(item)
+        if holders:
+            for field in (key, side + "_card"):
+                if field in candidates:
+                    corrected[field] = [cell for cell in candidates[field] if cell not in holders]
+            if len(holders) == 1 and not candidates.get(side + "_name"):
+                corrected[side + "_name"] = holders
+    return {**candidates, **corrected} if corrected else candidates
 
 
 def _ranked_identity(row, candidates, issues, trace):
@@ -12506,7 +12545,10 @@ def _interpret_table_row(row, candidates, mode, profile, reference_policy, sourc
         details["reason"] = details.get("reason", REASONS[reason]) + " 原行：" + evidence
         return (_with_identity_cells(row, row_candidates, (result, disposition, reason, details)),
                 row_candidates, row_reference_policy, interpreter, options)
-    return (_with_identity_cells(row, row_candidates, interpreter(row, row_candidates, mode, **options)),
+    physical = row_candidates
+    if table_structure_reading.statement_sections() and profile in READING_PROFILES and mode == "B":
+        row_candidates = _holder_cells(row, row_candidates)
+    return (_with_identity_cells(row, physical, interpreter(row, row_candidates, mode, **options)),
             row_candidates, row_reference_policy, interpreter, options)
 
 
@@ -13390,6 +13432,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # lines since it are kept to see whether they state another account
         # (F75): a container releases its rows as they are read.
         region_header, since_header = None, []
+        from . import statement_sections
+        guard_sections = (inherits and table_structure_reading.statement_sections() and profile in READING_PROFILES
+                          and header_no is not None and not sections)
+        section_guard = statement_sections.Layout(candidates, headers, header_no + 1) if guard_sections else None
+        unproved_from = None
         # The statement's own account, kept after a page that did not
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
@@ -13554,6 +13601,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "non_transaction", (
                     table_structure_reading.TOTAL_REASON if footer in {"total", "total_row"}
                     else table_structure_reading.FOOTER_REASON)
+                if (section_guard and not ambiguous_layouts and statement_sections.local_amount_heading(row)
+                        and section_guard.starts(raw_rows, index, row, included)):
+                    # Preserve the original total's disposition. Its new
+                    # unit still prevents inheriting the preceding columns.
+                    _remember_layout(ambiguous_layouts, candidates)
+                    unproved_from = index
+                    declarations, tier_binding = (), None
                 if footer == "total_pending":
                     # A total its page's counted and listed rows both miss,
                     # beside rows read but not counted, is held (F75).
@@ -13574,6 +13628,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
                     # Only recorded: a stated total never changes a row.
                     structure_notes["total_check"] = differences
+            elif (section_guard and not ambiguous_layouts and index not in sections and index not in stated_headers
+                  and section_guard.partial_header(row)):
+                # A shortened reprint still names the old columns in place.
+                # A changed heading has to qualify on its own.
+                disposition, reason = "non_transaction", "repeated_header"
             elif index not in sections and index not in stated_headers and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
                 _remember_layout(ambiguous_layouts, _candidates(row, profile))
@@ -13666,11 +13725,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     "same_as_first" if labels == document["columns"] else labels)
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
                 _pending_query_names(document, headers, candidates, profile, index)
+                if guard_sections:
+                    section_guard = statement_sections.Layout(candidates, headers, index)
+                    unproved_from = None
                 disposition, reason = "non_transaction", "repeated_header"
-            elif ambiguous_layouts:
-                found = _candidates(row, profile)
-                if _shape(found, profile):
-                    _remember_layout(ambiguous_layouts, found)
+            elif (ambiguous_layouts or section_guard is not None and section_guard.starts(
+                    raw_rows, index, row, included)):
+                if not ambiguous_layouts:
+                    unproved_from = index
+                    _remember_layout(ambiguous_layouts, candidates)
+                    declarations, tier_binding = (), None
+                if unproved_from is None:
+                    found = _candidates(row, profile)
+                    if _shape(found, profile):
+                        _remember_layout(ambiguous_layouts, found)
+                else:
+                    details["reason"] = f"第 {unproved_from} 行起可能另有表格，金额、单位或账号列未核准。请核对原表。"
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason)
             elif profile in CSV_TAIL_COMPLETE_ROW_PROFILES and len(row) == sheet["present_tail_width"]:
@@ -14244,6 +14314,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
             if disposition == "accepted" and one_code and table_amount_sign.QUESTION in details:
                 asked_codes[one_code] = None
+            if (section_guard and section_guard.bands and index > section_guard.top
+                    and disposition != "non_transaction" and (columns := statement_sections.beside(row, section_guard.bands))):
+                if result is not None and disposition == "accepted":
+                    # Cite positions only. The retained original has the
+                    # values, and an ordinary payment remains a single payment.
+                    field = table_structure_reading.BESIDE_FIELD
+                    details[field] = json.dumps({"kind": "adjacent", "cells": [
+                        {"column": col, "role": "beside"} for col in columns]}, separators=(",", ":"))
+                    counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
+                    counted[field] = counted.get(field, 0) + 1
+                elif result is None and not any(i < len(row) and _cell_present(row[i]) for i in section_guard.core):
+                    disposition, reason = "unresolved", "ambiguous_region_header"
+                    details.update(reason="并排的另一张表可能另列了收支，请核对原行。", validation_issues=reason,
+                                   financial_effect="undetermined")
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
@@ -14286,6 +14370,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
                     previous_entry = _entry_cells(row, candidates)
+                    if section_guard and not ambiguous_layouts and interpreted:
+                        section_guard.remember(index, previous_entry)
                 if table_structure_reading.party_accounts() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
                     _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
                 # Rows are summed once their disposition is final: a row
@@ -14340,8 +14426,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["rows"].append(result)
                 settle_titles()
                 sheet_transactions.add(index)
-            elif (index - 1 in kept_notes and interpreted
-                  and not any("index" in item for item in row_candidates.get("currency", ()))
+            elif index == unproved_from and statement_sections.local_amount_heading(row):
+                # A label of the withheld table does not re-denominate
+                # earlier payments in this sheet.
+                settle_titles()
+            elif section_guard and (footer_unit := statement_sections.total_currency(row)):
+                kept_notes[index] = [footer_unit, *row]
+            elif (index - 1 in kept_notes and (interpreted or section_guard)
+                  and (not interpreted or not any("index" in item for item in row_candidates.get("currency", ())))
                   and _account_currency_row(kept_notes[index - 1], row)):
                 # The strict note reader needs the value beneath the account
                 # block's currency label, even where the ledger columns align.

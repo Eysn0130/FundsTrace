@@ -13,6 +13,12 @@ it('names the counted rows that read like totals', () => {
   expect(screen.getByText(/有 1 行疑似合计但金额对不上，已按交易计入，请核对/)).toBeTruthy();
 });
 
+it('keeps adjacent amounts distinct from reversal or total alerts', () => {
+  render(<div className="funds-trace"><TableSummary summary={{ ...base, question_counts: { party_account_question: 2 } }} /></div>);
+  expect(screen.getByText(/有 2 行旁边还写有金额或另一张表/)).toBeTruthy();
+  expect(screen.queryByText(/疑似合计/)).toBeNull();
+});
+
 it('says nothing when no row reads like a total', () => {
   render(<div className="funds-trace"><TableSummary summary={base} /></div>);
   expect(screen.queryByText(/疑似合计/)).toBeNull();

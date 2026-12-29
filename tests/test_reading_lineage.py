@@ -77,9 +77,12 @@ def test_frozen_transfer_keeps_its_headers_and_payments():
     with structure.reading(structure.session_reading(13)):
         assert structure.fixed_headings() and not structure.payment_statements()
         assert json.loads(structure.detail({}))["policy"] == "table-structure-reading-v13"
-    with structure.reading(True):
-        assert structure.fixed_headings() and structure.payment_statements()
+    with structure.reading(structure.session_reading(15)):
+        assert structure.fixed_headings() and structure.payment_statements() and not structure.statement_sections()
         assert json.loads(structure.detail({}))["policy"] == "table-structure-62d3-v15"
+    with structure.reading(True):
+        assert structure.fixed_headings() and structure.payment_statements() and structure.statement_sections()
+        assert json.loads(structure.detail({}))["policy"] == "table-structure-62d3-v16"
 
 
 def test_stale_ready_cannot_be_confirmed_after_sampling_another_reading(client, make_case, database):

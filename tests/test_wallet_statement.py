@@ -56,7 +56,7 @@ def test_wechat_xlsx_has_a_statement_not_a_nickname_account(client, database, ma
     assert view["mapping"]["trade_no"] == "交易单号"
     job = _commit(client, cid, view)
     assert job["stage"] == "done", job
-    assert job["result"]["readings"]["table_structure"] == "table-structure-62d3-v15"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-62d3-v16"
     cells = records(client, cid, view)
     assert [(r["source_row"], r["reason_code"]) for r in cells if r["source_row"] >= 5] == [
         (5, "transaction_valid"), (6, "transaction_valid"), (7, "failed_transaction")]

@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v14).
+"""Ordinary statement structures read by rule (table-structure-62d3-v16).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -93,9 +93,9 @@ from . import native, reading_lineage
 
 # v15 writes a family-qualified receipt. Preserve the transfer's v14
 # on replay, distinct from the other interpretation of the same label.
-VERSION = 15
+VERSION = 16
 POLICY = reading_lineage.CURRENT
-WALLET_POLICIES = (reading_lineage.TRANSFER, POLICY)
+WALLET_POLICIES = (reading_lineage.TRANSFER, reading_lineage.FIRST_QUALIFIED, POLICY)
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -120,14 +120,14 @@ PLAN_FLAG = "_table_structure_read"
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
-            "table-structure-reading-v13", reading_lineage.TRANSFER, POLICY)
+            "table-structure-reading-v13", reading_lineage.TRANSFER, reading_lineage.FIRST_QUALIFIED, POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -215,7 +215,14 @@ def fixed_headings():
 
 def fixes_headings(version):
     """Whether a parse asked for ``version`` (True for the current one) reads F84 and F85."""
-    return version is True or version in (12, 13, 14)
+    return version is True or version in (12, 13, 14, 15)
+
+
+def statement_sections():
+    """Only this family's v16 distinguishes later unlabelled tables and
+    holder names under account headings beside an actual number.
+    """
+    return _since(16)
 
 
 def dated_totals():
@@ -264,6 +271,8 @@ FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金�
 TOTAL_REASON = "total_line"
 # A counted row with a time that reads like a total its rows do not make (F75).
 TOTAL_QUESTION_FIELD = "total_line_question"
+BESIDE_FIELD = "party_account_question"
+BESIDE_NOTE = "本行另有未绑定的金额或并排的另一张表。请回看原行对应列，只有已核准的这一笔计入。"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A total its page's counted and listed rows both miss, beside rows read but

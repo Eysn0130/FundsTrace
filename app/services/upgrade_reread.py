@@ -216,13 +216,14 @@ from .cases import ServiceError
 #      The family stamp belongs to this line only. The old receipt and its interpretation stay frozen.
 #  51  posting-identity-v13 (62d3): preserve a second debit after money returned.
 #  52  cell-reading-62d3-v8: retain an explicit calendar boundary and hold ambiguous days.
-REREAD_GENERATION = 52
+#  53  table-structure-62d3-v16: guard unidentified table boundaries and separate holders from cards.
+REREAD_GENERATION = 53
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {52: "49c9e1dfef2acc4757fd38c3ddeccae4"}
+READINGS_PINNED = {53: "92ad6659c08e64a3c9ffcc7aec8d5167"}
 
 
 def readings_digest():
@@ -329,7 +330,7 @@ def _local_structure(recorded):
     # only for the exact old family and when no business reading changed.
     if (recorded and recorded.get("table_structure") == reading_lineage.TRANSFER
             and reading_lineage.compatible_receipt(recorded)):
-        return {**recorded, "table_structure": reading_lineage.CURRENT}
+        return {**recorded, "table_structure": reading_lineage.FIRST_QUALIFIED}
     return recorded
 
 

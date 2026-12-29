@@ -10,7 +10,8 @@ FAMILY = "fundstrace-62d3-v1"
 KEY = "_reading_family"
 FIRST = 50
 TRANSFER = "table-structure-reading-v14"
-CURRENT = "table-structure-62d3-v15"
+FIRST_QUALIFIED = "table-structure-62d3-v15"
+CURRENT = "table-structure-62d3-v16"
 INCOMPATIBLE = "本数据库的流水读法属于另一版本或无法核实。请用生成该库的版本打开，原有记录未改动。"
 
 
@@ -51,9 +52,9 @@ def compatible_request(request, generation):
         return False
     if version is None:
         return True
-    if type(version) is not int or version > 15:
+    if type(version) is not int or version > 16:
         return False
-    if version == 15:
+    if version in (15, 16):
         return family == FAMILY
     if version == 14:
         return direction == 12 and saved.get("cell_reading") == 7 and saved.get("unit_statement") == 3
