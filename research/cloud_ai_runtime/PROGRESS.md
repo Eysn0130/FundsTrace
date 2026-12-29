@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M92 Commit the fresh M22 comparison before collection
+Verified parent ec3a143ae8828bcf798fc3af5ac8ed405f7fd63b.
+M22 45d5ddae4, original binary 4cc957b0. No job live at commit.
+New commitment evidence/frozen.json SHA-256
+4b1dae630f33cc236b03b61620ba60c7f5123db2bd778973516ba559fa7780f0
+matches the local spec. Ten blocks, 80 positions, 576 total offers.
+Peer 33d7c96e30e504655d13b05681f22133dc5c9e7c, replay unchanged.
+Next verify the remote SHA, run the registered holdout and inspect
+only counters, stamp digests and resources until closure. Retain
+every failed or partial position without replacement. Follow RUN.md
+M91 for the versioned reveal and child CPU readback. Preserve pilot
+first failure, outer CPU discrepancy and missed abstentions. Pilot
+tests needing temporary files passed inside isolated scratch.
+V9 development stays separate. After the panel run V6, V7, V8,
+then V9. No overlapping inference or changes to measured code.
+
 ### M91 Close the eight-position M22 pilot
 Verified parent da9c3c3f8cad6bc072705a32d36a412c27328fbf.
 M22 45d5ddae4 unchanged. No jobs live. All 48 offers pinned. Original
