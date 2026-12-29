@@ -109,7 +109,7 @@ function certainHtml(certainty, count, totals, fallback) {
   return {count: fundsCount(null, sure ? confirmed.cnt : count),
     total: fundsTotalHtml(null, sure ? confirmed.amount_totals : totals, sure ? undefined : fallback),
     open: settled !== 'settled' && count ? '<small class="open-part">待重新核对</small>'
-      : sure ? `<small class="open-part">待认定 ${esc(fundsCount(null, open.cnt))}<br>${fundsTotalHtml(null, open.amount_totals)}</small>` : ''};
+      : sure ? `<small class="open-part">待认定 ${esc(fundsCount(null, open.cnt))}${open.amount_totals.length ? `<br>${fundsTotalHtml(null, open.amount_totals)}` : ''}</small>` : ''};
 }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。

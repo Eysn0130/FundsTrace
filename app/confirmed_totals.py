@@ -10,9 +10,12 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 *   Two books may write one payment in two amounts (``mirror_unequal``: a fee, parts, a payroll row). What falls away is
     then only what both state: of 1005.00 paid and 1000.00 received the 1000.00, for the payment left the payer whole. In
     what an account received it is the payer's row that falls away: the fee never reached the account.
+*   One payment two books write in two currencies keeps both amounts, each in its own currency, whatever the answer: the
+    amounts are confirmed, and only how many payments they are is open. The part then names no currency (None).
 *   A pair with one payment outside the selection leaves its sum alone (``funds_projection.undecided_among``). An account
     names the number of its payments in question with one that is not among its own (``elsewhere``).
-*   In one direction or one currency, a payment that may be one with a payment of the other direction or currency is open.
+*   In one direction, a payment that may be one with a payment of the other direction is open; so is one beside a payment
+    that names no currency.
 *   A counted row whose own registered question is open (``source_ledger.open_questions``) is open where the answer
     changes the sum: whether money moved, or in which currency, everywhere; which way or whose, in an account's sums.
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
@@ -36,7 +39,10 @@ def state(case_id):
 
 
 class Questions:
-    """The case's open questions between payments. ``fact_of``: the payment of every record of a payment in question."""
+    """The case's open questions between payments. ``fact_of``: the payment of every record of a payment in question.
+    ``across``: pairs of payments that may be one written in two currencies."""
+
+    unlike, across = _NONE, {}
 
     def __init__(self, case_id):
         from . import funds_projection, same_side_pairs, source_ledger
@@ -69,9 +75,15 @@ class Questions:
                 if account == row["payer"]:
                     made.add(fact)
         self.ends = dict(self.ends)
+        self.across, exchanged = defaultdict(set), set(map(tuple, two_books))
         for left, right in pairs:
             one, other = self.fact_of.get(left[0]), self.fact_of.get(right[0])
             if None not in (one, other) and one != other:
+                currencies = {self.money[one][0], self.money[other][0]}
+                if len(currencies) == 2 and "" not in currencies and (left, right) in exchanged:
+                    self.across[one].add(other)
+                    self.across[other].add(one)
+                    continue
                 self.beside[one].add(other)
                 self.beside[other].add(one)
         for left, right in blocks:
@@ -92,7 +104,7 @@ class Questions:
         for flow, field in asked.items():
             if flow in self.fact_of:
                 self.asked[self.fact_of[flow]] = self.asked.get(self.fact_of[flow], False) or field in _OF_THE_MONEY
-        self.open_facts = {*self.beside, *self.within, *self.asked}
+        self.open_facts = {*self.beside, *self.within, *self.asked, *self.across}
 
     def _meeting(self, facts, among):
         """Those of ``facts`` an open pair joins with another payment of ``among``."""
@@ -104,12 +116,12 @@ class Questions:
 
     def elsewhere(self, facts):
         """How many of these payments may be one with a payment that is not among them."""
-        return len(self._meeting(facts, self.money.keys() - facts))
+        return len(self._meeting(facts, self.money.keys() - facts) | {fact for fact in facts if self.across.get(fact, _NONE) - facts})
 
     def open_part(self, facts, among=None, account=False, received=_NONE):
         """``{currency: (payments, amount)}`` that may fall away of the sum of ``facts``, which stands in a selection
         ``among`` (itself unless given). An unknown amount leaves the sum of its currency unknown. ``received``: those
-        the account received whose sum this is."""
+        the account received whose sum this is. Under None: payments that may fall away while every amount stays."""
         among, by_currency, result = facts if among is None else among, defaultdict(set), {}
         for fact in facts & self.open_facts:
             by_currency[self.money[fact][0]].add(fact)
@@ -127,7 +139,20 @@ class Questions:
                 with localcontext() as context:
                     context.prec = 50
                     result[currency] = number, None if None in amounts else sum(amounts, Decimal(0))
+        if fewer := self._fewer(facts):
+            result[None] = fewer, Decimal(0)
         return result
+
+    def _fewer(self, facts):
+        """How many payments fewer these may be because two of two currencies are one: of the payments such pairs join,
+        no more than touch them all."""
+        left, fewer = {fact for fact in facts if not self.across.get(fact, _NONE).isdisjoint(facts)}, 0
+        while left:
+            most = max(left, key=lambda fact: (len(self.across[fact] & left), -fact))
+            left.discard(most)
+            left = {fact for fact in left if self.across[fact] & left}
+            fewer += 1
+        return fewer
 
     def _joined(self, facts):
         """The payments open pairs join, directly or through others: the sets of two and more."""
@@ -231,8 +256,8 @@ def split(state, counted, part, counts=None):
             sums.append({"currency": currency, "amount": None if None in (amount, less) else format(Decimal(amount) - less, ".2f"),
                          **({} if counts is None else {"count": counts.get(currency or "", 0) - number})})
         opened = [{"currency": currency, "amount": None if amount is None else format(amount, ".2f"), "count": number}
-                  for currency, (number, amount) in part.items()]
-    falling = sum(item["count"] for item in opened)
+                  for currency, (number, amount) in part.items() if currency is not None]
+    falling = sum(number for number, _ in part.values())
     return {"state": state, "confirmed": {"cnt": counted["cnt"] - falling, "amount_totals": sums},
             "open": {"cnt": falling, "amount_totals": opened}}
 

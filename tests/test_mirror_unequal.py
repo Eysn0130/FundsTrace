@@ -244,8 +244,8 @@ def open_part(case, question):
     ("one part of two is held", {"CNY": (1, D("721.07"))}, "2163.23"),
     ("payroll, one receipt of three", {"CNY": (1, D("5000.05"))}, None),
     ("payroll, every receipt held", {"CNY": (1, D("17882.05"))}, None),
-    # In two currencies neither sum can stand for the other: both are open.
-    ("exchange, dollars to yuan", {"CNY": (1, D("25276.78")), "USD": (1, D("3499.00"))}, None),
+    # In two currencies both amounts stay whatever the answer: only the number of payments is open.
+    ("exchange, dollars to yuan", {None: (1, D(0))}, None),
     ("a payment company between", {"CNY": (1, D("1087.08"))}, None),
 ])
 def test_the_open_amount_is_what_both_books_state(client, make_case, form, part, received):
@@ -286,6 +286,21 @@ def test_rows_of_one_amount_can_be_answered_as_one_payment(client, make_case, fo
         "group_key": question["key"], "member_ids": [str(value) for value in question["ids"]], "verdict": "same", "analysis_revision": revision})
     assert done.status_code == 200, done.text
     assert joined(case) == 2 and db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case]) == [{"n": 0}]
+
+
+def test_an_open_exchange_leaves_the_amounts_confirmed_and_the_number_open(client, make_case):
+    case, [question] = questions(client, make_case, *ASKED["exchange, dollars to yuan"][1])
+    [stats, listed] = [client.get(f"/api/v1/cases/{case}/{path}").raise_for_status().json() for path in ("stats", "flows")]
+    for shown, counted in ((stats, stats["flows"]), (listed, None)):
+        split = shown["certainty"]
+        assert split["open"] == {"cnt": 1, "amount_totals": []}
+        assert counted is None or split["confirmed"]["cnt"] == counted - 1
+        assert {item["currency"]: item["amount"] for item in split["confirmed"]["amount_totals"]} == {
+            item["currency"]: item["amount"] for item in shown["amount_totals"]}
+    # One side alone is no fewer payments, and says that its other half stands elsewhere.
+    found = confirmed_totals.questions(case)
+    one = confirmed_totals.among(case, question["ids"][:1])
+    assert found.open_part(one) == {} and found.elsewhere(one) == 1
 
 
 def test_figures_are_read_from_headings_and_remarks():
