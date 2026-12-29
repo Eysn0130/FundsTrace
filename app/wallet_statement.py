@@ -288,6 +288,9 @@ def quoted_name_export(text, validate):
 
 def _identifier(text):
     """Keep identifiers literal. A masked account, number shortened by Excel or nickname is never a key."""
+    if type(text) is str and native.core is not None:
+        # Non-ASCII text cannot match the closed literal identifier alphabet.
+        return text if text.isascii() and native.core.wallet_identifier(text) else ""
     if (not text or len(text) > 150 or not text.strip("0-. ")
             or text.lower() in {"null", "none", "nan", "unknown", "不详", "未知", "无", "暂无", "匿名", "未提供"}):
         return ""

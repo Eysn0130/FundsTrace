@@ -622,9 +622,12 @@ class _RecognizedCSVWidthMismatch(_CSVWidthMismatch):
     """A recognized CSV layout failed its existing strict row-width check."""
 
 
+_HEADING_SEPARATORS = re.compile(r"[\s_\-]+")
+
+
 def _norm(value):
     value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    return re.sub(r"[\s_\-]+", "", value)
+    return _HEADING_SEPARATORS.sub("", value)
 
 
 def _unbound_currency_columns(headers, candidates, *, deselected=False):
@@ -6320,11 +6323,22 @@ def _sign_words(row, candidates):
 
 
 def _field(row, candidates, name, issues, *, normalize=None):
+    entries = candidates.get(name, ())
+    # One unambiguous textual column needs no ranking, type conversion
+    # or cross-column comparison. Keep normalization hooks, workbook
+    # cells and corroborating columns on the complete path.
+    if native.core is not None and isinstance(entries, (list, tuple)):
+        if not entries:
+            return ""
+        if len(entries) == 1 and normalize is None and not entries[0].get("ordinary_checks"):
+            single = _value(row, entries[0])
+            if type(single) is str:
+                return single.strip()
     values = []
-    descriptive = _descriptive(name) and len(candidates.get(name, ())) > 1
+    descriptive = _descriptive(name) and len(entries) > 1
     # F85: a number cell no account can be read from states none; the row counts.
     fixed = table_structure_reading.fixed_headings()
-    for candidate in _closest_heading(name, candidates[name]) if descriptive else candidates.get(name, []):
+    for candidate in _closest_heading(name, entries) if descriptive else entries:
         value = _value(row, candidate)
         if name in {"payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"} and isinstance(value, _WorkbookValue):
             raw = value.value

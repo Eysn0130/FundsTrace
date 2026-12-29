@@ -17,9 +17,12 @@ name, never an identifier written to the facts.
 """
 import hashlib
 
+from . import native
+
 # Words for an absent counterparty, compared on the letters and digits left,
 # ignoring ASCII case: the ruled list, and none/nan/無 identity already read so.
 WORDS = ("无", "暂无", "空", "无无", "不详", "未知", "na", "null", "無", "none", "nan")
+_LONGEST = max(map(len, WORDS))
 _SPACE = " \t\r\n\f\v\u00a0\u3000"
 _ZEROS = "0０"
 _SQL_SPACE = r" \t\r\n\f\v\x{a0}\x{3000}"
@@ -36,6 +39,8 @@ NAME_WORDS = tuple(word for word in WORDS if word != "na")
 
 def is_placeholder(value, *, name=False):
     """True when a cell is filled but names no counterparty (``name``: a name column)."""
+    if type(value) is str and value.isascii() and native.core is not None:
+        return native.core.ascii_placeholder(value, bool(name), WORDS, _LONGEST)
     if not isinstance(value, str) or not value.strip(_SPACE):
         return False
     core = _core(value)

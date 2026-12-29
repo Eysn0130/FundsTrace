@@ -84,3 +84,70 @@ def test_native_issuer_identity_matches_the_closed_grammar(monkeypatch):
         assert wallet._alipay_party(value) == wallet._reference_party(value)
     assert account in seen
     assert wallet._alipay_party(account + "（甲(乙)）(注)") == (wallet.ALI_UID + account, "甲(乙)")
+
+
+def test_literal_wallet_ids_and_account_placeholders_match_both_original_readers(monkeypatch):
+    from app import wallet_statement, counterparty
+    values = ["", "0", "0-00.0", "＠", "01xXx2", "a..b", "NA", "N / a", "n.a", "-NA-", "0-00x",
+              "n-u.L_l", "无", "Ｎ／Ａ", "０.０", "X2", "-s", "a" * 150, "a" * 151, "0" * 2048,
+              "00.3E-11", "SYN-E1", "SYN-账户", "1E2@unit", "\ud800", "00E-01-00", "1a1", "0_"]
+    values.extend("".join(parts) for parts in product(
+        ("", "0", "0.", "1", "1.0", "a", "n", "00.00", "xX", "SYN-", "."),
+        ("", "E", "e+", "e-", "@", "x", "X", " / ", "A", "-", "na", "NONE", "nAn"),
+        ("", "3", "0", "X", "a", "@a", "9.8", "E3")))
+    for ordinal in range(128):
+        char = chr(ordinal)
+        values.extend((char, char + "N/A" + char, "0" + char + "0", "SYN" + char + "1"))
+
+    def read():
+        return [(wallet_statement._identifier(value), counterparty.is_placeholder(value),
+                 counterparty.is_placeholder(value, name=True)) for value in values]
+
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        expected = read()
+    assert read() == expected
+    assert native.core.wallet_identifier("000012345678901234567890")
+    assert not native.core.wallet_identifier("12.4e-02")
+    assert not counterparty.is_placeholder("N.A.", name=True)
+    assert counterparty.is_placeholder(" n / A ", name=True)
+
+
+def test_field_shortcut_keeps_anchoring_workbook_errors_and_normalization(monkeypatch):
+    issues = []
+    anchor = {"index": 0, "owner_name_anchor_indices": (1,)}
+    assert table_import._field(["SYN name", ""], {"self_name": [anchor]}, "self_name", issues) == ""
+    assert table_import._field([" SYN name ", "A"], {"self_name": [anchor]}, "self_name", issues) == "SYN name"
+    calls = []
+    assert table_import._field([" A "], {"summary": [{"index": 0}]}, "summary", issues,
+                              normalize=calls.append) == "A"
+    assert calls == ["A"]
+    assert table_import._field(["a", "b"], {"summary": [{"index": 0}, {"index": 1}]}, "summary", issues) == "a"
+    assert issues == ["conflicting_field"]
+    monkeypatch.setattr(table_import.table_structure_reading, "fixed_headings", lambda: False)
+    spec = {"self_account": [{"index": 0}]}
+    assert table_import._field([table_import._WorkbookValue(12, "000000")], spec, "self_account", issues) == "000012"
+    table_import._field([table_import._WorkbookValue(12.5)], spec, "self_account", issues)
+    assert issues == ["conflicting_field", "unsafe_account_number"]
+
+
+def test_payment_roles_reach_the_native_id_and_placeholder_readers(monkeypatch):
+    from test_wallet_statement import ALI_ORDERS, CLOCK, INSTITUTIONAL, ORDER, PAYMENT
+    calls = set()
+    for name in ("wallet_identifier", "alipay_holder", "ascii_placeholder"):
+        def observe(*args, key=name, fn=getattr(native.core, name)):
+            result = fn(*args)
+            calls.add(key)
+            return result
+        monkeypatch.setattr(native.core, name, observe)
+    bank = [CLOCK, "财付通", "SYN-WX01", "SYN-WX01", "SYN-WX02", ORDER, "SYN-TX-1",
+            "SYN-CHANNEL-1", "出账", "37.29", "CNY"]
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        original = [raw(INSTITUTIONAL, bank), raw(ALI_ORDERS, PAYMENT)]
+    assert not calls
+    actual = [raw(INSTITUTIONAL, bank), raw(ALI_ORDERS, PAYMENT)]
+    assert calls == {"wallet_identifier", "alipay_holder", "ascii_placeholder"}
+    assert all(len(plan["rows"]) == 1 for plan in actual)
+    for left, right in zip(original, actual, strict=True):
+        assert (left["rows"], left["records"]) == (right["rows"], right["records"])
