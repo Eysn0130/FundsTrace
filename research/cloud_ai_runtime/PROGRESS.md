@@ -25,6 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M85 Bind V8 clock and ordered live pair under a single grant
+Verified parent f3b7c3280c6649660f580c38a4ebf4127d35e40a.
+M22 45d5ddae4 workers and comparisons unchanged. V8 crate, 12 Rust
+tests, Clippy, lock check, four release and three schedule tests passed.
+See ft25/DEADLINE.md. M81 direct_a active with five ordered followers.
+Peer ab66e16ad9164f4492cbb85d24456977941d1aee. Save the six results,
+run pilot then publish commitment before blind collection. Build V8
+twice in an idle interval. Run V6 then V7 then V8 and record denials.
+No early notification credit for native speed. Retain past Git 401,
+review misses, cuts, FT25 and CLI failures. No writes or GPU work.
+
 ### M84 Verify all five M22 session and interruption positions
 Verified parent 1d0812ecc588d09595a84b17530075fd4d38f09d.
 Nine tests and both new projections reproduced. See RESULTS.md.

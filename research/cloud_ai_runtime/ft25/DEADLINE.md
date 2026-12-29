@@ -77,3 +77,61 @@ The plan and external readback hashes, including the trailing line
 feed, are `882b3a7a0e324e728c14305eba923bd52ce1c7091669bc468104599e0048738f`
 and `1d09f1977c6932c1f5053c80ef0a320205a7830188577a1e1e7539f9498ba359`.
 All three controls passed. No measured V8 result at registration.
+
+## Observer contract
+
+The [library](deadline/src/lib.rs) consumes a one-use attempt on
+timer expiry or callback, including failed verification. It checks
+the paired input with the existing strict wire validator, hashes
+the exact source string, and binds the original permission, session,
+revision, issuance, cases, grant, role, runtime, supervisor, controller,
+fresh boot and both worker identities. Authorization remains with the
+trusted host. Possession of a digest or challenge grants no access.
+The [pipe](deadline/src/main.rs) has no worker control, inference,
+answer or retry channel. An input thread reads bounded complete
+commands while the clock owner waits independently. Every clock uses
+Linux CLOCK_MONOTONIC. The warm command roles are always d1 then d3.
+
+1. Attest the real [paired processes](deadline/src/process.rs)
+   as children of the unmodified M22 supervisor. Check their process
+   generations, parents, C++ executables, release flags and role pins.
+2. Prepare one exact request under its original pair binding and
+   check the echoed challenge. Begin with the dispatch origin.
+3. Consume at most one notice. An expiry retires observation rights
+   without conveying either worker answer. A timely observation contains
+   the ordered matching response digests for operator comparison only.
+4. The host must recheck grants, deadlines and complete M22 data at
+   final receipt. Interruptions, malformed frames and a missing observer
+   fail closed. Reaping stays with M22. A monitor exit cannot replace
+   that check or authorize another attempt.
+
+The standalone [crate](deadline/Cargo.toml) uses the same locked
+dependencies as V7. Its [lockfile](deadline/Cargo.lock) at SHA-256
+`5328a819f03c6933759c9ba5acd1c315246e5cf17370a1725ceaf4b521317265`
+differs only in the local package name. Twelve offline debug tests
+passed including clock equality, delayed begin, partial frames,
+rebind, cold reopen, invalid runtime, ordered callbacks, cancellation
+and withdrawal. Formatting, Clippy with warnings denied and four
+[release controls](test_deadline_build.py) passed. The tests are
+synthetic. They establish neither release identity nor physical
+latency. Use the following [two-root release](deadline_build.py)
+on an idle test VM before real observation, with the source commit
+containing this crate as `revision`. Use a fresh label for each
+attempt. Testing must leave all measured binaries untouched.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_deadline_spec.py"
+python3 -B "$P/ft25/test_deadline_build.py"
+script="$P/ft25/deadline_build.py"
+python3 -B "$script" inspect "$revision"
+python3 -B "$script" build "$revision" "$R" first
+file="$R/ft25/clean_deadline_first/verified"
+python3 -B "$script" verify "$revision" "$file" "$receipt_sha256" "$R" first
+```
+
+Use the SHA-256 emitted by the build as `receipt_sha256`. The
+private check requires separate source, registry and build directories
+and equality of all three ELF copies. Release tests must pass for
+each target on each build. The fixed virtual mount names are inputs
+to the remapped toolchain. No host-specific path belongs in a receipt.
