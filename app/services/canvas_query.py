@@ -291,7 +291,9 @@ class _Task:
         asked, self.facts.objected = self.facts.objected, canvas_ahead._Every()
         try:
             for one in canvas_kept.lacking(self.facts):
+                before = {*self.facts.blocks}
                 self._run("case_db_summary", one)
+                self.facts.completed |= {*self.facts.blocks} - before
         finally:
             self.facts.objected = asked
 

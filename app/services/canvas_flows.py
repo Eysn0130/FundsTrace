@@ -198,6 +198,9 @@ class Facts:
     known: dict = field(default_factory=dict)  # {the question's words for somebody of the books: their names} (canvas_kept).
     holders: set = field(default_factory=set)  # The names and numbers of the case's own side.
     remarks: list = field(default_factory=list)  # The summaries of the books.
+    completed: set = field(default_factory=set)  # The results of searches the program made by itself for all that was asked.
+    sources: list = field(default_factory=list)  # The files of the books, where the question names one.
+    namesakes: list = field(default_factory=list)  # [周二], where a party of the case is called so, whatever the word was taken for.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
@@ -911,7 +914,7 @@ class Flows:
         found, self.snap, self.sums = [], snap, {}
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             db = snap.connection
-            scope(db, self.facts)
+            scope(self.snap, self.facts)
             self._read_ways(db)
             ways = self.facts.ways or {side: [name] for side, name in zip(("payer", "payee"), self.facts.pair)}
             for sides in (ways, {{"payer": "payee", "payee": "payer"}[side]: names for side, names in ways.items()}) if ways else ():
@@ -969,7 +972,7 @@ class Flows:
 
     def _block(self, db, given):
         facts = self.facts
-        scope(db, facts)
+        scope(self.snap, facts)
         self._read_ways(db)
         if self.export is not None:
             try:
@@ -1923,7 +1926,7 @@ class Flows:
     def seen(self, snap, flows):
         """The records a free query or a drill showed, with both sides as the ledger has them."""
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
-            scope(snap.connection, self.facts)
+            scope(snap, self.facts)
             # A payment that two ledgers tell of is one line, as in any other table.
             rows = snap.connection.execute(_BASE + """, chosen as (select *,row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                     order by flow_no) rn from base where flow_no in (select unnest(?::bigint[])))
@@ -1944,7 +1947,7 @@ class Flows:
         Returns what to tell the model where the query left out a part of the time that was asked for."""
         columns, rows, self.facts.used = result.columns, result.rows, True
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
-            who(snap.connection, self.facts)
+            who(snap, self.facts)
             tree = canvas_free.written(snap.connection, sql)
             self.facts.cut, said = canvas_free.look(snap.connection, self.facts, sql, result)
         if self.facts.cut:
@@ -1995,13 +1998,14 @@ def other_side(db, number, side):
     return {"payer": None if paid else payer, "payee": None if got else payee}.get(side)
 
 
-def scope(db, facts):
+def scope(snap, facts):
     """Who the own side is, of books that are now read for an answer."""
     facts.used = True
-    who(db, facts)
+    who(snap, facts)
 
 
-def who(db, facts):
+def who(snap, facts):
+    db = snap.connection
     if not facts.own:
         facts.own = {row[0] for row in db.execute(
             "select distinct unnest([own_name,own_account]) from ledger_rows").fetchall() if row[0]}
@@ -2012,7 +2016,15 @@ def who(db, facts):
             select label from others where label is not null group by 1 order by count(*) desc,1 limit 20""").fetchall()]
         names = [row[0] for row in db.execute("select distinct trim(name) from party_names where contains(name,'周')").fetchall()]
         facts.weekdays = canvas_asked.people(facts, names)
+        facts.namesakes = canvas_asked.namesakes(facts, names)
         facts.surnamed = canvas_asked.surnamed(facts.question, names)
+        if facts.pieces:
+            # By the case's own label, and by the name it came under.
+            with database.committed(snap.case_id):
+                facts.sources = [*(row[0] for row in db.execute(_BASE + "select distinct file from base where file is not null").fetchall()),
+                                 # Files of one folder or archive are its members, whose path the books keep.
+                                 *(re.sub(r"(?:^|/)worksheets/\d{4}$", "", row[0]).rsplit("/", 1)[-1] for row in db.execute(_BASE + "select distinct sheet from base where sheet is not null").fetchall()),
+                                 *(row["filename"] for row in books.q_raw("select distinct filename from import_sources where case_id=? and filename is not null", [snap.case_id]))]
         canvas_kept.books(facts, db.execute("select name,bool_or(own) from party_names where name<>'' group by 1 order by 1 limit 20000").fetchall(),
                           [row[0] for row in db.execute("select distinct summary from ledger_rows where nullif(trim(summary),'') is not null order by 1 limit 5000").fetchall()])
 

@@ -201,12 +201,27 @@ def answered(facts):
 
 def people(facts, names):
     """{周二: the parties called so}, for a word that may be a day of the week as well. Beside a date, or beside a day no party
-    is called by, it is the day."""
+    is called by, it is the day, and that is said (`canvas_kept`)."""
     plain = _dates(facts.question)
-    asked = {word: sorted(one for one in names if re.search(rf"{word}(?:$|先生|女士|[(（])", one)) for word in dict.fromkeys(_DAY.findall(plain))}
-    if _DATED.search(plain) or not all(asked.get(word) for word in re.findall(WEEK, plain)):
+    asked = {word: _called(word, names) for word in dict.fromkeys(_DAY.findall(plain))}
+    if not all(asked.get(word) for word in re.findall(WEEK, plain)):
+        return {}
+    # Whom money is given to or comes from is a person beside a date too: 5/6以前给周二的.
+    if _DATED.search(plain) and not all(_GIVEN.search(plain.replace(word, "\0")) for word in asked):
         return {}
     return asked
+
+
+_GIVEN = re.compile("(?:[给向跟和与同借欠还收]|[付转汇打收][了过到]|来自)\0(?![付转收支花打汇进出])|\0(?:[给向借欠还]|的[钱款])")
+
+
+def _called(word, names):
+    return sorted(one for one in names if re.search(rf"{word}(?:$|先生|女士|[(（])", one))
+
+
+def namesakes(facts, names):
+    """The bare days of the week a question names that a party of the case is called by too."""
+    return [word for word in dict.fromkeys(_DAY.findall(_dates(facts.question))) if _called(word, names)]
 
 
 def surnamed(question, names):

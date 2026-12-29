@@ -1,15 +1,17 @@
 """The days and amounts a question names are the ones searched, or the answer says so. Synthetic books."""
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from itertools import permutations
 import json
+import operator
+import re
 
 import pytest
 
 from app.services import canvas_answer, canvas_dates, canvas_limits, case_database_review
 from test_canvas_hours import CUT, NAMED, WHOLE, answer, books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
-
+from test_canvas_questions import SECOND_ROWS
 
 
 @pytest.fixture(autouse=True)
@@ -87,14 +89,14 @@ FIRST = {
     "4月到6月付出多少？": {"付款方：本方；时间：2026-04-01 至 2026-06-30"},
     "五月份付出几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31", "流水号：SYN0007"},
     "2026年付出多少？": {"付款方：本方", "付款方：本方；时间：2026-01-01 至 2026-12-31"},
-    "5月5日晚上十点到凌晨一点转过钱吗？": {"付款方：本方；2026-05-05 每晚 22:00 至次日 01:00"},
-    "5月晚上十点到凌晨一点转过钱吗？": {"付款方：本方；2026-05-01 至 2026-05-31 每晚 22:00 至次日 01:00"},
+    "5月5日晚上十点到凌晨一点转过钱吗？": {"2026-05-05 每晚 22:00 至次日 01:00"},
+    "5月晚上十点到凌晨一点转过钱吗？": {"2026-05-01 至 2026-05-31 每晚 22:00 至次日 01:00"},
     "今年付出多少？其中5月付出多少？": {"无：付款方：本方；时间：2027-01-01 至 2027-12-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
     "一共付出多少？5月付出多少？": {"付款方：本方", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
     "最近三个月付出多少，5月付出多少？": {"无：付款方：本方；时间：2026-12-02 至 2027-03-01", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
     "5月付出和今年付出多少？": {"付款方：本方；时间：2026-01-01 至 2026-12-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
-    "大额付款有几笔？超过三万的有几笔？": {"付款方：本方", "付款方：本方；金额超过 30,000"},
-    "一万多的付款有几笔，超过三万的付款有几笔？": {"付款方：本方；金额超过 30,000"},
+    "大额付款有几笔？超过三万的有几笔？": {"付款方：本方", "付款方：本方；金额超过 10,000", "付款方：本方；金额超过 30,000"},
+    "一万多的付款有几笔，超过三万的付款有几笔？": {"付款方：本方；金额超过 30,000", "付款方：本方；金额不低于 10,000；金额不到 20,000"},
     "不到一千的付款不算，还有几笔？": {"付款方：本方；金额不低于 1,000"},
     "除5月外付出几笔？": {"付款方：本方"},
     "4月和5月各付出几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-30", "付款方：本方；时间：2026-04-01 至 2026-05-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
@@ -115,6 +117,30 @@ FIRST = {
     "他付给青石建材的超过三万吗？": {"付款方：本方；收款方：测试青石建材；金额超过 30,000"},
     "5月以后付出几笔？": {"付款方：本方；时间：2026-05-01 至 2026-06-30"},
 }
+
+
+def held(one):
+    """The payments a search or the heading of a result is of, counted here from the rows themselves."""
+    if isinstance(one, str):
+        text = one.removeprefix("无：")
+        days = re.search(r"(\d{4}-\d\d-\d\d) 至 (\d{4}-\d\d-\d\d)", text) or re.search(r"(\d{4}-\d\d-\d\d)()", text)
+        days, night = days and (days[1], days[2] or days[1]), "每晚" in text
+        way = "出" if "付款方：本方" in text else "入" if "收款方：本方" in text else ""
+        limits = [(word, Decimal(value.replace(",", ""))) for word, value in re.findall(r"金额(不低于|不高于|超过|低于|不到|等于) ([\d,.]+)", text)]
+        peer, number = "青" if "测试青石建材" in text else "", re.search(r"流水号：SYN(\d+)", text)
+    else:
+        spans = canvas_dates.ranges(one["when"], date(2026, 4, 2), date(2026, 6, 30)) if one.get("when") else None
+        days, night = spans and (str(spans[0][0]), str(spans[-1][1])), "clock_from" in one
+        way = "出" if one.get("payer") == "本方" else "入" if one.get("payee") == "本方" else ""
+        limits = [(word, Decimal(one[key])) for key, word in (("at_least", "不低于"), ("at_most", "不高于"), ("over", "超过"), ("under", "低于")) if key in one]
+        peer, number = "青" if one.get("payee") == "测试青石建材" else "", re.search(r"SYN(\d+)", one.get("trade_no", ""))
+        if one.get("payer") == "测试周二":
+            return {i for i, row in enumerate(SECOND_ROWS, 1) if row[3] == "入" and row[4] == "周"}
+    holds = {"不低于": operator.ge, "不高于": operator.le, "超过": operator.gt, "低于": operator.lt, "不到": operator.lt, "等于": operator.eq}
+    return {i for i, row in enumerate(SECOND_ROWS, 1)
+            if (not days or days[0] <= row[2][:10] <= (str(date.fromisoformat(days[1]) + timedelta(night))))
+            and (not night or not "01:00:00" < row[2][11:] < "22:00:00") and (not way or row[3] == way) and (not peer or row[4] == peer)
+            and all(holds[word](Decimal(row[5]), value) for word, value in limits) and (not number or int(number[1]) == i)}
 
 
 @pytest.mark.parametrize("question, searches", [
@@ -150,6 +176,11 @@ def test_right_searches_lose_nothing_in_any_order(request, answer, question, sea
         first = [line.split("（本案")[0].replace("**没有查到符合条件的流水**：", "无：").strip("*") for line in shown.split(canvas_answer.OTHER)[0].splitlines() if "本案本方账户" in line]
         # The parts give way to the whole that was asked for, and what else was searched comes after it.
         assert MARKED not in shown and first and {*first} <= FIRST[question], (question, order, shown)
+        # Each search stands above the line, or one that covers it does, or it was wider than what was asked.
+        above = [held(title) for title in first]
+        for one in searches:
+            mine = held(one)
+            assert any(mine <= rows or rows and rows <= mine for rows in above), (question, order, one, shown)
 
 
 @pytest.mark.parametrize("question, limit, wrong", [
