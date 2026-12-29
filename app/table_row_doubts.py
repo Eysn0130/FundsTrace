@@ -14,19 +14,29 @@ BALANCE_LINE_REASON = "balance_line_pending"
 BALANCE_LINE_DEFAULT = "像结余行或结转行，不能证明是一笔交易，未计入资金统计，待核"
 
 _TRADITIONAL = str.maketrans("餘額結轉頁帳過賬終總計貸", "余额结转页账过账终总计贷")
-_PERIOD = r"(?:期初|期末|上期|本期|年初|年末|上年|本年|去年|月初|月末|上月|本月|季初|季末|上季|本季|日初|日末|日终|上日|本日|昨日|当日|上页|本页|前页|承前|承上|结转|开户)"
+_PERIOD = r"(?:期初|期末|上期|本期|年初|年末|上年度?末?|本年度?末?|去年|月初|月末|上月|本月|季初|季末|上季|本季|日初|日末|日终|上日|本日|昨日|当日|上页|本页|前页|承前|承上|结转|开户)"
 # 余额 and 账户余额 alone say how a payment was made: they are no such words.
 _BALANCE_CELL = re.compile(
-    rf"(?:账户|账面|人民币)?{_PERIOD}(?:账户|账面|人民币)?(?:余额|结余|结存|结存额|余额数)|期[初末]数"
+    rf"(?:账户|账面|人民币)?{_PERIOD}{{1,2}}(?:账户|账面|人民币|可用)?(?:余额|结余|结存|结存额|余额数)|期[初末]数"
     r"|(?:承|接)(?:前|上)(?:页|期|年)(?:余额|结余)?|承前余额|(?:过|转|接)入?(?:次|下)(?:页|期|年)(?:余额|结余)?"
-    r"|(?:上|前)(?:年|期|月|页|季|年度)(?:余额)?(?:结转|转入|转来)|结转(?:至|到)?(?:下|次)(?:年|期|月|页|季|年度)|余额(?:承前|结转|过次页|转下页|转次页)")
+    r"|(?:上|前)(?:年|期|月|页|季|年度)(?:余额)?(?:结转|转入|转来)|结转(?:至|到)?(?:下|次)(?:年|期|月|页|季|年度)|余额(?:承前页?|结转|过次页|转下页|转次页)|(?:年度|月度)结转")
 _ENGLISH_BALANCE = re.compile(
     r"(?:opening|openning|beginning|starting|initial|closing|ending|final|previous|prior)(?:ledger|account|book)?(?:balance|bal)"
-    r"|(?:balance|bal)(?:b/?f|c/?f|b/?d|c/?d|(?:brought|carried)(?:forward|down|over|fwd))|(?:b/f|c/f|b/d|c/d)(?:balance|bal)?"
+    r"|(?:balance|bal)(?:b/?f|c/?f|b/?d|c/?d|(?:(?:brought|carried)(?:forward|down|over|fwd)|\.?fwd|\.?forward))|(?:b/f|c/f|b/d|c/d)(?:balance|bal)?"
     r"|(?:brought|carried)forward(?:balance)?")
 _ENGLISH_TOTAL = re.compile(r"(?:sub-?|grand|page|overall|period|monthly|daily)?totals?(?:amount|debits?|credits?|withdrawals?|deposits?)?")
 # 结转 is a bank's word for a posting too (interest, a closed period): only its place tells a carried-over balance.
-_CARRIED_CELL = re.compile(r"结转|转入余额|余额转入|结转余额转入|期初结转|年初结转|建账|开账|期初")
+_CARRIED_CELL = re.compile(r"结转|转入余额|余额转入|结转余额转入|期初结转|年初结转|建账|开账|期初"
+                           # 余额 on its own says how a payment was made as well: it needs the same proof.
+                           r"|(?:初始|起始|原|旧|原账户|上折|旧折|上册|旧册|前期|移行|迁移|系统迁移|账户|账面|当前|可用|账单|对账)?(?:余额|结余|结存)(?:合计)?"
+                           r"|(?:current|ledger|available|account|statement|net|total)*(?:balance|bal)")
+# What may stand in the cell beside such a word: a day, a year, a unit; the caller adds the amount of the row.
+_MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+_ASIDE = re.compile(
+    r"截[至止]|(?:as)?(?:at|of|on)?(?:\d{1,4}[-/.年]\d{1,2}[-/.月]\d{1,4}日?|\d{4}年度?|\d{4}[-/.]\d{1,2}(?!\d)|\d{1,2}月\d{1,2}日"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?(?:{_MONTH})(?:\d{{4}})?|(?:{_MONTH})\d{{1,2}}(?:st|nd|rd|th)?,?(?:\d{{4}})?)"
+    r"|(?:as)?at(?:the)?(?:period|month|year)-?end|(?:\d{1,2}|[一二三四五六七八九十]{1,2})月(?:份|(?=[^末初底]))"
+    r"|(?:\d{1,2}|[一二三四五六七八九十]{1,2})(?=月[末初])|[(\[](?:单位:?)?(?:人民币)?(?:元|万元|cny|rmb|人民币)[)\]]|人民币|(?<![a-z])(?:cny|rmb)(?![a-z])|[¥￥]")
 
 
 def _plain(text):
@@ -65,9 +75,20 @@ def _kind(text):
     return "carried" if carried_cell(text) else None
 
 
-def line_kind(text):
-    """"balance", "total", "sum" (合计, which has its own rule in a remark), "carried" or None."""
-    return _kind(text) if len(text) <= 40 and _HINT.search(text) else None
+def line_kind(text, figures=set):
+    """"balance", "total", "sum" (合计, which has its own rule in a remark), "carried" or None.
+
+    The word may stand with a day, a year, a unit or one of ``figures()``, the row's own amount and balance (期末余额8,439.00,
+    2024年期末余额). Any other word beside it, and the cell says something else."""
+    if len(text) > 40 or not _HINT.search(text):
+        return None
+    if kind := _kind(text):
+        return kind
+    bare = table_structure_reading.plain(text).translate(_TRADITIONAL).casefold()
+    if re.search("[0-9]", bare) and (own := figures()):
+        bare = re.sub(r"(?<![\d.])\d[\d,]*(?:\.\d+)?(?:元)?(?![\d.])", lambda found: "" if Decimal(re.sub("[^0-9.]", "", found[0])) in own else found[0], bare)
+    bare = _ASIDE.sub("", bare)
+    return _kind(bare) if bare and bare != text else None
 
 
 # Headings of a column that names somebody or some place, never what a row is.
@@ -75,31 +96,36 @@ NAMING_HEADING = re.compile("户名|姓名|名称|单位|网点|机构|行名|�
 
 
 # Marks for "as above". In a name only those no name is.
-_DITTO = frozenset(("同上", "同前", "上同", "如上", "同上行", "同上一行", "ditto", "〃", "''", "′′"))
-_DITTO_NUMBER = _DITTO | {"同", "do", '"', "”", "“", "''", "↑", "々", ",,"}
+_DITTO = re.compile(r"同上(?:一?[账帐行笔户页个条列格]|账号|帐号|卡号|账户|帐户|户名|一?(?:账户|账号|对方|单位|人))?|同前|上同|如上|如前|同左|同下|同一(?:账号|帐号|卡号|账户|帐户|户名|户|人|单位)"
+                    r"|ditto|(?:same)?asabove|〃+|''|′′")
+_DITTO_NUMBER = re.compile(r"(?:同上|同一)\D*|同|do|same|idem|id|[\"“”″〞〟'‘’′〃,、↑↓→々|~]+|\.{2,}")
 
 
 def ditto(text, name=False):
     """Whether a party cell writes only a mark for the row above. Such a mark is no account and no name."""
-    if not text or len(text) > 12:
+    if not text or len(text) > 16:
         return False
     text = table_structure_reading.plain(text).casefold()
-    return (text.strip(".-—()[]") or text) in (_DITTO if name else _DITTO_NUMBER)
+    text = text.strip(".。-—()[];；:") or text
+    return bool(_DITTO.fullmatch(text) or not name and _DITTO_NUMBER.fullmatch(text))
 
 
 # Number formats of a workbook: what a cell shows may be another number than it holds -------------------------------------
 
+_GENERAL = re.compile(r"G/通用格式|General", re.I)
 _FORMAT_TOKEN = re.compile(r'"([^"]*)"|[\\!](.)|\[([^\]]*)\]|[_*].|(.)', re.S)
 _CONDITION = re.compile(r"(<=|>=|<>|<|>|=)(-?\d+(?:\.\d+)?)")
-_UNIT_LITERAL = re.compile(r"(?:人民币|RMB|CNY|[¥￥])?(亿|千万|百万|十万|万|千|百|K|M)?元?", re.I)
-_UNIT_VALUE = {"亿": 10 ** 8, "千万": 10 ** 7, "百万": 10 ** 6, "十万": 10 ** 5, "万": 10 ** 4, "千": 1000, "百": 100, "K": 1000, "M": 10 ** 6}
+_UNIT_LITERAL = re.compile(r"(?:人民币|RMB|CNY|[¥￥])?(亿|千万|百万|十万|万|千|百|分|K|M|W)?[元圆]?(?:整)?", re.I)
+_UNIT_WORD = re.compile(r"[亿万千百十仟佰億萬角分]|(?<![A-Za-z])[WKM](?![A-Za-z])", re.I)
+_UNIT_VALUE = {"亿": 10 ** 8, "千万": 10 ** 7, "百万": 10 ** 6, "十万": 10 ** 5, "万": 10 ** 4, "千": 1000, "百": 100, "K": 1000, "M": 10 ** 6,
+               "W": 10 ** 4, "分": Decimal("0.01")}
 _HOLDS = {"<": lambda a, b: a < b, ">": lambda a, b: a > b, "=": lambda a, b: a == b, "<=": lambda a, b: a <= b,
           ">=": lambda a, b: a >= b, "<>": lambda a, b: a != b}
 
 
 @lru_cache(maxsize=512)
 def _format_sections(number_format):
-    """[(condition or None, divisor, unit written behind the digits or None)] of a number format."""
+    """[(condition or None, divisor, unit written beside the digits, 0 for one not understood, or None)] of a number format."""
     sections, tokens, condition = [], [], None
 
     def close():
@@ -120,18 +146,26 @@ def _format_sections(number_format):
                     and whole and whole[0] < at < whole[-1]), None)
         if dot is not None:
             divisor *= 10 ** sum(at > dot for at in whole)
-        tail = re.sub(r"[\s()（）+-]", "", "".join(text for kind, text in tokens[places[-1] + 1:] if kind == "text"))
-        unit = _UNIT_LITERAL.fullmatch(tail) if tail else None
+        lead, tail = (re.sub(r"[\s()（）+-]", "", "".join(text for kind, text in part if kind == "text"))
+                      for part in (tokens[:places[0]], tokens[places[-1] + 1:]))
+        written = tail if _UNIT_WORD.search(tail) or not _UNIT_WORD.search(lead) else lead
+        unit = _UNIT_LITERAL.fullmatch(written) if written else None
         word = unit and (unit[1] or "").upper()
-        sections.append((condition, divisor, Decimal(_UNIT_VALUE[word]) if word else Decimal(1) if unit and tail.endswith("元") else None))
+        if _UNIT_WORD.search(lead + tail) and (not word or _UNIT_WORD.search(lead) and _UNIT_WORD.search(tail)):
+            scale = Decimal(0)
+        else:
+            scale = Decimal(_UNIT_VALUE[word]) if word else Decimal(1) if unit and re.search("[元圆]整?$", written) and written is tail else None
+        sections.append((condition, divisor, scale))
 
-    for match in _FORMAT_TOKEN.finditer(number_format):
+    for match in _FORMAT_TOKEN.finditer(_GENERAL.sub("0", number_format)):
         quoted, escaped, bracket, plain = match.groups()
         if quoted is not None or escaped is not None:
             tokens.append(("text", quoted if quoted is not None else escaped))
         elif bracket is not None:
             if found := _CONDITION.fullmatch(bracket):
                 condition = found[1], Decimal(found[2])
+            elif bracket.startswith("$"):
+                tokens.append(("text", bracket[1:].partition("-")[0]))
         elif plain == ";":
             close()
             tokens, condition = [], None
@@ -144,8 +178,8 @@ def _format_sections(number_format):
 
 def shown_scale(number_format, value):
     """(divisor, unit) of what a workbook shows for a number: 100000 under 0!.0000 stands as 10.0000, a divisor of 10,000;
-    unit is the scale of a word the format writes behind the digits (万), None where it writes none."""
-    if not number_format or number_format == "General" or not re.search(r'[,!\\"]|[^\x00-\x7f]', number_format):
+    unit is the scale of a word the format writes beside the digits (万), 0 where it is not understood, None where it writes none."""
+    if not number_format or number_format == "General" or not re.search(r'[,!\\"]|\[\$[^\]-]|[^\x00-\x7f]', number_format):
         return 1, None
     sections = _format_sections(number_format)
     if any(condition for condition, *_ in sections):
@@ -161,6 +195,8 @@ def held_factor(number_format, value, factor):
     divisor, unit = shown_scale(number_format, value)
     if divisor == 1 and unit is None:
         return factor
+    if unit == 0:
+        return None
     if unit is not None and unit != factor and factor != 1:
         return None
     if divisor == 1:

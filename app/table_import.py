@@ -5006,32 +5006,38 @@ def _total_moves(row, candidates, previous, order=None, below=lambda: None):
 
 def _wider_rows(rows, header_row, headers, candidates, trimmed):
     """{line: why it waits} of comma-separated rows with more cells than the others of their table, whose cells stand
-    beside their headings: 1,250.50 without quotes is two cells, and the blank cell at the end of the line hides it.
+    beside their headings: 1,250.50 without quotes is two cells, and the blank cell at the end of the line, or a last
+    column the rows leave out, hides it.
 
-    ``trimmed``: how many blank cells beyond the heading each line had. Where every other row has as many, the row is
-    an ordinary one. Where the rows differ among themselves, or there is no other, a figure that may be cut waits if its
-    second half stands under no heading or one of a sum or remark. A balance that moves by the amount as read settles it.
+    ``trimmed``: how many blank cells beyond the heading each line had. A row is compared with the others as they are
+    written. Where all of them are as wide, the row is an ordinary one. Where they differ among themselves, or there is
+    no other, a figure that may be cut waits if its second half stands under no heading or one of a sum or remark, and
+    behind a sum of whole yuan also where it writes a fraction as an account, a name or a currency. A balance that moves
+    by the amount as read settles it.
     """
-    if not trimmed or max(trimmed) <= header_row:
-        return {}
     money = {item["index"] for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ()) if item.get("index") is not None}
     columns = sorted(money | {index for index, heading in enumerate(headers) if _MONEY_WORD.search(_norm(_text(heading)))})
     loose = money | {item["index"] for field in ("summary", "channel") for item in candidates.get(field, ()) if item.get("index") is not None}
     unnamed = [index for index, heading in enumerate(headers) if not _text(heading).strip()]
+    if (not trimmed or max(trimmed) <= header_row) and not any(
+            row and table_row_doubts.split_figure([_text(cell) for cell in row], columns) is not None for row in islice(rows, header_row, None)):
+        return {}
     heading, lines = [_text(cell) for cell in headers], []
     for line, row in enumerate(islice(rows, header_row, None), header_row + 1):
         cells = [_text(cell) for cell in row or ()]
         if cells == heading or other_heading(cells, headers):
             break
-        if len(cells) == len(headers) and _row_time(row, candidates) is not None:
-            lines.append((line, row, trimmed.get(line, 0), table_row_doubts.split_figure(cells, columns),
-                          {index for index in unnamed if cells[index].strip()}))
-    if not any(extra and (cut is not None or under) for _line, _row, extra, cut, under in lines):
+        if len(cells) <= len(headers) and _row_time(row, candidates) is not None:
+            lines.append((line, row, len(cells) - len(headers) + trimmed.get(line, 0), table_row_doubts.split_figure(cells, columns),
+                          {index for index in unnamed if index < len(cells) and cells[index].strip()}))
+    if not any(cut is not None or extra > 0 and under for _line, _row, extra, cut, under in lines):
         return {}
     alike = Counter(extra for _line, _row, extra, cut, _under in lines if cut is None)
     widths, widest = set(alike), max(alike, default=0)
     written = Counter(index for _line, _row, _extra, cut, under in lines if cut is None for index in under)
     items = candidates.get("balance", ())
+    # Where nothing says how wide a row is, 250.50 is still no account, name, currency or remark.
+    texts = {item["index"] for field, held in candidates.items() if field in _NO_FRACTION for item in held if item.get("index") is not None}
 
     def balance(row):
         return _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
@@ -5043,14 +5049,18 @@ def _wider_rows(rows, header_row, headers, candidates, trimmed):
             and abs(here - there) in (moved, abs(_movement(lines[beside][1], candidates)[0])) for beside in (at - 1, at + 1))
     held = {}
     for at, (line, row, extra, cut, under) in enumerate(lines):
-        if not extra:
-            continue
         if cut is not None:
-            doubted = extra not in widths if len(widths) == 1 else cut + 1 in loose or cut + 1 in unnamed
+            fraction = cut + 1 in texts and "." in _text(row[cut + 1])
+            if len(widths) == 1:
+                doubted = extra > widest
+            elif widths:
+                doubted = extra > min(widths) and (cut + 1 in loose or cut + 1 in unnamed or fraction)
+            else:
+                doubted = extra > 0 and (cut + 1 in loose or cut + 1 in unnamed) or fraction
             if doubted and not settled(at):
                 held[line] = (f"本行比表头多出格子，第 {cut + 1} 格「{_text(row[cut])}」和第 {cut + 2} 格「{_text(row[cut + 1])}」"
                               "可能是一个带千位逗号、没有加引号的数，其后各格可能都错开了一列。本行未计入资金统计，待核。")
-        elif under:
+        elif extra > 0 and under:
             # The one row as wide as this, and the one that writes there, among at least two.
             if extra == widest and alike[extra] == 1 < sum(alike.values()) and all(written[index] == 1 for index in under) and not settled(at):
                 held[line] = (f"本行比其他各行多出格子，并在没有表头的第 {min(under) + 1} 列写有内容，各格可能错开了一列。"
@@ -5058,45 +5068,86 @@ def _wider_rows(rows, header_row, headers, candidates, trimmed):
     return held
 
 
+_NO_FRACTION = {"summary", "channel", "currency", *(f"{side}_{kind}" for side in ("self", "counter", "payer", "payee")
+                                                    for kind in ("account", "card", "name"))}
+
+
 def _balance_word_columns(candidates, headers):
-    """(remark, type and unnamed columns, the other party's number columns, its name columns) that may say a balance."""
+    """(remark, type and unnamed columns, the number columns of either side, those of the other party, its name columns) that may say a balance."""
     taken = {item["index"] for field, items in candidates.items() if field not in ("summary", "channel")
              for item in items if isinstance(item, dict) and item.get("index") is not None}
-    party, named = ([item["index"] for field in fields for item in candidates.get(field, ()) if item.get("index") is not None]
-                    for fields in (("counter_account", "counter_card"), ("counter_name",)))
+    ends, party, named = ([item["index"] for field in fields for item in candidates.get(field, ()) if item.get("index") is not None]
+                          for fields in (("self_account", "self_card", "payer_account", "payer_card", "payee_account", "payee_card"),
+                                         ("counter_account", "counter_card"), ("counter_name",)))
     return ([index for index, heading in enumerate(headers) if index not in taken
-             and not table_row_doubts.NAMING_HEADING.search(_text(heading))], party, named)
+             and not table_row_doubts.NAMING_HEADING.search(_text(heading))], (*party, *ends), party, named)
 
 
-def _balance_line_word(row, columns):
+def _balance_line_word(row, columns, figures=set):
     """(kind, column, text) of the cell of a row that says nothing but a balance or total word, else None.
 
     kind is "balance" (期末余额, 承前页, BALANCE B/F), "total" (TOTAL) or "carried" (结转, which a bank writes on real
     postings too). In the other party's cells a statement prints the word too: a name counts only without a number
     beside it, since a firm may bear such a name.
     """
-    remarks, party, named = columns
+    remarks, party, other, named = columns
     found = None
+
+    def kind_of(text):
+        return table_row_doubts.line_kind(text, figures)
     for index in remarks:
-        if kind := table_row_doubts.line_kind(_text(_value(row, {"index": index}))):
+        if kind := kind_of(_text(_value(row, {"index": index}))):
             if kind == "balance":
                 return kind, index, _text(row[index])
             if kind != "sum":
                 found = found or (kind, index, _text(row[index]))
-    numbers = [_text(_value(row, {"index": index})) for index in party]
-    for index, text in zip(party, numbers):
-        if table_row_doubts.line_kind(text) in ("balance", "total", "sum"):
+    numbers = {index: _text(_value(row, {"index": index})) for index in party}
+    for index, text in numbers.items():
+        if kind_of(text) in ("balance", "total", "sum"):
             return "balance", index, text
-    for index in named if not any(re.search("[0-9]", text) for text in numbers) else ():
-        if table_row_doubts.line_kind(text := _text(_value(row, {"index": index}))) == "balance":
+    for index in named if not any(re.search("[0-9]", numbers[index]) for index in other) else ():
+        if kind_of(text := _text(_value(row, {"index": index}))) == "balance":
             return "balance", index, text
     return found
 
 
-def _names_party(row, candidates, aside=None):
-    """Whether a row names another party, by number or name; the column ``aside`` is left out."""
-    return (any(_names_one(field, _text(_value(row, item))) for field in ("counter_account", "counter_card", "counter_name")
+def _names_party(row, candidates, aside=None, own=()):
+    """Whether a row names another party, by number or name; the column ``aside`` is left out, and so are the row's own
+    number and holder and those of ``own``, which a statement prints there on a line of its own."""
+    ours = {_plain_identity(text) for text in own} | {
+        _plain_identity(_text(_value(row, item))) for field in ("self_account", "self_card", "self_name") for item in candidates.get(field, ())}
+    return (any(_names_one(field, text := _text(_value(row, item))) and _plain_identity(text) not in ours and table_row_doubts.line_kind(text) not in ("balance", "carried")
+                for field in ("counter_account", "counter_card", "counter_name")
                 for item in candidates.get(field, ()) if item.get("index") != aside) or _names_two_ends(row, candidates))
+
+
+def _plain_identity(text):
+    return re.sub(r"[\s-]", "", unicodedata.normalize("NFKC", text))
+
+
+def _line_figures(row, candidates):
+    """The amount and the balance of a row without their signs."""
+    items = candidates.get("balance", ())
+    balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
+    return {abs(figure) for figure in (_movement(row, candidates)[0], balance) if figure}
+
+
+def _balance_stands(row, candidates, beside):
+    """Whether a row writes the balance of the row above or below it and that figure is its amount; the cells alone are
+    compared first, since hardly any row does."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or not (written := _text(_value(row, items[0]))):
+        return False
+    if not any(_text(_value(line, items[0])) == written for line in beside if line and items[0]["index"] < len(line)):
+        return False
+    return len(_line_figures(row, candidates)) == 1
+
+
+def _stated_above(rows):
+    """The numbers and holders the lines above a heading state: nobody else's, wherever a row prints them."""
+    texts = [_text(cell).strip() for row in rows for cell in row or () if _cell_present(cell)]
+    found = {part for text in texts for part in re.split(r"[:：\s,，;；]", text) if part}
+    return tuple(part for part in found if len(part) > 1)
 
 
 def _row_time(row, candidates):
@@ -5123,23 +5174,29 @@ def _book_key(own_account, region_header, row, candidates):
     return _text(own_account["cell"]["value"]) if own_account else "", tuple(region_header or ()), _own_ledger(row, candidates)
 
 
-def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None):
+def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=()):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
+    ``word`` None: the row says nothing of the kind, and its amount is its balance. It is no payment where the row
+    before has that balance already and nobody is named: whatever moves money moves the balance.
+
     ``previous`` is the last transaction row above it in the same book, ``first`` whether the book has none so far.
-    A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. An amount
-    equal to the balance proves nothing: the balance before it would be a zero nobody wrote.
+    A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. A zero
+    before the row counts where it is written, never where only the amount equal to the balance would say so.
     """
-    kind, column, text = word
+    kind, column, text = word or (None, None, "")
     amount = abs(_movement(row, candidates)[0])
     items = candidates.get("balance", ())
     balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
-    if not amount or _names_party(row, candidates, column):
+    if not amount or _names_party(row, candidates, column, own):
         # A payer may write any word: what the other headings say of a payment stays (ruling of 2026-12-24).
         return None
     ledger, when = _own_ledger(row, candidates), _row_time(row, candidates)
     below = _book_beside(rows_below, candidates, ledger, region_header)
     above_time, below_time = (_row_time(line, candidates) if line else None for line in (previous, below))
+    if any(stamp and str(stamp)[11:19] in ("", "00:00:00") for stamp in (above_time, when, below_time)):
+        # A line that writes its day alone comes neither before nor after the payments of that day.
+        above_time, when, below_time = (str(stamp)[:10] if stamp else None for stamp in (above_time, when, below_time))
     newest_first = (above_time > when if above_time and when and above_time != when
                     else below_time < when if below_time and when and below_time != when
                     else order["reverse"] > order.get("forward", 0) if order and order.get("reverse")
@@ -5147,17 +5204,25 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     else not (order or {}).get("forward") and previous is not None and below is None and balance is not None
                     and (above := _money(_value(previous, items[0]), items[0])[0]) is not None
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
+    older = below if newest_first else previous
+    before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
+    if kind is None:
+        return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+                if balance is not None and abs(balance) == amount and before == balance else None)
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
     if kind == "carried":
-        if balance is None or abs(balance) != amount or not (below is None if newest_first else first):
+        if balance is None or abs(balance) != amount:
+            return None
+        if before is not None and abs(balance - before) != amount:
+            return (f"“{heading}”只写「{text}」，本行的金额等于余额，更早一行的余额却没有按这个金额变动，也没有写对方，"
+                    "像结余行，不像一笔交易。本行未计入资金统计，待核。")
+        if not (below is None if newest_first else first):
             return None
         return (f"“{heading}”只写「{text}」，本行是这个账户最早的一行，金额等于余额，也没有写对方，"
                 "可能只是转来的余额，不是一笔交易。本行未计入资金统计，待核。")
-    older = below if newest_first else previous
-    before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
-    if balance is not None and before is not None and abs(balance) != amount and abs(balance - before) == amount:
+    if balance is not None and before is not None and abs(balance - before) == amount:
         return None
-    why = ("原表没有可读的余额" if balance is None else "没有更早的余额可以核对" if before is None or abs(balance) == amount
+    why = ("原表没有可读的余额" if balance is None else "没有更早的余额可以核对" if before is None
            else "余额没有按这个金额变动")
     return f"“{heading}”只写「{text}」，像结余或合计，不像一笔交易；{why}。本行未计入资金统计，待核。"
 
@@ -18450,11 +18515,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         statement_own = own_account
         spent, spent_rows = None, deque()
         second_parts, second_heads, printed_again, stands_beside = {}, frozenset(), frozenset(), {}
-        wider_rows = {}
+        wider_rows, own_stated = {}, {}
+
+        def own_names(line):
+            """What the lines above the first heading of this sheet state; read once."""
+            if sheet["path"] not in own_stated:
+                own_stated[sheet["path"]] = _stated_above(raw_rows[:max(line - 1, 0)])
+            return own_stated[sheet["path"]]
 
         def wider_below(line, names, columns):
             return (_wider_rows(raw_rows, line, names, columns, trimmed_cells)
-                    if structure and trimmed_cells and sheet.get("delimiter") == "," and table_structure_reading.clocks_and_parties() else {})
+                    if structure and sheet.get("delimiter") == "," and table_structure_reading.clocks_and_parties() else {})
 
         def look_below(line, columns, segments):
             """The rows below the heading at ``line`` that a second table, under a heading nobody reads or none, may hold,
@@ -19514,10 +19585,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if structure and table_structure_reading.clocks_and_parties() and result is not None and disposition == "accepted":
                     if last_entry.get("words", (None,))[0] is not candidates:
                         last_entry["words"] = candidates, _balance_word_columns(candidates, headers)
-                    if word := _balance_line_word(row, last_entry["words"][1]):
-                        books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
+                    books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
+                    word = _balance_line_word(row, last_entry["words"][1], lambda: _line_figures(row, candidates))
+                    if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
-                                              islice(raw_rows, index, None), region_header, last_entry.get("order"))
+                                              islice(raw_rows, index, None), region_header, last_entry.get("order"),
+                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
                 if doubt:
                     # After the signs are read: the row's balance still serves the rows beside it.
                     result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""

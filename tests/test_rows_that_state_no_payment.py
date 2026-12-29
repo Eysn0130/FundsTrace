@@ -373,3 +373,103 @@ def test_a_closed_account_named_with_its_successor_is_not_chosen(book):
     for title in (f"账号：{OWN} 新账号：{OWN}", f"账号：{OWN}（新账户）", f"账号：{OWN}", f"账号：{OWN} 原账号：{OTHER}"):
         counted, waits, _ = book(csv_of([title], head, *rows))
         assert [own for own, _amount, _party in counted.values()] == [OWN] * 3, title
+
+
+# Close relatives of the four faults (second review of PR 907) ---------------------------------------------------------
+
+def test_a_balance_word_beside_a_day_a_year_a_unit_or_the_amount(book):
+    for word in ("期末余额5310.00", "期末余额 5310.00元", "2024年期末余额", "3月末余额", "期初余额(元)", "期末余额（人民币）", "上年末余额",
+                 "本期 期末余额", "截至3月12日余额", "Balance as at 12 Mar", "Ledger Balance", "余额"):
+        counted, waits, _ = book([line(1, "5000.00", "5000.00", word.replace("5310", "5000")), *ROWS,
+                                  line(9, "5310.00", "5310.00", word)])
+        assert sorted(counted) == [3, 4, 5] and {code for code, _ in waits.values()} == {"balance_line_pending"} and len(waits) == 2, word
+
+
+def test_other_text_beside_the_word_is_a_payment(book):
+    head = [*HEAD[:6], *HEAD[7:]]
+    for remark in ("期末余额不足扣款", "退2024年余额款", "3月货款余额", "期末余额500.00", "余额宝转入", "5月货款 期末余额", "2024年期末奖金"):
+        counted, waits, _ = book([[*cells[:6], *cells[7:]] for cells in (*ROWS, line(8, "60.00", "", remark))], head=head)
+        assert sorted(counted) == [2, 3, 4, 5] and not waits, remark
+        # First line of a book, amount and balance alike: the opening payment of a new account.
+        counted, waits, _ = book([line(1, "5000.00", "5000.00", remark), *ROWS])
+        assert sorted(counted) == [2, 3, 4, 5] and not waits, remark
+
+
+def test_a_row_that_repeats_the_balance_and_names_nobody_is_no_payment(book):
+    for remark in ("月结", "", "账户核对"):
+        counted, waits, _ = book([*ROWS, line(9, "5310.00", "5310.00", remark)])
+        assert sorted(counted) == [2, 3, 4] and waits[5][0] == "balance_line_pending", remark
+    # Named, or with a balance that moved or was printed otherwise, it stays.
+    counted, waits, _ = book([*ROWS, paid(9, "5310.00", "进", "5310.00", "月结")])
+    assert sorted(counted) == [2, 3, 4, 5] and not waits
+    counted, waits, _ = book([*ROWS, paid(8, "5310.00", "出", "0.00"), line(9, "5310.00", "5310.00", "月结")])
+    assert sorted(counted) == [2, 3, 4, 5, 6] and not waits
+
+
+def test_a_payment_from_a_printed_zero_counts_under_any_word(book):
+    for word in ("年初余额", "上月结转", "结转", "期初余额"):
+        counted, waits, _ = book([*ROWS, paid(8, "5310.00", "出", "0.00"), line(9, "500.00", "500.00", word), paid(10, "20.00", "出", "480.00")])
+        assert sorted(counted) == [2, 3, 4, 5, 6, 7] and not waits, word
+
+
+def test_a_day_without_its_clock_is_not_older_than_the_payments_of_the_day(book):
+    last = line(7, "5310.00", "5310.00", "月结")
+    counted, waits, _ = book([*ROWS, [last[0], "2024-03-07", *last[2:]]])
+    assert sorted(counted) == [2, 3, 4] and sorted(waits) == [5]
+
+
+def test_a_balance_word_or_total_is_never_an_account(book):
+    for word in ("TOTAL", "期末余额", "BALANCE C/F", "合计"):
+        counted, waits, _ = book([*ROWS, [word, *line(9, "5310.00", "5310.00", "")[1:]]])
+        assert sorted(counted) == [2, 3, 4] and 5 in waits and {own for own, *_ in counted.values()} == {OWN}, word
+
+
+def test_the_own_number_as_the_other_party_names_nobody(book):
+    own = line(9, "5310.00", "5310.00", "期末余额")
+    counted, waits, _ = book([*ROWS, [*own[:4], OWN, "", *own[6:]]])
+    assert sorted(counted) == [2, 3, 4] and waits[5][0] == "balance_line_pending"
+    counted, waits, _ = book([*ROWS, [*own[:4], OTHER, "", *own[6:]]])
+    assert sorted(counted) == [2, 3, 4, 5] and not waits
+
+
+def test_more_marks_for_as_above(book):
+    for mark in ("同上账号", "同上户", "同上一笔", "同一账号", "同上。", "（同上）", "〃〃", "同左", "如前", "as above", "Same as above", "idem", "…", "↓"):
+        counted, waits, _ = book([[*cells[:6], "", cells[7]] for cells in (ROWS[0], paid(6, "40.00", "出", "", own=mark), ROWS[2])])
+        assert sorted(counted) == [2, 4] and waits[3][0] == "missing_identity", mark
+        counted, waits, _ = book([ROWS[0], paid(6, "40.00", "出", "5060.00", party=mark, name=""), ROWS[2]])
+        assert not waits and counted[3][2] in ("", None), mark
+
+
+def test_names_that_begin_like_such_a_mark_stay(book):
+    for name in ("同一堂药店", "同上海鲜店", "Same Day Ltd", "Do & Co"):
+        counted, waits, records = book([ROWS[0], paid(6, "40.00", "出", "5060.00", party="", name=name), ROWS[2]])
+        assert not waits and len(counted) == 3 and "ditto" not in records[3]["details"].get("table_structure_basis", ""), name
+
+
+def test_a_unit_written_in_another_place_or_way_waits(book):
+    for shown in ('General"万"', 'General"万元"', 'G/通用格式"万元"', '"万元"0.00', '0.00[$万元]', '0.00"W"', '0.00"万圆"', '0"分"', '0.00"万美元"'):
+        counted, waits, _ = book(scaled("交易金额", shown), "a.xlsx")
+        assert not counted and {code for code, _ in waits.values()} == {"unknown_unit"}, shown
+    for shown in ('General', '0.00[$元]', '"¥"0.00', '[$¥-804]#,##0.00', '[$-804]0.00', '0.00"元整"', '0.00"贷"'):
+        counted, waits, _ = book(scaled("交易金额", shown), "a.xlsx")
+        assert counted and not waits, shown
+
+
+def test_a_cut_amount_in_the_place_of_a_missing_last_column_waits(book):
+    head = ["交易时间", "账号", "借贷标志", "对方账号", "交易金额", "摘要"]
+    rows = [[day(5), OWN, "进", PARTY, "100.00"], [day(6), OWN, "出", PARTY, "1", "250.50"], [day(7), OWN, "进", PARTY, "40.00"]]
+    counted, waits, _ = book(rows, head=head)
+    assert 3 not in counted and waits[3][0] == "row_width"
+    counted, waits, _ = book([[*rows[0], "货款"], rows[1], rows[2]], head=head)
+    assert 3 not in counted and waits[3][0] == "row_width"
+    # As wide as the others, three digits are a remark.
+    counted, waits, _ = book([[day(5 + at), OWN, "进", PARTY, amount, "123"] for at, amount in enumerate(("7", "8", "9"))], head=head)
+    assert sorted(counted) == [2, 3, 4] and not waits
+
+
+def test_every_amount_cut_before_an_account_waits(book):
+    head = ["交易时间", "账号", "借贷标志", "交易金额", "对方账号", "对方户名", ""]
+    rows = [[day(5 + at), OWN, "进", *amount, PARTY, ""] for at, amount in enumerate((("2", "100.00"), ("1", "250.50"), ("3", "040.00")))]
+    for some in (rows, rows[:1]):
+        counted, waits, _ = book(some, head=head)
+        assert not counted and {code for code, _ in waits.values()} == {"row_width"}
