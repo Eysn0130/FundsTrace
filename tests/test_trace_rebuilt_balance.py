@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from app import db
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, closed, graph, imported, rows_by, statement, trace
 from test_trace_retained_balance import _waiting
 from test_trace_review import review
 from test_trace_route import _reopen, model_path  # noqa: F401
@@ -295,17 +295,18 @@ def test_an_equal_amount_is_no_destination_by_clocks_of_unread_zones(client, mak
     cid, ids, _ = _case(client, make_case, [raw])
     anchor, last = ids[B, A, "100.03"], ids[A, paid[-1][1], paid[-1][3]]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["status"] == ("pending" if heading else "proven")
+    # Read, it is the one equal sum; with no balance it stays open.
+    assert (_step(client, cid, anchor)["rule"] == "equal_sum_alone") is (not heading)
     if len(paid) == 1:
         trace(client, cid, last, "source")
         [step] = [step for step in review(client, cid, last)["review"]["trace_steps"] if step["direction"] == "source"]
-        assert step["status"] == ("pending" if heading else "proven")
+        assert (step["rule"] == "equal_sum_alone") is (not heading)
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["new record", "record already there"])
 def test_a_file_that_states_zones_decides_the_step_again_wherever_its_records_lie(client, make_case, again):
     late = ("2026-08-19 08:00:00", E, "进", "1.00")
-    cid, ids, _ = _case(client, make_case, [statement(A, CREDIT, *_PAID[0], AFTER, *[late] * again)])
+    cid, ids, _ = _case(client, make_case, [closed(A, CREDIT, *_PAID[0], AFTER, *[late] * again)])
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _drawn(client, cid, anchor)
@@ -337,14 +338,14 @@ def test_every_file_with_a_record_of_the_account_counts(client, make_case, files
     ids = rows_by(client, cid)
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["status"] == ("pending" if zone else "proven")
+    assert (_step(client, cid, anchor)["rule"] == "equal_sum_alone") is (not zone)
 
 
 def test_a_package_with_an_attachment_traces_and_comes_and_goes(client, make_case):
     """An attachment has no columns to read a zone from."""
     def packed(*rows):
         with zipfile.ZipFile(raw := io.BytesIO(), "w") as archive:
-            archive.writestr("流水.csv", statement(A, *rows))
+            archive.writestr("流水.csv", closed(A, *rows))
             archive.writestr("说明.jpg", b"\xff\xd8synthetic")
         return raw.getvalue()
     cid = make_case("SYN attachment")

@@ -43,7 +43,7 @@ def test_two_ledgers_clocks_may_differ_by_two_minutes(client, make_case, clock, 
     anchor = rows_by(client, cid)[B, A, "100.00"]
     [row] = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [cid, int(anchor)])
     decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
-    assert (decision["status"], [paid["payee_account"] for paid in decision["rows"]]) == (("pending", []) if near else ("proven", [D]))
+    assert (decision["status"], decision["rule"]) == ("pending", "order_unknown" if near else "equal_sum_alone")
 
 
 LATE = [("2026-05-19 08:00:00", E, "出", "1.00", "100.00"), ("2026-05-19 10:20:00", D, "出", "100.00", "0.00"),
@@ -142,8 +142,8 @@ def test_the_original_is_checked_as_from_the_own_record(client, make_case, peer,
     """The account the destination shares with the step is the one its own ledger writes."""
     cid = make_case("SYN two ended")
     imported(client, cid, statement(B, ("2026-05-19 10:00:01", A, "出", "100.00")), "b.csv")
-    rows = [("2026-05-19 08:00:00", E, "出", "1.00", "100.00"), ("2026-05-19 10:01:11", B, "进", "100.00", "200.00"),
-            ("2026-05-19 10:40:00", peer, "出", "100.00", "100.00"), ("2026-05-19 11:00:00", E, "进", "7.00", "107.00")]
+    rows = [("2026-05-19 08:00:00", E, "出", "1.00", "0.00"), ("2026-05-19 10:01:11", B, "进", "100.00", "100.00"),
+            ("2026-05-19 10:40:00", peer, "出", "100.00", "0.00"), ("2026-05-19 11:00:00", E, "进", "7.00", "7.00")]
     imported(client, cid, _two_ended(_balanced(*rows)).replace(A.encode(), written.encode()), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     settled(client, cid)
@@ -179,9 +179,14 @@ def test_the_first_own_ledger_of_an_account_and_its_withdrawal_reach_every_step(
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     settled(client, cid)
     found = rows_by(client, cid)
-    anchor, paid = found[B, A, "100.00"], int(found[A, C, "100.00"])
+    anchor = found[B, A, "100.00"]
     trace(client, cid, anchor)
-    assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), paid}
+
+    def reasons():
+        assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+        return [dot["reason"] for dot in graph(client, cid)["trace_pending"]]
+    # The one equal amount, with no balance written to prove it.
+    assert reasons() == ["equal_sum_alone"]
     own = statement(A, ("2026-09-01 08:00:00", E, "出", "1.00"), ("2026-09-01 09:00:00", E, "进", "2.00"))
     batch = imported(client, cid, own.replace(A.encode(), written.encode()), "own.csv")["result"]["batch_id"]
     settled(client, cid)
@@ -189,7 +194,7 @@ def test_the_first_own_ledger_of_an_account_and_its_withdrawal_reach_every_step(
     assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "order_unknown"}]
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     settled(client, cid)
-    assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), paid} and graph(client, cid)["trace_pending"] == []
+    assert reasons() == ["equal_sum_alone"]
 
 
 def test_the_review_shows_the_records_around_the_own_ledgers_one(client, make_case):

@@ -4961,7 +4961,7 @@ async function loadGraph(retry = true, context = caseContext()) {
 // Automatically drawn steps a withdrawal or refresh took off the canvas are said, as on import.
 function traceWithdrawnNotice(answer, context) {
   const steps = Number(answer?.trace_withdrawn?.steps || 0);
-  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条追踪的去向没有足够证明，已撤下。`, 'info');
 }
 
 const TRACE_REFRESH_BACKOFF = [10000, 30000, 60000];
@@ -8815,7 +8815,7 @@ function renderSuggestions(rows) {
           complete ? traceAnswerMarkup(step?.answer, role, ids) : ''}</div>`;
     }).join('');
     const settled = step?.status === 'none';
-    const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
+    const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true) || step?.conditional_range === true;
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
@@ -10321,7 +10321,7 @@ async function deleteBatch(batch, context) {
     toast('批次已删除');
     // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
     const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
-    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条追踪的去向没有足够证明，已撤下。`, 'info');
     const again = answer?.import_again?.filenames || [];
     if (again.length) toast(`“${again[0]}”${again.length > 1 ? `等 ${again.length} 份文件` : ''}曾与它一起核对，无法自动重新核对，请撤回后重新导入。`, 'warn');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }

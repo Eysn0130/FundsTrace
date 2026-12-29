@@ -60,7 +60,7 @@ describe('automatic table import', () => {
     show(client); upload();
     await screen.findByRole('status', { name: '导入完成' });
     expect(screen.getByText(/主账号之间的自动追踪在后台分批完成：本批有 201 笔入账.*超过导入时直接判定的上限 200 笔，已全部转入后台补画/)).toBeTruthy();
-    expect(screen.getByText('有 2 条自动追踪的去向因新数据不再唯一，已撤下。')).toBeTruthy();
+    expect(screen.getByText('有 2 条追踪的去向没有足够证明，已撤下。')).toBeTruthy();
   });
 
   it.each(['selection', 'drop'])('processes ordinary multiple files from %s in one sequential workflow', async source => {
