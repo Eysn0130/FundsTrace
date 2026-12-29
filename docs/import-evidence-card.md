@@ -1,6 +1,8 @@
-# Evidence card for import's party question, version 2
+# Evidence card for the import questions, version 3
 
 Draft of 2026-12-29. It describes a form to be measured, not what the program does today.
+
+The practice run of the three question forms uses the card text of version 2. Version 3 adds the grades below.
 
 Written before any measurement in this form. A change after the first run is a new version.
 
@@ -71,3 +73,27 @@ A table with the columns 交易时间, 本方账号, 款项往来处账号, 对�
 
 If one 对方户名 were not the holder of the account beside it, the line NAMES would open with 反对, the program would
 end the question, and no model would be asked.
+
+## Version 3: one gate for both questions
+Question A: whose number does a heading name? Question C: a list without another party holds numbers under a plain
+heading; are they the books, or the other side of one book? `app/services/decisions/column_facts.py` works out the
+facts. Nothing calls it yet.
+
+| Grade | Who settles it |
+| --- | --- |
+| proved | a rule, no model |
+| supported | the judges and the review, from the words; adopted only if the program finds the fact below |
+| against, or nothing found | a question to the user; for words alone, with a suggestion |
+
+The fact that would be different if the answer were wrong:
+
+| Answer | Fact |
+| --- | --- |
+| A: the other side | payments of two different amounts found opposite, under two numbers, or under one whose holder is known to be somebody else; none missing, passed on, or naming another |
+| C: the other side | the other party in the number's statement is the company the list names, or one book outside the list names two listed numbers the same way |
+| C: each its own book | the payment also stands in the other party's own statement |
+
+A row that names this book back is no proof: the holder's own second account and an agent who passes money on do so
+too. A statement with a gap in its balances is not used: the row that would refute the answer may be the one missing.
+
+Counts so far come from invented worlds written by the author of the check. Independent cases have to confirm them.
