@@ -262,3 +262,20 @@ A fresh small case started with 11 tracked observations on five accounts and thr
 At every step the old drawer and a previously registered original read were unusable. The desired list, prior list, receipt, tracked set, application graph, complete index and G6 items had to agree. The removed observation remained in the native unfiltered ledger. The harness then closed Chromium, stopped the listener and closed the database, exited the child process and launched a different one on the same temporary directory. A fresh profile had an empty undo stack and rejected the pre-restart handle. It re-read every node and both unknown originals.
 
 Across these ten complete states the harness walked 100 event and observation pages with 272 row appearances. It opened the declared nine-cell article ten times and the two 28-cell articles 18 times in total. These counts include repeated checks of the same postings. The old edge-only list still missed all terminal-only and unknown records and found just three of the mixed account's eight opening observations.
+
+## Crossing the final-page boundary during history
+
+`python -B "$R/terminal_replay.py" --wasm "$W" --count 498 --rebind --history mixed --articles` completed the same A→B→A checks with 504 tracked observations, five accounts and three links. The canvas and case switches each withheld the second account page and an unknown original until the returning drawer showed fresh evidence. Release through two frames took 35.2 and 13.5 ms on the canvas and 20.8 and 17.5 ms on the case. No withheld response replaced the final page or article.
+
+| State | Tracked | Mixed entries per view | Pages per mixed view | Incoming CNY | Incoming EUR | Outgoing CNY | Outgoing EUR |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Opening | 504 | 501 | 11 | 620.01 | 0.02 | 10.09 | 622.50 |
+| Remove | 503 | 500 | 10 | 620.01 | 0.02 | 10.09 | 617.52 |
+| Undo | 504 | 501 | 11 | 620.01 | 0.02 | 10.09 | 622.50 |
+| Redo | 503 | 500 | 10 | 620.01 | 0.02 | 10.09 | 617.52 |
+| Undo again | 504 | 501 | 11 | 620.01 | 0.02 | 10.09 | 622.50 |
+| Fresh service and browser | 504 | 501 | 11 | 620.01 | 0.02 | 10.09 | 622.50 |
+
+Each change used the real editor and checked the complete previous and desired membership and the receipt. The removed 4.98 EUR observation was still in the unfiltered ledger. Across the six states both views of all five nodes covered 176 pages at 50 per page with 6080 row appearances. The ID, direction, exact amount, currency, memo and displayed amount were checked against the generated source. The independent incident-only control found three entries on the mixed node, zero on the single terminal and zero on the unknown account in every state.
+
+The nine-cell native article opened once each state. Both registered 28-cell articles passed in every state, including the unassigned economic effect on 12.34 and no movement on 0.00. All 12 corresponding native context requests returned 422. Neither source created a relationship or a directional amount. An outstanding handle from the original service failed on the new process. History opened empty there. This is evidence for a narrow synthetic adapter and leaves native source accounting and business acceptance with their owners.

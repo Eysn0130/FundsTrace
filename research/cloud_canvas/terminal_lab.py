@@ -461,8 +461,14 @@ def browse(page, kind, account, expected, selected):
                 )
                 cells = entry['cells']
                 assert cells[1] == key and cells[-1] == entry['fields'][-1]
+                value, unit = entry['fields'][2:4]
+                # Declared synthetic values have two decimals and no grouping.
+                assert unit in ('CNY', 'EUR') and cells[5] == ('¥' if unit == 'CNY' else 'EUR ') + value, (
+                    cells
+                )
                 if kind == 'unknown':
                     assert entry['source'] == 'unknown' and '方向未知' in cells[-2], cells
+                    assert ('资金影响未知' in cells[-2]) == (value == '12.34'), cells
                 for side in (0, 1):
                     assert cells[3 + side] == (entry['fields'][side] or '未提供'), cells
                 if mode == 'observations' and key in selected:
