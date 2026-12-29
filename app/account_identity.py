@@ -418,15 +418,18 @@ def issued_numbers(rows):
 
 
 def batches(case_id, numbers):
-    """``{number: [(own number, credit, amount, balance)]}``: the rows of those ``numbers`` that stand under more than two
-    own numbers of the case, for ``names_batch``."""
+    """``{number: [(own number, credit, amount, balance, day)]}``: the rows of those ``numbers`` about which, a day before to a
+    day after, the number stands under more than two own numbers of the case, for ``names_batch``."""
     found = {}
     for row in _query("""with rows as materialized (
-              select distinct trim(trade_no) number,self_account own,payee_account=self_account credit,amount,balance
-              from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and trim(trade_no) in (select unnest(?::varchar[])))
-            select * from rows where number in (select number from rows group by number having count(distinct own)>2)""",
+              select distinct trim(trade_no) number,self_account own,payee_account=self_account credit,amount,balance,
+                coalesce(trade_time_utc,trade_time)::date as day
+              from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and trade_time is not null
+                and trim(trade_no) in (select unnest(?::varchar[])))
+            select * from rows qualify count(distinct own) over (partition by number order by day
+              range between interval 1 day preceding and interval 1 day following)>2""",
                       [case_id, sorted(numbers)]) if numbers else ():
-        found.setdefault(row["number"], []).append((row["own"], row["credit"], row["amount"], row["balance"]))
+        found.setdefault(row["number"], []).append((row["own"], row["credit"], row["amount"], row["balance"], row["day"]))
     return found
 
 
@@ -445,11 +448,13 @@ def _shared_numbers(case_id, keys):
 def names_batch(rows, owns, postings):
     """Whether a number names a batch and no posting, though it looks issued under each of ``owns``: of its ``rows`` in
     the case (``batches``), one stands under a third own number with another sum or balance than ``postings``,
-    ``{(credit, amount, balance)}``, where they bear it (2026-12-29). The other half of a payment between two ledgers may
-    bear its number, so the same sum on the opposite side tells nothing; nor does a row that leaves its balance out."""
-    return any(own not in owns and not any(
-        amount == held and (credit != way or balance is None or left is None or balance == left) for way, held, left in postings)
-        for own, credit, amount, balance in rows)
+    ``{(credit, amount, balance, day)}``, where they bear it (2026-12-29), and no more than a day away: a batch is booked in
+    one run, while a bank that numbers the rows of each account from one on writes the same numbers under every account, on
+    any day. The other half of a payment between two ledgers may bear its number, so the same sum on the opposite side tells
+    nothing; nor does a row that leaves its balance out."""
+    return any(own not in owns and any(abs((day - stands).days) <= 1 for *_, stands in postings) and not any(
+        amount == held and (credit != way or balance is None or left is None or balance == left) for way, held, left, _ in postings)
+        for own, credit, amount, balance, day in rows)
 
 
 def _tells_time(serial, at):
@@ -1367,20 +1372,21 @@ def _related(one, other):
             and long.startswith(short))
 
 
-def _named_apart(case_id, left, right):
-    """Whether the case names two related numbers as two accounts: rows stand under a third number that is one of the two
-    with a sequence, or the reverse, or the rows of each print a card and none in common."""
-    stem = min(left, right, key=len)[:NUMBER_STEM]
-    owns = {row["own"] for row in _query("""select distinct self_account own from ledger_book_flows
-        where case_id=? and starts_with(self_account,?)""", [case_id, stem])}
-    if any(_related(own, number) for own in owns - {left, right} for number in (left, right)):
-        return True
-    cards = defaultdict(set)
+def _named_apart(case_id, pairs):
+    """Those of ``pairs`` of related numbers that the case names as two accounts: rows stand under a third number that is one
+    of the two with a sequence, or the reverse, or the rows of each print a card and none in common."""
+    if not pairs:
+        return set()
+    owns, cards = defaultdict(set), defaultdict(set)
+    for row in _query("select distinct self_account own from ledger_book_flows where case_id=? and coalesce(self_account,'')<>''", [case_id]):
+        owns[row["own"][:NUMBER_STEM]].add(row["own"])
     for row in _query("""select distinct f.self_account own,c.own_card card from flow_source_cards c join ledger_book_flows f
-            on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=? and f.self_account in (?,?)
-            and coalesce(c.own_card,'')<>'' and c.own_card<>f.self_account""", [case_id, left, right]):
+            on f.case_id=c.case_id and f.id=c.flow_id where c.case_id=? and f.self_account in (select unnest(?::varchar[]))
+            and coalesce(c.own_card,'')<>'' and c.own_card<>f.self_account""", [case_id, sorted({key for pair in pairs for key in pair})]):
         cards[row["own"]].add(row["card"])
-    return bool(cards[left] and cards[right]) and cards[left].isdisjoint(cards[right])
+    return {(left, right) for left, right in pairs
+            if any(_related(own, number) for own in owns[min(left, right, key=len)[:NUMBER_STEM]] - {left, right} for number in (left, right))
+            or cards[left] and cards[right] and cards[left].isdisjoint(cards[right])}
 
 
 def _short_book(left, right, stated, batch=_no_batch):
@@ -2000,16 +2006,16 @@ def _joined(case_id, withheld):
     # Whether one of two own numbers is the other with a sequence (``_related``), as two exports write one account. They are
     # two where one table states both, a third number of that stem holds rows, or the cards printed differ. This and the
     # numbers of batches are read here: a statement within ``settle`` would end the stream of the components.
-    kindred = {pair for pair in pairs if _related(*pair) and tables.get(pair[0], {}).keys().isdisjoint(tables.get(pair[1], {}))
-               and not _named_apart(case_id, *pair)}
+    kindred = {pair for pair in pairs if _related(*pair) and tables.get(pair[0], {}).keys().isdisjoint(tables.get(pair[1], {}))}
+    kindred -= _named_apart(case_id, kindred)
     in_batches = batches(case_id, _shared_numbers(case_id, keys))
 
     def batch_of(left, right, legs, numbers):
         """Those of ``numbers`` that name a batch: what a third own number of the case writes beside them (``names_batch``)."""
         held = {}
         for leg in legs:
-            if (number := (leg.serial or "").strip()) in in_batches and number in numbers:
-                held.setdefault(number, set()).add((leg.direction > 0, leg.amount, leg.balance))
+            if leg.clock and (number := (leg.serial or "").strip()) in in_batches and number in numbers:
+                held.setdefault(number, set()).add((leg.direction > 0, leg.amount, leg.balance, leg.clock[1].date()))
         return {number for number, postings in held.items() if names_batch(in_batches[number], (left, right), postings)}
 
     def same_cells(flows, left, right):

@@ -101,6 +101,28 @@ def test_a_short_book_needs_the_same_proof(client, make_case, batch, count):
     assert undecided_count(case) == (0 if once else count)
 
 
+def _elsewhere(book, days, hours=0, times=3):
+    """The rows of another account under the same numbers, so many days and hours later, with other sums."""
+    return [(at + timedelta(days=days, hours=hours), COUNTERS[4], way, times * sum_, times * left, serial) for at, _, way, sum_, left, serial in book]
+
+
+@pytest.mark.parametrize("serial,rows,away,once", [
+    (lambda n: f"{n + 40123:011}", slice(None), (2, 0), True), (lambda n: f"{n + 40123 + n // 4:011}", slice(None), (2, 0), True),
+    (lambda n: f"{n + 40123:011}", slice(3, 14), (2, 0), True), (lambda n: f"PL{20301001 + 7919 * n}{n:03}", slice(None), (2, 0), True),
+    (lambda n: f"{n + 40123:011}", slice(None), (0, 3), False), (lambda n: f"{n + 40123:011}", slice(None), (1, 0), False),
+    (lambda n: f"{20301001 + n:011}", slice(None), (0, 0), False),
+], ids=["a counter", "a counter with a gap", "a print of a part", "a number that returns", "counters of one day", "counters a day apart", "a batch that rises by one"])
+def test_numbers_that_count_the_rows_of_each_account_name_no_batch(client, make_case, serial, rows, away, once):
+    """A bank numbers the rows of every account from one on: the number stands under other accounts, on any day. A batch is
+    booked in one run, so only a row of the same day or the next shows one."""
+    book = _dealings(16, lambda n: n % 2 == 0, serial)
+    others = [(f"62300000000009{turn:02}", _rows(_elsewhere(book, away[0], away[1], 2 + turn))) for turn in range(3)]
+    case = _case(client, make_case, [("a.csv", [(NUMBER, _rows(book))]), ("b.csv", [(KIN, _rows(book[rows]))]), ("c.csv", others)])
+    both = len(book[rows])
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 48 + 16 + (0 if once else both)
+    assert undecided_count(case) == (0 if once else both)
+
+
 def _couple(turn, kind):
     """Files of one couple, apart from every other in numbers and sums, with what counts and what is asked: ``kin`` one account
     in two exports, ``plans`` two savings plans, ``issued`` one account under two unlike numbers, proved by the numbers of its

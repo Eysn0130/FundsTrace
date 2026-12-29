@@ -1121,7 +1121,7 @@ def _two_numbers(case_id):
         number = row["number"].strip()
         return number in issued.get(row["own"], ()) and not (number in beside and account_identity.names_batch(
             beside[number], {line["own"] for line in lines.values() if line["number"].strip() == number and line["left"] == row["left"]},
-            {(not row["paid"], row["amount"], row["balance"])}))
+            {(not row["paid"], row["amount"], row["balance"], row["moment"].date())}))
 
     def party(one, other):
         key = one["other"], one["other_name"], other["other"], other["other_name"]
