@@ -263,4 +263,4 @@ def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make
     book = io.BytesIO()
     sheets.save(book)
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
-    assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "80.00" if ledger else "70.00"}}
+    assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "20.00" if ledger else "10.00"}}  # The lone D waits.
