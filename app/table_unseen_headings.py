@@ -76,6 +76,10 @@ def _named_beside(headers, found, region_rows):
                for cell in row or () if (text := str(cell or ""))) or len(region_rows) > 2 and bool(_NUMBER.search(str(region_rows[2] or "")))
 
 
+def time_names():
+    return frozenset(word for word, field in _fields().items() if field == "trade_time")
+
+
 def read_plain(parser, headers, profile, found, region_rows, dated):
     """Add the columns whose heading a person reads at a glance and no older list holds."""
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
@@ -100,13 +104,15 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
                          "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": parser.table_structure_reading.SYNONYM_BASIS,
                          **({"same_entry_before": False, "same_entry_after": False} if field in {"balance", "balance_before"} else {})}]
     # The own side first, then the other: 往来户名 needs to know whether the own side is named.
-    order = ("self_account", "self_card", "self_name", "trade_no", "counter_name", "counter_account", "summary", "balance", "balance_before", "amount", *_SIDES)
+    order = ("trade_time", "direction", "self_account", "self_card", "self_name", "trade_no", "counter_name", "counter_account", "summary", "balance", "balance_before", "amount", *_SIDES)
     for field in order:
         if len(found_columns := columns.get(field, ())) != 1 or any(found.get(name) for name in _TAKEN.get(field, (field,))):
             continue
         [column] = found_columns
         index, base = column[:2]
         if region_rows is not None:
+            if field == "trade_time" and not _writes_days(parser, region_rows, index, len(headers)):
+                continue  # 工作时间 09:30: no day stands there.
             if _MAYBE_OWN.search(base) and not _named_beside(headers, found, region_rows):
                 continue
             if base in _MAYBE_OF_THE_EXPORT or base in _MAYBE_NO_SERIAL:
@@ -124,6 +130,39 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
             for field in _SIDES:
                 if columns.get(field) and found[field][0]["index"] == columns[field][0][0]:
                     del found[field]
+
+
+def _writes_days(parser, region_rows, index, width):
+    """Whether a column writes a day with its clock wherever it writes a number (工作时间 2025-03-01 09:30:01)."""
+    rows, first = region_rows[:2]
+    cells = [text for row in rows[first:] if row and len(row) == width and re.search(r"\d", text := parser._text(row[index]).strip())]
+    return bool(cells) and all(parser._posted_day(row_text) is not None and parser._time(row_text) is not None for row_text in cells)
+
+
+def read_repeated_minus(parser, found, rows):
+    """Read a minus beside payer and payee as the side they already say, where the whole table proves it: one number is
+    the payer on every row with a minus and the payee on every row without one, on two or more and one or more, no row
+    speaks of a reversal, and the balance moves the same way. Anything else may be a payment taken back, and asks."""
+    if any(len(found.get(field, ())) != 1 or "index" not in found[field][0] for field in ("payer_account", "payee_account", "amount")) or any(
+            found.get(field) for field in ("direction", *_SIDES)):
+        return
+    sign, ends, moved, held = parser.table_amount_sign, [], [], []
+    for row in rows:
+        amount = parser._money(parser._value(row, found["amount"][0]), found["amount"][0])[0]
+        if amount is None or not amount or any(sign.reversal(text) or sign.offset(text) or _taken_back(text) for text in map(parser._text, row) if text):
+            return
+        ends.append([parser.table_structure_reading.number_key(parser._text(parser._value(row, found[field][0]))) for field in ("payer_account", "payee_account")])
+        moved.append(amount)
+        held.append(parser._money(parser._value(row, item), item)[0] if (item := next(iter(found.get("balance", ())), None)) else None)
+    if sum(amount < 0 for amount in moved) < 2 or not any(amount > 0 for amount in moved) or not any(
+            all(number == own and other != own for (number, other) in (pair if amount < 0 else pair[::-1] for pair, amount in zip(ends, moved)))
+            for own in {*ends[0]} - {""}):
+        return
+    if None not in held:
+        steps = [(after - before, one, two) for before, after, one, two in zip(held, held[1:], moved, moved[1:])]
+        if 2 * max(sum(step == two for step, _one, two in steps), sum(-step == one for step, one, _two in steps)) <= len(steps):
+            return
+    found["amount"][0]["minus_repeats"] = True
 
 
 def _prove_same_entry(parser, found, rows):

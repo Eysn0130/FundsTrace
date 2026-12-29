@@ -3082,6 +3082,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_reversing_note(sys.modules[__name__], headers, found, dated)
+            table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -4243,7 +4244,9 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
     time_names = tuple(_ALIASES["trade_time"] | _FINANCIAL_ALIASES.get("trade_time", set())
                        | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
                        | (_reading_time_headings() if table_structure_reading.active() and profile in READING_PROFILES
-                          else frozenset())) if type(profile) is str else ()
+                          else frozenset())
+                       | (table_unseen_headings.time_names() if table_structure_reading.active() and table_structure_reading.clocks_and_parties()
+                          and profile in READING_PROFILES else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
         # Keep historical profiles and unproved/custom types on the old path.
@@ -11978,6 +11981,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             else:
                 issues.append("conflicting_time")
     amount = _amount_field(row, candidates, "amount", issues)
+    if amount is not None and amount < 0 and mode == "A" and candidates["amount"][0].get("minus_repeats"):
+        amount, notes["sign_convention"] = -amount, "负号只重复付款方一侧：全表付款方为本方的行都带负号，收款方为本方的行都不带"
     income = _amount_field(row, candidates, "income_amt", issues)
     expense = _amount_field(row, candidates, "expense_amt", issues)
     balance = _balance_field(row, candidates, "balance", notes, issues)
@@ -18949,7 +18954,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      lambda flags: table_amount_sign.pinyin_letters(flags, pinyin_file), raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pinyin, sheet["path"], row)),
                                  "word_pair": _flags_all(
-                                     lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
+                                     lambda flags: table_amount_sign.word_pair(
+                                         (flag for flag in flags if not _no_entry(_enum(flag))),
+                                         table_structure_reading.clocks_and_parties() and not sign_card and sign_book["kind"] not in {"owed", "unclear"}),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pairs, sheet["path"], row, whole=True),
                                  "stated_flags": {} if _row_answered(sheet["path"], index) else _stated_flags(
