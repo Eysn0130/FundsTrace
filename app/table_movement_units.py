@@ -897,6 +897,9 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             kind = line_kind(row, maps[region], column - 1)
             if kind != "posting" and unit_captions.labelled(rows, number, column):
                 return True  # 账号 | 户名 | 币种 above, or 单位 before it: a block's own value, whatever column it stands in.
+            if kind != "posting" and unit_captions.word(source._text(row[column - 1])) and next((at for at in range(number + 1, len(rows) + 1) if any(
+                    source._text(cell) for cell in rows[at - 1] or ())), None) in boundaries:
+                return True  # 第2页 | 万元 right above the heading printed again.
             party = parties_words(rows[region - 1], column - 1, source._text(row[column - 1]))
             if kind in {"broken", "unclear", "footer"} and stated_amounts(maps[region]):
                 return False
