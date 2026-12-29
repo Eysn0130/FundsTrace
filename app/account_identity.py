@@ -979,16 +979,19 @@ def _own_book(matched, sides):
     return _kin_book([leg for leg in single if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
 
 
-def _own_serials(matched, only, sides, own):
+def _own_serials(matched, only, sides, own, received):
     """Whether the bank's own transaction numbers show the payments two listings share to be one holder's (ruling of
     2026-12-29): the bank gives two payments two. ``own``: the shared rows under a number the bank issued (``issued_numbers``), in a
     column that names it the bank's (``BANK_SERIALS``) and on that row alone in either listing; an order's, a voucher's or a
     customer's number stands on both halves of what a program pays from two accounts. Payments made in one run are left out,
-    the others go to ``PAID_PARTIES`` counterparties on ``OWN_DAYS`` days. No row stands in both alike but for its number."""
+    the others go to ``PAID_PARTIES`` counterparties on ``OWN_DAYS`` days. A bank that pays one instruction in halves from
+    two accounts may give both one number: so either list holds every row of the other, what comes in included, and
+    another party's payment to the holder (``received``) is among them, under such a number."""
     numbers = [Counter(map(_serial, side)) for side in sides]
-    paid = [leg for leg in _singly(matched) if leg.direction < 0 and leg.amount and leg in own and all(count[_serial(leg)] == 1 for count in numbers)]
-    return (len(_sides(paid)[1]) >= PAID_PARTIES and len({leg.clock[1].date() for leg in paid}) >= OWN_DAYS
-            and not _pair_up([list(side) for side in only], lambda leg: leg._replace(serial=None, counter=""), lambda one, other: True))
+    told = [leg for leg in _singly(matched) if leg.amount and leg in own and all(count[_serial(leg)] == 1 for count in numbers)]
+    paid = [leg for leg in told if leg.direction < 0]
+    return (not any(only) and len(_sides(paid)[1]) >= PAID_PARTIES and len({leg.clock[1].date() for leg in paid}) >= OWN_DAYS
+            and any(leg.direction > 0 and received(leg) for leg in told))
 
 
 def _whole_listing(rows, sides, stated=False):
@@ -1004,7 +1007,8 @@ def _whole_listing(rows, sides, stated=False):
         return False
 
 
-def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False, named=lambda leg: False):
+def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False, named=lambda leg: False,
+            received=lambda leg: False):
     """Whether one table lists one book under two own numbers, so that a row both state counts once: the verdict, or
     None where this does not show it. Whether the two numbers are one account as well is another question (``Copies.own``).
 
@@ -1023,7 +1027,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
     (``_whole_listing``): a short number, a counter, a batch's or none then leaves nothing open. ``batch``: which numbers the case shows to name one.
     ``stated``: the case writes the two numbers as card and account of one book (``written_as_one``); without that the rows
     have to show the holder's own dealings (``_own_book``), or the bank's own numbers do (``_own_serials``; ``named``: whether
-    the column of a row's number names it so).
+    the column of a row's number names it so; ``received``: whether another party than the holder paid what a row receives).
     """
     # The cell as the table writes it, a word too: here it is one table's, and ``posted_apart`` reads it so.
     def written(leg):
@@ -1076,7 +1080,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
           and (same_cells is None or (alike := same_cells()) is not False)):
         bar = "row_for_row"
     if bar is None or not stated and not _own_book(matched, (left, right)) and not _own_serials(
-            matched, only, (left, right), {leg for leg in matched if written(leg) in issued and named(leg)}):
+            matched, only, (left, right), {leg for leg in matched if written(leg) in issued and named(leg)}, received):
         return None
     # A word is no number here: standing once in each list, it makes no two payments one.
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
@@ -2152,6 +2156,9 @@ def _joined(case_id, withheld):
     for key, item in entities.items():
         if item["bank"]:
             issuers.setdefault(key, set()).add(balance_chain._issuer(item["bank"]))
+    # Numbers with a row the comparison leaves out: one without a time, or without a direction.
+    unlisted = {row["k"] for row in _query(f"""select distinct k from ({_OWN})
+        where k in (select unnest(?::varchar[])) and (trade_time is null or dir is null)""", [case_id, keys])}
     parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
     cards = {row["own_card"] for row in _query(
         "select distinct own_card from flow_source_cards where case_id=? and own_card in (select unnest(?::varchar[]))",
@@ -2319,7 +2326,9 @@ def _joined(case_id, withheld):
                                     lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch,
                                     stated=frozenset((left, right)) in one_by_table,
                                     named=lambda leg, held=(flows.get(left, {}), flows.get(right, {})): all(
-                                        own_serials.issuperset(side.get(leg.posting()) or (None,)) for side in held))
+                                        own_serials.issuperset(side.get(leg.posting()) or (None,)) for side in held),
+                                    received=lambda leg, held=names.get(left, set()) | names.get(right, set()): not unlisted & {left, right} and all(
+                                        strangers({name}, held) for key in (left, right) for _, name in parties[key][leg.posting()]))
 
                 def in_table(proved=False):
                     if (told := listed_as(proved=proved)) is None or told.status == "same":

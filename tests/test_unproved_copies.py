@@ -459,32 +459,37 @@ def test_a_holder_who_pays_once_a_day_has_one_book(client, make_case):
     assert not questions(case) and client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 3 * 90
 
 
-def paid_daily(index, parties=5, batch=1):
-    """Payments of one hour, every second day to another party, beside a balance that never moves; every ninth row bears no number."""
+def paid_daily(index, parties=5, batch=1, payer="合成付款人甲"):
+    """Payments of one hour, every second day to another party, beside a balance that never moves; every ninth row bears no number.
+    One row in the middle is what ``payer`` pays the holder."""
     return [payment(DAY + timedelta(days=turn // batch, seconds=turn), 700 + 13 * turn + index, 0,
                     "" if turn % 9 == 8 else str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn // batch)),
-                    f"6000990000000{500 + turn % parties}", "借") for turn in range(48)]
+                    f"6000990000000{500 + (9 if turn == 20 and payer else turn % parties)}", "贷" if turn == 20 and payer else "借")
+            | {"name": payer if turn == 20 and payer else "合成收款人乙"} for turn in range(48)]
 
 
 # What the column of the numbers is called, the rows, and whether they are one book.
 NUMBER_FORMS = {"the bank's": ("交易流水号", {}, True), "a voucher's": ("凭证号", {}, False), "unnamed": ("流水号", {}, False),
                 "a batch's": ("交易流水号", {"batch": 2}, False), "one party": ("交易流水号", {"parties": 1}, False),
-                "blank in one": ("交易流水号", {}, False), "another in one": ("交易流水号", {}, False)}
+                "blank in one": ("交易流水号", {}, False), "another in one": ("交易流水号", {}, False),
+                "no receipt": ("交易流水号", {"payer": ""}, False), "the holder's transfer": ("交易流水号", {"payer": "own"}, False),
+                "a row more": ("交易流水号", {}, False)}
 
 
-@pytest.mark.parametrize("forms", [("the bank's", "a batch's", "one party", "blank in one", "another in one"), ("a voucher's",), ("unnamed",)],
+@pytest.mark.parametrize("forms", [("the bank's", "a batch's", "one party", "blank in one", "another in one", "no receipt", "the holder's transfer", "a row more"), ("a voucher's",), ("unnamed",)],
                          ids=lambda forms: forms[0])
 def test_the_banks_own_numbers_prove_one_book(client, make_case, forms):
     """Beside a balance that says nothing, and at one hour of the day. The bank gives two payments two numbers; what a company's
-    program writes, or a batch, stands on both halves of what it pays from two accounts (ruling of 2026-12-29)."""
+    program writes, or a batch, stands on both halves of what it pays from two accounts. So may the bank's own number of one
+    instruction: either list holds every row of the other, and what another party pays the holder (rulings of 2026-12-29)."""
     case, text, said, asked = make_case("numbers"), {}, {}, 0
     for index, form in enumerate(forms):
         column, how, once = NUMBER_FORMS[form]
-        rows, one, other = paid_daily(index, **how), account(index), twin(index)
-        second = [{**row, "number": {"blank in one": "", "another in one": row["number"][::-1]}[form]} if turn == 5 and form.endswith("in one") else row for turn, row in enumerate(rows)]
-        text[one] = "\n".join([HEAD.replace("交易流水号", column) + ",本方户名", *(
-            f"{line},合成户{index}" for line in (lines(one, rows) + lines(other, second)).split("\n")[1:])])
-        said[form] = one, other, once
+        rows, one, other = paid_daily(index, **how | ({"payer": f"合成户{index}"} if "payer" in how and how["payer"] else {})), account(index), twin(index)
+        second = [{**row, "number": {"blank in one": "", "another in one": row["number"][::-1]}[form]} if turn == 5 and form.endswith("in one") else row for turn, row in enumerate(rows)][:47 if form == "a row more" else 48]
+        text[one] = "\n".join([HEAD.replace("交易流水号", column) + ",本方户名,对方户名", *(
+            f"{line},合成户{index},{row['name']}" for line, row in zip((lines(one, rows) + lines(other, second)).split("\n")[1:], rows + second))])
+        said[form] = one, other, once, len(second)
     brought(client, case, text)
     told = counted(case)
     waiting = Counter(questions(case))
@@ -492,8 +497,8 @@ def test_the_banks_own_numbers_prove_one_book(client, make_case, forms):
     headed = {name: account_identity._bank_serial([{"field": "trade_no", "raw": "8150079190", "column": name}], "8150079190")
               for name in ("交易流水号", "核心流水号", "流水号", "凭证号", "业务流水号", "订单号")}
     assert [name for name, own in headed.items() if own] == ["交易流水号", "核心流水号"]
-    for form, (one, other, once) in said.items():
-        assert told[one][0] == told[other][0] == 48 and (waiting[tuple(sorted((one, other)))] == 0) == once, form
+    for form, (one, other, once, held) in said.items():
+        assert (told[one][0], told[other][0]) == (48, 48 if once else held) and (waiting[tuple(sorted((one, other)))] == 0) == once, form
 
 
 def answer(client, case, verdict, own, row=0):
