@@ -830,3 +830,10 @@ window deliveries before the cut and five issuer deliveries before
 a complete mixed-stream rejection. There were no terminal investigations.
 The prefix, final request and remaining time differ from the pinned
 window incident. Preserve both. Neither counts as a faster review.
+
+The [resident reverse order](ft25/MIXED.md#resident-ba--third-comparison-position)
+records a complete issuer stream rejection and a terminal window
+reply that failed proof. The final window request took 232.870 s,
+including 227.372 s of native prefill without reuse. No time from
+this attempt can be assigned retroactively to the two 1,800 s
+development failures.

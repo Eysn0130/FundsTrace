@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M49 Verify both resident orders without pooling different tasks
+Verified parent 6181cea5f2e6462d7fb9567a2d4099518210cb78.
+M28 unchanged. Resident BA captured at 70c64d08. Receipt
+663ed993b069935d52a733d673eb2c3372d547fd4b35c0e26778260d65d627e5.
+Six judge byte matches, 13 accepted reads and two correct citations.
+Issuer mixed stream rejected. Window terminal matched but failed proof.
+No adoption or score. M46 cutoff remains a separate failure.
+120 FT25 tests including six comparison and four relay observer controls
+in progress. Direct relay test initially lacked the repository import
+path then lacked a test entry point. Run the M31 observer with
+PYTHONPATH set to the repository root. Save relay_public.py separately.
+Peer 9d042389a00a231ebfda42d13494cb52677a6cc3 checked, replay unchanged.
+Last mixed serial BA active. Complete paired_trials.py after its stamp,
+probe V4 only after cleanup, then run V4, V5, Lite staging and M22.
+Preserve all first failures, publish the blind commitment before scoring.
+
 ### M48 Bind the optional Lite runtime to exact native calls
 Verified parent 27a590176b61fb890c1c2e7b51bfdc37aff0c823.
 M22, M28 and M43 unchanged. Mixed resident BA active, issuer stream

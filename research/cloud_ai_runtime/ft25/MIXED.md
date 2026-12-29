@@ -276,3 +276,39 @@ and response, ranks, first chat request and final answer agree on both
 turns. The second chat request and history digest differ. The shorter
 second turn came with higher foreground CPU and peak RSS here. No
 end-to-end acceleration or adoption is established.
+
+### Resident BA · third comparison position
+
+The [public receipt](../evidence/ft25_mix_resident_ba.json) has
+SHA-256 `663ed993b069935d52a733d673eb2c3372d547fd4b35c0e26778260d65d627e5`.
+The capture checkout was `70c64d0863926bba6b823f86d1f8d1940d39e5d6`.
+M28 and M22 measured source hashes agree with the previous arms.
+The original six first-judge bodies match. The first seven paired
+POSTs match each archive, with drift at eight. All 13 deliveries
+were accepted reads. The M44 readback completed.
+
+| Case | Case s | Paired s | Chats | Deliveries | Last observed s | Remaining s | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Issuer | 591.525 | 450.40 | 7 | 5 | 68.807 | 1349.884 | Complete mixed stream rejected |
+| Window | 657.119 | 644.64 | 10 | 8 | 232.870 | 1156.534 | Terminal matched, proof failed |
+
+Issuer's last request reused 6,016 tokens, processed 440 in 19.462 s
+and generated 161 in 49.326 s. The 29,691-byte response ended with a
+terminator and included 110 text and six tool deltas. The original
+reader rejected it. Window's last schema request offered no tools
+and disabled prompt caching. Its first text appeared after 227.388 s.
+The worker reported 4,805 uncached tokens in 227.372 s, 16 generated
+in 5.480 s and no reuse. The 4,739-byte response and the terminal
+record reconcile. The evidence gate still reports `proof_failed`.
+Even this complete receipt offers no business score or adoption.
+
+The foreground pair waited 10.592 s and settled 128.330 s from
+arrival. Its first upstream deltas took 41.701 and 19.750 s. Full
+turns took 65.543 and 43.124 s. Both citations and all six top ranks
+matched. Two foreground workers used 367.445 CPU s and peaked at
+11,406,612 KiB sampled RSS. Seven registered workers launched with
+30.716 s of loading. The registered tree used 4,239.144 CPU s and
+peaked at 10,685,820 KiB. Total trial wall time was 1,274.936 s.
+Both meters observed 1,700 overlapping cgroup memory maximum events.
+No OOM or survivor. Preserve order and case differences when comparing
+against the last serial position.
