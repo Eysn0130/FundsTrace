@@ -132,7 +132,9 @@ from .table_import import _ISO_CURRENCIES
 # v71: a row that names a book by its account, or by a card that book alone prints, is one transfer with the only row of the
 # book it can be, where the book's balances prove that it lacks none and nothing shows that it holds transfers in sums
 # (mirror_sums), whatever number that row writes, or none (mirror_named).
-POLICY = "ledger-mirror-pairs-v71"
+# v72: a shared bank number proves its pair also where it stands besides only on the same sum coming into the paying book or
+# going out of the receiving one (mirror_same_number._passed_on).
+POLICY = "ledger-mirror-pairs-v72"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

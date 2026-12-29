@@ -7,6 +7,10 @@ there and the other may lack one too: two payments under one number, a half of e
 number: two books that each count their own rows, or number whole batches between the two, and, where a clock writes no
 seconds, one of several such rows of that minute, or a payment that ends its book beside a receipt that begins the
 other, which may be two of one batch. Such pairs are left to the other rules. Read-only; no remark is read.
+
+Money passed on at once bears one number all the way (v72): the paying book took the same sum in under it, or the receiving
+book paid it on. Such a row goes the other way in its book and names a third party, so it can be neither half of a second
+transfer between the two (``_passed_on``).
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     for row in rows:
         number = _number(row, dated)
         if number is not None and open_to(row) and _names_other(row):
-            sides[number][row["self_account"] != row["payer_account"]].append(row)
+            sides[number, _relation(row)][row["self_account"] != row["payer_account"]].append(row)
     found = [(left[0], right[0]) for left, right in sides.values() if len(left) == len(right) == 1
              and _alike(*classes.listed([(left[0], right[0])])[0], classes.owed) and frozenset((left[0]["id"], right[0]["id"])) not in told
              and not (_only_time(left[0], dated) or _only_time(right[0], dated))
@@ -39,6 +43,7 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
         return []
     alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
     extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in found for row in pair}, classes.one_book)
+    alone |= _passed_on(case_id, [pair for pair in found if pair[0]["id"] not in alone], classes)
     found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
@@ -146,6 +151,46 @@ def _written_once(case_id, found, classes):
             where case_id=? and trim(trade_no) in (select unnest(?::varchar[]))""", [case_id, list(numbers)]):
         bearing[row["number"]].add(classes.rep(row["id"]))
     return {flow_id for number, flow_id in numbers.items() if len(bearing[number]) == 2}
+
+
+def _passed_on(case_id, found, classes):
+    """The payer record IDs of the pairs whose number stands besides only on the same sum coming into the paying book, or going
+    out of the receiving one: at the same time, from or to a third number written whole, and by the balances just before the
+    payment or just after the receipt. One such row a book."""
+    pairs = {}
+    for pair in found:  # A number of two pairs tells nothing.
+        number = mirror_pairs._plain_serial(pair[0])
+        pairs[number] = None if number in pairs else pair
+    first, others = lambda number: classes.one_book.get(number, number), defaultdict(list)
+    for row in db.q_raw(f"""select id,trim(trade_no) number,self_account,payer_account,payee_account,amount,currency,balance,trade_time,trade_time_utc
+            from {db.case_flows(case_id)} where case_id=? and trim(trade_no) in (select unnest(?::varchar[]))""", [case_id, list(pairs)]):
+        if (pair := pairs[row["number"]]) and classes.rep(row["id"]) not in {classes.rep(one["id"]) for one in pair}:
+            others[row["number"]].append(row)
+
+    def beside(row, payer, payee):
+        """The book the row passes the money through, or None."""
+        own, paying = first(row["self_account"]), row["self_account"] == row["payer_account"]
+        far = row["payee_account" if paying else "payer_account"]
+        one = payee if paying else payer
+        if (own != one["self_account"] or row["self_account"] not in (row["payer_account"], row["payee_account"])
+                or (row["amount"], row["currency"]) != (one["amount"], one["currency"])
+                or (row["trade_time"], row["trade_time_utc"]) != (one["trade_time"], one["trade_time_utc"])
+                or account_keys.unusable_identifier(far) or counterparty.is_placeholder(far) or account_keys.partial_number(far)
+                or first(far) in (payer["self_account"], payee["self_account"])
+                or (own, row["currency"]) in classes.owed or None in (row["balance"], one["balance"])):
+            return None
+        before, after = (one, row) if paying else (row, one)
+        return own if after["balance"] == before["balance"] - row["amount"] else None
+
+    passed = set()
+    for number, rows in others.items():
+        payer, payee = pairs[number]
+        prints = defaultdict(set)
+        for row in rows:
+            prints[beside(row, payer, payee)].add(classes.rep(row["id"]))
+        if None not in prints and all(len(records) == 1 for records in prints.values()):
+            passed.add(payer["id"])
+    return passed
 
 
 def _own_counts(case_id, found, classes):
