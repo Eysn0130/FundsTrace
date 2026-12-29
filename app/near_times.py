@@ -406,6 +406,8 @@ def pairs(case_id, bank=None):
     legs, files = _legs(case_id)
     listed = defaultdict(list)
     for row in legs:
+        # Told below, for the rows that are left: until then a number that differs makes no twin.
+        row["counter"] = False
         listed[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
     slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
     if not slots:
