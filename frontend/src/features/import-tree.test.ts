@@ -82,6 +82,16 @@ it('names the direction words a file waits for, on the sheet they stand in', () 
   expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[1].member_path)))).label).toBe('收支含义待指定：甲');
   expect(importState(item, root.children.find(node => node.memberPaths.includes(String(documents[0].member_path)))).label).toBe('待确认');
 });
+it('names the columns whose other party the user has to explain, until each is explained', () => {
+  const item = workbook(), documents = item.preview!.table_summary!.documents!;
+  item.phase = 'ready';
+  const column = { header_row: 1, column: 5, heading: '往来方信息', rows: 3, waiting: 3, use: null as string | null };
+  documents[1] = { ...documents[1], party_columns: [column] };
+  const [root] = buildImportTree([item]);
+  expect(importState(item, root).label).toBe('对方信息待指定：往来方信息');
+  column.use = 'both';
+  expect(importState(item, root).label).toBe('待确认');
+});
 it('does not count a folder named like an Excel file as one physical workbook', () => {
   const item = workbook(true), summary = item.preview!.table_summary!;
   const documents = [1,2].map(n => ({ member_path: `evidence.xlsx/file${n}.csv`, sheet: '', columns: [] }));

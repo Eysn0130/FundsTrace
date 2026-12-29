@@ -953,6 +953,16 @@ class _Step:
                 if near or len(beside[payer["id"]]) == 2:
                     del pair_of[payer["id"]], pair_of[payee["id"]]
                     lone += pair
+            if not lone:
+                # Or all pairs between two lone rows, by one clock that is off by a fixed time.
+                standing = [pair for pair in found if pair[0]["id"] in pair_of]
+                crossed = standing and mirror_pairs._crossed(
+                    standing, [one for one in self.rows if one["id"] not in pair_of and not _paying(one)],
+                    lambda receipt: [other for other, kind in self._opposite(receipt, _NEAR) if kind not in ("blank", "unsaid", "loose")], self.dated)
+                for pair in standing:
+                    if pair[0]["id"] in crossed:
+                        del pair_of[pair[0]["id"]], pair_of[pair[1]["id"]]
+                        lone += pair
         return [pair for pair in found if pair[0]["id"] in pair_of]
 
     def _ends(self, found, why="两本账同额、两分钟内一付一收且只有这一对"):

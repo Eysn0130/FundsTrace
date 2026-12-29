@@ -12,8 +12,10 @@ The numbers alone speak, never a remark or a name: rows that write the number, a
 same amount the other way within ``mirror_pairs.TOLERANCE`` and name the writing book. A pair is ``open`` unless one of its
 rows is one transfer with a third row, and ``free`` where each row is also the other's only one in the whole case: nor is
 there a second payment, or a second receipt, in either book that may be meant (it names the other book, a number the case
-does not know, or nobody), whatever its cell leaves open of its time. The book is proved (``RULE``) where no open pair stands in another book and its free pairs lie on at least ``DAYS`` days, with
-at least ``AMOUNTS`` amounts, from at least ``BOOKS`` books that write the number. The limits
+does not know, or nobody), whatever its cell leaves open of its time. One whose writing book may hold the other half in a sum
+(``mirror_sums``) is no evidence, though it stands where the others prove the number. The book is proved (``RULE``) where no
+open pair stands in another book and its free pairs without such a sign lie on at least ``DAYS`` days, with at least
+``AMOUNTS`` amounts, from at least ``BOOKS`` books that write the number. The limits
 were fixed before they were tried on a case they were not found on; do not tune them.
 
 A row of the number with no counterpart says nothing against a book: that is common for numbers known to be right. Nothing
@@ -30,7 +32,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs
+from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_sums
 
 # The reason of a proof by payments alone, and the rule code of the pairs folded by it.
 RULE, CODE = "one_book_only", "number"
@@ -96,6 +98,8 @@ class Pair(NamedTuple):
     unsaid: bool
     # Decided otherwise, and by a model alone: that clears no objection.
     by_model: bool
+    # The writing book may hold the other half in a sum: no evidence of whose the number is.
+    in_sum: bool = False
 
 
 def _written(number):
@@ -131,6 +135,7 @@ class Case:
         self.pairs = defaultdict(list)
         if wanted != []:
             self._read(wanted)
+            self._sums(classes)
         self.whose = self._whose([[classes.rep(one) for one in pair] for pair in same])
 
     def _whose(self, same):
@@ -303,6 +308,17 @@ class Case:
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
                                                    row["book"], row["paying"], still, free, free and not row["crowded"], unsaid, by_model), against))
 
+    def _sums(self, classes):
+        """Mark the pairs whose writing row may be a payment to a third party while its book paid the other one in a sum."""
+        writers = {pair.writer: pair.book for met in self.pairs.values() for pair, _ in met if pair.free}
+        if not writers:
+            return
+        decided = ({one for one, other in self.settled.items() if other is not None} if self.settled is not None else
+                   {row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>peer_id", [self.case_id])})
+        signs = mirror_sums.signs(self.case_id, writers, classes or mirror_pairs._Classes(self.case_id), decided - writers.keys())
+        for number, met in self.pairs.items():
+            self.pairs[number] = [(pair._replace(in_sum=pair.writer in signs), against) for pair, against in met]
+
     def _somebody_else(self, number, book):
         """Whether a row of the case writes the number with the name of plainly another person than any the book has."""
         holders = mirror_cards._holders(self.links.holders(book))
@@ -356,9 +372,10 @@ class Case:
         pairs = [pair for pair, _ in met if (pair.alone if unasked else pair.free) and less.isdisjoint((pair.writer, pair.other))]
         if not pairs:
             return Answer(False, "no_free_pair")
-        for reason, value, least in (("few_books", len({pair.own for pair in pairs}), BOOKS),
-                                     ("few_days", len({pair.day for pair in pairs}), DAYS),
-                                     ("few_amounts", len({pair.amount for pair in pairs}), AMOUNTS)):
+        evidence = [pair for pair in pairs if not pair.in_sum]
+        for reason, value, least in (("few_books", len({pair.own for pair in evidence}), BOOKS),
+                                     ("few_days", len({pair.day for pair in evidence}), DAYS),
+                                     ("few_amounts", len({pair.amount for pair in evidence}), AMOUNTS)):
             if value < least:
                 if witness is None:
                     return Answer(False, reason)
@@ -366,6 +383,7 @@ class Case:
                     return Answer(False, "witness_other_name")
                 if refused := _witnessed(self.case_id, key, book, witness, found):
                     return Answer(False, refused)
+                # The book's own statement gives the number as its own, so the writing row names this book: no sum hides its half.
                 pairs = [pair for pair in pairs if pair.alone]
                 if not pairs:
                     return Answer(False, "no_free_pair")

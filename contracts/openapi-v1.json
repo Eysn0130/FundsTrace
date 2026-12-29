@@ -625,6 +625,11 @@
               }
             ]
           },
+          "ledgers_pending": {
+            "default": false,
+            "title": "Ledgers Pending",
+            "type": "boolean"
+          },
           "resolution": {
             "anyOf": [
               {
@@ -1592,6 +1597,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -4023,6 +4043,21 @@
             "const": "source_reported_flows",
             "title": "Scope",
             "type": "string"
+          },
+          "unread_file_records": {
+            "default": 0,
+            "title": "Unread File Records",
+            "type": "integer"
+          },
+          "unread_files": {
+            "default": 0,
+            "title": "Unread Files",
+            "type": "integer"
+          },
+          "unread_sheets": {
+            "default": 0,
+            "title": "Unread Sheets",
+            "type": "integer"
           },
           "unresolved_records": {
             "title": "Unresolved Records",
@@ -9211,6 +9246,21 @@
             "title": "Mode",
             "type": "string"
           },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
+          },
           "ready_revision": {
             "anyOf": [
               {
@@ -10270,6 +10320,38 @@
         "title": "ImportTrialColumnCheck",
         "type": "object"
       },
+      "ImportUnreadRegion": {
+        "additionalProperties": false,
+        "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "rows"
+        ],
+        "title": "ImportUnreadRegion",
+        "type": "object"
+      },
       "IntakeMaterial": {
         "additionalProperties": false,
         "properties": {
@@ -10519,7 +10601,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -10553,7 +10635,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
@@ -10586,7 +10669,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
@@ -11033,6 +11117,48 @@
         "title": "OpeningReplyAction",
         "type": "object"
       },
+      "PartyColumn": {
+        "additionalProperties": false,
+        "description": "What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.\nOnly a column the preview lists as open (`documents[].party_columns`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "use": {
+            "enum": [
+              "account",
+              "name",
+              "both",
+              "none"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "use"
+        ],
+        "title": "PartyColumn",
+        "type": "object"
+      },
       "PreviewFlow": {
         "additionalProperties": false,
         "properties": {
@@ -11470,6 +11596,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -13335,6 +13476,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "unread_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportUnreadRegion"
+            },
+            "title": "Unread Regions",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",

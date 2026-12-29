@@ -23,7 +23,7 @@ def _commit(client, case_id, view):
     assert started.status_code == 200, started.text
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     assert job["stage"] == "done", str(job)[:3000]
     return job["result"]
 
@@ -708,7 +708,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 18
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 20
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -744,7 +744,7 @@ def test_a_ready_saved_under_the_former_duplicate_reading_asks_for_a_new_preview
     assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", "posting_identity_repreview", True), job
     assert len(_flows(client, case_id)) == 1
     again = _send(client, case_id, "former.csv", blob)
@@ -772,7 +772,7 @@ def test_the_history_binding_and_the_duplicate_reading_each_ask_for_a_new_previe
     assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     expected = "posting_identity_repreview" if history_bound else "preview_history_changed"
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", expected, True), job
     assert len(_flows(client, case_id)) == 1
@@ -1352,7 +1352,7 @@ def test_a_failed_reimport_leaves_the_former_fold_as_it_was(client, make_case, m
         assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
         deadline = time.monotonic() + 30
         while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-            time.sleep(.01)
+            time.sleep(.05)
     assert (job["stage"], job["error_code"]) == ("error", "import_failed"), job
     assert [entry["source_row"] for entry in moved] == [3]
     [item] = _flows(client, case_id)

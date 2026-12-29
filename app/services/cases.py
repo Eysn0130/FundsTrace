@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import duckdb
 
-from app import analysis_snapshot, db, transaction_time
+from app import analysis_snapshot, db, foreground, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -104,8 +104,14 @@ def list_cases(with_counts=False):
             held = _COUNTS.get((str(db.DB_PATH), cid))
             return held[1] if held is not None and held[0] == current.get(cid) else _case_counts(cid)
 
+        def counts_now(cid):
+            try:
+                return counts_of(cid)
+            except foreground.KeptWaiting:
+                return {}  # The list opens without the counts of a case being recalculated.
+
         # One case at a time, so that other requests are served in between.
-        counted = [(item, counts_of(int(item["id"]))) for item in items]
+        counted = [(item, counts_now(int(item["id"]))) for item in items]
         items = [{**item, **counts} for item, counts in counted if counts is not None]
     return {"items": items}
 
@@ -150,7 +156,7 @@ def account_count(case_id):
 
 @analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
-    from app import evidence_resolution, event_resolution, funds_projection
+    from app import account_identity, case_derivation, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
@@ -168,6 +174,7 @@ def stats(case_id):
         row["accounts"] = account_count(cid)
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
         resolution = evidence_resolution.summary(cid)
+        waiting = upgrade_reread.unjudged_count(cid)
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
                 "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
@@ -175,7 +182,11 @@ def stats(case_id):
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
                 "answered_rows": len(source_ledger.answered_rows(cid)),
-                "unjudged_files": upgrade_reread.unjudged_count(cid),
+                "unjudged_files": waiting,
+                # Payments that no file states have no second print to be compared with; their case waits all the same
+                # to be derived after an update, and the page reads it again then.
+                "ledgers_pending": case_derivation.reason(cid) == "pending"
+                or waiting > 0 and account_identity.unread(cid) == "pending",
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}
@@ -297,6 +308,12 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                            "payer_card_state", "payee_card_state", "self_card_state")}} for row in rows]}
 
 
+def first_page(case_id):
+    """The transactions as a case opens with them (``api.v1.flows`` without a parameter)."""
+    return flows(case_id, "", "", 1, 50, "events", time_from="", time_to="", min_amount=None, max_amount=None, currency=None,
+                 sort="time_desc")
+
+
 def _reading_notes(row):
     """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
     and another own number the row writes (identity_complement)."""
@@ -317,7 +334,7 @@ def _reading_notes(row):
     return [f"{place}{note}。" for note in notes]
 
 
-@analysis_snapshot.beside_writes("flow_sources")
+@analysis_snapshot.beside_writes("flow_sources", whole_case=False)
 def flow_sources(case_id, flow_id, page=1, page_size=50):
     from app import bank_posting_pairs
     from .imports import source_is_available
@@ -327,32 +344,49 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
         if len(flow_id) > 19 or int(flow_id) > 9_223_372_036_854_775_807 or not raw_query(
                 "select id from flows where case_id=? and id=?", [cid, int(flow_id)]):
             raise ServiceError(404, "flow_not_found", "流水不存在或不属于当前案件")
-        selected = """with observed_ids as (
-            select ?::bigint flow_id union
-            select member.flow_id from event_members anchor join event_members member
-                on member.case_id=anchor.case_id and member.event_id=anchor.event_id
-            where anchor.case_id=? and anchor.flow_id=?
-                and anchor.status='confirmed' and member.status='confirmed'
-            union select member.flow_id from event_members anchor join event_members member
-                on member.case_id=anchor.case_id and member.pending_group=anchor.pending_group
-            where anchor.case_id=? and anchor.flow_id=? and anchor.status='unknown' and member.status='unknown'
-                and anchor.pending_group is not null) """
-        scope = [int(flow_id), cid, int(flow_id), cid, int(flow_id), cid]
-        total = raw_query(selected + "select count(*) n from flow_sources where case_id=? and flow_id in (select flow_id from observed_ids)", scope)[0]["n"]
-        rows = raw_query(selected + """select s.*,f.flow_id,f.source_row,f.disposition,r.member_path,r.source_row member_row,r.details_json,em.status current_event_state,em.reason current_event_reason,
-                            ev.evidence_json current_event_proof,em.pending_group current_pending_group,
-                            original.amount observation_amount,original.balance observation_balance,
-                            original.currency observation_currency,original.self_account observation_account
-                            from flow_sources f
-                            join import_sources s on s.source_id=f.source_id and s.case_id=f.case_id
-                            join flows original on original.case_id=f.case_id and original.id=f.flow_id
-                            left join event_members em on em.case_id=f.case_id and em.flow_id=f.flow_id
-                            left join resolved_events ev on ev.case_id=em.case_id
-                                and ev.event_id=case when em.status='confirmed' then em.event_id end
-                            left join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
-                            where f.case_id=? and f.flow_id in (select flow_id from observed_ids)
+        # Each table is asked for the rows named before, never joined whole: this read runs beside a write that holds
+        # the memory, and then every join runs in the order it is written.
+        observed = {int(flow_id)}
+        for anchor in raw_query("select event_id,pending_group,status from event_members where case_id=? and flow_id=?", [cid, int(flow_id)]):
+            if anchor["status"] == "confirmed" and anchor["event_id"] is not None:
+                members = "event_id=? and status='confirmed'", anchor["event_id"]
+            elif anchor["status"] == "unknown" and anchor["pending_group"] is not None:
+                members = "pending_group=? and status='unknown'", anchor["pending_group"]
+            else:
+                continue
+            observed |= {row["flow_id"] for row in raw_query(f"select flow_id from event_members where case_id=? and {members[0]}", [cid, members[1]])}
+        observed = sorted(observed)
+        named = "flow_id in (select unnest(?::bigint[]))"
+        total = raw_query(f"select count(*) n from flow_sources where case_id=? and {named}", [cid, observed])[0]["n"]
+        # Read first: a source whose transaction is gone is counted, not listed.
+        kept = [row["id"] for row in raw_query("select id from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, observed])]
+        rows = raw_query(f"""select s.*,f.flow_id,f.source_row,f.disposition
+                            from flow_sources f join import_sources s on s.source_id=f.source_id and s.case_id=f.case_id
+                            where f.case_id=? and f.{named}
                             order by s.imported_at,s.source_id,f.source_row,f.flow_id limit ? offset ?""",
-                         [*scope, page_size, (page - 1) * page_size])
+                         [cid, kept, page_size, (page - 1) * page_size])
+        shown = [row["flow_id"] for row in rows]
+        originals = {row["id"]: row for row in raw_query(
+            "select id,amount,balance,currency,self_account from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, shown])}
+        states = {row["flow_id"]: row for row in raw_query(
+            f"select flow_id,event_id,status,reason,pending_group from event_members where case_id=? and {named}", [cid, shown])}
+        proofs = {row["event_id"]: row["evidence_json"] for row in raw_query(
+            "select event_id,evidence_json from resolved_events where case_id=? and event_id in (select unnest(?::varchar[]))",
+            [cid, [row["event_id"] for row in states.values() if row["status"] == "confirmed" and row["event_id"] is not None]])}
+        records = {(row["source_id"], row["record_no"]): row for source in sorted({row["source_id"] for row in rows})
+                   for numbers in [[row["source_row"] for row in rows if row["source_id"] == source]]
+                   for row in raw_query("""select source_id,record_no,member_path,source_row member_row,details_json from import_records
+                       where case_id=? and source_id=? and record_no between ? and ? and record_no in (select unnest(?::bigint[]))""",
+                                        [cid, source, min(numbers), max(numbers), numbers])}
+        for row in rows:
+            original, state = originals[row["flow_id"]], states.get(row["flow_id"], {})
+            record = records.get((row["source_id"], row["source_row"]), {})
+            row.update({f"observation_{to}": original[of] for to, of in (
+                ("amount", "amount"), ("balance", "balance"), ("currency", "currency"), ("account", "self_account"))},
+                       **{name: record.get(name) for name in ("member_path", "member_row", "details_json")},
+                       current_event_state=state.get("status"), current_event_reason=state.get("reason"),
+                       current_pending_group=state.get("pending_group"),
+                       current_event_proof=proofs.get(state.get("event_id")) if state.get("status") == "confirmed" else None)
         items = []
         for row in rows:
             proof = json.loads(row["current_event_proof"]) if row["current_event_proof"] else None
@@ -379,7 +413,6 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                                     if row["current_event_reason"] == "time_basis_incomparable" else
                                     {"current_event_state": "conflict"} if row["current_event_state"] == "conflict" else {})})
         from .. import account_keys
-        observed = [row["flow_id"] for row in raw_query(selected + "select flow_id from observed_ids", scope[:5])]
         readings = [*account_keys.readings(cid, observed), *dict.fromkeys(note for row in rows for note in _reading_notes(row))]
     return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size,
             "account_readings": readings}

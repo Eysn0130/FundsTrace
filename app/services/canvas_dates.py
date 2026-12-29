@@ -179,9 +179,32 @@ def _stretches(question):
     return found, "，".join(rest)
 
 
+def today():
+    return date.today()
+
+
+_YEAR = {"今年": 0, "去年": -1}
+
+
+def years(text, first, last):
+    """今年 and 去年 by the computer's date, where the books reach that year: 今年 where they end in it, 去年 where they
+    hold it. Anywhere else the words stay, and nobody guesses which year is meant."""
+    def written(match):
+        year = today().year + _YEAR[match[0]]
+        return f"{year}年" if (last.year == year if match[0] == "今年" else first.year <= year <= last.year) else match[0]
+    return re.sub("|".join(_YEAR), written, text) if first and last else text
+
+
+def beyond(question, first, last):
+    """What to say where the books do not reach the year such a word names."""
+    left = [word for word in _YEAR if first and last and word in years(question, first, last)]
+    return "".join(f"{word}按电脑日期是 {today().year + _YEAR[word]} 年，本案流水" + (
+        f"只到 {last}。" if last.year < today().year + _YEAR[word] else f"从 {first} 到 {last}。") for word in left)
+
+
 def ranges(text, first, last):
     """[(first day, last day)] the words mean within books that run from `first` to `last`."""
-    plain = re.sub(r"\s+|的?时候|当天|那天|期间|之间|整个|全月", "", _digits(text))
+    plain = re.sub(r"\s+|的?时候|当天|那天|期间|之间|整个|全月", "", _digits(years(text, first, last)))
     if _WEEKDAY.search(re.sub(r"\s", "", text)):
         raise Unread(f"“{text}”是星期或人名，不是日期。是人名就填 payer、payee 或 party。")
     try:
