@@ -196,6 +196,14 @@ def above_payments(rows):
     return next(((number, unit) for number, kind, unit in said if kind != YUAN), () if said else None)
 
 
+def says_yuan(rows):
+    """Whether any line of a sheet, below its payments too, writes that its unit is the yuan; its name stands first."""
+    named = unicodedata.normalize("NFKC", source._text(rows[0][0]) if rows and rows[0] else "")
+    return (_words_spoken(named) or ("",))[0] == YUAN or any(kind == YUAN for at, row in enumerate(rows) if row and any(
+        isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row)
+        for kind, _ in of_row(row, next((line for line in rows[at + 1:at + 4] if line and any(source._text(cell) for cell in line)), ())).values())
+
+
 # What the other files of the same upload say: ((label, (kind, unit)), ...).
 ELSEWHERE = ContextVar("units_of_other_files", default=())
 

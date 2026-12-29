@@ -18518,6 +18518,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # 单位：万元 above one payment sheet of a workbook and nothing above another: the other counts as written and is asked about once.
     sheet_units = {sheet["path"]: (sheet["name"] or sheet["path"], unit_captions.above_payments(sheet["rows"])) for sheet in sheets
                    } if len(sheets) > 1 and table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
+    if any(said for _, said in sheet_units.values()):
+        sheet_units.update({sheet["path"]: ("", ()) for sheet in sheets if sheet_units[sheet["path"]][1] is None and (
+            unit_captions.says_yuan([[sheet["name"]], *sheet["rows"]]))})
     asked_units = set()
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
