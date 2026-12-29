@@ -14,8 +14,9 @@ def trace(window):
         return {"status": reason, "shares": None, "draw": []}
     rows = window.rows
     if (len(rows) < 2 or len(rows) > 24 or tuple(r.id for r in rows) != window.manifest
-            or len(set(window.manifest)) != len(rows)
-            or any(not isinstance(r.id, str) or not r.id.strip() for r in rows)):
+            or any(type(r.id) is not str or not r.id.isascii() or not r.id.isdecimal()
+                   or not r.id.strip("0") for r in rows)
+            or len(set(window.manifest)) != len(rows)):
         return stop("coverage")
     if type(window.opening) is not int or window.opening < 0:
         return stop("unknown_opening")

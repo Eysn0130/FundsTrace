@@ -59,6 +59,10 @@ def resolve(domain, body):
     raise ValueError("unregistered domain")
 
 
+def key_text(value):
+    return type(value) is str and bool(value) and value.strip() == value
+
+
 class Ledger:
     def __init__(self, path):
         self.path = path
@@ -83,6 +87,8 @@ class Ledger:
             db.close()
 
     def register(self, case, source, domain, original):
+        if not all(map(key_text, (case, source, domain))):
+            raise ValueError("typed case, source and domain required")
         body = source_text(domain, original)
         digest = sha256(body.encode()).hexdigest()
         with self.transaction() as db:
@@ -94,6 +100,12 @@ class Ledger:
 
     @staticmethod
     def _read(db, active, ticket):
+        # SQLite's affinity rules would accept 1.0, True and "1" as
+        # integer revision 1, or text source "7" for a numeric parameter.
+        if (type(ticket) is not Ticket or not key_text(active) or type(ticket.revision) is not int
+                or not 1 <= ticket.revision < 2**63
+                or not all(map(key_text, (ticket.case, ticket.source, ticket.domain, ticket.digest)))):
+            raise Stale("invalid_ticket")
         if active != ticket.case:
             raise Stale("foreign_case")
         found = db.execute("""SELECT body FROM inventory WHERE case_id=? AND source=? AND domain=?
