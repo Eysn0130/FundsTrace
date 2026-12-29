@@ -4,7 +4,10 @@ The receipts count as they stand, the payment's own row only what no receipt in 
 with the payer. In two currencies both amounts stay and the number falls by one. All synthetic.
 """
 from decimal import Decimal as D
+import io
+import re
 
+from openpyxl import load_workbook
 import pytest
 
 from app import analytics, canvas_totals, confirmed_totals, db, funds_projection
@@ -181,3 +184,43 @@ def test_the_canvas_draws_the_rest_on_the_payer(client, make_case, form):
     assert edge["cnt"] + rest["cnt"] == graph["transaction_count"] == nodes[PAYER]["out_cnt"]
     frame = client.post("/api/graph/view", json={"case_id": case, "canvas_id": 0, "start": None, "end": None}).raise_for_status().json()
     assert frame["funds"] == graph["funds"]
+
+
+@pytest.mark.parametrize("form, whole, made, received", [
+    ("fee in its own column", ("9256.40", "8256.40"), ("3771.80", "2771.80"), ("3837.40", "2832.40")),
+    ("payroll, one receipt of three", ("30133.50", "25133.45"), ("24648.90", "19648.85"), None),
+])
+def test_every_place_shows_the_same_sum_before_and_after(client, make_case, form, whole, made, received):
+    """The figures are written out: the case, what the payer paid and what the receiver got, each before and after."""
+    case, [question] = questions(client, make_case, *ASKED[form][1])
+    every = [row["id"] for row in db.q_raw("select id from flows where case_id=? order by id", [case])]
+    client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": every, "tracked": True}).raise_for_status()
+
+    def amounts(text):
+        return {found.replace(",", "") for found in re.findall(r"(?<![\d.])\d[\d,]*\.\d\d(?!\d)", text)}
+
+    def places():
+        body, graph = {"case_id": case, "canvas_id": 0}, client.get("/api/graph", params={"case_id": case, "canvas_id": 0}).raise_for_status().json()
+        book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case}).raise_for_status().content))
+        sheet = "|".join(str(cell) for row in book["资金统计"].iter_rows(values_only=True) for cell in row)
+        of_case = {"case": client.get(f"/api/v1/cases/{case}/stats"), "old case": client.get("/api/stats", params={"case_id": case}),
+                   "listing": client.get(f"/api/v1/cases/{case}/flows"), "analysis": client.post("/api/analysis/run", json=body),
+                   "report": client.post("/api/analysis/report", json=body), "canvas": client.post("/api/graph/view", json={**body, "start": None, "end": None})}
+        exported = client.post("/api/export/graph.html", json={**body, "nodes": graph["nodes"], "edges": graph["edges"], "w": 900, "h": 600})
+        of_account = {"ranking": client.get("/api/account-registry", params={"case_id": case, "sort": "out_amount", "order": "desc", "with_activity": True}),
+                      "canvas": of_case["canvas"], "exported canvas": exported,
+                      **{f"card {own}": client.get(f"/api/accounts/{own}/profile", params={"case_id": case}) for own in (PAYER, PAYEE)}}
+        return ({"sheet": amounts(sheet), **{name: amounts(answer.raise_for_status().text) for name, answer in of_case.items()}},
+                {name: amounts(answer.raise_for_status().text) for name, answer in of_account.items()})
+
+    for turn in (0, 1):
+        of_case, of_account = places()
+        # The report and the sheet say the confirmed part, which the answer does not change.
+        assert {name for name, found in of_case.items() if whole[1] not in found and whole[turn] not in found} == set(), turn
+        assert turn or {name for name, found in of_case.items() if whole[0] not in found} <= {"report"}
+        assert {name for name, found in of_account.items() if name != f"card {PAYEE}" and made[turn] not in found} == set(), turn
+        assert received is None or {name for name, found in of_account.items() if name != f"card {PAYER}" and received[turn] not in found} == set(), turn
+        if turn:
+            assert not [name for name, found in {**of_case, **of_account}.items() if found & {whole[0], made[0], *(received or ())[:1]}]
+        else:
+            assert answer(client, case, question, "same").status_code == 200

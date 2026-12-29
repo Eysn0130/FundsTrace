@@ -49,7 +49,7 @@ class Questions:
         pairs, blocks = [], []
         for found in funds_projection.open_two_sided(case_id):
             (pairs if found[0] else blocks).extend(found[1])
-        two_books = [*pairs, *blocks]
+        two_books, listed = [*pairs, *blocks], set(pairs)
         for group in same_side_pairs.undecided_groups(case_id):
             members = [int(value) for value in group["member_ids"]]
             if group["open_pairs"] is None:  # Too many to list: any two of its members.
@@ -75,12 +75,12 @@ class Questions:
                 if account == row["payer"]:
                     made.add(fact)
         self.ends = dict(self.ends)
-        self.across, exchanged = defaultdict(set), set(map(tuple, two_books))
+        self.across = defaultdict(set)
         for left, right in pairs:
             one, other = self.fact_of.get(left[0]), self.fact_of.get(right[0])
             if None not in (one, other) and one != other:
                 currencies = {self.money[one][0], self.money[other][0]}
-                if len(currencies) == 2 and "" not in currencies and (left, right) in exchanged:
+                if len(currencies) == 2 and "" not in currencies and (left, right) in listed:
                     self.across[one].add(other)
                     self.across[other].add(one)
                     continue
