@@ -55,3 +55,29 @@ The [repository benchmark](../../docs/performance.md) measures a different, serv
 | 1000000 | 1 | 240.79 | 3161.7 | 7796.0 | — |
 
 No browser runs, other benchmarks or builds overlapped these trials. Documentation, harness editing and checkpoint activity continued. This sequence never loads the candidate. Do not pool it with the browser trials.
+
+## Serial index comparisons
+
+The four `index_cost.py --n N --iterations 30` runs used two genuine graph publications in Chromium. The browser audited the entire graph before and after the editor's one-payment change. Each iteration switched between the same two objects. All six execution orders ran five times. Each row below gives **median / nearest-rank p95 / worst, in ms**. The first timing builds only the native index. Full JS also identifies changed accounts and affected relationships. The Rust adapter includes JS handling, Wasm execution and the copied snapshot. Only the last column isolates `wasm.update()`.
+
+| Accounts | Native index alone | Full JS with changes | Rust adapter | Rust kernel within adapter |
+|---:|---:|---:|---:|---:|
+| 7999 | 11.10 / 31.80 / 42.90 | 78.30 / 124.80 / 194.70 | 88.25 / 254.80 / 296.30 | 1.70 / 4.70 / 5.20 |
+| 8000 | 23.35 / 65.70 / 74.30 | 29.05 / 126.40 / 197.60 | 24.80 / 82.70 / 114.60 | 2.25 / 5.50 / 6.00 |
+| 8001 | 25.90 / 76.50 / 219.10 | 27.90 / 143.60 / 151.70 | 24.75 / 73.40 / 100.80 | 2.20 / 5.10 / 14.10 |
+| 8002 | 18.55 / 58.90 / 73.90 | 19.70 / 28.00 / 35.00 | 17.70 / 72.30 / 129.70 | 2.40 / 8.30 / 20.40 |
+
+All 120 comparisons passed ordered incidence, membership and binding checks. Each found two accounts and exactly three dirty relationships with no incidence rebuild. At 8000, the JS adapter wrote 128016 bytes into the Wasm input view and copied out 96032 bytes for an independent snapshot. Index memory capacity was 2621440 bytes for every size. The Rust instance in this experiment uses an isolated same-origin frame so repeated calls never replace the visible publication. Costs can include cross-realm access. The repeated inputs exclude network, paint and UI tasks.
+
+The 7999 plain-JSON adapter lost on both median and tail against the full recomputation. Reference frames at the other sizes avoided most of the nested equality work. All three had lower adapter medians than full JS in this sample, but the 8002 p95 regressed to 72.30 ms from 28.00 ms. The original index alone was also cheaper on several workloads. These differences cannot establish an overall interaction benefit.
+
+## Serial label placement
+
+Run `coverage_lab.py --wasm "$W" --n N --dense --placements 60`. On each of 60 fresh geometry snapshots per size the comparison alternated the order of the exhaustive JS search and the Rust grid search. Both used 18 movable labels, 44 fixed rectangles, 64 anchor choices and two passes. All 120 choice vectors agreed. The Rust time includes packing, boundary calls and output copying. Geometry collection is measured separately and shared. Each cell gives median / p95 / worst in ms.
+
+| Accounts | Route segments | Collect geometry | Exhaustive JS search | Rust search |
+|---:|---:|---:|---:|---:|
+| 72 | 633 | 2.10 / 5.50 / 21.50 | 5.65 / 9.70 / 15.90 | 0.95 / 4.30 / 14.40 |
+| 8000 | 510 | 5.15 / 12.00 / 15.80 | 5.95 / 13.80 / 18.40 | 1.20 / 3.60 / 6.00 |
+
+The subsequent real placement command moved 13 and 12 labels respectively. All 20 node bodies and 40 labels remained pickable in each camera, with 13 px minimum nominal text and no clipping. Text overlaps fell from four and five to zero. Sampled stroke intersections fell from ten to one at 72, and from thirteen to seven at 8000. The independent padded-route search still found two and five constrained labels. This supports using Wasm for the measured planner. It does not time a history command, G6 mutation or repaint.

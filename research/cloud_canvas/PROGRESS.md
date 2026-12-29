@@ -58,3 +58,11 @@ Moved M17–M25 verbatim into the chronological log, preserving the goal and sco
 All nine repository benchmark regressions passed. The 100-row correctness smoke, three repetitions at 10000 rows, three at 100000 and one at 1000000 all passed integrity with the same source fingerprint. The million-row run took 240.79 s with process peak 3161.7 MiB. Its graph contained 2000 payments and only 257 accounts. See RESULTS.md for the boundary and results. No comparison to the large G6 graph can be inferred.
 
 The 30-iteration browser index, placement, paging, cancellation and 8000 gesture sequence is running, one process at a time. The optional offline reader work remains separate outside this checkpoint. Reconsulted the pinned accessibility, responsive design, breaking up long tasks and interaction paint timing guides, and the Electron 44.7.2 target. Next, verify that every label and world coordinate has a complete readable view in the offline file, including overlap seams and cancellation, and continue the balanced, moving, renderer-control, pinned and memory runs with sources held fixed during each trial.
+
+## M30 · 2026-12-29 UTC · measured indexing and placement
+
+The 30 alternating iterations at each of 7999, 8000, 8001 and 8002 passed all 120 full index comparisons. See RESULTS.md for method, medians, p95, worst and memory. Rust adapter medians were 88.25, 24.80, 24.75 and 17.70 ms versus 78.30, 29.05, 27.90 and 19.70 ms for full JS with change detection. Preserve the plain JSON regression and the 8002 tail regression. The kernel alone ranged from 1.70 to 2.40 ms median. This is an isolated phase comparison.
+
+All 60 measured placement vectors at each of 72 and 8000 matched the exhaustive JS control. At 8000 the Rust search took 1.20 ms median, JS 5.95 and the shared geometry measurement 5.15. All five text overlaps cleared while seven stroke intersections remained. Verified 20 bodies and 40 text picks per size with no clipped or tiny labels in this camera.
+
+The 84-page and repeated held-body checks are underway ahead of the larger gesture pilot. Offline zone and individual-original controls are in development outside this commit. Continue with them and the serial matrix. The main browser and index runs use the unchanged V5 Wasm and do not load optional export navigation.
