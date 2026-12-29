@@ -1,12 +1,14 @@
 """How the review model's closing answer depends on the order and the names of the options. Practice material only.
 
-    python review_compare.py TREE PRACTICE.json --set FOLDER --out FOLDER --runtime runtime.json [--forms shipped,rotated,lettered]
+    python review_compare.py TREE PRACTICE.json --set FOLDER --out FOLDER --runtime runtime.json [--forms shipped,rotated,lettered,open,openlettered]
 
 The closing answer alone, without the look before it: a yes here is no yes of the program. Every form has the table's headings
 in front, as the program asks it. FOLDER/questions.jsonl as for headings_compare.py.
   shipped   the program's own two orders (`heading_meaning.review_packet`)
   rotated   the same words, each option once in every place of the list
   lettered  the shipped two orders, the options called A, B, C ... instead of by their codes
+  open      the shipped two orders; the review's last option ("cannot tell") says instead when a heading does not say it
+  openlettered  both changes
 OUT/answers.jsonl: {"id", "form", "orders": [[codes in the order shown]], "answers": [code or null], "failures", "seconds"}.
 OUT/inputs.jsonl: every request and raw answer. No truth is read, no case is written.
 """
@@ -22,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("tree"); parser.add_argument("practice")
     for name in ("--set", "--out", "--runtime"): parser.add_argument(name, required=True)
-    parser.add_argument("--forms", default="shipped,rotated,lettered")
+    parser.add_argument("--forms", default="shipped,rotated,lettered,open,openlettered")
     args = parser.parse_args()
     practice_inputs.allowed(args.set, args.practice)
     tree, asked_set, out = Path(args.tree).resolve(), Path(args.set).resolve(), Path(args.out).resolve()
@@ -44,7 +46,9 @@ def main():
             text, asked, options = both[0]
             codes = list(options)
             both = [(text, asked, {code: options[code] for code in codes[at:] + codes[:at]}) for at in range(len(codes))]
-        if form == "lettered":
+        if form.startswith("open"):
+            both = [(text, asked, {**options, m.OPEN: practice_inputs.UNSAID_WORDS}) for text, asked, options in both]
+        if form.endswith("lettered"):
             return [(text, asked, dict(zip(LETTERS, options.values())), dict(zip(LETTERS, options))) for text, asked, options in both]
         return [(text, asked, options, {code: code for code in options}) for text, asked, options in both]
     runtime = model_runtime.from_bootstrap(config)

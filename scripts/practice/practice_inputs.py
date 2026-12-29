@@ -22,6 +22,11 @@ from pathlib import Path
 APART = ("KEPT_APART", "预留", "真值", "题库-私有", "/bank/", "/keeper/", "sealed", "reserve")
 
 
+# The option for a heading that does not say it (the definition of a yes, 2026-12-29). It names no heading of a set.
+UNSAID = "UNSAID"
+UNSAID_WORDS = "表头没有写明是不是本账户自己的号码：只写了卡或账户的种类、品牌、产品，或是同一个人的另一张卡、另一个账户"
+
+
 def allowed(questions, practice):
     """Whether the set may be run: refuses with a reason, returns nothing."""
     folder = Path(questions).resolve()

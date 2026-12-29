@@ -24,6 +24,10 @@ def test_each_heading_is_asked_twice_under_each_form(client, models, tmp_path, m
     tool.main()
     sent = [json.loads(line) for line in (tmp_path / "out/inputs.jsonl").read_text().splitlines()]
     read = [json.loads(line) for line in (tmp_path / "out/readings.jsonl").read_text().splitlines()]
-    assert len(sent) == 2 * 2 * 2 * 2 and [(r["id"], r["form"]) for r in read] == [("a", "shipped"), ("a", "table"), ("b", "shipped"), ("b", "table")]
+    forms = ("shipped", "table", "open", "opentable")
+    assert len(sent) == 2 * 4 * 2 * 2 and [(r["id"], r["form"]) for r in read] == [(i, form) for i in "ab" for form in forms]
     shipped, table = (next(s["request"] for s in sent if s["id"] == "a" and s["attempt"] == form) for form in ("shipped", "table"))
     assert shipped["questions"] == table["questions"] and table["state"].startswith(shipped["state"]) and "余额" in table["state"] and "余额" not in shipped["state"]
+    opened = next(s["request"] for s in sent if s["id"] == "a" and s["attempt"] == "open")
+    more, usual = (one["questions"]["choice"]["criteria"] for one in (opened, shipped))
+    assert opened["state"] == shipped["state"] and more == {**usual, tool.practice_inputs.UNSAID: tool.practice_inputs.UNSAID_WORDS}
