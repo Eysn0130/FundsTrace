@@ -871,3 +871,51 @@ stream, a write, or a passing gate. The historical timeouts, incomplete
 prefixes and earlier uninstrumented rejections retain their original
 classifications. Public peer `240fc3e8ed17c11df09b53580471ac7001e5f44f`
 acknowledges the preceding mixed comparison and its limitations.
+
+### Clean offline builds for the separate lookup and device experiments
+
+The [release builder](ft25/offline_release.py) reuses the M32 compiler
+and registry identities and the M34 compiler mount. It never rebuilds
+or installs over an existing measured target. For these new experiments
+use the normalized build below in place of the direct development
+commands in [KNOWLEDGE.md](ft25/KNOWLEDGE.md) and [WINDOWS.md](WINDOWS.md).
+The builds share a read-only toolchain. Each has a private target,
+registry, source mount and temporary volume. The builder uses a fresh registry populated
+only with the locked archives and index records. It checks for modified
+source and a changed registry before running Cargo. The offline namespace
+has no host networking. Cargo uses release defaults, the locked manifests,
+a single job and explicit path remapping. No optimizing flag is added.
+
+The two virtual source locations inside the namespaces are identical.
+Absolute host locations are excluded from the public build record.
+The two real source directories, targets, Cargo homes and executable
+inodes must differ. Both builds must pass formatting, tests and Clippy,
+and their executable bytes must be identical. A new private destination
+receives one verified copy with exclusive creation. Any error leaves the
+attempt in place. Use a fresh label for a new attempt and an explicit
+new source revision for fixes. Neither historical executable identities
+nor observed performance can be transferred to a new build.
+
+```sh
+export TMPDIR="$R/ft25"
+batch=a41629d72f1cb676c07cb4344e80d2dfec427aab
+device=877183171a14c60c2d9fcbab887d58d3bb682dfa
+build="$P/ft25/offline_release.py"
+python3 -B "$P/ft25/test_offline_release.py"
+python3 -B "$build" inspect batch "$batch"
+python3 -B "$build" inspect device "$device"
+```
+
+At this checkpoint, four non-compiling controls passed. The 27 lookup
+inputs and 20 device inputs agree with their source revisions. Both
+locks retain all 24 exact external packages. The input records hash to
+`87f4d460a66bb46fa35bdefc91f33ddb214212a9f25037462ab666d7fb4a0a44`
+and `531686439165623c58fddd1affc1998f853ea0c91f683abacc86896ff707e4d5`
+respectively. Compilation and binary comparisons remain pending behind
+the ordered placement trials. Only while the CPU is idle, run these
+separately with the M32 Linux toolchain and an approved private store.
+
+```sh
+python3 -B "$build" build batch "$batch" "$R" first
+python3 -B "$build" build device "$device" "$R" first
+```

@@ -25,6 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M57 Verify clean-build inputs without competing with V4
+Verified parent 877183171a14c60c2d9fcbab887d58d3bb682dfa.
+M43 spread AB active. Window reader returned ten times. Issuer ongoing.
+Next verify the sealed position and ordered tools before comparison.
+Then spread BA and packed BA. M55 packed AB unchanged, peer
+da01526841a7256e99ea59ceef7342cc9da0ed5e acknowledges the measured
+denial. Preserve the two original timeouts, all cuts and observer errors.
+See DSH_RUNTIME.md for ft25/offline_release.py. Four controls passed.
+M53 batch and M56 device input fingerprints verified. No builds yet.
+After V4 closes, run V5 and the normalized clean pairs with no competing
+work. Preserve build failures and new labels. Keep original binaries.
+Linux Lite, M22 reverse mixed, Q profiles, faults, pilot and frozen
+published commitment before fresh scoring remain. V6 after earlier
+campaigns with a separately approved binary digest.
+
 ### M56 Add a portable simulation of placement through cleanup
 Verified parent ef66686599a3cb10ad53ee859990152181637f7e.
 M43 spread AB active. Packed AB sealed at ef66686599a3cb10ad53ee859990152181637f7e.
