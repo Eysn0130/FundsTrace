@@ -49,6 +49,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const { context, client, actions } = session;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const [refused, setRefused] = useState(false);
   const [ledgerRead, setLedgerRead] = useState<{ stats: DenseStats; page: FlowPage; revision: number } | null>(null);
   const { stats, page } = ledgerRead?.revision === revision ? ledgerRead : { stats: null, page: null };
   const [loading, setLoading] = useState(false);
@@ -96,7 +97,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const controller = new AbortController(); let live = true, correctingPage = false;
     const unlink = linkAbortSignal(session.signal, controller);
     if (controller.signal.aborted) return unlink;
-    setLedgerRead(null); setSelectedFlow(null); setLoading(true); setError('');
+    setLedgerRead(null); setSelectedFlow(null); setLoading(true); setError(''); setRefused(false);
     // The two endpoints can straddle a commit. Retry the submitted pair,
     // never an edited draft or just the response that happened to finish first.
     const read = async () => {
@@ -125,30 +126,36 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       }
       throw new Error('案件汇总与流水修订不一致，请重新加载。');
     };
-    void read().catch(reason => { if (live && !controller.signal.aborted && reason.name !== 'AbortError') setError(reason.message); })
-      .finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
+    void read().catch(reason => {
+      if (!live || controller.signal.aborted || reason.name === 'AbortError') return;
+      setError(reason.message); setRefused(reason.code === 'case_waits');
+    }).finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
     return () => { live = false; unlink(); controller.abort(); };
   }, [client, context.caseId, filters, reload, session.signal, active, revision]);
   // While the service still compares the books, the figures and the files to be checked again change by themselves. Only the
-  // summary is asked for; the page is read again once it has settled, and not under an open dialog.
-  const settling = active && !!stats?.ledgers_pending && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
+  // summary is asked for; the page is read again once its figures are others or it has settled, and not under an open
+  // dialog. A page refused meanwhile is read again in the same way.
+  const settling = active && (refused || !!stats?.ledgers_pending) && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
   useEffect(() => {
     if (!settling) return;
     const controller = new AbortController();
     const unlink = linkAbortSignal(session.signal, controller);
     const watch = async () => {
+      let shown = stats?.analysis_revision;
       for (let turn = 0; ; turn++) {
         await waitForNextPoll(turn < 5 ? 2000 : 10000, controller.signal);
         try {
           const next = await runUnlessAborted(controller.signal, () => client.stats(controller.signal));
           if (controller.signal.aborted) return;
-          if (next.case_id === context.caseId && !next.ledgers_pending) { setReload(value => value + 1); return; }
+          if (next.case_id !== context.caseId) continue;
+          shown ??= next.analysis_revision;
+          if (!next.ledgers_pending || next.analysis_revision !== shown) { setReload(value => value + 1); return; }
         } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
       }
     };
     void watch().catch(() => { /* The session or the page ended. */ });
     return () => { unlink(); controller.abort(); };
-  }, [settling, client, context.caseId, session.signal]);
+  }, [settling, stats?.analysis_revision, client, context.caseId, session.signal]);
   useEffect(() => {
     if (ledger.current) ledger.current.scrollTop = 0;
   }, [filters]);

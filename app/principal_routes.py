@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 
-from . import analysis_snapshot, db, ledger_navigation, principal_ledger, transaction_time
+from . import analysis_snapshot, case_derivation, db, ledger_navigation, principal_ledger, transaction_time
 
 router = APIRouter(prefix="/api/analysis/principal", tags=["principal"])
 
@@ -67,6 +67,7 @@ def calculate(body):
 
 @router.post("")
 def run(body: PrincipalIn):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate(body)
 
 
@@ -108,6 +109,7 @@ def calculate_network(body, *, trial_originals=False):
 
 @router.post("/network")
 def run_network(body: NetworkIn, request: Request):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate_network(body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None)
 
 
@@ -115,6 +117,7 @@ def run_network(body: NetworkIn, request: Request):
 def export_network(body: NetworkIn, request: Request):
     if body.expected_revision is None:
         raise HTTPException(422,"导出须提供已分析结果的修订")
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate_network(
         body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None))
 
@@ -123,6 +126,7 @@ def export_network(body: NetworkIn, request: Request):
 def export(body: PrincipalIn):
     if body.expected_revision is None:
         raise HTTPException(422, "导出须提供已分析结果的修订")
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate(body))
 
 

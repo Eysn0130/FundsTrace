@@ -19,6 +19,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 import urllib.parse
 import unicodedata
 import uuid
@@ -35,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
+from . import canvas_investigation, case_derivation, counterparty, evidence_resolution, pages_beside
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
@@ -116,10 +117,14 @@ async def application_lifespan(application):
     yield
     # Before the database closes: a refresh of the tracing ends with the steps it is deciding, and its case keeps
     # waiting for the next start. The waits below come to 11 seconds; the host gives the whole exit 12.
+    case_derivation.stop()  # it begins to end here, and is waited for below
     tracing.stop(3)
     case_database.release()
-    # The case being read for its ledger identities ends at its next step and stays unread.
-    account_identity.stop(8)
+    # The case being derived after an update ends unwritten; the one being read for its ledger identities ends at its
+    # next step and stays unread.
+    closing = time.monotonic() + 8
+    case_derivation.stop(8)
+    account_identity.stop(max(0.0, closing - time.monotonic()))
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -234,12 +239,19 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
+    return case_totals(case_id)
+
+
+@pages_beside.served("case_totals")
+def case_totals(case_id):
     # Select the case and read its totals in the same view, including a missing
     # case's legacy empty response. A newly created case may still need a write.
     try:
         with db.read_snapshot():
             if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
                 from . import case_book
+                if foreground.work is not None and foreground.work.whole:
+                    pages_beside.refuse(case_id)
                 case_book.lay_out(case_id)
                 return _stats(case_id)
         # Release reader admission before taking the writer lock to initialize.
@@ -799,30 +811,24 @@ def _directional_money(rows):
 
 # ---------------- 图谱 / 追踪 ----------------
 
+@pages_beside.served("canvas")
+def whole_graph(case_id, canvas_id):
+    from . import analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id, book=True):
+        return _graph(case_id, canvas_id)
+
+
 @app.get("/api/graph", response_model=dict)
 def graph(case_id: int, canvas_id: int = 0, response: Response = None,
           frame: Annotated[str | None, Header(alias="X-FundsTrace-Graph")] = None,
           accept: Annotated[str | None, Header()] = None) -> dict | Response:
-    from . import analysis_snapshot
+    from . import graph_transfer
     from .services import book_scope
-    stream = False
-    with analysis_snapshot.case_read_snapshot(case_id, book=True):
-        if books := book_scope.active:
-            books.require_projection(case_id, canvas_id)
-        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
-            from . import graph_transfer
-            _require_canvas(case_id, canvas_id)
-            token = frame.partition(":")[2]
-            delta = graph_transfer.changes(case_id, canvas_id, token) if token else None
-            result = _graph(case_id, canvas_id, delta=delta)
-            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=True)
-            stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
-                      and not result.get("_frame", {}).get("base"))
-        else:
-            result = _graph(case_id, canvas_id)
-        if books is None and not canvas_id:
-            for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
-                result["default_layout"] = json.loads(row["layout"])
+    books = book_scope.active
+    try:
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept)
+    except foreground.KeptWaiting:
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=pages_beside.found("canvas", case_id, canvas_id))
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
@@ -833,6 +839,32 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     if response is not None:
         response.headers.update(headers)
     return result
+
+
+def _canvas_drawn(case_id, canvas_id, frame, accept, kept=None):
+    """The canvas for a page, and whether it is sent row by row; ``kept``: as read before the case is derived."""
+    from . import analysis_snapshot, graph_transfer
+    from .services import book_scope
+    stream = False
+    with analysis_snapshot.case_read_snapshot(case_id, book=kept is None, whole_case=kept is None):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
+            _require_canvas(case_id, canvas_id)
+            token = frame.partition(":")[2]
+            delta = graph_transfer.changes(case_id, canvas_id, token) if token and kept is None else None
+            result = kept or _graph(case_id, canvas_id, delta=delta)
+            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=kept is None)
+            stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
+                      and not result.get("_frame", {}).get("base"))
+        else:
+            if kept:
+                _require_canvas(case_id, canvas_id)  # It may have been deleted since.
+            result = kept or _graph(case_id, canvas_id)
+        if books is None and not canvas_id:
+            for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
+                result["default_layout"] = json.loads(row["layout"])
+    return result, stream
 
 
 @app.post("/api/canvas/investigation/time")
@@ -880,6 +912,7 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
     with db._lock:
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
+        case_derivation.refuse_report(body.case_id)  # the page saves the paths as a file
         return canvas_investigation.paths(body)
 
 
@@ -1289,7 +1322,7 @@ def graph_ledgers_unread(case_id: int) -> dict:
     """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
     ledgers are being checked: it fetches the graph again once either changes."""
     from . import account_identity, analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(case_id):
+    with analysis_snapshot.case_read_snapshot(case_id, whole_case=False):
         require_case(case_id)
         return {"ledgers_unread": account_identity.unread(case_id),
                 "analysis_revision": analysis_snapshot.revision(case_id)}
@@ -3168,7 +3201,7 @@ def _check_tracing_current(case_id, canvas_id):
 
     The page reads the canvas again on the refusal, which has them decided. Call under db._lock."""
     from .services import tracing
-    if tracing.waits_on(case_id, canvas_id):
+    if case_derivation.waits(case_id) or tracing.waits_on(case_id, canvas_id):
         raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
 
 

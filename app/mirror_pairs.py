@@ -68,7 +68,7 @@ import json
 import re
 import unicodedata
 
-from . import counterparty, db, mirror_relations, time_precision
+from . import counterparty, db, foreground, mirror_relations, time_precision
 from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
@@ -3109,7 +3109,7 @@ def _three_day(buckets, rules, boundary, spans=None):
         for own, others, paying in ((payers, payees, True), (payees, payers, False)):
             others = sorted(others, key=order)
             days = [_day(node) for node in others]
-            for node in own:
+            for node in foreground.steps(own):
                 low = bisect_left(days, _shift(_day(node), -RULE_DAYS))
                 high = bisect_right(days, _shift(_day(node), RULE_DAYS))
                 if high - low > RULE_SCAN:
@@ -3123,7 +3123,7 @@ def _three_day(buckets, rules, boundary, spans=None):
                     elif frozenset((payer["id"], payee["id"])) in rules.apart:
                         near[node["cls"]].add(other["cls"])
     pairs = []
-    for (first, second), (payer, payee) in sorted(meets.items(), key=lambda item: item[0]):
+    for (first, second), (payer, payee) in foreground.steps(sorted(meets.items(), key=lambda item: item[0])):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
@@ -3329,7 +3329,7 @@ def _stretches(pairs, dated):
     for numbers in relations.values():
         receipts = sorted((*_reach(pairs[number][1], dated), number) for number in numbers)
         starts = [low for low, _, _ in receipts]
-        for number in numbers:
+        for number in foreground.steps(numbers):
             low, high = _reach(pairs[number][0], dated)
             for _, latest, other in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
                                              bisect_right(starts, _clamped(high, WHOLE_REACH + TOLERANCE))]:
@@ -5248,7 +5248,8 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_identity, account_keys, event_resolution, mirror_cards
+    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards
+    case_derivation.require(case_id)
     mirror_cards.clear(case_id)
     aliased = account_keys.refresh(case_id)
     # Whether an answer makes a card an account's is asked of the records as written: an alias that
@@ -5428,24 +5429,31 @@ def rebuild(case_id):
     return before != after or changed_groups or aliased or joined != stored
 
 
-def ensure():
-    """Startup: compute pairs for cases written before this policy existed."""
+def stale(case_id=None):
+    """The cases (or this one) written before this policy existed."""
+    return [row["case_id"] for row in db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
+        where coalesce(m.policy,'')<>? and (?::integer is null or c.id=?)
+          and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY, case_id, case_id])]
+
+
+def ensure(only=None):
+    """Startup (``case_derivation``): compute pairs for cases written before this policy existed; of the case ``only``
+    inside its caller's transaction."""
     from . import analysis_snapshot
-    stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
-        where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
-    if stale:
+    if cases := stale(only):
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.
-        for row in stale:
+        for case_id in cases:
             # Like an import, this joins both complete ledgers. Keep old and
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
             with budget, db.import_transaction(single_thread=True):
                 # Only a case whose counts actually change gets a new revision.
-                if rebuild(row["case_id"]):
-                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        with db._lock:
-            db.con().execute("checkpoint")
+                if rebuild(case_id):
+                    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,

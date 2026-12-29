@@ -7,7 +7,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from . import analytics, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection, transaction_time
+from . import (
+    analytics, case_derivation, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection, transaction_time)
 from .money import money_decimal, wire_money
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
@@ -89,6 +90,7 @@ def _params(params):
 def run_analysis(body: RunIn):
     """Evidence-bounded money and explicitly approximate statistical metrics."""
     with db._lock:
+        case_derivation.refuse_report(body.case_id)
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         result = evidence_resolution.decorate_analysis(body.case_id, analytics.run_all(body.case_id, _params(body.params)))
         result["statistics_policy"] = funds_projection.SELECTION_POLICY
@@ -100,6 +102,7 @@ def run_analysis(body: RunIn):
 def trace_paths(body: PathsIn):
     """Currency-isolated multi-hop paths; totals sum their transaction legs."""
     with db._lock:
+        case_derivation.refuse_report(body.case_id)
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         if body.order not in analytics.PATH_ORDERS:
             raise HTTPException(status_code=422, detail="order 必须是 amount 或 time")
@@ -114,6 +117,7 @@ def trace_paths(body: PathsIn):
 def download_report(body: RunIn):
     """Self-contained HTML with evidence ranges and a lossless JSON snapshot."""
     with db._lock:
+        case_derivation.refuse_report(body.case_id)
         revision = analysis_snapshot.revision(body.case_id, body.expected_revision)
         results = evidence_resolution.decorate_analysis(body.case_id, analytics.run_all(body.case_id, _params(body.params)))
         results["statistics_policy"] = funds_projection.SELECTION_POLICY

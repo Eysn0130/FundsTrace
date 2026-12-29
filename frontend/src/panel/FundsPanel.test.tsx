@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import type { CaseStats, Flow, FlowPage, FundsProjection, ImportJob, ImportSession } from '../../../contracts/api-v1';
+import { ApiError } from '../lib/api';
 import { FundsPanel } from './FundsPanel';
 import { FUNDS_PANEL_VERSION, type FundsCaseClientV1, type FundsHostActionsV1, type FundsPanelSessionV1 } from './host';
 
@@ -173,6 +174,33 @@ describe('FundsPanel host isolation', () => {
       const calls = read.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60000);
       expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows the figures of a derived case while its books are still compared, and reads a refused page again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const earlier = { ...stats('1'), flows: 120, unjudged_files: 2, ledgers_pending: true, analysis_revision: 'r1' } as CaseStats;
+      let now = earlier, refuse = false;
+      const read = vi.fn(async () => now);
+      const flows = vi.fn(async () => {
+        if (refuse) throw new ApiError('case_waits', '后台正在核对本案流水，请稍后再试。', 409);
+        return { ...page('1'), analysis_revision: now.analysis_revision, items: page('1').items.map(item => ({ ...item, analysis_revision: now.analysis_revision })) };
+      });
+      const view = render(<FundsPanel host={host(session('1', 'derived', 0, { stats: read, flows }).value)} />);
+      await screen.findByText('120 笔');
+      now = { ...earlier, flows: 60, analysis_revision: 'r2' };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('60 笔');
+      expect(screen.getByText('待重新核对')).toBeTruthy();
+      refuse = true; now = { ...now, flows: 58, analysis_revision: 'r3' };
+      await vi.advanceTimersByTimeAsync(2100);
+      expect((await screen.findByRole('alert')).textContent).toContain('后台正在核对本案流水，请稍后再试。');
+      refuse = false; now = { ...now, unjudged_files: 0, ledgers_pending: false };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('58 笔');
+      expect(screen.queryByRole('alert')).toBeNull();
       view.unmount();
     } finally { vi.useRealTimers(); }
   });
