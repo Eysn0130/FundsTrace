@@ -94,11 +94,12 @@ test('the verdict names each broken promise', async () => {
 test('the reads of a page go on by themselves, and one that waits holds no other back', async () => {
   const { askReads, readsOf } = await load();
   const held = [], target = {}, asked = [], context = vm.createContext({ setTimeout, Date, target,
-    fetch: url => { asked.push(url); return url === '/a' ? new Promise(resolve => held.push(resolve)) : Promise.resolve({
+    fetch: url => { asked.push(url); if (url === '/h') { const at = asked.filter(one => one === '/h').length, waits = at === 2 || at === 3 || at === 5;
+        return Promise.resolve({ status: waits ? 409 : 200, headers: new Map(waits ? [['X-FundsTrace-Case', 'waits']] : []), text: async () => '' }); } return url === '/a' ? new Promise(resolve => held.push(resolve)) : Promise.resolve({
       status: { '/d': 500, '/e': 409, '/f': 409 }[url] || 200, headers: new Map(url === '/e' ? [['X-FundsTrace-Case', 'waits']] : []),
       text: async () => url === '/g' ? '{"flows":7}' : url === '/f' ? '{"error":{"code":"other"}}' : '' }); } });
   // Its source is sent into the page: it must run with nothing around it.
-  vm.runInContext(`(${askReads.toString()})(target,{a:'/a',b:'/b',figures:'/g',d:'/d',e:'/e',f:'/f'},5)`, context);
+  vm.runInContext(`(${askReads.toString()})(target,{a:'/a',b:'/b',figures:'/g',d:'/d',e:'/e',f:'/f',filtered:'/h'},40,5)`, context);
   await new Promise(resolve => setTimeout(resolve, 80));
   const found = readsOf(target.ftReads.reads, Date.now() + 200000);
   target.ftReads.over = true;
@@ -106,6 +107,7 @@ test('the reads of a page go on by themselves, and one that waits holds no other
   assert.ok(found.a.answers === 0 && found.a.waiting >= 200 && found.a.longest === null);
   for (const name of ['b', 'figures', 'e']) assert.ok(found[name].answers > 1 && found[name].failed === 0, name);
   assert.equal(target.ftReads.reads.figures.flows, 7);
+  assert.ok(found.filtered.answers > found.b.answers && found.filtered.rounds === 2 && found.filtered.caseWaits === 3 && found.filtered.failed === 0);
   assert.ok(found.e.caseWaits === found.e.answers && found.b.caseWaits === 0 && found.f.caseWaits === 0 && found.f.failed === found.f.answers);
   assert.ok(found.d.failed === found.d.answers && found.d.answers > 1);
 });
