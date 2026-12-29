@@ -14,20 +14,23 @@ _TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9_/-]*[A-Za-z0-9])?"
 _CALLED = r"(?:(?:银行|交易|业务)?流水(?:编号|单号|号码?)|交易(?:编号|号码?))"
 _SAID = re.compile(rf"{_CALLED}(?:是|为)?[:“\"']*\s*(?P<all>{_TOKEN}(?:[”\"']?(?:\s*[、,和与及跟]\s*|\s+)[“\"']?{_TOKEN})*)")
 _THIS = re.compile(rf"(?<![A-Za-z0-9_/-])({_TOKEN})[”\"']?\s*(?:的)?[这那该](?:一)?[笔条]")
+# 流水 SYN0999 and SYN0999 号交易 are said of a payment as well.
+_OF = re.compile(rf"(?:流水|交易)[:“\"']*\s*({_TOKEN})(?![A-Za-z0-9_/-])|(?<![A-Za-z0-9_/-])({_TOKEN})\s*号?的?(?:流水|交易)(?!号|编号)")
+_SPLIT = re.compile(rf"({_CALLED}(?:是|为)?[:“\"']*\s*[A-Za-z]{{1,8}})\s+(?=\d{{3}})")  # 流水号 SYN 0106.
 _ANY = re.compile(rf"(?<![A-Za-z0-9_/.,-])({_TOKEN})(?![A-Za-z0-9_/-])")
-_OTHER = re.compile(r"(?:账号|帐号|账户|帐户|卡号|卡|尾号|手机号?|电话|合同(?:编?号)?|案号|文书号)(?:是|为)?[:“\"']*\s*$")
+_OTHER = re.compile(r"(?:账号|帐号|账户|帐户|卡号|卡|尾号|手机号?|电话|(?:订单|凭证|发票|支票|票据?)号?码?|合同(?:编?号)?|案号|文书号)(?:是|为)?[:“\"']*\s*$")
 # A piece of a number, or a row of numbers, is no payment's own.
 _PIECE = re.compile(r"开头|打头|结尾|末尾|尾号|包含|含有?|之间|[之以]后|[之以]前|前后|[到至~—]\s*[A-Za-z]*\d")
 _PAYMENT = re.compile("|".join((
     _CALLED, "请问|请|帮我|给我|查一?下|查询|查查|查|看一?下|看看|看|找一?下|找|告诉我|我想知道|想知道",
     "[这那该](?:一)?[笔条个]|一[笔条]|各", "(?:交易|流水|转账|付款|收款|汇款|支出|收入|记录|钱|款)",
-    "谁(?:付|转|打|汇|支付)(?:款|钱|账)?给(?:了)?谁|从谁到谁|谁(?:付|转|打|汇|收)(?:的|了|到)?(?:款|钱)?(?:的)?|(?:付|转|打|汇)给(?:了)?谁|是谁(?![的付转打汇收给])|(?:付|转|打|汇|收)的?$",
+    "谁(?:付|转|打|汇|支付)(?:款|钱|账)?给(?:了)?谁|从谁到谁|谁(?:付|转|打|汇|收)(?:的|了|到)?(?:款|钱)?(?:的)?|(?:付|转|打|汇)给(?:了)?谁|是谁(?:的$|(?![的付转打汇收给]))|(?:付|转|打|汇|收)的?$",
     "(?:对方|收款[人方]|付款[人方]|付方|收方|双方)(?:户名|名字|姓名|账号|账户)?(?=是|叫|$|[,、和的])",
     "(?:付|转|打|汇|收)了?多少|多少|金额|币种|什么时候|什么时间|什么|何时|哪一?天|几点|几号|时间|日期|摘要|备注|用途|详情|详细|情况|信息|内容|明细|具体|"
     "原件|原文|原始|文件|材料|位置|哪里|哪儿|第几[行页]|哪一?[个份行页]|怎么[写回]|写|事|存不存在|存在|有没有|是不是|是|有|在|的|了|吗|呢|啊|干|做|为|到账|还是|和|及|与|[,、:;“”\"']")))
 _CURRENCY = re.compile("元|块|人民币|美元|港币")
 
-_DAY = re.compile(r"(?<![每上下本这])(?<!个)周[一二三四五六日天](?!那天|这天|当天|晚|夜|早|上午|下午|中午|凌晨|白天|[和与跟、及到至]?周)")
+_DAY = re.compile(r"(?<![每上下本这逢日号个)）])周[一二三四五六日天](?![(（]\d|那天|这天|当天|晚|夜|早|上午|下午|中午|凌晨|白天|[和与跟、及到至]?周)")
 _BY_WEEKDAY = re.compile(r"dayname|dayofweek|isodow|weekday|yearweek|extract\s*\(\s*dow|date_part\s*\(\s*'(?:iso)?dow|\bdow\b|%[aAwu]", re.I)
 
 _NUMERAL = "[0-9一二两三四五六七八九十百]+"
@@ -39,7 +42,7 @@ WHOLE = {"by", "order", "limit", "original", "money"}
 
 
 def _even(question):
-    return unicodedata.normalize("NFKC", question).replace("，", ",")
+    return _SPLIT.sub(r"\1", unicodedata.normalize("NFKC", question).replace("，", ","))
 
 
 def numbers(question):
@@ -48,8 +51,8 @@ def numbers(question):
     if _PIECE.search(plain):
         return [], []
     said = [one for match in _SAID.finditer(plain) for one in re.findall(_TOKEN, match["all"]) if re.search(r"\d", one)]
-    this = [match[1] for match in _THIS.finditer(plain) if re.search(r"[A-Za-z]", match[1]) and re.search(r"\d{3}", match[1]) and not re.search("[-_/]", match[1])
-            and not _OTHER.search(plain[:match.start()])]
+    this = [one for shape in (_THIS, _OF) for match in shape.finditer(plain) if (one := next(filter(None, match.groups()))) and re.search("[A-Za-z]", one)
+            and re.search(r"\d{3}", one) and not re.search("[-_/]", one) and not _OTHER.search(plain[:match.start()])]
     named = list(dict.fromkeys(one.upper() for one in (*said, *this)))
     rest = [match[1].upper() for match in _ANY.finditer(plain) if not _OTHER.search(plain[:match.start()]) and (
         re.search("[A-Za-z]", match[1]) and re.search(r"\d{3}", match[1]) or re.fullmatch(r"\d{10,}", match[1]))]
@@ -60,7 +63,7 @@ def only(question, named):
     """Whether it asks for nothing but what the payments of these numbers are, read to its last word."""
     plain = re.sub(r"\s+", " ", _even(question)).upper()
     for one in sorted(named, key=len, reverse=True):
-        plain = re.sub(rf"(?<![A-Z0-9_/-]){re.escape(one)}(?![A-Z0-9_/-])", " ", plain)
+        plain = re.sub(rf"(?<![A-Z0-9_/-]){re.escape(one)}(?![A-Z0-9_/-])\s*号?", " ", plain)
     plain = re.sub(r"\s+", "", plain).strip("?。.!")
     return not _CURRENCY.sub("", _PAYMENT.sub("", plain)).strip("?。.!")
 

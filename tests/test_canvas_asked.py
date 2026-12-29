@@ -28,7 +28,7 @@ def told(books, client, desktop):  # noqa: F811
     return ask
 
 
-@pytest.mark.parametrize("question", ["流水号 SYN0999 是什么交易？", "有没有流水号是 syn0999 的？", "SYN0999 这笔是谁付给谁，多少钱？", "交易流水号：SYN0999，是谁付的"])
+@pytest.mark.parametrize("question", ["流水号 SYN0999 是什么交易？", "有没有流水号是 syn0999 的？", "SYN0999 这笔是谁付给谁，多少钱？", "交易流水号：SYN0999，是谁付的", "流水 SYN0999 是谁付的？", "流水号 SYN 0999 是什么交易？"])
 @pytest.mark.parametrize("calls", [[], [{"trade_no": "SYN0999", "order": "金额从大到小", "limit": 1}, EVERY], [{}], [EVERY], [{"order": "时间从晚到早", "limit": 5}, EVERY, {"payer": "测试周二"}]])
 def test_a_number_nobody_has_is_the_whole_answer(told, question, calls):
     said, shown = told(question, *calls)
@@ -55,7 +55,7 @@ def test_what_else_is_asked_comes_after_the_number(told):
     assert "流水号：SYN0006" in first and "收款方：测试海港代理" in second
 
 
-@pytest.mark.parametrize("question", ["流水号 SYN01 开头的有哪些？", "流水号 SYN0101 到 SYN0105 之间有哪些？", "6210000000000012 这个账户收了多少付了多少？", "尾号0012的付款有哪些？", "合同 HT-2026-001 付了吗？"])
+@pytest.mark.parametrize("question", ["流水号 SYN01 开头的有哪些？", "流水号 SYN0101 到 SYN0105 之间有哪些？", "6210000000000012 这个账户收了多少付了多少？", "尾号0012的付款有哪些？", "合同 HT-2026-001 付了吗？", "凭证号 A12345 这笔付了吗？", "第3号流水是什么？"])
 def test_a_piece_or_another_number_is_none_of_a_payment(question):
     assert not canvas_asked.numbers(question)[0]
 
@@ -76,7 +76,7 @@ def test_a_person_called_like_a_day_is_that_person(told, calls):
     assert LIST not in shown and "2026-05-19" not in shown.split(WHOLE)[0]
 
 
-@pytest.mark.parametrize("question, noted", [("测试周二还过钱吗？", False), ("周二付过钱吗？", True), ("每周二付出几笔？", False), ("周二那天付出几笔？", False), ("周四付出几笔？", False)])
+@pytest.mark.parametrize("question, noted", [("测试周二还过钱吗？", False), ("周二付过钱吗？", True), ("每周二付出几笔？", False), ("周二那天付出几笔？", False), ("周四付出几笔？", False), ("5月12日周二付出几笔？", False), ("周二（5月12日）付出几笔？", False)])
 def test_the_title_says_which_reading_was_taken(told, question, noted):
     _, shown = told(question, {"party": "测试周二"})
     assert (NOTE in shown) is noted
