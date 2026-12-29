@@ -28,7 +28,25 @@ The additional 分区看图 button moves the original G6 camera through the same
 
 From the offline panel, choose 打印清单 to preview the exported accounts and directed relationships as selectable text. The report follows export order. N and E numbers are references within the same file. The report keeps each endpoint label, supplied transaction amount, funding amount and range by currency and supplied flow IDs. It copies the original scope note. For more than 250 records it opens the first numbered section. Choose 全部 for the whole file. A search never limits this report. Select 打印 / 保存 PDF only after verifying the selected range and page count. Returning to the graph cancels unfinished work. This is an additional print view of the supplied graph, separate from the original HTML canvas and ordinary bitmap exports.
 
-Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. Both options are independent of the Rust index.
+Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. These presentation options operate alongside the Rust index.
+
+### Optional curve and control checks
+
+The explicit 避让重叠金额 edit uses boxes measured on live G6 items and a Rust search over alternative ratios along the same paths. The planner includes the visible legend and minimap. A valid G6 pick can still be behind a DOM control. After the edit, the workbench can move the existing legend into measured free space and enlarge its half-size key to 12 px when it fits. The collapsed and inactive minimap controls may also move along a screen edge. The camera, account coordinates, label contents and manual routes stay fixed. The temporary control placement retires when its view changes. During navigation the clicked buttons keep their positions until the interaction ends. If a safe position cannot be verified, the workbench leaves the control in its original location.
+
+Add `--curves` to `workbench.py` for an additional step in that edit. It checks eligible automatic curves of newly placed labels with the application's routing and quality scripts. It can change up to six automatic quadratic controls if the real G6 result strictly reduces line-to-label collisions without new collision keys. Active input, incomplete geometry or an obsolete result can cancel the refinement. The independently checked label edit can still succeed. One undo restores the previous pose. Full unfiltered snapshots in this mode retain the exact G6 coordinates where the original collector rounded them to two decimals. See [the browser evidence](INTERACTION.md).
+
+```bash
+node "$R/legend_test.mjs"
+node "$R/snapshot_test.mjs"
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --dense --placements 40 --ink --capture --require-clear
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --dense --ink --light --dpr 2 --require-clear --capture
+python -B "$R/curve_lab.py" --wasm "$W" --n 8000 --iterations 20 --require-change --require-clear --capture --cold
+python -B "$R/curve_lab.py" --wasm "$W" --n 72 --iterations 20 --fractional --cold --require-clear --capture
+python -B "$R/curve_lab.py" --wasm "$W" --n 8000 --require-change --require-clear --faults --iterations 2 --fractional --cold
+```
+
+The dense check with `--require-clear` independently examines measured text, bodies, path interiors and DOM control hits. It checks undo, redo, camera retirement and navigation. The curve check adds a fresh cold clone with `--cold`. Worker timings replay one captured numerical input in alternating order with the same search inline. The browser tests also compare actual live routes, text and independently witnessed obstacles. The switch does not assert general readability or the absence of all path contacts.
 
 ## Reproduce
 

@@ -33,6 +33,95 @@ def raster(page, args, phase):
     return lines
 
 
+def legend_state(page):
+    return page.evaluate("""()=>{
+      const el=document.getElementById('legend'),r=el.getBoundingClientRect();
+      const labels=Array.from(el.querySelectorAll('.lg'),item=>item.textContent);
+      const key=el.querySelector('.lg'),size=parseFloat(getComputedStyle(key).fontSize)*r.width/el.offsetWidth;
+      const visible=el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+        r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;
+      return {labels,visible,size,position:[r.x,r.y,r.width,r.height],moved:!!el.style.translate};
+    }""")
+
+
+def require_legend(page, previous, view, phase):
+    current = legend_state(page)
+    report(legend=phase, state=current)
+    assert current['visible'] and previous['labels'] == current['labels'] and all(current['labels'])
+    targets = page.evaluate("""()=>{
+      const host=document.getElementById('graphMinimapPanel');
+      const buttons=Array.from(host.querySelectorAll('.minimap-capsule button'));
+      return {moved:!!host.style.translate,buttons:buttons.map(b=>{
+        const r=b.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
+        const target=document.elementFromPoint(x,y);
+        return [b.id,b.contains(target),r.width,r.height];
+      })};
+    }""")
+    assert [row[0] for row in targets['buttons']] == [
+        'btnMinimapToggle',
+        'btnMinimapZoomOut',
+        'minimapZoomValue',
+        'btnMinimapZoomIn',
+        'btnMinimapFit',
+    ]
+    assert all(hit and w >= 16 and h >= 16 for _, hit, w, h in targets['buttons']), targets
+    report(controls=phase, **targets)
+    if phase == 'undo':
+        assert not targets['moved']
+        assert current == previous, current
+        return
+    assert not any(view[k] for k in ('overlayText', 'overlayBodies', 'blockedCenters')), view
+    assert not view['overlayPaths'], view
+    assert current['size'] + 0.05 >= previous['size'], current
+    if current['moved']:
+        assert current['size'] >= 11.9, current
+
+
+def check_retirement(page, prior):
+    if page.evaluate("!!document.querySelector('#graphMinimapPanel').style.translate"):
+        # Two consecutive real presses must reach the same physical button.
+        plus = page.locator('#btnMinimapZoomIn')
+        at = plus.bounding_box()
+        zoom = page.evaluate('state.graph.getZoom()')
+        for _ in range(2):
+            page.mouse.click(at['x'] + at['width'] / 2, at['y'] + at['height'] / 2)
+            page.wait_for_function('z=>state.graph.getZoom()>z', arg=zoom)
+            idle(page)
+            zoom = page.evaluate('state.graph.getZoom()')
+            assert plus.bounding_box() == at, (at, plus.bounding_box())
+        raised = zoom
+        minus = page.locator('#btnMinimapZoomOut')
+        minus_at = minus.bounding_box()
+        minus.focus()
+        page.mouse.move(8, 8)
+        for key in ('Enter', 'Space'):
+            assert minus.evaluate('el=>document.activeElement===el')
+            await_zoom = zoom
+            page.keyboard.press(key)
+            page.wait_for_function('z=>state.graph.getZoom()<z', arg=await_zoom)
+            idle(page)
+            zoom = page.evaluate('state.graph.getZoom()')
+            assert minus.bounding_box() == minus_at, (minus_at, minus.bounding_box())
+        page.locator('#graphContainer').focus()
+        idle(page)
+        assert not page.evaluate("document.querySelector('#graphMinimapPanel').style.translate")
+        assert legend_state(page) == prior
+        report(repeatedZoom=raised, keyboardZoom=zoom, retiredOnBlur=True)
+        return
+    if not legend_state(page)['moved']:
+        return
+    changed = page.evaluate("""()=>{
+      const g=state.graph,matrix=()=>JSON.stringify(g.get('group').getMatrix());
+      const before=matrix();
+      g.translate(17,21);
+      return before!==matrix();
+    }""")
+    idle(page)
+    retired = legend_state(page)
+    assert changed and retired == prior, retired
+    report(retiredOnPan=True)
+
+
 def sweep(page, args):
     n = args.n
     errors = []
@@ -40,6 +129,7 @@ def sweep(page, args):
         page.evaluate('gestures.layout(true)')
         idle(page)
         before = observe(page, 'dense')
+        prior = legend_state(page) if args.require_clear else None
         ink = page.evaluate('gestures.clearance()')
         report(beforeStrokes=ink['hits'])
         lines = raster(page, args, 'dense')
@@ -54,6 +144,8 @@ def sweep(page, args):
             after = observe(page, 'placed')
             placed = page.evaluate('gestures.clearance()')
             report(planner=moves, afterStrokes=placed['hits'])
+            if args.require_clear:
+                require_legend(page, prior, after, 'placed')
             assert lines == raster(page, args, 'placed')
             assert ink['texts'] == placed['texts']
             assert set(placed['hits']).issubset(ink['hits'])
@@ -73,11 +165,15 @@ def sweep(page, args):
                     idle(page)
                     assert page.evaluate('gestures.inspect().labels') == expected
                     assert lines == raster(page, args, action)
+                    if args.require_clear:
+                        require_legend(page, prior, observe(page, action + '-coverage'), action)
                     if args.ink and not args.regional:
                         stats = page.evaluate('window.placementTravel')
                         report(action=action, travel=stats)
                         assert stats['drawn'] == (1 if action == 'undo' else 2), stats
                 page.evaluate('keys=>gestures.verifyPlacement(keys)', moves['moved'])
+            if args.require_clear:
+                check_retirement(page, prior)
             for key in ['missing', 'invisible', 'outOfIndex', 'misplaced', 'missed']:
                 if after[key]:
                     errors.append(('dense', key, len(after[key])))
@@ -277,6 +373,11 @@ if __name__ == '__main__':
     )
     cli.add_argument('--dense', action='store_true')
     cli.add_argument(
+        '--require-clear',
+        action='store_true',
+        help='Require uncluttered label and node regions after explicit placement',
+    )
+    cli.add_argument(
         '--placements', type=int, default=0, help='compare the measured Wasm and exhaustive plans'
     )
     cli.add_argument('--light', action='store_true')
@@ -293,6 +394,8 @@ if __name__ == '__main__':
     cli.add_argument('--dpr', type=int, choices=(1, 2), default=1)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
+    if args.require_clear and (not args.dense or args.base or args.through_only):
+        cli.error('Use the candidate dense placement fixture to check control coverage.')
     if args.placements and (args.base or not args.dense or args.through_only or args.placements < 1):
         cli.error('Use a positive --placements count on the candidate dense camera.')
     args.ink = args.ink or args.capture

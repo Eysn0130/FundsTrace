@@ -8,7 +8,7 @@ import tempfile
 from lab import HERE, serve, stop_service
 
 
-def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_hover=False):
+def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_hover=False, curves=False):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
 
@@ -18,10 +18,13 @@ def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_ho
         'adapter.js',
         'drill.js',
         'placement_repaint.js',
+        'legend.js',
         'geometry.js',
         'start.js',
     )
 
+    if curves:
+        scripts += ('snapshot.js', 'curve_plan.js', 'curves.js')
     if settle_hover:
         scripts += ('hover.js',)
     if reader:
@@ -84,7 +87,7 @@ def main(args):
         os.environ['FUND_DATA_DIR'] = tmp
         from app.main import app
 
-        mount(app, reuse=args.reuse, reader=args.reader, settle_hover=args.settle_hover)
+        mount(app, reuse=args.reuse, reader=args.reader, settle_hover=args.settle_hover, curves=args.curves)
         server, thread, url, _ = serve(args.n, args.wasm)
         try:
             url += '/lab/'
@@ -105,6 +108,9 @@ def main(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--settle-hover', action='store_true', help='redraw once after leaving a graph target')
+    cli.add_argument(
+        '--curves', action='store_true', help='Check automatic curves in a worker after explicit placement'
+    )
     cli.add_argument('--reader', action='store_true', help='offer offline HTML lookup in the export dialog')
     cli.add_argument('--reuse', action='store_true', help='research incremental label and node refresh')
     cli.add_argument('--wasm', type=Path, required=True)

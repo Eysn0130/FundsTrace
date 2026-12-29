@@ -62,9 +62,19 @@ window.installClearance = async url => {
     }
     return true;
   }
-  function collect(g,view) {
+  function collect(g,view,readOnly=false) {
     const viewport=[0,0,g.getWidth(),g.getHeight()], fixed=[], movable=[], routes=[];
+    // A shape can have a valid G6 pick while the DOM legend still covers
+    // its glyphs. Use the application's own persistent camera exclusions.
+    if (!readOnly && typeof graphChromeObstacles==='function') {
+      for (const {bounds} of graphChromeObstacles()) {
+        const r=box(bounds);
+        if (!valid(r)) return null;
+        if (overlap(r,viewport)) fixed.push(r);
+      }
+    }
     const windowItems=view.clipIndex?.query(graphViewportRect(),8);
+    if (readOnly && windowItems && windowItems.nodeIds.size+windowItems.edgeKeys.size>2048) return null;
     const visible=(kind,items)=>windowItems?Array.from(windowItems[kind],id=>items.get(id)):items.values();
     for (const item of visible('nodeIds',view.nodeItems)) {
       if (!item || item.getContainer().get('visible')===false) continue;
@@ -82,6 +92,7 @@ window.installClearance = async url => {
       if (!glyph) continue;
       const bounds=box(glyph.getCanvasBBox());
       if (!overlap(bounds,viewport)) continue;
+      if (readOnly) {fixed.push(bounds);continue;}
       const saved=state.edgeSnapshotLabels[key];
       if (!inside(bounds,viewport) || Number.isFinite(state.edgeLabelPos[key]) ||
           (saved?.manual!==false && saved?.lx!=null) || view.mirrorDotEdges.has(key) ||
@@ -122,7 +133,15 @@ window.installClearance = async url => {
     const result=kernel.place();
     return result?new Uint32Array(kernel.memory.buffer,result,movable.length).slice():null;
   }
+  const legend=window.createCanvasLegend?.((g,v)=>collect(g,v,true));
+  if (legend) {
+    window.canvasLegend=legend;
+    // Recompute in the newly opened camera. No saved screen coordinates.
+    if (Object.keys(state.edgeLabelPos).length) legend.move(state.graph,state.graphView);
+  }
   async function arrange({regional=false}={}) {
+    const bound=!regional && state.graph && legend?.guard(state.graph,state.graphView);
+    if (bound) legend.clear();
     const report={moved:[],considered:0},caption='避让重叠金额';
     const accepted=await FundsCanvasEditor.command(caption,context=>{
       const g=state.graph, view=state.graphView;
@@ -177,8 +196,18 @@ window.installClearance = async url => {
           && typeof paintWorkspaceResize==='function' && paintWorkspaceResize(g));
         if (!report.fullDraw) g.paint();
       }
+      // The optional worker starts only after the label edit is verified
+      // and painted. History records one operation. A declined or retired
+      // proposal leaves the independently accepted label change in place.
+      if (report.moved.length && !regional && window.refineCanvasCurves)
+        return window.refineCanvasCurves(context,g,view,pending).then(
+          result=>{report.curves=result;},
+          error=>{report.curves={declined:'error',message:String(error)};}
+        );
     });
     if (accepted && report.moved.length && !regional) window.watchPlacementTravel?.(caption);
+    if (bound && bound() && report.curves?.declined!=='input')
+      report.legend=legend.move(state.graph,state.graphView);
     return {...report,accepted};
   }
   if (typeof window.observeCanvasClearance==='function') {

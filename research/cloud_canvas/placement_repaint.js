@@ -39,7 +39,10 @@ window.watchPlacementTravel=caption=>{
         return;
       }
       const start=performance.now();
-      if (paintWorkspaceResize(g)) stats.drawn++;
+      if (paintWorkspaceResize(g)) {
+        stats.drawn++;
+        if (before.redoLabel===caption) window.canvasLegend?.move(g,v);
+      }
       else stats.declined++;
       stats.ms+=performance.now()-start;
     });
