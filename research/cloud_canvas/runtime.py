@@ -16,7 +16,8 @@ def run(cli):
             env=dict(HOME=tmp,PATH=os.environ['PATH'],LANG='C.UTF-8',XDG_RUNTIME_DIR=tmp,
                      XDG_CONFIG_HOME=tmp+'/config',XDG_CACHE_HOME=tmp+'/cache',
                      CANVAS_LAB_URL=url,CANVAS_LAB_COUNT=str(cli.n))
-            subprocess.run([str(cli.electron.resolve()),'--ozone-platform=headless',
+            subprocess.run(['xvfb-run','-a','-s','-screen 0 1920x1200x24 -nolisten tcp',
+                            str(cli.electron.resolve()),'--disable-gpu',
                             '--user-data-dir='+tmp+'/profile','--disable-dev-shm-usage',
                             str(HERE/'electron_lab.cjs')],env=env,cwd=tmp,check=True,timeout=180)
         finally:

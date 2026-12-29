@@ -1,0 +1,86 @@
+"""Loopback-only interactive synthetic candidate or headless smoke test."""
+import argparse
+import os
+from pathlib import Path
+import tempfile
+
+from lab import HERE, serve
+
+
+def mount(app):
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse, HTMLResponse
+    scripts=('adapter.js','drill.js','geometry.js','start.js')
+
+    @app.get('/lab/assets/{name}')
+    def asset(name:str):
+        if name not in scripts:
+            raise HTTPException(404)
+        return FileResponse(HERE/name,media_type='text/javascript')
+
+    @app.get('/lab/')
+    def page():
+        html=(HERE.parents[1]/'static/index.html').read_text()
+        tags=''.join(f'<script src="/lab/assets/{file}"></script>' for file in scripts)
+        assert html.count('</body>')==1
+        return HTMLResponse(html.replace('</body>',tags+'</body>'),
+                            headers={'Cache-Control':'no-store'})
+
+
+def smoke(url,args):
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path=args.browser)
+        page=browser.new_page(viewport={'width':1600,'height':1000})
+        page.set_default_timeout(90000)
+        errors=[]
+        page.on('pageerror',lambda error:errors.append(str(error)))
+        page.goto(url)
+        page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+        assert page.evaluate("G6.version==='4.8.19' && canvasDelta.updates===1")
+        for add in (True,False):
+            result=page.evaluate('([id,add])=>FundsCanvasEditor.membership.set([id],add)',[args.n+1,add])
+            assert result['ok'],result
+        assert page.evaluate('canvasDelta.patches===2 && !canvasDelta.fallbacks')
+        page.evaluate("""async ()=>{
+          const item=state.graphView.edgeItems.get('A0=>A1');
+          await showEdgeDrawer(item.getModel(),item);
+        }""")
+        assert page.locator('#edgeTbody tr[data-flow-id]').count()==1
+        page.click('#labLedger [data-kind=observations]')
+        page.locator('#labLedger [data-flow="1"]').wait_for()
+        assert not errors,errors
+        print(page.evaluate('canvasDelta'),flush=True)
+        browser.close()
+
+
+def main(args):
+    with tempfile.TemporaryDirectory(prefix='canvas-workbench-') as tmp:
+        os.environ['FUND_DATA_DIR']=tmp
+        from app.main import app
+        mount(app)
+        server,thread,url,_=serve(args.n,args.wasm)
+        try:
+            url+='/lab/'
+            if args.smoke:
+                smoke(url,args)
+            else:
+                print(f'Synthetic data only. Open {url} in this workspace. Ctrl+C stops the service.',flush=True)
+                thread.join()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.should_exit=True
+            thread.join(15)
+
+
+if __name__=='__main__':
+    cli=argparse.ArgumentParser()
+    cli.add_argument('--wasm',type=Path,required=True)
+    cli.add_argument('--n',type=int,default=8000)
+    cli.add_argument('--smoke',action='store_true')
+    cli.add_argument('--browser',default='/usr/bin/chromium')
+    args=cli.parse_args()
+    if not 5<=args.n<=100000 or not args.wasm.is_file():
+        cli.error('Provide a built Wasm file and 5 to 100000 synthetic accounts.')
+    main(args)

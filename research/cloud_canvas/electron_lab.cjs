@@ -15,8 +15,8 @@ app.whenReady().then(async()=>{
     const target=new URL(details.url);
     reply({cancel:target.origin!==url && !['data:','blob:','about:'].includes(target.protocol)});
   });
-  const win=new BrowserWindow({width:1600,height:1000,show:false,useContentSize:true,
-    webPreferences:{offscreen:true,backgroundThrottling:false,session:partition,
+  const win=new BrowserWindow({width:1600,height:1000,show:true,useContentSize:true,
+    webPreferences:{backgroundThrottling:false,session:partition,
       nodeIntegration:false,contextIsolation:true,sandbox:true}});
   const contents=win.webContents;
   contents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -50,6 +50,7 @@ app.whenReady().then(async()=>{
     })()`);
     results.push(result);
   }
+  if (results.some(r=>r.viewport[0]!==1600||r.viewport[1]!==1000)) throw Error('invalid viewport');
   if (results[1].wasm.patches!==2 || results[1].wasm.fallbacks) throw Error('missing delta');
   console.log(JSON.stringify({electron:process.versions.electron,chrome:process.versions.chrome,results}));
   clearTimeout(deadline);

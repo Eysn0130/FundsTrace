@@ -1,0 +1,60 @@
+# Cloud canvas research candidate
+
+This is an isolated experiment against baseline `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. See [the checkpoint](PROGRESS.md) for scope and evidence. Use only synthetic data in a disposable Cloud workspace. No production build step, deployment or migration is involved.
+
+## Build and open
+
+Use Python 3.11, Node 22.22.1, an installed Chromium executable and Rust with the `wasm32-unknown-unknown` target. Tested tool versions are recorded in the checkpoint. From the checkout root in Bash, choose an isolated temporary directory. Keep all tool caches, profiles, logs and compiled artifacts outside the repository.
+
+```bash
+export RUN="$(mktemp -d)"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD"
+export CARGO_TARGET_DIR="$RUN/target" MPLCONFIGDIR="$RUN/mpl"
+export PIP_CACHE_DIR="$RUN/pip"
+export R=research/cloud_canvas
+python3.11 -m venv "$RUN/venv"
+source "$RUN/venv/bin/activate"
+python -m pip install -r requirements.txt playwright psutil httpx pytest
+cargo build --manifest-path "$R/Cargo.toml" --locked --release --target wasm32-unknown-unknown
+export W="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/canvas_delta.wasm"
+python -B "$R/workbench.py" --wasm "$W" --n 8000
+```
+
+Open the printed loopback URL in an isolated browser on that same Cloud machine. The badge indicates readiness. Use 流水全览 to check and uncheck the latest synthetic payment. Select a node or relationship and press Enter for details. 按笔查看 uses event rows, 来源观察 uses the frozen observation IDs, and 回查 opens the existing review. In the view label options, 避让重叠金额 requests a reversible placement edit. Press Ctrl+C to end the temporary service. Use `--smoke` to run the automated entry point instead. The app is unmodified on disk. The lab URL adds script tags to a response in memory.
+
+## Reproduce
+
+Run these from the same shell. Pass `--browser /path/to/chromium` where needed. Use one measurement process at a time.
+
+```bash
+cargo test --manifest-path "$R/Cargo.toml" --locked
+cargo clippy --manifest-path "$R/Cargo.toml" --all-targets -- -D warnings
+node "$R/adapter_test.mjs" "$W"
+node "$R/geometry_test.mjs" "$W"
+python -B "$R/matrix.py" --wasm "$W" --rounds 5
+# Use the printed temporary directory for the summary.
+python -B "$R/summarize.py" "$MATRIX_DIR"
+python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/topology.py" --wasm "$W"
+python -B "$R/interaction_lab.py" --wasm "$W"
+python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --cycles 100
+```
+
+For focused diagnostics, run the two arms with identical inputs and separate output prefixes. Use a fresh temporary directory for each comparison.
+
+```bash
+python -B "$R/lab.py" --n 7999 --ordered --grid --capture "$RUN/reference"
+python -B "$R/lab.py" --n 7999 --ordered --grid --capture "$RUN/candidate" --wasm "$W"
+python -B "$R/visual_diff.py" "$RUN/reference" "$RUN/candidate"
+```
+
+The comparator returns a failure on any pixel, modeled property, measured label or sampled hit discrepancy. Keep that evidence. For the separate Electron check, supply an official checksum-verified Linux Electron 44.7.2 executable to `runtime.py --electron "$ELECTRON" --wasm "$W"`. This runs a disposable BrowserWindow on a private Xvfb display (requires xvfb-run and xauth) with only the loopback app and no desktop integration.
+
+## Read and render boundaries
+
+- The original table and canvas history still issue the compare-and-set and reload the full membership. The app negotiates ordinary JSON, NDJSON or row references. An independent plain GET checks every returned field after timing. The rig checks exact directed pairs, counts, IDs, currencies, nulls and evidence bounds separately from that equality test.
+- Rust receives dense integer slots, epochs and dirty flags. JS retains the original rows and strings. The Wasm kernel validates directed pairs, maintains ordered incidence, remaps permutations, expands changed endpoints to incident edges and reports deletions. Copied output keeps older snapshots independent of future Wasm memory growth. The adapter uses the original graph-view neighborhood cache and rechecks live styles and geometry before retaining any G6 item.
+- The candidate patch is limited to an unfiltered same-topology membership edit in the same binding and revisions. The general renderer handles structural changes. Plain reads without reusable frame objects cost more comparison time. A fresh binding starts with a fresh slot map. Transactions, history, identity, model use, financial policies, native crate and production assets are unchanged.
+- Observation mode requests at most 50 IDs in each canvas-bound read. Event mode sends the complete ID set by POST and rechecks the canvas via an observation read because the event response intentionally does not attest membership. A new request retires previous actions. Aborting the browser request does not guarantee cancellation of server work. The original review service owns rivals, source authority and any limits.
+- The optional planner uses measured boxes and alternate positions along the actual path. It cannot invent or delete labels. It preserves pinned ratios, manual bends, types and existing review dots. The planner declines oversized sets and verifies the actual G6 result before keeping a move. Existing G6 code updates clip bounds and hits. Narrow or impossible layouts can still overlap.
+- Treat these results as synthetic candidate evidence. Browser timing, pixel parity, usable interactions, installed desktop validation and formal financial acceptance are separate checks.

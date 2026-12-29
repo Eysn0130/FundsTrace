@@ -1,11 +1,10 @@
 'use strict';
 // Input probes use trusted Playwright actions. Never synthesize money or hits.
 window.gestures=(()=>{
-  const g=state.graph;
   const key=(i,j)=>edgeKey({source:'A'+i,target:'A'+j});
-  const node=id=>g.findById(id).getModel();
-  const point=id=>{const {x,y}=node(id);return g.getClientByPoint(x,y);};
-  const matrix=()=>Array.from(g.get('group').getMatrix());
+  const node=id=>state.graph.findById(id).getModel();
+  const point=id=>{const {x,y}=node(id);return state.graph.getClientByPoint(x,y);};
+  const matrix=()=>Array.from(state.graph.get('group').getMatrix());
   const raf=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   const check=(v,what)=>{if(!v) throw Error(what);};
   function layout(dense) {
@@ -27,26 +26,26 @@ window.gestures=(()=>{
     }
     state.forceFit=false;
     renderGraph();
-    g.zoomTo(1);
+    state.graph.zoomTo(1);
     if (dense) {
-      const origin=g.getCanvasByPoint(0,0);
-      g.translate(g.getWidth()/2-origin.x,g.getHeight()/2-origin.y);
-    } else g.focusItem(g.findById('A102'),false);
+      const origin=state.graph.getCanvasByPoint(0,0);
+      state.graph.translate(state.graph.getWidth()/2-origin.x,state.graph.getHeight()/2-origin.y);
+    } else state.graph.focusItem(state.graph.findById('A102'),false);
     applyGraphViewport(true);
-    g.paint();
+    state.graph.paint();
   }
   function inspect() {
     return {matrix:matrix(),selected:[...state.graphSelection.ids],
-      history:FundsCanvasEditor.history.status(),zoom:g.getZoom(),labels:{...state.edgeLabelPos},
-      bends:JSON.parse(JSON.stringify(state.edgeBendPos)),nodes:g.getNodes().length,
-      edges:g.getEdges().length, tracked:state.tracked.size};
+      history:FundsCanvasEditor.history.status(),zoom:state.graph.getZoom(),labels:{...state.edgeLabelPos},
+      bends:JSON.parse(JSON.stringify(state.edgeBendPos)),nodes:state.graph.getNodes().length,
+      edges:state.graph.getEdges().length, tracked:state.tracked.size};
   }
   function pick(item) {
     const m=item.getModel();
     const text=m.source && labelShapes(item).find(s=>s.get('name')==='text-shape');
     const pos=text?text.getCanvasBBox():null;
-    const p=pos?{x:(pos.minX+pos.maxX)/2,y:(pos.minY+pos.maxY)/2}:g.getCanvasByPoint(m.x,m.y);
-    const hit=g.get('canvas').getShape(p.x,p.y,{type:'mousemove',buttons:0});
+    const p=pos?{x:(pos.minX+pos.maxX)/2,y:(pos.minY+pos.maxY)/2}:state.graph.getCanvasByPoint(m.x,m.y);
+    const hit=state.graph.get('canvas').getShape(p.x,p.y,{type:'mousemove',buttons:0});
     return hit?.get('parent')?.get('item')===item;
   }
   function verifyPlacement(keys) {
@@ -70,13 +69,13 @@ window.gestures=(()=>{
     const result=clip?.query(bounds);
     let tested=0,crossings=0;
     const inside=p=>p.x>bounds.minX && p.x<bounds.maxX && p.y>bounds.minY && p.y<bounds.maxY;
-    for (const n of g.getNodes()) {
+    for (const n of state.graph.getNodes()) {
       const m=n.getModel();
       if (!inside(m)) continue;
       check(!clip || result.nodeIds.has(m.id),'missing visible node '+m.id);
       tested++;
     }
-    for (const e of g.getEdges()) {
+    for (const e of state.graph.getEdges()) {
       const m=e.getModel();
       if (inside(node(m.source)) || inside(node(m.target))) continue;
       const shape=e.getKeyShape();
@@ -124,5 +123,5 @@ window.gestures=(()=>{
     return {frames:summarize(frames),input:summarize(inputs),twoFrames:summarize(next)};
   }
   return {layout,inspect,point,matrix,verifyPlacement,verifyViewport,start,finish,
-    pickNode:id=>pick(g.findById(id)),position:id=>[node(id).x,node(id).y]};
+    pickNode:id=>pick(state.graph.findById(id)),position:id=>[node(id).x,node(id).y]};
 })();
