@@ -15306,7 +15306,7 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
             whole = False
         captions = of_row(row, rows[number] or () if number < len(rows) else ()) if captioned and not whole else {}
         for index, cell in enumerate(row):
-            if index + 1 in captions:
+            if index + 1 in captions and not (number > first and outweighed(row, index, candidates, named)):
                 found.add(_UNIT.get(captions[index + 1][1]))  # 单位 | 万元, 交易明细（万元）
                 continue
             text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
@@ -16829,7 +16829,8 @@ def _counter_scope(candidates, headers):
                     item["index"] == index and (item.get("ordinary_role") or table_structure_reading.clocks_and_parties()
                                                 and item.get("basis") == table_structure_reading.PARTY_BASIS)  # _said_party
                     for item in candidates.get("counter_account", ())):
-                role = "account"
+                said = any(item["index"] == index and item.get("basis") == table_structure_reading.PARTY_BASIS for item in candidates.get("counter_account", ()))
+                role = "card" if said and re.search("卡|card", title, re.I) and not re.search("[账帐]|acc|acct|iban", title, re.I) else "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
         if index in banks and role not in {"query", "history"}:
