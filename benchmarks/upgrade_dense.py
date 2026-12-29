@@ -117,3 +117,47 @@ def verify(case, client, spec, log, stats):
     log.write("truth", observations=2*width, payments=2*width, questions=len(groups), totals={"CNY":str(amount)},
               exposure=stats["funds"]["count"], exact=True)
     return 2*width
+
+
+def _measure(width):
+    """Microbenchmark only. Use upgrade_open for end-to-end timing."""
+    import sys
+    import time
+    from unittest.mock import patch
+    from app import booking_clocks as clocks, native
+
+    def peak():
+        if sys.platform.startswith("linux"):
+            import resource
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        return None
+
+    require(0 < width <= 390000, "Invalid synthetic width")
+    rows = [dict(own=OWN, peer=PEER, named="", amount=Decimal("12.34"), currency="CNY", paid=True,
+                 utc=False, serial="", balance=None, moving=False, documents=frozenset((side,)),
+                 moment=_when(i, side, "adjacent"), id=i+1+width*side, note="")
+            for side in (0,1) for i in range(width)]
+    rows.sort(key=lambda r:r["moment"])
+    # Only skip the input queries and the source eligibility stage.
+    # Never substitute the window function or the pair builder.
+    with patch.multiple(clocks, _slots=lambda *a:[rows], _documents=lambda *a:True,
+                        _midnight=lambda *a:None, _context=lambda *a:({},{})):
+        before = peak()
+        start = time.perf_counter(), time.process_time()
+        options, runs = clocks.compare(1)
+        wall, cpu = time.perf_counter()-start[0], time.process_time()-start[1]
+        after = peak()
+    represented = sum(len(runs.get(a,(a,))) * len(runs.get(b,(b,))) for a,b in options)
+    require(represented == width*width and not any(options.values()), "Changed possible pairs")
+    return dict(native=native.core is not None, width=width, blocks=len(options), pairs=represented,
+                seconds=wall, cpu=cpu, process_peak_bytes=after,
+                peak_growth_bytes=after-before if after is not None else None)
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    arguments = argparse.ArgumentParser(description=__doc__)
+    arguments.add_argument("--width", type=int, required=True)
+    print(json.dumps(_measure(arguments.parse_args().width), sort_keys=True))

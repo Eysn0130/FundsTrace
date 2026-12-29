@@ -183,13 +183,76 @@ impl CrossWindows {
     }
 }
 
+// The two sorted point streams are supplied by the caller. For each
+// point return its half-open interval of neighbors in the opposite
+// stream within a closed distance. Equal intervals identify identical
+// neighbor sets, even when the number of edges is quadratic.
+fn bands(points: &[(i64, bool)], radius: u64) -> Result<Vec<(u32, u32)>, PyErr> {
+    if points.len() > u32::MAX as usize || points.windows(2).any(|w| w[0].0 > w[1].0) {
+        return Err(PyValueError::new_err("invalid window point order"));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(points.len()).map_err(|_| memory())?;
+    let mut low = 0;
+    let mut high = 0;
+    let mut start = [0_u32; 2];
+    let mut stop = [0_u32; 2];
+    for &(at, side) in points {
+        while low < points.len() && points[low].0 < at && at.abs_diff(points[low].0) > radius {
+            start[usize::from(points[low].1)] += 1;
+            low += 1;
+        }
+        while high < points.len() && (points[high].0 <= at || at.abs_diff(points[high].0) <= radius)
+        {
+            stop[usize::from(points[high].1)] += 1;
+            high += 1;
+        }
+        let other = usize::from(!side);
+        out.push((start[other], stop[other]));
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+fn cross_bands(py: Python<'_>, points: Vec<(i64, bool)>, radius: u64) -> PyResult<Vec<(u32, u32)>> {
+    py.detach(move || bands(&points, radius))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cross_bands, m)?)?;
     m.add_class::<CrossWindows>()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_source_boundaries_match_all_distances() {
+        let points = [
+            (i64::MIN, true),
+            (-3, false),
+            (-2, false),
+            (-2, true),
+            (0, true),
+            (1, false),
+            (1, false),
+            (3, true),
+            (i64::MAX, false),
+        ];
+        for radius in [0, 1, 2, 3, 4, 1 << 63, u64::MAX] {
+            let answer = bands(&points, radius).unwrap();
+            for (&(at, side), &(begin, end)) in points.iter().zip(answer.iter()) {
+                let other = points.iter().filter(|p| p.1 != side);
+                let below = other
+                    .clone()
+                    .filter(|p| p.0 < at && p.0.abs_diff(at) > radius)
+                    .count();
+                let inside = other.filter(|p| p.0.abs_diff(at) <= radius).count();
+                assert_eq!((begin as usize, end as usize), (below, below + inside));
+            }
+        }
+    }
 
     #[test]
     fn every_pair_with_ties_wildcards_missing_marks_and_split_pages() {

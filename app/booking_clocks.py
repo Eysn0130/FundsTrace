@@ -311,6 +311,73 @@ def _nearby(slot):
         yield from pairs
 
 
+
+def _bands(points):
+    """For every moment the complete interval of opposite-side positions."""
+    radius = NEAR // MICROSECOND
+    if native.core is not None:
+        return native.core.cross_bands(points, radius)
+    from bisect import bisect_right
+    clocks = [[], []]
+    for at, side in points:
+        clocks[side].append(at)
+    return [(bisect_left(clocks[not side], at-radius), bisect_right(clocks[not side], at+radius))
+            for at, side in points]
+
+
+def _weak_blocks(slot, runs):
+    """Group interchangeable questions before enumerating the pairs.
+
+    Two disjoint document sets, one counterparty and no number or balance.
+    A common instant consumes its rows in both documents (_has_twin).
+    All other grades are weak and depend solely on the closed near window.
+    Keep the general comparison for sub-second precision upgrades,
+    ambiguous midnights and any unlike evidence. The eligibility checks
+    on *each* original in supported() still apply.
+    """
+    if len(slot) < 32:
+        return
+    first = slot[0]
+    party = first["peer"], first["named"]
+    if _party(first, first) == "apart":
+        return
+    documents = {}
+    times = []
+    origin = first["moment"]
+    for row in slot:
+        if (row["serial"] or row["balance"] is not None or (row["peer"], row["named"]) != party
+                or not row["utc"] and row["moment"].time() == time.min):
+            return
+        side = documents.setdefault(row["documents"], len(documents))
+        if side > 1:
+            return
+        # Mixed seconds and fractions may change a question into proof.
+        if bool(row["moment"].microsecond) != bool(origin.microsecond):
+            return
+        times.append(((row["moment"] - origin) // MICROSECOND, bool(side)))
+    if len(documents) != 2:
+        return
+    a, b = documents
+    if not a.isdisjoint(b):
+        return
+
+    kept, points = [], []
+    for _, entries in groupby(range(len(slot)), lambda i: times[i][0]):
+        indices = list(entries)
+        if all(times[i][1] == times[indices[0]][1] for i in indices):
+            kept.extend(slot[i] for i in indices)
+            points.extend(times[i] for i in indices)
+    seen = {}
+    for row, (_, side), (low, high) in zip(kept, points, _bands(points), strict=True):
+        if low == high:
+            continue
+        leader = seen.setdefault((side, low, high), row)
+        if leader is not row:
+            key = leader["id"]
+            runs.setdefault(key, [key]).append(row["id"])
+    return list(seen.values())
+
+
 def _prints(slot, runs):
     """All physical occurrences stay addressable. Enumerate identical
     evidence at one instant only once, unfolding after the scope check.
@@ -337,7 +404,10 @@ def compare(case_id):
     issued, returns = _context(case_id, documents, slots)
     options, runs = {}, {}
     for slot in slots:
-        slot = _prints(slot, runs)
+        grouped = _weak_blocks(slot, runs)
+        slot = _prints(slot, runs) if grouped is None else grouped
+        if len(slot) < 2:
+            continue
         simultaneous = defaultdict(list)
         for row in slot:
             simultaneous[row["moment"]].append(row)
