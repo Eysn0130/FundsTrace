@@ -3392,6 +3392,42 @@ def _party_parts(text):
     return None if re.search(r"[0-9*](?:[ \-]?[0-9*]){9}", name) else (re.sub(r"[ \-]", "", number), name.strip())
 
 
+def _party_cells(headers, profile, found, region_rows, index):
+    """How many payments of the table write a number, a name, both or neither for sure in this column."""
+    rows, first = region_rows[:2]
+    numbers = words = both = unclear = 0
+    for row in rows[first:]:
+        if not row or len(row) != len(headers):
+            continue
+        if not any(_posted_day(_value(row, item)) is not None for item in found["trade_time"]):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        # A name may hold a few figures of its own (a shop's number, a month); an account's are more.
+        parts = _party_parts(_text(row[index]))
+        unclear += parts is None
+        number, name = parts or ("", "")
+        both += bool(number and name)
+        numbers += bool(number)
+        words += bool(name)
+    return numbers, words, both, unclear
+
+
+def _named_party_part(headers, profile, candidates, region_rows, index, field):
+    """{"party_part": …} where the user names a column whose cells write the other party's number and name together: the
+    account reads the number and the name the name, also when a later preview repeats that choice (v25)."""
+    if (field not in {"counter_account", "counter_name"} or region_rows is None or not candidates.get("trade_time")
+            or not table_structure_reading.clocks_and_parties()):
+        return {}
+    read = [item for items in candidates.values() for item in items if item.get("index") == index]
+    if read:
+        together = any("party_part" in item for item in read)
+    else:
+        _numbers, _words, both, unclear = _party_cells(headers, profile, candidates, region_rows, index)
+        together = both and not unclear
+    return {"party_part": field == "counter_name"} if together else {}
+
+
 def _bare_party(headers, profile, found, region_rows):
     """A column headed 对方 or 对手 and nothing more: its cells say whether it numbers the party or names it (v25).
 
@@ -3404,22 +3440,7 @@ def _bare_party(headers, profile, found, region_rows):
     if len(at) != 1 or not found.get("trade_time") or any(
             item.get("index") == at[0] for items in found.values() for item in items):
         return
-    rows, first = region_rows[:2]
-    numbers = words = both = unclear = 0
-    for row in rows[first:]:
-        if not row or len(row) != len(headers):
-            continue
-        if not any(_posted_day(_value(row, item)) is not None for item in found["trade_time"]):
-            if _later_header(row, found, profile, checking_roles=True):
-                break
-            continue
-        # A name may hold a few figures of its own (a shop's number, a month); an account's are more.
-        parts = _party_parts(_text(row[at[0]]))
-        unclear += parts is None
-        number, name = parts or ("", "")
-        both += bool(number and name)
-        numbers += bool(number)
-        words += bool(name)
+    numbers, words, both, unclear = _party_cells(headers, profile, found, region_rows, at[0])
     if not numbers and not words and not unclear:
         return
     if unclear or numbers and words and not both:
@@ -13613,6 +13634,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     if proved_bank_roles:
         opening_bank_columns = {item["index"] for item in candidates.get("counter_bank", ())}
     pinned_mapping = {}
+    read_by_rule = {item.get("index") for items in candidates.values() for item in items}
     # The column the preview shows for each own field of a class read by tier
     # (identity_complement); an explicit remap of either field reads only the
     # columns mapped (reviews of 48caec55, high 1 and medium 2).
@@ -13645,7 +13667,10 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             continue
         if profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS:
             if index not in {item["index"] for item in candidates.get(field, ())}:
-                raise TableImportError("端点提案与原列的账或卡职责不一致")
+                if not _unread_endpoint(candidates, index, field, region_rows, () if index in read_by_rule else ("counter_name",)):
+                    raise TableImportError("端点提案与原列的账或卡职责不一致")
+                _name_endpoint(candidates, headers, index, field,
+                               _named_party_part(headers, profile, candidates, region_rows, index, field))
             # Selection cannot discard other witnesses of the same role.
             pinned_mapping[field] = column
             # A whole-map repreview repeats the primary account shown by
@@ -13768,7 +13793,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             # Naming the column the preview shows keeps the choice each row makes (F86).
             candidates[field] = paired
         else:
-            candidates[field] = [explicit]
+            candidates[field] = [{**explicit, **_named_party_part(headers, profile, candidates, region_rows, index, field)}]
     _follow_counter_account(candidates)
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
@@ -15586,6 +15611,43 @@ def _partition_endpoint_columns(candidates, headers):
                 candidates.pop(field, None)
 
 
+def _unread_endpoint(candidates, index, field, region_rows, named=()):
+    """Whether the user may name this column for an account or card field: no rule reads it in any role, and it contradicts no
+    number a rule reads in the same field. A heading that names a query or a former account is read as that.
+    ``named``: fields the user names in the same choice; a column may hold the party's number and its name."""
+    from .account_keys import spelling_key
+    scope = _counter_scope_from(candidates)
+    if (any(item.get("index") == index for role, items in candidates.items() if role not in named for item in items)
+            or index < len(scope) and scope[index] in {"query", "history"}):
+        return False
+    if not (read := candidates.get(field, ())):
+        return True
+    if not field.startswith("counter_") or region_rows is None:
+        return False
+    for row, _words in _region_rows(*region_rows[:2]):
+        chosen = _value(row, {"index": index})
+        if _text(chosen) and not _identity_placeholder(chosen) and any(
+                _text(value := _value(row, item)) and not _identity_placeholder(value) and _text(value) != _text(chosen)
+                and (spelling_key(value) is None or spelling_key(value) != spelling_key(chosen)) for item in read):
+            return False
+    return True
+
+
+def _name_endpoint(candidates, headers, index, field, part):
+    """Read an unread column as the account or card the user names it. The columns a rule reads as the same stay beside it:
+    they say the same or nothing (``_unread_endpoint``)."""
+    card = field.endswith("_card")
+    scope = _counter_scope_from(candidates)
+    candidates.setdefault(field, []).append({
+        "index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+        "source_name": _text(headers[index]), "identity_kind": "card" if card else "account", **part})
+    if scope:
+        named = ("card" if card else "account") if field.startswith("counter_") else "other"
+        for own in ("self_account", "self_card"):
+            for item in candidates.get(own, ()):
+                item["physical_counter_scope"] = (*scope[:index], named, *scope[index + 1:])
+
+
 def _counter_scope_from(candidates):
     return next((item["physical_counter_scope"] for field in ("self_account", "self_card")
                  for item in candidates.get(field, ()) if "physical_counter_scope" in item), ())
@@ -17229,9 +17291,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if mapping is not None:
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
-            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1, sheets[0].get("name") or ""))
+            native_rows = (sheets[0]["rows"], 1, sheets[0].get("name") or "")
+            native = _candidates(header, profile, region_rows=native_rows)
             _partition_endpoint_columns(native, header)
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
+                   and not (original_columns.count(column) == 1 and _unread_endpoint(native, original_columns.index(column), field, native_rows))
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
     if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
