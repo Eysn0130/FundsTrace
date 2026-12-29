@@ -18,7 +18,7 @@ FORMS = "%Y%m%d%H%M%S", "%Y-%m-%d %H:%M:%S"
 NOTED = 1, 3, 5, 15, 17, 19
 
 
-def _statement(count=44):
+def _statement(count=44, number=lambda i: 7100300017 + 77919011 * i):
     """Three days of a receipt and a smaller payment without a clock, one day that returns to its balance, then a
     ledger in daily use. The payments of ``NOTED`` bear no number."""
     movements = [(day, Decimal(sign)) for day in range(3) for sign in (900 + day, -100 - day)]
@@ -29,7 +29,7 @@ def _statement(count=44):
     for i, (stamp, amount) in enumerate(movements):
         balance += amount
         rows.append((stamp, COUNTERS[i % len(COUNTERS)], "贷" if amount > 0 else "借", abs(amount), balance,
-                     "" if i in NOTED else f"SYN-R-{7100300017 + 77919011 * i}"))
+                     "" if i in NOTED else f"SYN-R-{number(i)}"))
     return rows
 
 
@@ -65,6 +65,17 @@ def test_each_payment_counts_once_whatever_export_comes_first(client, make_case,
         assert _counted(client, cid) == len(rows)
         assert not same_side_pairs.undecided_count(int(cid))
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": _total(rows)}]
+
+
+def test_a_table_under_two_numbers_with_short_transaction_numbers_is_asked(client, make_case):
+    """Fewer than eight digits may be a counter: they prove no posting of two accounts. The table that lists the statement
+    under two numbers then counts each payment twice, and asks about every one of them (ruling of 2026-12-29)."""
+    cid, rows = make_case(), _statement(number=lambda i: 71003 + 7919 * i)
+    register(client, cid, _exports(rows, "")[0])
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (2 * len(rows), len(rows))
+    asked = db.q_raw("""select count(distinct left_id) one,count(distinct right_id) other from same_side_group_pairs
+        where case_id=? and judged is null""", [int(cid)])[0]
+    assert (asked["one"], asked["other"]) == (len(rows), len(rows))
 
 
 def test_the_count_stands_through_copies_restart_package_and_withdrawal(client, make_case, database):
