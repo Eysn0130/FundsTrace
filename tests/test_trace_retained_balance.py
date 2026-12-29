@@ -2,7 +2,7 @@
 The next debit is only named as the time limit, never as where the money went."""
 from app import db, ledger_navigation, own_transfers
 from app.services import tracing
-from test_proven_destinations import A, B, C, D, E, NAMES, closed, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, closed, drawn_by_amount, graph, imported, rows_by, statement, trace
 from test_trace_refresh import refreshed, restored_from, settled
 from test_trace_review import review
 from test_trace_route import _reopen, model_path  # noqa: F401
@@ -435,21 +435,24 @@ def test_only_rows_kept_waiting_for_another_reason_count_as_one_movement():
         "invalid_currency", "unknown_status"}
 
 
-def test_adding_a_record_by_hand_does_not_replace_a_proven_destination(client, make_case):
+def test_adding_a_record_by_hand_does_not_replace_a_proven_destination(client, make_case, monkeypatch):
+    """Balances that prove the 100.00 leave nothing for another payment of the window; so the case is one drawn before
+    v38, by its amount."""
     cid = make_case("SYN proven by hand")
-    imported(client, cid, closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", D, "出", "100.00"),
-                                 ("2026-05-01 10:30:00", E, "进", "30.00"), ("2026-05-01 11:00:00", C, "出", "30.00")), "a.csv")
+    imported(client, cid, statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
+                                    ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor, proven = ids[B, A, "100.00"], ids[A, D, "100.00"]
-    client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(proven)]}).raise_for_status()
-    trace(client, cid, anchor)
-    current = graph(client, cid)["tracked_ids"]
-    client.put("/api/track/state", json={
-        "case_id": cid, "canvas_id": 0, "expected_ids": current, "desired_ids": sorted({*current, int(ids[A, C, "30.00"])}),
-        "review_token": review(client, cid, anchor)["review"]["token"]}).raise_for_status()
-    step = _step(client, cid, anchor)
-    assert (step["status"], step["row_ids"]) == ("proven", [proven])
+    with drawn_by_amount(monkeypatch):
+        client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(proven)]}).raise_for_status()
+        trace(client, cid, anchor)
+        current = graph(client, cid)["tracked_ids"]
+        client.put("/api/track/state", json={
+            "case_id": cid, "canvas_id": 0, "expected_ids": current, "desired_ids": sorted({*current, int(ids[A, C, "30.00"])}),
+            "review_token": review(client, cid, anchor)["review"]["token"]}).raise_for_status()
+        step = _step(client, cid, anchor)
+        assert (step["status"], step["row_ids"]) == ("proven", [proven])
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -506,18 +509,21 @@ def test_a_waiting_row_decides_again_only_the_steps_it_can_reach_and_many_in_the
     _start(client, cid, rows)
     ids = [row["id"] for row in db.q_raw("select id from flows where case_id=? and payee_account=?", [cid, A])]
     client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": ids, "direction": "target", "x": 1}).raise_for_status()
-    assert not graph(client, cid)["trace_pending"]                      # eleven kept, the last paid on in full
+    assert not graph(client, cid)["trace_pending"]                      # eleven kept, of the last a range
     working, decided, later = tracing.decide, [], []
-    monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(1) or working(*args, **kwargs))
+    monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(args[2]["id"]) or working(*args, **kwargs))
     monkeypatch.setattr(tracing, "refresh_later", later.append)
+    last = max(ids)
     imported(client, cid, _waiting(("2026-08-01 10:30:00", "4.00", "CNY"), ("2026-08-01 10:30:00", "4.00", "CNY")), "far.csv")
-    # The last: no next credit ends its window. The background, asked for by the ledger's reading before the import's own
-    # following, finds nothing left to decide.
-    assert decided == [1] and not tracing.needs_refresh(cid)
+    # The last: no next credit ends its window. Older money makes it a range, which the import and the waiting rows each
+    # decide again. The background, asked for by the ledger's reading before the import's own following, finds nothing
+    # left to decide.
+    assert decided == [last, last] and not tracing.needs_refresh(cid)
     decided.clear()
     later.clear()
     imported(client, cid, _waiting((NEAR, "4.00", "CNY"), (NEAR, "4.00", "CNY")), "near.csv")
-    assert not decided and tracing.needs_refresh(cid) and set(later) == {cid}
+    # Of the twelve only the range is decided at once; the eleven kept ones are left to the background.
+    assert set(decided) <= {last} and tracing.needs_refresh(cid) and set(later) == {cid}
     refreshed(client, cid)
     assert not graph(client, cid)["trace_stale"]
     assert sum(item["reason"] == "window_empty" for item in graph(client, cid)["trace_pending"]) == 11
