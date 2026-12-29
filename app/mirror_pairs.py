@@ -122,7 +122,9 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_mutual.LATER_RULE).
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
-POLICY = "ledger-mirror-pairs-v64"
+# v65: a row that names a book by its account is one transfer with the only row of that book it can be, where the book's
+# balances prove that it lacks none, whatever number that row writes, or none (mirror_named).
+POLICY = "ledger-mirror-pairs-v65"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5988,7 +5990,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则", "named": "一方写明规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -6048,6 +6050,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":
             basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
+        elif row["rule"] == "named":
+            basis += "，一本账写明另一本账的账号，两分钟内一付一收；被写明的那本账余额连续、没有缺行，前后 15 天同额同向只有这一笔可能是它"
         elif row["rule"] == "serial":
             ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
             basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"

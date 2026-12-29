@@ -1010,13 +1010,18 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
+    from . import mirror_named
+    peers |= {**{one: None for one in taken - peers.keys()}, **{one["id"]: other["id"] for pair in numbered for one, other in (pair, pair[::-1])}}
+    named, told = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
+    _write(case_id, {**told, **ends, **written})
+    taken |= {row["id"] for pair in named for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
                 and frozenset(ids) not in together and not (ids[0] in asked and asked[ids[0]] == asked.get(ids[1]))]
     waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {row["id"] for pair in waiting for row in pair})
-    if not found and not numbered and not waiting:
+    if not found and not numbered and not named and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
@@ -1036,7 +1041,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
     return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
-             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered)) for pair in pairs], bool(doubts))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):
