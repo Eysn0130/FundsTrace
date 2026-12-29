@@ -155,3 +155,49 @@ python3 -B "$P/ft25/reader_cost.py" "$R/ft25/v1/transport.json" "$P/evidence" "$
 Five synthetic controls passed. They cover changed identities, type
 confusion, a bounded prefix, an unrelated exception and the separate
 timing endpoints. A missing or unpublished arm must fail.
+
+## Packed AB · first position
+
+The [public observation](../evidence/ft25_topo_packed_ab.json)
+has SHA-256 `c3badddd01fdf1cf28822df259c5377efad2d8963594f593decdb62177bb16b3`.
+The capture checkout was `b48080a7fb67517d2f6bbc12c2b4beb52a5cdac0`.
+M43 source, M44 probe and M27 reference controller matched. All six
+worker launches used the approved CPU set 0, 1, 2, 3. D1 remained live
+from single to paired in each case. All six first responses matched the
+public archive, with no output tokens. The first seven paired POSTs
+matched each historical request sequence. Later inputs diverged.
+
+| Case | Case s | Paired s | Chats | Delivered reads | Final HTTP s | Budget left s | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Window | 597.719 | 580.99 | 10 | 8 | 193.188 | 1,220.295 | Terminal matched, proof failed |
+| Issuer | 501.850 | 478.00 | 7 | 5 | 58.749 | 1,322.400 | Non-submission mixed reply rejected |
+
+All 13 delivered reads were forwarded. No gateway-generated closing
+stream occurred. In window, all ten native reads returned in 4.240 ms
+combined. The last 4,013-byte reply had no prompt reuse. Its 4,804
+new tokens took 189.666 s, first text appeared at 189.678 s and 13
+generated tokens took 3.509 s. The parser returned in 0.398 ms.
+The paired tail was 1.314 s and post-lease readback 0.028 s.
+The terminal record supplies no verified business result.
+
+Issuer had six native returns before the final reader raised
+`TerminalFailure` at [line 721](../../../app/services/official_review_wire.py#L721)
+in 988,258 ns. Total parser time was 4.554 ms. The complete 20,930-byte
+response included 74 text and six tool deltas, a tool finish and a
+terminator. The measured branch requires nonblank text together with
+a non-submission tool. It does not identify a tool or authorize a retry.
+The worker reused 6,003 tokens, processed 447 in 21.060 s and generated
+121 in 37.665 s. First text appeared at 21.083 s. The paired tail
+was 0.433 s and post-lease readback 0.036 s. No other execution may
+borrow this source location or classification.
+
+Launcher wall time was 1,132.671 s. The namespace used 4,048.582 CPU s
+and peaked at 10,739,848 KiB sampled RSS. Model loading took 43.177 s.
+No memory maximum event, OOM or survivor was observed. This first
+position alone gives no comparison or speed recommendation.
+
+For the commands above use `name=topo_packed_ab`. The cost reader
+output, including its final newline, hashes to
+`9c80813a171e1a1e411f21a9a6a522a1bf73eab9549693cb35d5114f9d7053bc`.
+Four [public controls](test_placement_receipt.py) check event order,
+identity, measured source sites and independence of proof from parsing.

@@ -857,3 +857,17 @@ This is insufficient to recommend residency on this host. No write or
 financial score is inferred. Public counterpart review at
 `276ae28c834e99c9b66176ec9eb16ddd03d13718` left the earlier handoff
 unchanged. Preserve the original 1,800 s failures and alias receipt.
+
+### V4 packed AB · observed parser site
+
+The [first placement receipt](evidence/ft25_topo_packed_ab.json)
+and [readback](ft25/TOPOLOGY.md#packed-ab--first-position) locate
+a complete issuer reply at line 721 of the verified chat reader.
+It raised `TerminalFailure` for text with a non-submission tool,
+988,258 ns after entering the parser. Its HTTP transfer took 58.749 s.
+Window's last prefill alone took 189.666 s. The parser returned in
+0.398 ms and the terminal failed proof. Neither case had a local closing
+stream, a write, or a passing gate. The historical timeouts, incomplete
+prefixes and earlier uninstrumented rejections retain their original
+classifications. Public peer `240fc3e8ed17c11df09b53580471ac7001e5f44f`
+acknowledges the preceding mixed comparison and its limitations.
