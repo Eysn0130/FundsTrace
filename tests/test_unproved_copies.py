@@ -526,6 +526,22 @@ def test_a_payroll_in_halves_under_one_number_loses_no_half(client, make_case, c
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2 * whole[0] + (1 if once else 2) * whole[1]
 
 
+@pytest.mark.parametrize("column", ["凭证号", "订单号", "交易流水号"])
+def test_two_files_need_the_banks_own_number_where_few_are_paid(client, make_case, column):
+    """Three suppliers paid in halves from two accounts funded alike, at many hours: a voucher's or an order's number stands on both
+    halves and proves nothing. The bank's own number, where both files write it, shows one book."""
+    case, rows, held = make_case("suppliers"), [], 400_123
+    for turn in range(48):
+        out = turn % 4 != 0
+        amount = 9000 + 17 * turn if not out else 1500 + 13 * turn
+        held += -amount if out else amount
+        rows.append(payment(DAY + timedelta(hours=5 * turn, seconds=7 * turn), amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * turn),
+                            f"6000990000000{600 + turn % 4}", "借" if out else "贷"))
+    brought(client, case, *({own: (HEAD + lines(own, rows)).replace("交易流水号", column)} for own in (account(0), twin(0))))
+    once = column == "交易流水号"
+    assert (len(questions(case)), client.get(f"/api/v1/cases/{case}/stats").json()["flows"]) == ((0, 48) if once else (48, 96))
+
+
 def answer(client, case, verdict, own, other, row=0):
     """One answer about one of the questions between the rows of two numbers, and what the question says it decides."""
     pairs = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p join flows f on f.case_id=p.case_id and f.id=p.left_id
