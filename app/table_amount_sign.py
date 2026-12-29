@@ -114,10 +114,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # before an earlier one, and the one asked about may be of another day of the week.
 # 26: a written reversal takes back a payment of another party, as written, where the balance returns exactly to what
 # stood before it and all between cancels out, or where both bear one issued number and the parties may be one.
-VERSION = 26
+# 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
+# stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
+VERSION = 27
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v26"
+READING = "amount-sign-reading-v27"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -131,7 +133,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                             "amount-sign-reading-v26"))
+                             "amount-sign-reading-v26", "amount-sign-reading-v27"))
 
 
 def session_read(request):

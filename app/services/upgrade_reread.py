@@ -347,13 +347,15 @@ from .cases import ServiceError
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
-REREAD_GENERATION = 81
+#  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
+#      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
+REREAD_GENERATION = 85
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {81: "b1df944b7d2dbddb266f42d289f6e09b"}
+READINGS_PINNED = {85: "9f612c074e4b30d8e7e9cad452c3dc08"}
 
 
 def readings_digest():
