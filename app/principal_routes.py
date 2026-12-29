@@ -127,6 +127,7 @@ def export(body: PrincipalIn):
 
 
 def export_snapshot(value):
+    value = transaction_time.written_times(value)
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     # A self-contained exact snapshot shared by table and graph annotations.
     # HTML escaping prevents account or source text becoming active content.

@@ -67,6 +67,36 @@ def text(value):
     return value.isoformat(sep=" ") if isinstance(value, datetime) else value
 
 
+_BARE_MIDNIGHT = re.compile(r"(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?")
+# The names under which results state the time of a payment. Bounds a user chose
+# (start, end, until) and calendar limits are no payment's time and keep theirs.
+_PAYMENT_TIMES = frozenset({"trade_time", "trade_time_wall", "time", "start_time", "end_time", "first_time", "last_time",
+                            "tmin", "tmax", "source_time", "cancellation_time"})
+
+
+def written(value, utc=None):
+    """A payment's time as a file for a reader states it, as text.
+
+    A midnight without an explicit offset proves no time of day (time_precision.of):
+    the file states its day alone. ``utc`` is the payment's instant, where its
+    source writes an offset; its midnight is then a time and stays."""
+    value = text(value)
+    if utc is None and isinstance(value, str) and (bare := _BARE_MIDNIGHT.fullmatch(value)):
+        return bare[1]
+    return value
+
+
+def written_times(value):
+    """``value``, a result of dicts and lists, with every payment's time in it as ``written``."""
+    if isinstance(value, dict):
+        utc = value.get("trade_time_utc") or value.get("source_time_utc")
+        return {key: written(item, utc) if key in _PAYMENT_TIMES and isinstance(item, (str, datetime))
+                else written_times(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [written_times(item) for item in value]
+    return value
+
+
 def public(row):
     return {"trade_time": row.get("trade_time_original") or text(row.get("trade_time")),
             "trade_time_wall": text(row.get("trade_time_wall", row.get("trade_time"))),

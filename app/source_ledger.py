@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from . import code_identity, db, table_direction_recheck
+from . import code_identity, db, table_direction_recheck, transaction_time
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -1681,7 +1681,8 @@ def _open_rows(case_id):
     items = []
     for row, stated in zip(found, facts):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
-        times = {clock["wall_clock"] or clock["raw"] for clock in clocks if clock["role"] in ("transaction", "unspecified")}
+        times = {transaction_time.written(clock["wall_clock"] or clock["raw"], clock.get("utc"))
+                 for clock in clocks if clock["role"] in ("transaction", "unspecified")}
         items.append({**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename", "currency")},
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": times.pop() if len(times) == 1 else None,

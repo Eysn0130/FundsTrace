@@ -38,7 +38,7 @@ from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat
+from app import same_ledger_repeat, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -6055,6 +6055,19 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             'issue': issue, 'original_error': original_error}
 
 
+def _written_record(record):
+    """One row of the report for a reader: the times the program read, also those inside the evidence kept as JSON
+    text, by transaction_time.written. What the original's own cells write stays as they write it."""
+    def written(text):
+        if not isinstance(text, str) or not text.startswith("{") or "00:00" not in text:
+            return text
+        value = json.loads(text)
+        shown = transaction_time.written_times(value)
+        return text if shown == value else _json(shown)
+    record = transaction_time.written_times(record)
+    return {**record, "details": {key: written(value) for key, value in record["details"].items()}}
+
+
 def get_disposition_report(case_id, source_id):
     """Snapshot the complete journal before download; no pagination truncation."""
     stream = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b", dir=db.DATA_DIR)
@@ -6073,7 +6086,7 @@ def get_disposition_report(case_id, source_id):
                 for record in items:
                     if not first:
                         stream.write(b",")
-                    stream.write(_json(record).encode("utf-8"))
+                    stream.write(_json(_written_record(record)).encode("utf-8"))
                     first = False
                 offset += len(items)
             stream.write(b"]}")
