@@ -1033,6 +1033,18 @@ class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
 
 
+class ImportAnswer(ContractModel):
+    """What the user says of a table at the original row that asks for it; null takes it back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    field: Annotated[str, Field(min_length=1, max_length=32)]
+    value: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+
+class ImportAnswersRequest(ContractModel):
+    answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]

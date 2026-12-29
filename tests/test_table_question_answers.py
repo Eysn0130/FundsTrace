@@ -1,0 +1,135 @@
+"""Every question which way rows moved takes the user's answer: for its row, or for the whole table it stands for."""
+import json
+from decimal import Decimal
+
+import pytest
+
+from app import owed_tables, table_amount_sign as sign
+from app.services import import_answers, upgrade_reread
+from test_owed_tables import OWN, PLAIN, _names_the_row_that_asks, _read, _rows, _truth
+from test_row_direction_answer import finished, settle, source
+
+HEAD = [f"账号：{OWN}"]
+
+
+def _flagged(flag, moves=PLAIN, start="9000"):
+    """A balance and 收/支 flags that ``flag`` gives each true movement."""
+    left, rows = Decimal(start), []
+    for day, (word, money) in enumerate(moves, 1):
+        left += Decimal(money)
+        rows.append([f"2026-03-{day:02d} 10:00:00", word, flag(Decimal(money)), f"{abs(Decimal(money)):.2f}", f"{left:.2f}"])
+    return ["交易时间", "摘要", "收支标志", "交易金额", "余额"], rows
+
+
+def _signed(moves=PLAIN, start="90000", balance=True, gap=()):
+    left, rows = Decimal(start), []
+    for day, (word, money) in enumerate(moves, 1):
+        left += Decimal(money)
+        rows.append([f"2026-03-{day:02d} 10:00:00", word, money, *([f"{left:.2f}" if day not in gap else ""] if balance else [])])
+    return ["交易时间", "摘要", "交易金额", *(["余额"] if balance else [])], rows
+
+
+TABLES = {
+    "every flag against the balance": ([["明细"], HEAD], *_flagged(lambda money: "支出" if money > 0 else "收入"), sign.BOOK_DOUBT_REASON),
+    "one flag on every row": ([["明细"], HEAD], *_flagged(lambda money: "支出"), sign.CONSTANT_REASONS["constant"]),
+    "a loan's title": ([["贷款账户明细"], HEAD], *_signed(), sign.DEBT_REASON),
+    "signs no balance proves": ([["明细"], HEAD], *_signed(balance=False), sign.UNPROVED_REASON),
+}
+
+
+def _state(database, case):
+    """{original row: (way, basis, its question's reason, the row it names, what is said of it)} of what counts."""
+    found = {}
+    for row in database.q_raw("""select r.source_row,r.details_json,f.payee_account from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id where r.case_id=?""", [int(case)]):
+        details = json.loads(row["details_json"])
+        found[row["source_row"]] = ("in" if row["payee_account"] == OWN else "out", details.get("direction_basis"),
+                                    json.loads(details.get(sign.QUESTION) or "{}").get("reason"), details.get(sign.DIRECTION_ASKED_BY),
+                                    details.get("sign_convention"))
+    return found
+
+
+def _other(way):
+    return {"in": "out", "out": "in"}[way]
+
+
+@pytest.mark.parametrize("name", TABLES)
+def test_one_answer_settles_the_table(client, database, make_case, name):
+    titles, headers, rows, reason = TABLES[name]
+    *_, records, case = _read(client, make_case, titles, headers, rows)
+    before = _state(database, case)
+    asks = next(row for row, item in before.items() if item[2] == reason)
+    hangs = {row for row, item in before.items() if row != asks and (item[3] == str(asks) or item[2] == reason)}
+    assert len(hangs) >= 3
+    way = before[asks][0]
+    for said in (way, _other(way)):
+        settle(client, database, int(case), said, row=asks)
+        after = _state(database, case)
+        assert after.keys() == before.keys()
+        assert {row: item[0] for row, item in after.items() if row in hangs | {asks}} == {
+            row: item[0] if said == way else _other(item[0]) for row, item in before.items() if row in hangs | {asks}}
+        assert not any(after[row][2] or after[row][3] for row in hangs | {asks}), after
+        assert after[asks][4] not in {None, sign.ANSWER_CONVENTION}
+        assert {row: item for row, item in after.items() if row not in hangs | {asks}} == {
+            row: item for row, item in before.items() if row not in hangs | {asks}}
+    settle(client, database, int(case), None, row=asks)
+    assert _state(database, case) == before
+
+
+@pytest.mark.parametrize("name", ["every flag against the balance", "a loan's title"])
+def test_a_new_reading_of_the_file_keeps_the_answer(client, database, make_case, monkeypatch, name):
+    titles, headers, rows, reason = TABLES[name]
+    *_, case = _read(client, make_case, titles, headers, rows)
+    before = _state(database, case)
+    asks = next(row for row, item in before.items() if item[2] == reason)
+    settle(client, database, int(case), _other(before[asks][0]), row=asks)
+    told = _state(database, case)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    assert upgrade_reread.run_pending()["reread"] == 1
+    assert _state(database, case) == told
+
+
+def test_a_row_without_a_step_of_its_own_takes_an_answer_for_itself(client, database, make_case):
+    headers, rows = _signed([(word, "-" + money.lstrip("-")) for word, money in PLAIN], gap={6, 7})
+    *_, case = _read(client, make_case, [["账户明细"], HEAD], headers, rows)
+    before = _state(database, case)
+    asks = [row for row, item in before.items() if item[2] == sign.UNSEEN_REASON]
+    assert len(asks) >= 2
+    settle(client, database, int(case), _other(before[asks[0]][0]), row=asks[0])
+    after = _state(database, case)
+    assert after[asks[0]][0] == _other(before[asks[0]][0]) and not after[asks[0]][2] and {
+        row: item for row, item in after.items() if row != asks[0]} == {row: item for row, item in before.items() if row != asks[0]}
+
+
+def test_what_the_original_shows_stays_beside_the_answer():
+    for reason in (sign.BOOK_DOUBT_REASON, sign.DEBT_REASON, sign.UNPROVED_REASON, sign.BESIDE_REASON, *sign.CONSTANT_REASONS.values(),
+                   *sign.TABLE_REASONS, sign.KIND_REASON, sign.UNSEEN_REASON, sign.OTHER_CODE_REASON, *owed_tables.COUNTED.values()):
+        said = sign.told_against(reason, "in")
+        assert said.endswith("；由用户指定为收入") and len(said) > 20 and "已按" not in said and "暂按" not in said and "只问" not in said, said
+
+
+def _say(client, database, case, row, field, value):
+    return client.post(f"/api/v1/cases/{case}/imports/{source(database, int(case))}/answers", json={"answers": [
+        {"member_path": "table.csv", "source_row": row, "field": field, "value": value}]})
+
+
+def test_one_route_takes_a_direction_and_any_other_field(client, database, make_case, monkeypatch):
+    titles, headers, rows, reason = TABLES["a loan's title"]
+    *_, case = _read(client, make_case, titles, headers, rows)
+    monkeypatch.setitem(import_answers.FIELDS, "colour", import_answers.Field(lambda value: value in {"red", "blue"}, lambda *place: place[-1] != 6))
+    for row, field, value, status in ((5, "taste", "red", 422), (5, "colour", "green", 422), (6, "colour", "red", 409), (5, "direction", "red", 422)):
+        assert _say(client, database, case, row, field, value).status_code == status
+    was = _state(database, case)
+    assert _say(client, database, case, 5, "colour", "red").json()["started"] is False
+    assert [(item["source_row"], item["value"]) for item in import_answers.told(int(case), "colour")] == [(5, "red")] and _state(database, case) == was
+    # A direction is read with the original again, and the other answer goes with it.
+    asks = next(row for row, item in was.items() if item[2] == reason)
+    finished(client, database, int(case), _say(client, database, case, asks, "direction", _other(was[asks][0])).json()["import_id"])
+    turned = _state(database, case)
+    assert turned[asks][0] == _other(was[asks][0]) and [item["value"] for item in import_answers.told(int(case), "colour")] == ["red"]
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    assert upgrade_reread.run_pending()["reread"] == 1
+    assert _state(database, case) == turned and [item["value"] for item in import_answers.told(int(case), "colour")] == ["red"]
+    assert _say(client, database, case, 5, "colour", None).status_code == 200 and import_answers.told(int(case), "colour") == []

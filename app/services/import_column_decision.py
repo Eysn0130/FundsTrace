@@ -44,7 +44,8 @@ VERSION = 1
 FLAGS = "_direction_values_v1"
 # What the user said the open columns of the other party hold (`RepreviewRequest.party_columns`).
 PARTIES = "_party_columns_v1"
-# The rows the user gave a direction (`RowDirectionsRequest`): [{member_path, source_row, direction}].
+# What the user said at single rows (`import_answers`): [{member_path, source_row, direction}], and for every other
+# question [{member_path, source_row, field, value, at}].
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
 ANSWERING = "_row_directions_given_v1"
@@ -87,7 +88,7 @@ def region_readings(request):
     if stated := request.get(PARTIES):
         found["party_uses"] = {_flag_place(item): item["use"] for item in stated}
     if answers := request.get(ROWS):
-        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
+        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
     return found or None
 
 

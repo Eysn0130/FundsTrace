@@ -160,14 +160,26 @@ QUESTION = "amount_sign_question"
 # What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
 OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
+USER_ANSWERS = "user_answers"     # on the row that asks: what the user said of its table beside a direction (services.import_answers)
 DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question its direction hangs on too
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
 FOLLOWED_CONVENTION = "余额核对不到本行，收付方向随用户对同表另一行的指定"
 ANSWER_CONVENTION = "原件不能认定本行收付方向，由用户指定"
+FOLLOWED_TABLE = "收付方向随用户对同表第 {} 行的指定"
 TURNED_ANSWER_CONVENTION = "余额变动与原表写明的收付相反，由用户按余额指定"
+
+
+def told_against(reason, way):
+    """How an answered row says what the original shows (the question's own words, without how it was counted meanwhile)
+    beside what the user decided."""
+    shown = re.split(r"[，；。](?=已按|各行已按|暂按|暂定|已照|先按|全表|按|若是|请)", str(reason), maxsplit=1)[0]
+    return f"{shown}；由用户指定为{'收入' if way == 'in' else '支出'}"
+
+
 QUESTION_POLICY = "amount-sign-question-v1"
+WRITTEN_BASES = frozenset(("explicit_direction", "split_amount", "explicit_parties"))  # the original itself states the direction
 BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
@@ -299,7 +311,7 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -1371,15 +1383,27 @@ def choice(disposition, details, booked=None):
 
 
 def doubted_flag(disposition, details):
-    """Whether a journal row counts and asks because the balances beside it contradict its flag."""
+    """Whether a journal row counts and asks which way it moved, for itself or for its table: every such question takes
+    the user's answer."""
     return (disposition == "imported" and valid_question(details.get(QUESTION))
-            and (asked := json.loads(details[QUESTION]))["field"] == "direction" and _doubted(asked.get("reason")))
+            and json.loads(details[QUESTION])["field"] == "direction")
 
 
 def _doubted(reason):
     """Whether a question is about one flag, or the flags of one account, that the balances beside contradict, or about
     those no balance reaches (import_balance_proof.unreached)."""
     return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON, *owed_tables.COUNTED.values()))
+
+
+def valid_answers(value):
+    """Whether the details of a row hold such answers (a case package brings them from elsewhere)."""
+    try:
+        items = json.loads(value)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(items, list) and 1 <= len(items) <= 8 and all(
+        isinstance(item, dict) and set(item) == {"field", "value", "at"} and all(
+            isinstance(text, str) and 1 <= len(text) <= 64 for text in item.values()) for item in items)
 
 
 def valid_question(value):
@@ -3945,6 +3969,50 @@ def _asked_by(groups, outcomes, asked):
     return found
 
 
+def _answered_as_asked(answers, by_key, outcomes_of, asked, folded, marked, groups, apart):
+    """Give the rows that count and ask what the user said of them, where nothing else does (``marked``, a row that waits).
+
+    One that asks for its whole table or book (``groups``, as ``_asked_by`` has them) answers for each row whose
+    direction hangs on it: said to have moved the other way, they all did. Returns the tables {(path, header)} of a loan
+    or an unclear balance whose one question, which the parse puts itself (``DEBT_REASON``), is answered so."""
+    def now(key):
+        fact = by_key[key]
+        return outcomes_of(key).get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
+
+    standing, debts = {key: now(key) for key in by_key}, set()
+    hangs = _asked_by(groups, standing, asked)
+    for key, way in answers.items():
+        if (was := standing[key])[0] != "direction" or {key, (key[0], folded.get(key, key[1]))} & marked:
+            continue
+        reason, fact = next(filter(None, (*was[4:5], asked.get(key))), None), by_key[key]
+        reason = reason[0] if isinstance(reason, tuple) else reason
+        following = [other for other, row in hangs.items() if (other[0], row) == key]
+        if reason == CONSTANT_REASONS["constant"]:  # Every row that its balance turned asks the same: they all hang together.
+            following = next(([other for other in keys if other != key and (standing[other][4:5] or (None,))[0] in {None, reason}
+                               and standing[other][0] == "direction"] for keys, reasons, _ in groups if reasons == (reason,) and key in keys), [])
+            for other in following:
+                if any(standing[other][4:5]):
+                    outcomes_of(other)[other] = (*standing[other][:4], None)
+        if not reason and fact.get("balance_kind") in {"owed", "unclear"} and not was[5:] and was[2] not in WRITTEN_BASES:
+            reason, region = DEBT_REASON, _region_of(fact)
+            debts.add(region)
+            following = [other for other, outcome in standing.items() if other != key and _region_of(by_key[other]) == region
+                         and outcome[0] == "direction" and outcome[2] not in WRITTEN_BASES and not any(outcome[4:5]) and not asked.get(other)]
+        if not reason:
+            continue  # The original came to settle it.
+        turned = fact["flag"] in ("in", "out") and way != fact["flag"] and str(reason).startswith(BOOK_DOUBT_REASON)
+        outcomes_of(key)[key] = "direction", way, ANSWER_BASIS, False, None, TURNED_ANSWER_CONVENTION if turned else told_against(reason, way)
+        asked.pop(key, None)
+        for other in following if way != was[1] else ():
+            if other not in answers and other not in apart:
+                outcomes_of(other)[other] = "direction", _turned(standing[other][1]), FOLLOWED_BASIS, False, None, FOLLOWED_TABLE.format(key[1])
+    return debts
+
+
+def _region_of(fact):
+    return fact["path"], fact["header"]
+
+
 def _spelled(ledger, signs, against=False, came=None):
     """(The time up to which a ledger without a balance writes money in as 进 with a minus, what shows it), or (None, None).
 
@@ -5357,10 +5425,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     speaks_for, asked_for = {}, [([(fact["path"], fact["row"]) for fact in rows], (UNREACHED_REASON,), {"explicit_direction"})
                                   for rows in unreached.values()]
     for ledger, _, verdict, _ in books:
-        if reasons := {"question": (BOOK_DOUBT_REASON,), "reversed_beside": (BESIDE_REASON,), "constant_held": (CONSTANT_REASONS["constant_held"],),
+        if reasons := {"question": (BOOK_DOUBT_REASON,), "reversed_beside": (BESIDE_REASON,), "constant": (CONSTANT_REASONS["constant"],), "constant_held": (CONSTANT_REASONS["constant_held"],),
                        "constant_owed": (CONSTANT_REASONS["constant_owed"],)}.get(verdict):
             asked_for.append(([(fact["path"], fact["row"]) for fact in ledger if fact["flag"]], reasons,
-                              {RUNNING_BASIS} if verdict in CONSTANT else None))
+                              {RUNNING_BASIS} if verdict in {"constant_held", "constant_owed"} else None))
     for outcomes in (final, fallback):
         for key in own_books & outcomes.keys():
             if outcomes[key][0] == "direction" and outcomes[key][2] in {"split_amount", "explicit_direction"}:
@@ -5424,12 +5492,22 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
     # a flag the balances beside it contradict; what it settles does not. A row printed again follows.
     marked = {key for outcomes in (final, fallback) for key, outcome in outcomes.items() if any(map(_doubted, outcome[4:]))}
+    tables, sides = defaultdict(list), defaultdict(list)
+    for fact in facts:
+        if fact["status"] != "other":
+            (sides if fact["column"] else tables)[fact["path"], fact["header"], *(_ledger(fact)[2:] if fact["column"] else ())].append((fact["path"], fact["row"]))
+    asked_for += [(keys, (BOOK_DOUBT_REASON,), None) for keys in sides.values()]
+    asked_for += [(keys, TABLE_REASONS, {SIGN_BASIS, CARD_BASIS}) for keys in tables.values()]
+    answered_debts = _answered_as_asked(answers, by_key, lambda key: fallback if watched(by_key[key]) else final, asked, folded, marked,
+                                        [group for group in asked_for if not any(map(_doubted, group[1]))], {*paired, *folded}) if answers else set()
     for key, way in (answers or {}).items():
         for outcomes in (final, fallback):
             denied = bool({key, (key[0], folded.get(key, key[1]))} & marked)
-            if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] or outcome[0] == "direction" and denied:
+            if (outcome := outcomes.get(key, ("",)))[0] == "question" or outcome[5:] and outcome[2] != ANSWER_BASIS or outcome[0] == "direction" and denied:
                 against = denied and key not in speakers and by_key[key]["flag"] in ("in", "out") and way != by_key[key]["flag"]
-                outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, TURNED_ANSWER_CONVENTION) if against else ())
+                said = TURNED_ANSWER_CONVENTION if against else told_against(outcome[4], way) if any(
+                    str(reason).startswith(tuple(owed_tables.COUNTED.values())) for reason in outcome[4:5] if reason) else None
+                outcomes[key] = "direction", way, ANSWER_BASIS, *((False, None, said) if said else ())
     # 出 beside a minus, alike in every cell of the original, moves one way: that of the one its balances show, else of
     # the first, and one turned so asks. Where the balances show both ways, a payment stands beside its return: each
     # keeps its own, as does a row paired with its reversal and one that waits.
@@ -5482,12 +5560,6 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         return result
 
     outcomes = {**final, **fallback}
-    tables, sides = defaultdict(list), defaultdict(list)
-    for fact in facts:
-        if fact["status"] != "other":
-            (sides if fact["column"] else tables)[fact["path"], fact["header"], *(_ledger(fact)[2:] if fact["column"] else ())].append((fact["path"], fact["row"]))
-    asked_for += [(keys, (BOOK_DOUBT_REASON,), None) for keys in sides.values()]
-    asked_for += [(keys, TABLE_REASONS, {SIGN_BASIS, CARD_BASIS}) for keys in tables.values()]
     asked_by = _asked_by(asked_for, outcomes, asked)
 
     counted_rows = {(fact["path"], number) for fact in facts if fact.get("row_number") and (number := _bare_number(fact["number"]))}
@@ -5541,4 +5613,4 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         return None
     return {"direction": overrides, "status": status_final, "asked": asked, "owed": debts, "unread": unread, "fallback": fallback,
             "marks": marks, "held_marks": held_marks, "rescue": rescue, "postings": postings, "again": again,
-            "prints": prints, "asked_by": asked_by}
+            "prints": prints, "asked_by": asked_by, "answered_debts": answered_debts}

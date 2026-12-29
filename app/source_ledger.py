@@ -1647,9 +1647,9 @@ def _answered_rows(case_id):
     return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename")},
              "currency": row["currency"] or "", "amount": None if row["amount"] is None else format(row["amount"], ".2f"),
              "trade_time": None if row["trade_time"] is None else row["trade_time"].isoformat(sep=" "),
-             "note": ANSWER_CONVENTION, "summary": row["summary"] or "", "direction": answered(row["answer"])}
+             "note": row["told"] or ANSWER_CONVENTION, "summary": row["summary"] or "", "direction": answered(row["answer"])}
             for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,p.filename,f.amount,f.currency,f.summary,
-                f.trade_time,json_extract_string(r.details_json,'$.{ANSWER}') answer
+                f.trade_time,json_extract_string(r.details_json,'$.{ANSWER}') answer,json_extract_string(r.details_json,'$.sign_convention') told
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             left join flows f on f.case_id=l.case_id and f.id=l.flow_id
