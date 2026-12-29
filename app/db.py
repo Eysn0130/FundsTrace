@@ -1726,6 +1726,7 @@ def interrupt(owner):
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    foreground.may_give_way()
     if not _lock._is_owned():
         # The shared connection is used after this returns: without the lock another thread's
         # transaction may be open on it.
@@ -2270,7 +2271,7 @@ def q_raw(sql, params=None):
         _stated(connection)
         cols = [d[0] for d in cur.description] if cur.description else []
         rows = cur.fetchall()
-    return [dict(zip(cols, row)) for row in rows]
+    return [dict(zip(cols, row)) for row in foreground.steps(rows)]
 
 
 def _stated(connection):
@@ -2310,6 +2311,7 @@ def raw_rows(sql, params=None, *, frames=False):
             while True:
                 if counts[id(connection)] != turn:
                     raise RuntimeError("another statement ended an open read of rows")
+                foreground.may_give_way()
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True

@@ -1477,7 +1477,8 @@ class _GivesWay(import_progress.Rows):
         watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
         watcher.start()
         try:
-            yield
+            with foreground.giving_way(self.check):
+                yield
         except BaseException as error:
             if self.asked.is_set():
                 raise foreground.GaveWay() from error

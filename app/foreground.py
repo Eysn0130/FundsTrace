@@ -64,7 +64,8 @@ class request:
     def __init__(self, method, path):
         self._writes = method in _WRITES
         self._reads = method in ("GET", "HEAD") or _READS.fullmatch(path) is not None
-        self._imports = self._writes and _IMPORT_PATH.match(path) is not None
+        # Deleting uploads that have expired is a click like any other.
+        self._imports = self._writes and _IMPORT_PATH.match(path) is not None and not path.endswith("/imports/cleanup")
         self._waits = self._imports and method != "DELETE" or _WAITS.fullmatch(path) is not None
         self._begun = False
 
@@ -115,6 +116,13 @@ def importing():
 def answering():
     """This code answers a write of the user's."""
     return _writing.get()
+
+
+def only_reads():
+    """The request this code answers turns out to read only: nothing gives way to it."""
+    _reading.set(True)
+    if (request := _request.get()) is not None:
+        request._reads = True
 
 
 def reads():
@@ -170,6 +178,37 @@ def kept_waiting(seconds):
     it is answered without the lock."""
     now = time.monotonic()
     return any(now - since >= seconds and not (reads and work is not None) for since, reads in list(_waits.values()))
+
+
+_round = threading.local()  # ``check``: of the write of this thread that gives way
+
+
+@contextmanager
+def giving_way(check):
+    """Around a write of this thread that gives way: ``check`` raises ``GaveWay`` once it is to end."""
+    outer, _round.check = getattr(_round, "check", None), check
+    try:
+        yield
+    finally:
+        _round.check = outer
+
+
+def may_give_way():
+    """A point of a long calculation at which it may end for the user, as at each of its statements (``db.con``)."""
+    if (check := getattr(_round, "check", None)) is not None:
+        check()
+
+
+def steps(items):
+    """The items of a long calculation, each of them such a point; the items themselves where nothing gives way."""
+    check = getattr(_round, "check", None)
+    return items if check is None else _checked(items, check)
+
+
+def _checked(items, check):
+    for item in items:
+        check()
+        yield item
 
 
 def take_quick_turns():

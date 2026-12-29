@@ -136,9 +136,12 @@ async function api(path, { stopOnDenial = false, ...opts } = {}) {
       let msg = await res.text();
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
-      try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
+      let code;
+      try { const body = JSON.parse(msg); code = body?.error?.code; msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope,
-        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error') });
+        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error'),
+        // The case is being calculated anew: nothing asked about has changed, and the same can be asked again.
+        waits: code === 'case_waits' || res.headers?.get?.('X-FundsTrace-Case') === 'waits' });
     }
     const ct = res.headers.get('content-type') || '';
     if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
@@ -8861,7 +8864,8 @@ async function requestContextReview(selection, body, signal, ordinary = false) {
     { method: 'POST', ...jsonOpts(body), signal });
   const data = await response.json();
   if (!response.ok) {
-    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'), { status: response.status });
+    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'),
+      { status: response.status, waits: data.error?.code === 'case_waits' });
   }
   const value = ordinary ? { packet: data } : data;
   const facts = value.packet.facts;
@@ -9279,6 +9283,7 @@ function watchContextCheck(selection, check, detail = null) {
       }
     } catch (error) {
       if (!current()) return;
+      if (selection.phase !== 'stale' && error.waits) return schedule();
       if (selection.phase === 'stale' || error.status === 409) return stale();
       if (secondary) return showBoth(check, secondary, waiting, 'unavailable');
       show('unavailable');
@@ -9415,7 +9420,8 @@ function renderContextModelTrial(wrap, selection, detail) {
         };
       } catch (error) {
         if (!current()) return;
-        if ([404, 409].includes(error.status)) {
+        if (error.waits) toast(error.message, 'warn', context);
+        else if ([404, 409].includes(error.status)) {
           closeContext();
           toast('原件或核对范围已更新，请重新打开核对。', 'warn', context);
         } else toast('原始记录暂不可用。', 'warn', context);
@@ -9602,7 +9608,8 @@ function renderContextModelTrial(wrap, selection, detail) {
               }
             } catch (error) {
               if (!owns()) return;
-              if ([404, 409].includes(error.status)) stale();
+              if (error.waits) output.textContent = error.message;
+              else if ([404, 409].includes(error.status)) stale();
               else output.textContent = '说明暂不可用。';
             } finally {
               if (owns()) { selection.modelTrialRequest = null; explain.disabled = false; }
@@ -9844,7 +9851,7 @@ function bindContextFieldReview(selection, detail, current, scope) {
       selection.fieldReceipt = receipt;
       status.textContent = contextFieldReviewLabel(receipt);
     } catch (error) {
-      if (current() && status.isConnected) status.textContent = error.status === 409
+      if (current() && status.isConnected) status.textContent = error.waits ? error.message : error.status === 409
         ? '核对范围已变化，请重新打开核对。业务判断待核。' : '原列暂无法核证，业务判断待核。';
     } finally {
       if (current() && button.isConnected) candidateSelect.disabled = columnSelect.disabled = button.disabled = false;

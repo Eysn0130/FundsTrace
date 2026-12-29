@@ -337,11 +337,13 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
         observed = sorted(observed)
         named = "flow_id in (select unnest(?::bigint[]))"
         total = raw_query(f"select count(*) n from flow_sources where case_id=? and {named}", [cid, observed])[0]["n"]
+        # Read first: a source whose transaction is gone is counted, not listed.
+        kept = [row["id"] for row in raw_query("select id from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, observed])]
         rows = raw_query(f"""select s.*,f.flow_id,f.source_row,f.disposition
                             from flow_sources f join import_sources s on s.source_id=f.source_id and s.case_id=f.case_id
                             where f.case_id=? and f.{named}
                             order by s.imported_at,s.source_id,f.source_row,f.flow_id limit ? offset ?""",
-                         [cid, observed, page_size, (page - 1) * page_size])
+                         [cid, kept, page_size, (page - 1) * page_size])
         shown = [row["flow_id"] for row in rows]
         originals = {row["id"]: row for row in raw_query(
             "select id,amount,balance,currency,self_account from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, shown])}

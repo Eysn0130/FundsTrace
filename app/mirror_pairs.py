@@ -68,7 +68,7 @@ import json
 import re
 import unicodedata
 
-from . import counterparty, db, mirror_relations, time_precision
+from . import counterparty, db, foreground, mirror_relations, time_precision
 from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
@@ -3109,7 +3109,7 @@ def _three_day(buckets, rules, boundary, spans=None):
         for own, others, paying in ((payers, payees, True), (payees, payers, False)):
             others = sorted(others, key=order)
             days = [_day(node) for node in others]
-            for node in own:
+            for node in foreground.steps(own):
                 low = bisect_left(days, _shift(_day(node), -RULE_DAYS))
                 high = bisect_right(days, _shift(_day(node), RULE_DAYS))
                 if high - low > RULE_SCAN:
@@ -3123,7 +3123,7 @@ def _three_day(buckets, rules, boundary, spans=None):
                     elif frozenset((payer["id"], payee["id"])) in rules.apart:
                         near[node["cls"]].add(other["cls"])
     pairs = []
-    for (first, second), (payer, payee) in sorted(meets.items(), key=lambda item: item[0]):
+    for (first, second), (payer, payee) in foreground.steps(sorted(meets.items(), key=lambda item: item[0])):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
@@ -3329,7 +3329,7 @@ def _stretches(pairs, dated):
     for numbers in relations.values():
         receipts = sorted((*_reach(pairs[number][1], dated), number) for number in numbers)
         starts = [low for low, _, _ in receipts]
-        for number in numbers:
+        for number in foreground.steps(numbers):
             low, high = _reach(pairs[number][0], dated)
             for _, latest, other in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
                                              bisect_right(starts, _clamped(high, WHOLE_REACH + TOLERANCE))]:

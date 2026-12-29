@@ -131,7 +131,7 @@ import json
 import re
 import threading
 
-from . import counterparty, ledger_sequences
+from . import counterparty, foreground, ledger_sequences
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -995,7 +995,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
 
     answers = [False] * len(spans)
     # One ledger after another: only one is kept rebuilt.
-    for number in sorted(range(len(spans)), key=lambda number: spans[number][:2]):
+    for number in foreground.steps(sorted(range(len(spans)), key=lambda number: spans[number][:2])):
         account, currency, start, end = spans[number]
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
@@ -1095,7 +1095,7 @@ def broken_by_time(spans, index, unread, *, owed):
     the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises."""
     timelines, intervals, undated, withheld, reach = index
     answers = []
-    for number, (account, currency, start, end) in enumerate(spans):
+    for number, (account, currency, start, end) in enumerate(foreground.steps(spans)):
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         outer, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
@@ -1226,7 +1226,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
                 undated.add((raw, currency))
                 if account_claims and raw in account_claims:
                     undated.add((account_claims[raw], currency))
-    for row in records:
+    for row in foreground.steps(records):
         if row["id"] is None:
             continue
         # Compare both ends of each movement on the verified ledger coordinates,
@@ -1306,7 +1306,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None, 
         if basis == "own":
             records.sort(key=lambda row: (row["trade_time"], int(row["id"])))
             timelines[key] = ([row["trade_time"] for row in records], records)
-        for row in records:
+        for row in foreground.steps(records):
             low, high = reach(row)
             stamp = row["trade_time_utc"] if basis == "utc" else low
             movement = row["payer_account"], row["payee_account"], row["amount"]

@@ -815,3 +815,111 @@ def test_a_user_who_keeps_saving_does_not_keep_the_derivation_from_ending(client
         time.sleep(0.05)
     assert answered == [200] * rounds + [409]
     assert case_derivation.reason(cid) is None and not pages_beside._kept
+
+
+def one_round(client, database, monkeypatch):
+    """A case that waits, a save of a mark that is refused after 3 seconds, and the rounds begun."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    monkeypatch.setattr(foreground, "GIVING_WAY", 3.0)
+    cid = released(database, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    whose = client.get(f"/api/graph?case_id={cid}").json()["nodes"][0]["account"]
+    rounds, real = [], case_derivation._derive
+
+    def save(scale):
+        began = time.monotonic()
+        answer = client.post("/api/focus-nodes/set", json={"case_id": cid, "account": whose, "on": True, "scale": scale})
+        assert time.monotonic() - began < 10
+        return answer.status_code
+    monkeypatch.setattr(case_derivation, "_derive", lambda *args: (rounds.append(1), real(*args)))
+    return cid, save, rounds
+
+
+def test_a_save_refused_before_the_derivation_can_end_is_saved_when_it_is_repeated(client, database, monkeypatch, held):
+    """It calculates for longer than a save waits, without a statement. The save is refused, and the round ends all the
+    same at its next point: the user who repeats it is not refused each time until the derivation has ended."""
+    cid, save, rounds = one_round(client, database, monkeypatch)
+    there, go = held(mirror_pairs, "rebuild")
+    began_again = threading.Event()
+    real = upgrade_reread._yield_to_user
+
+    def quiet(times, *args, **options):  # The round after this one waits for the test, not 30 seconds.
+        if times:
+            assert began_again.wait(120)
+        return real(0, *args, **options)
+    monkeypatch.setattr(upgrade_reread, "_yield_to_user", quiet)
+    worker = deriving(cid)
+    assert there.wait(60)
+    assert save(2) == 409 and not foreground._waits and worker.is_alive()
+    go.set()
+    assert save(2) == 200 and len(rounds) == 1 and case_derivation.reason(cid) == "pending"
+    began_again.set()
+    worker.join(120)
+    assert len(rounds) == 2 and case_derivation.reason(cid) is None
+
+
+def test_a_long_calculation_without_a_statement_ends_for_a_save(client, database, monkeypatch):
+    cid, save, rounds = one_round(client, database, monkeypatch)
+    there, real, reached = threading.Event(), mirror_pairs.rebuild, []
+
+    def calculates(*args, **options):
+        if not there.is_set():
+            there.set()
+            for _ in foreground.steps(range(6000)):
+                reached.append(time.sleep(0.01))
+        return real(*args, **options)
+    monkeypatch.setattr(mirror_pairs, "rebuild", calculates)
+    worker = deriving(cid)
+    assert there.wait(60)
+    assert save(2) == 200 and len(reached) < 1000
+    worker.join(120)
+    assert len(rounds) == 2 and case_derivation.reason(cid) is None
+    assert list(foreground.steps(range(3))) == [0, 1, 2] and foreground.may_give_way() is None
+
+
+def test_the_deletion_of_expired_uploads_is_a_click_like_any_other(client, database, monkeypatch, held):
+    """In the last round it is refused as others are, and its preview, which only reads, ends no round."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    monkeypatch.setattr(foreground, "SOON", 0.3)
+    cid = released(database, monkeypatch)
+    there, go = held(mirror_pairs, "rebuild")
+    seen = []
+    real = foreground.waited
+
+    def waited(owner, since):
+        seen.append((foreground.reads(), foreground.kept_waiting(0)))
+        return real(owner, since)
+    monkeypatch.setattr(foreground, "waited", waited)
+    worker = deriving(cid)
+    assert there.wait(60)
+    path = f"/api/v1/cases/{cid}/imports/cleanup"
+    preview = client.post(path, json={"dry_run": True})
+    assert (preview.status_code, preview.json()["error"]["code"]) == (409, "case_waits")
+    assert seen and set(seen) == {(True, False)}
+    seen.clear()
+    monkeypatch.setattr(foreground, "GIVING_WAY", 1.0)
+    refused = client.post(path, json={"dry_run": False})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "case_waits")
+    assert set(seen) == {(False, True)}
+    go.set()
+    worker.join(120)
+    assert case_derivation.reason(cid) is None
+    assert client.post(path, json={"dry_run": False}).status_code == 200
+
+
+def test_a_source_whose_transaction_is_gone_is_counted_and_not_listed(client, database, make_case):
+    from test_cross_source_support import register
+    cid = make_case("SYN gone")
+    register(client, cid, payer("2026-01-02 10:00:00"))
+    flow = database.q_raw("select min(id) id from flows where case_id=?", [cid])[0]["id"]
+    before = client.get(f"/api/v1/cases/{cid}/flows/{flow}/sources").json()
+    source = database.q_raw("select source_id from flow_sources where flow_id=?", [flow])[0]["source_id"]
+    with database.transaction():
+        for number in (flow, 999_999):
+            database.x("delete from event_members where case_id=? and flow_id=?", [cid, number])
+            database.x("insert into event_members(case_id,flow_id,event_id,status,reason) values (?,?,'SYN-E','confirmed','synthetic')", [cid, number])
+        database.x("insert into flow_sources(case_id,source_id,flow_id,source_row,disposition) values (?,?,999999,9,'accepted')", [cid, source])
+    answer = client.get(f"/api/v1/cases/{cid}/flows/{flow}/sources")
+    assert answer.status_code == 200, answer.text
+    assert [item["observation_flow_id"] for item in answer.json()["items"]] == [str(flow)]
+    assert answer.json()["total"] == before["total"] + 1
