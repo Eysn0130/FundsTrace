@@ -28,11 +28,18 @@ def stands(sheet, column, code="CLOSE"):
     return {meaning: next((line.stands for line in lines if line.code == code), None) for meaning, lines in said.items()}
 
 
+def own(title="合成银行活期账户明细"):
+    return {1: {1: title}, **{row + 1: cells for row, cells in rows({"付方": OUT, "收方": IN, "余额": AFTER}).items()}}
+
+
 def test_the_balance_tells_received_from_paid():
-    sheet = rows(NAMES)
+    sheet = own()
     assert {m for m, s in stands(sheet, 2).items() if s == "for"} == {"OUT", "SUM"}
     assert {m for m, s in stands(sheet, 3).items() if s == "for"} == {"IN", "SUM"}
     assert stands(sheet, 2)["IN"] == stands(sheet, 3)["OUT"] == "against"
+    # Not where the table doesn't show whose the balance is: a debt closes as well with every way turned.
+    sheet = own("明细")
+    assert {stands(sheet, column)[way] for column in (2, 3) for way in ("IN", "OUT")} == {"unknown"}
 
 
 def test_no_comparison_tells_what_a_closing_balance_is():
@@ -126,7 +133,7 @@ def test_a_long_number_and_a_remark_that_talks_to_the_review_are_not_shown():
 
 
 def test_an_answer_rests_on_the_heading_and_on_what_speaks_for_it():
-    sheet = rows(NAMES)
+    sheet = own()
     said = review.lines(table_shape.read(sheet), sheet, 2)
     assert evidence_lines.refusal(said["OUT"], ("HEADING", "CLOSE"), review.needs(said["OUT"])) is None
     assert evidence_lines.refusal(said["OUT"], ("HEADING",), review.needs(said["OUT"])) == evidence_lines.UNCITED
@@ -215,7 +222,7 @@ def test_text_beside_the_answer_is_accepted_only_after_the_asked_cells_were_read
     from app.services.official_review_gateway import OfficialReviewProvider
     from test_official_review_submit import _mixed_turn
 
-    sheet = {1: {1: "合成银行活期账户明细"}, **{row + 1: cells for row, cells in rows({"付方": OUT, "收方": IN, "余额": AFTER}).items()}}
+    sheet = own()
     decision = queue.Decision(gates.Gate(False, None, "first_disagree"), FormedFirst({}), {}, "0" * 64)
     with gate._model([calls(*read), _mixed_turn(), gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]}),
                       *[gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]})] * 2]) as (port, seen):
@@ -307,6 +314,11 @@ def ways(up, down):
     ("明细分类账 科目：1002 银行存款", PLAIN, "借", set()), ("现金明细账", ways("提取现金", "存入银行"), None, set()),
     # Units under an account's name, and wages a company books as owed.
     ("资金账户 理财持仓变动", ways("申购", "赎回"), None, set()), ("张三 明细", ways("计提工资", "银行付款"), None, set()),
+    # The name of a unit goes, not the words before it; staff costs booked in other words; a bank's own words for an account.
+    ("原料收发明细-合成材料公司", PLAIN, None, {"OTHER"}), ("资金账户-理财持仓变动-合成证券公司", PLAIN, None, set()),
+    *(("张三 明细", ways(words, "银行付款"), None, set()) for words in ("分配工资", "预提工资", "工资结算", "本月工资", "工资")),
+    ("合成银行存款账户明细", PLAIN, "贷", {"HELD"}), ("活期存款账户交易明细", PLAIN, "贷", {"HELD"}),
+    ("合成小额贷款有限公司 活期账户明细", PLAIN, None, set()), ("Statement  Overdraft limit 0.00", PLAIN, None, set()),
     # A refund of a purchase moves the other way and is no sign.
     ("明细", [("消费退款", move) for _, move in PLAIN], None, set()),
 ])
@@ -336,17 +348,42 @@ def test_a_second_balance_column_is_not_answered_on_the_heading_alone(same):
     assert standing(sheet, 5) == ({"OWED"} if same else set())
 
 
-@pytest.mark.parametrize("title, stand", [("明细", {"OUT": 3, "IN": 4}), ("合成银行活期明细", {})])
-def test_what_raises_a_debt_was_paid(title, stand):
-    """增加 and 减少 name no way by themselves: on a debt a purchase raises the figure and is money out."""
-    sheet = {row: {1: cells[1], 2: cells[2], 3: "增加", 4: "减少", 5: "余额"} if row == 2 else cells for row, cells in book(title, ways("消费", "还款")).items()}
-    notes = ways("消费", "还款")
-    for row, (_, move) in enumerate(notes, 3):
-        cells = sheet[row]
-        sheet[row] = {1: cells[1], 2: cells[2], (4 if move[0] == "-" else 3): cells[3], 5: cells[4]}
-    shape = table_shape.read(sheet)
+def split(title, notes, up, down, *, before=False, first="1000.00"):
+    """The same postings with one column for what raises the balance (3) and one for what lowers it (4), the balance in 5."""
+    from decimal import Decimal
+
+    at, sheet = Decimal(first), {1: {1: title}, 2: {1: "日期", 2: "摘要", 3: up, 4: down, 5: "交易前余额" if before else "余额"}}
+    for day, (words, move) in enumerate(notes, 1):
+        stood, at = at, at + Decimal(move)
+        sheet[day + 2] = {1: f"2025-01-{day:02d}", 2: words, (4 if move[0] == "-" else 3): move.lstrip("-"), 5: str(stood if before else at)}
+    return sheet
+
+
+def told(sheet):
+    """{column: which way the program says its sums went, "?" where it doesn't}, never both."""
+    shape, found = table_shape.read(sheet), {}
     for column in (3, 4):
         said = review.lines(shape, sheet, column)
-        close = {one: said[one][0].stands for one in ("IN", "OUT")}
-        want = next((one for one, at in stand.items() if at == column), None)
-        assert close == ({one: "for" if one == want else "against" for one in close} if want else dict.fromkeys(close, "unknown"))
+        ways_ = [one for one in ("IN", "OUT") if said[one][0].stands == "for"]
+        assert len(ways_) < 2
+        found[column] = ways_[0] if ways_ else "?"
+    return found[3] + found[4]
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("title, notes, names, way", [
+    ("合成银行活期明细", PLAIN, ("增加", "减少"), "INOUT"),
+    # On a debt a purchase raises the figure and is money out. It takes both ways to show one.
+    ("明细", ways("消费", "还款"), ("增加", "减少"), "OUTIN"), ("合成银行活期明细", ways("消费", "还款"), ("增加", "减少"), "??"),
+    ("商户结算明细", ways("消费", "提现"), ("入账金额", "出账金额"), "??"), ("明细", ways("京东商城", "本人"), ("增加", "减少"), "??"),
+    ("合成小额贷款有限公司 交易明细", PLAIN, ("汇入", "汇出"), "??"), ("合成小额贷款有限公司 交易明细", PLAIN, ("进账", "出账"), "??"),
+    ("Statement  Overdraft limit 0.00", PLAIN, ("Added", "Taken"), "??"),
+    # No money at all, or somebody else's.
+    ("应收账款明细 合成客户", PLAIN, ("增加", "减少"), "??"), ("供应商往来明细", PLAIN, ("增加", "减少"), "??"), ("理财持仓变动", ways("申购", "赎回"), ("增加", "减少"), "??"),
+    ("明细", ways("工资", "消费"), ("增加", "减少"), "INOUT")])
+def test_which_way_a_column_went_is_told_only_where_the_table_shows_whose_the_balance_is(title, notes, names, way, before):
+    sheet = split(title, notes, *names, before=before)
+    shape = table_shape.read(sheet)
+    assert shape.reading.before == before
+    # A balance before the posting is no proof of money held for the import either; it may leave the way open, never turn it.
+    assert told(sheet) == ("??" if before and way == "INOUT" else way)
