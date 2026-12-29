@@ -405,3 +405,16 @@ def test_an_unread_heading_asks_only_for_what_the_row_does_not_say():
                                            ("对方附言", "订单2024110922001412345678"), ("对方说明", "110101199001011234"), ("对方证件号码", "110101199001011234"), ("对方行名", "虚构银行100000000001")])
 def test_what_is_about_the_other_party_and_not_the_party_asks_nothing(heading, cell):
     assert questions(read(["账号", heading], [[OWN, cell], [OWN, cell]])) == [None, None]
+
+
+@pytest.mark.parametrize("cell", ["账号:{}", "对方卡号：{}", "{}人民币", "{} (无)", "{} CNY", "{}"])
+def test_a_label_or_a_currency_beside_the_number_is_no_part_of_the_account(cell):
+    numbers = ["6000990000000000011", "6000990000000000012"]
+    lines = ["账号,对方,交易时间,交易金额,借贷标志"] + [f"6200990000000000001,{cell.format(number)},2024-03-0{n} 09:30:05,{n}.25,贷" for n, number in enumerate(numbers, 1)]
+    plan = table_import.parse(io.BytesIO("\n".join(lines).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    assert [row["payer_account"] for row in plan["rows"]] == numbers
+
+
+@pytest.mark.parametrize("cell, name", [("6000990000000000011(虚构贸易(上海))", "虚构贸易(上海)"), ("虚构甲|6000990000000000011", "虚构甲")])
+def test_brackets_and_bars_around_a_name_are_no_part_of_it(cell, name):
+    assert table_import._party_parts(cell) == ("6000990000000000011", name)

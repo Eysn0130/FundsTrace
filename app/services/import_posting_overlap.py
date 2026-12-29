@@ -2492,15 +2492,24 @@ _CLOCK_NOTE = re.compile(r"原表的(?:时刻)?「(.+?)」")
 
 
 def _written_clock(details):
-    """The clock a row writes that its time does not use (``structure_notes["clock"]``): one to the second as a number,
-    one nobody can read, or to the minute, as a text, which may be any other; "" for none."""
+    """The clock a row writes that its time does not use (``structure_notes["clock"]``), as it reads and not as it is
+    written: 93005, 093005 and 09:30:05.123 are 09:30:05. One to the minute, one nobody can read, and midnight, which a
+    bank may write for a clock it does not know, say so (时刻 …); "" for none."""
     notes = details.get(table.table_structure_reading.DETAIL_FIELD)
     notes = json.loads(notes) if isinstance(notes, str) else notes
     if not (match := _CLOCK_NOTE.match((notes or {}).get("clock") or "")):
         return ""
     text = table._plain_stamp(match[1])
-    clock = None if "认不出" in notes["clock"] else (stamp.time() if (stamp := table._time(text)) else table.table_financial.clock(text))
-    return f"{clock:%H:%M:%S}" if clock is not None and (clock.second or text.count(":") > 1) else f"时刻 {match[1]}"
+    figures = re.sub(r"\.0+$|[:：]|\.\d+$", "", text) if re.fullmatch(r"\d{5,6}(?:\.\d+)?|\d{1,2}[:：]\d\d[:：]\d\d(?:\.\d+)?", text) else ""
+    clock = None
+    if figures and (figures := figures.zfill(6)) < "240000" and figures[2:4] < "60" and figures[4:] < "60":
+        clock = f"{figures[:2]}:{figures[2:4]}:{figures[4:]}"
+    elif "认不出" not in notes["clock"] and (found := stamp.time() if (stamp := table._time(text)) else table.table_financial.clock(text)):
+        clock = f"{found:%H:%M:%S}" if found.second or text.count(":") > 1 else None
+        text = f"{found:%H:%M}"
+    if clock and clock != "00:00:00":
+        return clock
+    return f"时刻 {clock or text}"
 
 
 def _written_clocks(plan):
@@ -4659,7 +4668,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), texts,
                       scope if _declared(scope) else None].append(
                     (pos, item, member, number, original, _issued_numbers(cells), scope, _unnamed_texts(unnamed)))
-            for records in alike.values():
+            # A registered payment is taken once per file, whatever number or clock its rows write beside: {file: {flow:
+            # the group that takes it}}, first those a record is registered on already.
+            taken = defaultdict(dict)
+            for kind, records in alike.items():
+                for pos, item, member, number, *_ in records:
+                    if (at := replays.get(pos) or (written_again(item, member, number) or (0, None))[1]) is not None:
+                        taken[file_of(member)].setdefault(at, kind)
+            for kind, records in alike.items():
                 records.sort(key=lambda record: record[0])
                 # The postings of each member: occurrences of one evidence
                 # member under an issued number, or under one balance, are one
@@ -4735,7 +4751,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                 plan.setdefault(_REFERENCE_HOLDS, {})[record[0]] = True
                                 held.add(record[0])
                             continue
-                        slot = next((slot for slot in [("flow", fid) for fid in targets] + new_slots if slot not in used), None)
+                        mine_taken = taken[file_of(leader[2])]
+                        slot = next((slot for slot in [("flow", fid) for fid in targets if mine_taken.get(fid, kind) == kind] + new_slots
+                                     if slot not in used), None)
                         if slot is not None and slot[0] == "new":
                             # Another member's posting of this upload: a time written
                             # otherwise is one reading only for a copy, as beside a
@@ -4753,6 +4771,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             slot = ("new", leader[0])
                             new_slots.append(slot)
                         used.add(slot)
+                        if slot[0] == "flow":
+                            mine_taken[slot[1]] = kind
                         for record in posting:
                             if slot[0] == "flow":
                                 archive_join[record[0]] = slot[1]
