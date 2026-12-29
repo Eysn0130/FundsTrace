@@ -50,11 +50,11 @@ def dated_rows(parser, profile, found, region_rows, width):
     return dated
 
 
-def _each_row_one_payment(parser, found, columns, rows):
+def _each_row_one_payment(parser, headers, found, columns, rows):
     """Whether 本期收入 and 本期支出 state payments, not the sums of a day or a month: every row writes one of the
     two, and with it a clock, a serial number or the other party, which no sum has."""
     beside = [item["index"] for field in ("time_part", "trade_no", "counter_account", "counter_name") for item in found.get(field, ())]
-    beside += [index for index, clock in enumerate(_clock_columns(parser, rows)) if clock]
+    beside += _clock_columns(parser, rows, headers, found)
 
     def moves(row, index):
         text = parser._text(row[index]).strip()
@@ -116,7 +116,7 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
         _prove_same_entry(parser, found, dated())
     if region_rows is not None and any(columns.get(field) and columns[field][0][1] in _OF_THE_PERIOD for field in _SIDES):
         pair = [found[field][0]["index"] for field in _SIDES if found.get(field)]
-        if len(pair) == 2 and not _each_row_one_payment(parser, found, pair, dated()):
+        if len(pair) == 2 and not _each_row_one_payment(parser, headers, found, pair, dated()):
             for field in _SIDES:
                 if columns.get(field) and found[field][0]["index"] == columns[field][0][0]:
                     del found[field]
@@ -268,10 +268,28 @@ def _identity_card(number):
     return "10X98765432"[sum(int(digit) * 2 ** (17 - at) for at, digit in enumerate(number[:17])) % 11] == number[17]
 
 
-def _clock_columns(parser, rows):
-    """For each column whether every cell it writes in a payment is a clock with its colon."""
-    return [bool(texts := [text for row in rows if (text := parser._text(row[index]).strip())])
-            and all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) for text in texts) for index in range(len(rows[0]) if rows else 0)]
+_NAMES_CLOCK = re.compile(r"时间|時間|时刻|時刻|时点|时分|钟|(?<![a-z])(?:time|clock|hms)(?![a-z])|time$", re.I)
+_NAMES_A_SUM = re.compile(r"额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
+
+
+def _clock_columns(parser, rows, headers, found):
+    """The columns whose every written cell in these rows is a clock.
+
+    Figures alone never make one: 100000.00 is 10:00:00 as a workbook may write it, and a credit line. Their heading
+    must name a time, or another cell of the column write its clock with a colon. A column read as anything but a time
+    is none."""
+    placed = {item["index"] for field, items in found.items() if field not in ("trade_time", "time_part") for item in items if "index" in item}
+    clocks = []
+    for index, header in enumerate(headers):
+        if index in placed:
+            continue
+        texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())]
+        if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) for text in texts):
+            continue
+        name = parser._norm(parser._text(header))
+        if any(re.search("[:：]", text) for text in texts) or _NAMES_CLOCK.search(name) and not _NAMES_A_SUM.search(name):
+            clocks.append(index)
+    return clocks
 
 
 def _day_columns(parser, rows):
@@ -310,18 +328,19 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     items = found.get("trade_time", ())
     if not items or any(item.get("time_format") for item in (*items, *found.get("time_part", ()))):
         return
-    ahead = Counter(index for row in region_rows[0][region_rows[1]:region_rows[1] + 40] for index, cell in enumerate(row or ())
-                    if _COLON_CLOCK.fullmatch(parser._plain_stamp(parser._text(cell).strip())))
+    # Any cell written as a clock: the rows of payments are not known yet, and a line between them may write another word.
+    ahead = {index for row in region_rows[0][region_rows[1]:region_rows[1] + 40] for index, cell in enumerate(row or ())
+             if (text := parser._text(cell).strip()) and _COLON_CLOCK.fullmatch(parser._plain_stamp(text))
+             and (re.search("[:：]", text) or index < len(headers) and _NAMES_CLOCK.search(parser._norm(parser._text(headers[index]))))}
     if not ahead:
         return
     _late_day(parser, headers, profile, found, ahead)
     items = found["trade_time"]
     rows = dated()
-    clocks = [index for index, clock in enumerate(_clock_columns(parser, rows)) if clock]
+    clocks = _clock_columns(parser, rows, headers, found)
     names = [parser._norm(parser._text(header)) for header in headers]
     clocks = [index for index in clocks if not _OTHER_CLOCK.search(names[index])]
-    placed = {item["index"]: field for field, held in found.items() for item in held if "index" in item}
-    if len(clocks) != 1 or placed.get(clocks[0]) not in (None, "trade_time", "time_part"):
+    if len(clocks) != 1:
         return
     [clock] = clocks
     days = _day_columns(parser, rows)
