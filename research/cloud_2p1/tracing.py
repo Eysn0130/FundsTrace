@@ -2,6 +2,7 @@
 from datetime import datetime, time
 
 from app import principal
+from . import identity
 
 
 def allocate(opening, rows):
@@ -43,7 +44,7 @@ def trace(window):
         if target["id"] != line.id:
             raise ValueError("misbound target")
         shares.append((line.peer, target["min"], target["max"]))
-    known = all(isinstance(r.peer, str) and r.peer.strip() for r in rows)
+    known = all(identity.known(r.peer) for r in rows)
     certain = all(low == high == r.amount for (_, low, high), r in zip(shares, rows[1:], strict=True))
     return {"status": "open_peer" if not known else "destination" if certain else "range",
             "shares": shares, "currency": window.currency, "targets": list(window.manifest[1:]),

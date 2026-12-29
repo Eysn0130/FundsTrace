@@ -9,7 +9,7 @@ from hashlib import sha256
 import re
 
 from app import mirror_pairs
-from . import books
+from . import books, identity
 
 
 def flatten(files):
@@ -51,7 +51,7 @@ def check(files):
     if rows[index][0] == rows[other][0]:
         return stop("one_book")
     b = rows[other][2]
-    if ((a.flag, b.flag) != ("借", "贷") or a.owner == b.owner or not a.owner or not b.owner
+    if ((a.flag, b.flag) != ("借", "贷") or a.owner == b.owner or not identity.known(a.owner) or not identity.known(b.owner)
             or (a.peer, b.peer) != (b.owner, a.owner)):
         return stop("endpoints")
     if (a.currency != b.currency or a.currency not in {"CNY", "USD"} or a.amount != b.amount
@@ -94,8 +94,8 @@ def cancellations(files):
             if back.memo == "转账":
                 continue
             previous = file[:i]
-            if (back.memo != "冲正" or back.flag != "贷" or not previous or not back.peer
-                    or not back.owner or back.currency not in {"CNY", "USD"}):
+            if (back.memo != "冲正" or back.flag != "贷" or not previous or not identity.known(back.peer)
+                    or not identity.known(back.owner) or back.currency not in {"CNY", "USD"}):
                 raise ValueError("unverified reversal")
             original = previous[-1]
             matching = [p for p in file if (p.owner, p.currency, p.amount, p.peer) ==
