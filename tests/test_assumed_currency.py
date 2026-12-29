@@ -363,6 +363,23 @@ def test_the_answer_reaches_the_other_partys_book(client, make_case):
     assert two_books(case) == ({"USD": sum(before.values())}, asked)
 
 
+def test_a_file_of_two_accounts_takes_an_answer_for_each(client, make_case):
+    case, one, two, says = int(make_case("told, two accounts")), account(0), account(1), ("balance",)
+    first, second = rows(4), rows(5, first=1300)
+    both = written(one, first, NONE, says) + written(two, second, NONE, says).split("\n", 1)[1]
+    brought(client, case, {one: written(one, first[:1], "USD", says), two: written(two, second[:1], "USD", says)}, {one: both})
+    listing = f"/api/v1/cases/{case}/currency-questions"
+    items = client.get(listing).raise_for_status().json()["items"]
+    assert [(item["account"], item["rows"], item["proven"]) for item in items] == [(one, 3, "USD"), (two, 4, "USD")]
+    assert source_ledger.question_counts(source_ledger.open_questions(case)) == {"CNY": 2}
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["currency_files"] == {"waiting": 2, "answered": 0}
+    client.post(f"/api/v1/cases/{case}/imports/{items[1]['source_id']}/answers", json={"answers": [
+        {"member_path": items[1]["member_path"], "source_row": items[1]["source_row"], "field": "currency", "value": "USD"}]}).raise_for_status()
+    assert {own: found[0] for own, found in counted(case).items()} == {one: {"USD": 1, "CNY": 3}, two: {"USD": 1, "CNY": 4}}
+    assert two_books(case) == ({"USD": 6, "CNY": 3}, 0)
+    assert [(item["account"], item["value"]) for item in client.get(listing).json()["items"]] == [(one, None), (two, "USD")]
+
+
 def test_the_answer_stands_when_the_file_that_raised_the_question_is_withdrawn(client, make_case):
     case, own, says = int(make_case("told, then withdrawn")), account(0), ("balance",)
     found = rows(5)
