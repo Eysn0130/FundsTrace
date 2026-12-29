@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 HERE = Path(__file__).resolve().parents[1]
 CASE = HERE.parents[1] / "docs/examples/harbor-path"
 CSV = CASE / "fundstrace-synthetic.csv"
-EXCEL = HERE / "assets/yunshan.xlsx"
+EXCEL = HERE / "editor/archive/assets/yunshan.xlsx"
 
 
 def check():

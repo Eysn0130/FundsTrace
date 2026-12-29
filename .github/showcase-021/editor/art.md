@@ -1,6 +1,8 @@
+> 已退役 · 仅作内部 QA。全部三案与主线均已撤下。
+
 # 三次读图 · 第一轮
 
-[三路汇入](graph.webp) · [两笔同额](pair.webp) · [从导出倒查](export.webp)
+[三路汇入](archive/graph.webp) · [两笔同额](archive/pair.webp) · [从导出倒查](archive/export.webp)
 
 左为 1280 CSS 像素，右为 390。均为静态构图试排，按钮是候选文案。素材来自本次 0.2.1 合成预览。按 [研究记录](references.md) 评阅。
 
