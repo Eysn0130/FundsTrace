@@ -1838,7 +1838,7 @@ def member_rows(source, session, member_path, encoding, sheet, last, profile):
 def settle_headers(case_id, import_id, preview):
     """Rules first: the heading row of a member no heading was found in, where the whole table bears it out."""
     from .. import import_ready_evidence, imports
-    from . import import_readings
+    from . import import_readings, table_layout
 
     summary = preview.get("table_summary") or {}
     members = {member["member_path"]: member for member in summary.get("members", ()) if member.get("role") == "table"}
@@ -1869,23 +1869,24 @@ def settle_headers(case_id, import_id, preview):
                 rows = member_rows(source, session, path, encoding, sheet, last, profile)
                 if not rows:
                     continue
-                opened = (header := import_readings.header_row(rows, profile)) is None
-                if opened:
-                    header = import_readings.open_header(rows, profile)
-                if header is not None:
-                    chosen.append((path, header, last, encoding, sheet, rows[header], opened))
+                for version, find in ((import_readings.HEADER_VERSION, import_readings.header_row),
+                                      (import_readings.OPEN_HEADER_VERSION, import_readings.open_header),
+                                      (import_readings.SHAPE_HEADER_VERSION, table_layout.header)):
+                    if (header := find(rows, profile)) is not None:
+                        chosen.append((path, header, last, encoding, sheet, rows[header], version))
+                        break
     except (OSError, ServiceError):
         chosen = []
     before = preview
     try:
         for start in range(0, min(len(chosen), RULE_BATCH * RULE_ATTEMPTS), RULE_BATCH):
             receipts = []
-            for path, header, last, encoding, sheet, headings, opened in chosen[start:start + RULE_BATCH]:
+            for path, header, last, encoding, sheet, headings, version in chosen[start:start + RULE_BATCH]:
                 scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
                          "region_last_row": last, "preview_revision": revision}
                 position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
                 _stage(case_id, import_id, revision, position, {
-                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, opened=opened),
+                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, version=version),
                     "encoding": encoding, "sheet": sheet})
                 receipts.append(position)
             try:
@@ -2068,7 +2069,137 @@ def apply_rules(case_id, import_id, preview):
                 not _waits(preview, result,
                            json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
             preview = result
+    if suggest_layouts(case_id, import_id, preview) and preview.get("automatic") is True:
+        preview["automatic"] = False  # nothing of it counts yet, and one confirmation completes it
     return preview
+
+
+def _shaped(session):
+    """The regions whose heading row the table's cells alone gave (table_layout.header)."""
+    from .. import import_column_decision
+    from . import import_readings
+
+    return {(item["member_path"], item["header_row"])
+            for item in import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
+            if item["reading"] == import_readings.HEADER
+            and item["decision"]["proof"]["version"] == import_readings.SHAPE_HEADER_VERSION}
+
+
+def _unread(case_id, import_id, preview, layout):
+    """The tables of a file of which nothing counts, one heading each, read whole: (member, heading row, last row, rows,
+    encoding, sheet), as far as an import's own request may read."""
+    from .. import imports
+
+    session, _manifest, revision, members, regions, _reserved, _open_cells = layout
+    summary = preview.get("table_summary") or {}
+    if summary.get("accepted"):
+        return  # some table of this file counts already: which one cannot be told from here
+    known, single = {member["member_path"]: member for member in summary.get("members", ())}, {}
+    for document in summary.get("documents", ()):
+        if len(document.get("header_rows") or ()) == 1 and type(document.get("source_rows")) is int:
+            single[document["member_path"], document["header_rows"][0]] = document
+    asked = sorted(regions.keys() & single.keys(), key=lambda key: (members.index(key[0]), key[1]))
+    cells, started, profile = 0, time.monotonic(), imports._table_profile(session)
+    if not asked:
+        return
+    try:
+        with imports._source(session, snapshot=True) as source:
+            for member, header in asked[:RULE_BATCH]:
+                document, last = single[member, header], single[member, header]["source_rows"]
+                if time.monotonic() - started > RULE_SECONDS or cells + last > RULE_ROWS:
+                    break
+                cells += last
+                encoding, sheet = known[member]["encoding"], document.get("sheet", "")
+                rows = member_rows(source, session, member, encoding, sheet, last, profile)
+                if not _live(case_id, import_id, revision):
+                    return
+                if rows and header in rows:
+                    yield member, header, last, rows, encoding, sheet
+    except (OSError, ServiceError) as error:
+        _log.info("unread tables not read: %s", type(error).__name__)
+
+
+def suggest_layouts(case_id, import_id, preview):
+    """Fill in the columns of a table of which nothing counts for want of its money (table_layout), for the user to
+    confirm. No model is asked, and the preview stays as it is."""
+    from .. import imports
+    from . import table_layout
+
+    if (layout := _layout(case_id, import_id, preview)) is None:
+        return 0
+    session, revision, members, reserved, count = layout[0], layout[2], layout[3], layout[5], 0
+    for member, header, last, rows, encoding, sheet in _unread(case_id, import_id, preview, layout):
+        chosen = table_layout.columns(rows, imports._table_profile(session), header)
+        left = _still_open(json.loads(session["request_json"] or "{}"), member, header, chosen, reserved.get((member, header), {}))
+        scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
+                 "region_last_row": last, "preview_revision": revision}
+        prefix = f"{revision[:12]}:{members.index(member)}:{header}:layout"
+        for field, column in left.items():
+            _stage(case_id, import_id, revision, f"{prefix}:{field}", table_layout.staged(
+                scope, rows[header], field, column, chosen, encoding, sheet))
+        count += len(left)
+    return count
+
+
+def _still_open(request, member, header, chosen, taken):
+    """``chosen`` {field: column} without what this import has settled already, by a decision or by the headings the
+    parser reads (``taken``: {column: its fields}); {} where either says otherwise."""
+    from .. import import_column_decision as decisions
+
+    settled = {item["field"]: item["column"] for item in decisions.frozen(request)
+               if (item["member_path"], item["header_row"]) == (member, header)}
+    if any(settled.get(field, column) != column or column in settled.values() and field not in settled
+           or taken.get(column) and field not in taken[column] for field, column in chosen.items()):
+        return {}
+    return {field: column for field, column in chosen.items() if field not in settled and not taken.get(column)}
+
+
+def _table_questions(case_id, import_id, preview, layout, policy, analysis, queue):
+    """({key: item}, [(position, key, reason)]) for the tables the rules left unread and the program offers no layout
+    for: one item asks all of a table (`table_ask`); a table no answer could settle is asked nothing, and says why."""
+    from .. import imports
+    from . import table_ask, table_item, table_layout
+
+    session, revision, members, reserved = layout[0], layout[2], layout[3], layout[5]
+    profile, items, left = imports._table_profile(session), {}, []
+    for member, header, last, rows, encoding, sheet in _unread(case_id, import_id, preview, layout):
+        money = {field for fields in reserved.get((member, header), {}).values() for field in fields}
+        if money & table_import._MODEL_COVERS["amount"] or table_layout.columns(rows, profile, header):
+            continue  # the rules know the money, or the program lays the table out: something else keeps it
+        position, key = f"{revision[:12]}:{members.index(member)}:{header}:amount", (member, header, "amount")
+        asked = table_ask.question(rows, profile, header, taken := reserved.get((member, header), {}))
+        if isinstance(asked, str):
+            left.append((position, key, asked))
+            continue
+        scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
+                 "region_last_row": last, "preview_revision": revision}
+        items[key] = table_item.make(case_id, import_id, revision, profile, analysis, position, scope, rows[header],
+                                     asked, encoding, sheet, queue, taken)
+    return items, left
+
+
+def read_with(case_id, import_id, revision, scope, columns, taken, use):
+    """What ``use`` makes of the original read through the ordinary parser with these columns as the user would confirm
+    them, or "stale". Never under the database lock: it can take as long as the preview's own read."""
+    from .. import import_column_decision as decisions, imports
+    from . import table_layout
+
+    current = _current(case_id, import_id, revision)
+    if current is None or current[0]["sha256"] != scope["source_sha256"]:
+        return "stale"
+    session = current[0]
+    request = json.loads(session["request_json"] or "{}")
+    chosen = [{"member_path": scope["member_path"], "header_row": scope["header_row"], "field": field, "column": column,
+               "basis": decisions.CONFIRMED, "proof_kind": "none", "decision": {"basis": table_layout.BASIS, "agreement": {}}}
+              for field, column in _still_open(request, scope["member_path"], scope["header_row"], columns, taken).items()]
+    if not chosen:
+        return None
+    try:
+        found = import_assessed._reader(session, request, imports._table_profile(session))(
+            [*decisions.frozen(request), *chosen], use)
+    except (ServiceError, table_import.TableImportError):
+        found = None
+    return "stale" if _current(case_id, import_id, revision) is None else found
 
 
 def _balance_columns(case_id, import_id, preview):
@@ -2091,9 +2222,10 @@ def _balance_columns(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts, looked, started = [], False, time.monotonic()
+    apart = _shaped(session)  # there the balance alone would choose the amount
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
-                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > (
+                if set(fields) & set(RULE_FIELDS) and key not in apart and key in ends and ends[key] - key[1] > (
                     import_balance_proof.FLAG_STEPS if "direction" in fields else import_balance_proof.MIN_STEPS)]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
@@ -2141,7 +2273,7 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     with db.transaction():
         analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
-    items, remembered, texts = {}, {}, {}
+    items, remembered, texts, offered = {}, {}, {}, {}
     for position, key, columns, scope, headings in asks:
         member, header, code = key
         region = (member, header)
@@ -2170,8 +2302,15 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         if "direction" not in fields:
             columns, scope = _first_only(columns, scope)
         entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
+        offered[key] = set(fields)
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
                            {**scope, "fields": fields}, headings, queue, entry)
+    tables, unasked = _table_questions(case_id, import_id, preview, layout, policy, analysis, queue) if layout else ({}, [])
+    # A table asked as a whole is not asked again column by column for its money.
+    whole = {key[:2] for key in tables}
+    items = {key: item for key, item in items.items() if key[:2] not in whole or not offered[key] & (
+        import_assessed.CHAINED | {"trade_time"})}
+    items.update(tables)
     # A column left out only because it is no marker has nothing open once the marker is remembered.
     skipped = [(position, key, reason) for position, key, reason in skipped
                if not (reason == SHAPE_VETO and "direction" in remembered.get(key[:2], ())
@@ -2193,6 +2332,10 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
     _prune(case_id)
     if not current:
         return 0
+    for position, _key, reason in unasked:
+        registry.record(case_id, DOMAIN, position, outcome="undecided", reason=reason,
+                        binding_sha256=sha256(f"{DOMAIN}:{position}:{reason}".encode()).hexdigest(),
+                        counts={"models_asked": 0, "stopped_by_arithmetic": 1})
     for position, _key, reason in skipped:
         registry.record(case_id, DOMAIN, position, outcome="undecided", reason=reason,
                         binding_sha256=sha256(f"{DOMAIN}:{position}:{reason}".encode()).hexdigest())

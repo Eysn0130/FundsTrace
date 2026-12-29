@@ -24,6 +24,7 @@ from itertools import chain, combinations, islice, pairwise, takewhile, zip_long
 import json
 from pathlib import Path
 import re
+import sys
 import typing
 import unicodedata
 import zipfile
@@ -43,7 +44,7 @@ from . import original_currency, table_quotes, table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement
+from . import identity_complement, table_unseen_headings
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
 )
@@ -3062,6 +3063,19 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 if table_structure_reading.clocks_and_parties() else _JOINT_COUNTERPARTY))
         _late_fields(headers, profile, found, {base: field for header in headers
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
+    if reading and table_structure_reading.clocks_and_parties():
+        rows = []
+
+        def dated():
+            if not rows and region_rows is not None:
+                rows.append(table_unseen_headings.dated_rows(sys.modules[__name__], profile, found, region_rows, len(headers)))
+            return rows[0] if rows else []
+        if region_rows is not None:
+            table_unseen_headings.pair_clock(sys.modules[__name__], headers, profile, found, region_rows, dated)
+        table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
+        if region_rows is not None:
+            table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, dated)
+            table_unseen_headings.read_reversing_note(sys.modules[__name__], headers, found, dated)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -11794,6 +11808,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         stated_status = [*(_text(_value(row, item)) for item in status_candidates),
                          *(_text(row[index]) for index, _heading in amount_sign.get("status_columns", ()) if index < len(row))]
 
+        codes, coded_outcomes = amount_sign.get("legend") or ({}, {})
+
         def reported(text):
             # A status I or A that the source says nothing about is no record of the outcome.
             return "" if _no_entry(text) or amount_sign.get("status_unexplained") and table_status.unexplained(text) else text
@@ -11804,8 +11820,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                   else "unknown_code" if item.get("numeric_status_policy") == "unknown"
                   else "") for item in status_candidates]
         cells += [(heading, reported(_text(row[index])) if index < len(row) else "", table_status.outcome_heading(heading))
-                  for index, heading in amount_sign.get("status_columns", ())]
+                  for index, heading in amount_sign.get("status_columns", ()) if index not in coded_outcomes]
+        # A code that the source explains itself says what its meaning says (A=交易成功；D=交易未成功).
+        cells = [cell for cell, item in zip(cells, status_candidates) if item["index"] not in coded_outcomes] + cells[len(status_candidates):]
+        cells += [("交易状态", table_unseen_headings.outcome(codes, _text(row[index]) if index < len(row) else ""), "state")
+                  for index in coded_outcomes]
+        status_places += [(index, heading) for index, heading in coded_outcomes.items() if (index, heading) not in status_places]
         for index, heading in amount_sign.get("report_columns", ()):
+            if index in coded_outcomes:
+                continue
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
             if text and (table_status.told_failure(heading, text)
@@ -14544,6 +14567,9 @@ ADMITTED_RULE_COLUMN = object()
 # The other party's account told by a second book of the case, taken by the check or confirmed by the user: only a cell
 # that writes a whole account number gives its row one. The evidence reads MODEL_COLUMN_BASIS or the user's own.
 ADMITTED_PARTY, CONFIRMED_PARTY = object(), object()
+# A column of the filled-in layout (decisions/table_layout.py) the user confirmed: its heading is one no rule knows.
+# The evidence reads the user's own.
+CONFIRMED_LAYOUT = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -15229,7 +15255,7 @@ def summary_heading(heading):
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
-        index, by_chain = column - 1, basis == RULE_COLUMN_BASIS
+        index, by_chain, layout = column - 1, basis == RULE_COLUMN_BASIS, basis is CONFIRMED_LAYOUT
         whole = basis is ADMITTED_PARTY or basis is CONFIRMED_PARTY
         if whole and field != "counter_account":
             raise ModelColumnError("所选列用途与已核对的原列冲突")
@@ -15246,13 +15272,13 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif basis is ADMITTED_COLUMN or basis is ADMITTED_PARTY:
             basis = MODEL_COLUMN_BASIS
-        elif basis is CONFIRMED_PARTY:
+        elif basis is CONFIRMED_PARTY or layout:
             basis = "manual_override"
         elif basis is ADMITTED_RULE_COLUMN:
             basis = RULE_COLUMN_BASIS
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
-        if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
+        if field in _MODEL_CONFIRM_HEADINGS and not by_chain and not layout and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
                 and field != unfamiliar_use(  # What the column writes is checked before a model's choice, and the user may name any.
                     _text(headers[index]), candidates, profile, written=True, unit_written=True)
@@ -18003,6 +18029,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     status_unexplained = exported_codes and not table_status.explains_codes(
         cell for sheet in sheets for row in sheet["rows"] for cell in row or () if isinstance(cell, str)) and not any(
         _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
+    outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
+        sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
+    coded_columns = {}
     letters_turned = exported_codes and table_amount_sign.turns_letters(
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
@@ -18911,6 +18940,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
+                                 "legend": (outcome_codes, _carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
+                                                                    lambda: table_unseen_headings.legend_columns(
+                                                                        sys.modules[__name__], headers, candidates, raw_rows, outcome_codes))),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,

@@ -393,6 +393,22 @@ _BLOCK = {True: re.compile("|".join(BLOCK_NEGATIVE)), False: re.compile("|".join
 _PERSPECTIVE = re.compile(r"视角|口径|相反|反记|反向|对方|对手|對方|對手")
 _SIGN_WORDS = re.compile(r"正负|正負|符号|符號|正数|负数|正數|負數|正值|负值|負值|负号|負號|正号|正號")
 
+# Read since table-structure-reading-v25. 冲回 says so as 冲账 does: only beside an original that is proven.
+_LATER_REVERSAL = re.compile(r"红冲|冲红|红字冲|(?<![a-z])revers(?:al|ed)(?![a-z])", re.I)
+_LATER_OFFSET = re.compile("冲回|沖回")
+_LATER_DENIED = re.compile(r"(?:(?:未|非|不|没有|没|并未|尚未|未经|未被|不予|不得|不可|无法|不能)\s*|无|無)(?:红冲|冲红|红字冲|冲回|沖回)|"
+                           r"(?<![a-z])(?:non|not|no|un|never|without|cannot|can't)[\s_-]*(?:be(?:en)?\s*)?revers\w*|"
+                           r"(?:红冲|冲红|冲回|沖回|revers(?:al|ed))\s*(?:交易|操作)?\s*(?:失败|未成功|不成功|未完成|处理中|待定|待确认|failed|rejected|declined|pending)|"
+                           r"(?:红冲|冲回|沖回|reversal)\s*(?:手续费|工本费|申请|说明|通知|fee|request)", re.I)
+_LATER_ORIGINAL_NUMBER = re.compile(
+    r"原(?:交易|业务|核心|凭证)?(?:流水|编号|序号|单号)号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
+
+
+def _later_words():
+    from . import table_structure_reading
+    return table_structure_reading.clocks_and_parties()
+
+
 DECIDED = "decided"
 CONFLICT_STATUS = "conflict"
 UNDECIDED = "undecided"
@@ -406,14 +422,15 @@ def reversal(text):
     if table_status.action(text) in {"hold", "unclear"}:
         return False
     return any(_REVERSAL.search(cell) or _REVOKED.search(_NOT_REVOKED.sub(" ", cell))
-               for cell in text.split("；") if not _either(cell))
+               for cell in text.split("；") if not _either(cell)) or bool(
+                   _later_words() and _LATER_REVERSAL.search(_LATER_DENIED.sub(" ", text)))
 
 
 def offset(text):
     """Whether text says 冲账, which names a reversal only where its original is proven (_reversal_pairs)."""
     from . import table_status
     text = _FAILED.sub(" ", _NEGATED.sub(" ", text or ""))
-    return bool(_OFFSET.search(text)) and table_status.action(text) not in {"hold", "unclear"}
+    return bool(_OFFSET.search(text) or _later_words() and _LATER_OFFSET.search(_LATER_DENIED.sub(" ", text))) and table_status.action(text) not in {"hold", "unclear"}
 
 
 def _says(fact):
@@ -448,7 +465,7 @@ def came_back(text):
 
 def original_number(text):
     """The original's issued number a reversal's text states, or ""."""
-    found = _ORIGINAL_NUMBER.search(text or "")
+    found = _ORIGINAL_NUMBER.search(text or "") or _later_words() and _LATER_ORIGINAL_NUMBER.search(text or "") or None
     return found.group(1) if found and not placeholder_number(found.group(1)) else ""
 
 

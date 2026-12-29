@@ -391,7 +391,7 @@ def readings_digest():
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
                              table_cancellations.REFERENCE_READING, source_posting_scope.READING, import_readings.VERSION,
-                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.DAY_VERSION, pdf_tables.READING],
+                             import_readings.HEADER_VERSION, import_readings.OPEN_HEADER_VERSION, import_readings.SHAPE_HEADER_VERSION, import_readings.DAY_VERSION, pdf_tables.READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

@@ -1007,10 +1007,26 @@ def ask(provider, kind, places, active):
     packets = {place: [packet(kind, *place, order) for order in ORDERS] for place in dict.fromkeys(places)}
     if any(None in pair for pair in packets.values()):
         raise ValueError("a heading that is not asked about")
-    bodies = {place: [native._first_packet(*item) for item in pair] for place, pair in packets.items()}
-    digests = {place: [sha256(body).hexdigest() for body in pair] for place, pair in bodies.items()}
+    answered = ask_packets(provider, packets, active)
+    if answered is None:
+        return None
+    found = {}
+    for place, (answers, digests, receipts) in answered.items():
+        forward, backward = answers
+        read = Readings({tag: reading(kind, forward.get(tag), backward.get(tag)) for tag in gates.FIRST})
+        read.digests, read.receipts = digests, receipts
+        found[place] = read
+    return tuple(found[place] for place in places)
+
+
+def ask_packets(provider, packets, active):
+    """{place: (answers, request digests, receipts)}, each a tuple in the order of the place's packets, for
+    ``packets`` {place: [(material, question, options), ...]}: one unit under a queue's kept answers (`ask`).
+    None when `active` says the grant is gone."""
+    bodies = {place: [native._first_packet(*item) for item in items] for place, items in packets.items()}
+    digests = {place: [sha256(body).hexdigest() for body in items] for place, items in bodies.items()}
     kept = native._kept_first.get()
-    whole = kept is None or all((kept[1], digest) in kept[0] for pair in digests.values() for digest in pair)
+    whole = kept is None or all((kept[1], digest) in kept[0] for items in digests.values() for digest in items)
     if not whole:
         kept[0].clear()  # Part of a unit is none.
     found, pairs = {}, []
@@ -1031,15 +1047,12 @@ def ask(provider, kind, places, active):
                 transport = getattr(provider, "first_transport", None)
                 receipts.append(None if transport is None
                                 else native._transport_receipts(transport, digest, len(body)))
-            forward, backward = answers
-            read = Readings({tag: reading(kind, forward.get(tag), backward.get(tag)) for tag in gates.FIRST})
-            read.digests, read.receipts = tuple(digests[place]), tuple(receipts)
-            found[place] = read
+            found[place] = tuple(answers), tuple(digests[place]), tuple(receipts)
     finally:
         _cleared(provider)
     if not whole:
         kept[0].update(pairs)
-    return tuple(found[place] for place in places)
+    return found
 
 
 def _cleared(provider):

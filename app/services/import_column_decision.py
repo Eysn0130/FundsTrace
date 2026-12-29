@@ -64,6 +64,8 @@ RULE_BY = "rule"
 RULE_COLUMN = "rule_column_proof"
 ASSESSED = "assessed_column"
 CONFIRMED = "manual_override"
+# The filled-in layout of a table under unfamiliar words (decisions/table_layout.py): the user's to confirm, never taken unaided.
+LAYOUT = "table_layout"
 AGREED = import_agreement.AGREED
 
 
@@ -180,6 +182,8 @@ def regions(request):
             basis = table_import.ADMITTED_COLUMN if basis == VERIFIED else table_import.ADMITTED_RULE_COLUMN
         if told_by_second_book(entry):
             basis = table_import.ADMITTED_PARTY if _assessed(entry) else table_import.CONFIRMED_PARTY
+        if entry["decision"].get("basis") == LAYOUT:
+            basis = table_import.CONFIRMED_LAYOUT
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
             entry["column"], basis)
     return chosen or None
@@ -528,7 +532,7 @@ def suggestion(session, revision, position, staged):
         region = import_queue._whole_region(session["case_id"], session["import_id"], staged["scope"], explain_source=True)
         if import_queue._direction_refusal(region, staged["column"], require_pair=False):
             return None
-    if (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS and staged["basis"] != RULED
+    if (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS and staged["basis"] not in (RULED, LAYOUT)
             and (previous_question(staged) or staged["admission"] == "confirm_required")
             and not _confirmation_valid(session, revision, position, staged, explain_source=True)):
         return None
@@ -593,7 +597,7 @@ def _reading(case_id, import_id, session, request, choice, revision, original):
     """One staged unit or day order, settled again over the retained original now; None for a column choice.
     `original` opens the one verified copy a batch of choices reads its members from."""
     from . import imports
-    from .decisions import import_queue, import_readings
+    from .decisions import import_queue, import_readings, table_layout
 
     rows = db.q_raw("""select preview_revision, decision_json from import_column_decisions
                        where case_id=? and import_id=? and position=?""",
@@ -614,7 +618,8 @@ def _reading(case_id, import_id, session, request, choice, revision, original):
         rows = import_queue.member_rows(original(), session, scope["member_path"], staged["encoding"], staged["sheet"],
                                         scope["region_last_row"], profile) if bound else None
         find = {import_readings.HEADER_VERSION: import_readings.header_row,
-                import_readings.OPEN_HEADER_VERSION: import_readings.open_header}.get(staged["proof"].get("version"))
+                import_readings.OPEN_HEADER_VERSION: import_readings.open_header,
+                import_readings.SHAPE_HEADER_VERSION: table_layout.header}.get(staged["proof"].get("version"))
         if (not rows or find is None or find(rows, profile) != scope["header_row"]
                 or staged["header_sha256"] != import_queue._header_digest(rows[scope["header_row"]])):
             raise ServiceError(422, "column_decision_unproven", "原件不足以核定这张表的表头行，请重新预览")
@@ -668,6 +673,13 @@ def _staged(case_id, import_id, session, choice, revision, replay_frozen=False):
             # proof. Preserve the source conflict at the confirmation API.
             imports._source(session)
             raise ServiceError(422, "column_decision_unproven", "这项映射的核证已失效，请重新预览")
+    elif staged["basis"] == LAYOUT:
+        if not choice.confirmed_by_user:
+            raise ServiceError(422, "column_decision_unproven", "请在映射格确认这项建议后使用")
+        from .decisions import table_layout
+        with imports._source(session, snapshot=True) as source:
+            if not table_layout.holds(source, session, staged, imports._table_profile(session)):
+                raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
     elif staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
         if not choice.confirmed_by_user:
             raise ServiceError(422, "column_decision_unproven", "请在映射格确认这项建议后使用")
