@@ -369,3 +369,19 @@ def test_a_caption_that_says_more_than_its_unit_is_asked_about(line):
     "单位：元 单位名称：虚构公司", "单位：元 保留两位小数"])
 def test_a_caption_beside_other_facts_asks_nothing(line):
     assert _amounts([[line]]) == ["12.50"] * 6
+
+
+@pytest.mark.parametrize("line", [
+    "单位：元，省略后三位", "单位：元 (000省略)", "单位：元，千位以下省略", "单位：元，000", "单位：元，千", "单位：万元/元", "单位：分（元）",
+    "单位：元，金额栏为分", "单位：元，金额以分表示", "单位：元，末两位为分", "单位：元，金额不含小数点", "币种：人民币 单位：元 倍数：1000",
+    "单位：元 换算系数：1000", "单位：元 数量级：千"])
+def test_a_second_unit_or_a_reservation_in_other_words_is_asked_about(line):
+    assert _waits([[line]]) and _waits(between=[[line]])
+
+
+@pytest.mark.parametrize("line", [
+    "编制单位：虚构公司 单位：元", "编制单位：虚构公司 2024年3月 单位：元", "单位：元 开户单位：虚构公司", "单位：虚构公司 单位：元",
+    "单位：元 开户行：万元路支行", "单位：元 流水号：SYN000", "单位：元 贷款金额：100万元", "单位：元 查询金额：0-100000", "单位：元 页码：1/1000",
+    "单位：元 利息以实际天数计", "单位：元 日期以记账日计"])
+def test_a_caption_beside_a_company_or_a_sum_asks_nothing(line):
+    assert _amounts([[line]]) == ["12.50"] * 6
