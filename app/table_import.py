@@ -44,7 +44,7 @@ from . import original_currency, table_quotes, table_row_doubts, table_structure
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_unseen_headings
+from . import identity_complement, table_printed_party, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
@@ -18697,8 +18697,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 own_account = stated
         elif splits(candidates) and header_no is not None and not sections:
             above = own_account
-            own_account, own_segments = _own_segments(raw_rows, header_no, candidates, own_account, profile, headers,
-                                                      included=sheet.get("included_positions"))
+            below = {}
+            if unsaid is not None:
+                unsaid.printed[sheet["path"], header_no + 1] = printed = table_printed_party.told(
+                    sys.modules[__name__], raw_rows, header_no + 1, headers, candidates, own_account)
+                below = printed.parts
+            # A line that prints the other party of the payment above begins no other account.
+            own_account, own_segments = _own_segments(
+                [None if line in below else row for line, row in enumerate(raw_rows, 1)] if below else raw_rows,
+                header_no, candidates, own_account, profile, headers, included=sheet.get("included_positions"))
             ask_account = above is not None and own_account is None
         if structure and header_no is not None and not sections and (queried := _query_owner_values(
                 raw_rows, header_no, candidates)):
@@ -18861,6 +18868,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return (_wider_rows(raw_rows, line, names, columns, trimmed_cells)
                     if structure and sheet.get("delimiter") == "," and table_structure_reading.clocks_and_parties() else {})
 
+        def printed_parties():
+            """What this table prints of its other parties outside a column of their own (table_printed_party)."""
+            if unsaid is None:
+                return table_printed_party.Reading()
+            place = sheet["path"], first_header(headers) or header_no + 1
+            if place not in unsaid.printed:
+                unsaid.printed[place] = table_printed_party.told(sys.modules[__name__], raw_rows, place[1], headers, candidates, own_account)
+            return unsaid.printed[place]
+
         def look_below(line, columns, segments):
             """The rows below the heading at ``line`` that a second table, under a heading nobody reads or none, may hold,
             the lines that may be its heading, those that print the heading of ``line`` again, and the counted lines
@@ -18875,7 +18891,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
 
         for index, row in enumerate(raw_rows, start=1):
             one_code = None
-            interpreted = summable = False
+            interpreted = summable = party_line = False
             above, above_row = above_row, row
             if not index % 1024:
                 import_progress.rows_interpreted(index, len(raw_rows))
@@ -19016,9 +19032,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 recorded_tier = True
             elif not any(_cell_present(value) for value in row):
                 disposition, reason = "non_transaction", "blank_record"
-            elif index in group_parts:
+            elif index in group_parts or (
+                    party_line := structure and header_no is not None and index > header_no + 1 and index in printed_parties().parts):
                 disposition, reason = "non_transaction", table_structure_reading.ROW_GROUP_REASON
-                structure_notes["row_group"] = {"first_row": group_parts[index]}
+                structure_notes["row_group"] = {"first_row": (printed_parties().parts if party_line else group_parts)[index]}
             elif upper_row and index == upper_row:
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
                 structure_notes["upper_header"] = {"row": index, "labels": [
@@ -19384,6 +19401,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {**item, "source_component": day[0]} if at == 0 else item for at, item in enumerate(row_money_candidates["trade_time"])]}
                     structure_notes["time"] = f"本行没有写日期，按第 {day[1]} 行的日期 {day[0][:10]}：原表把日期写在同一天交易的末尾" if day[1] > index else (
                         f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上")
+                if exported_codes and structure and header_no is not None:
+                    row_money_candidates = printed_parties().candidates(index, row_money_candidates)
+                    if party_note := printed_parties().note(index):
+                        details[table_printed_party.NOTE] = party_note
+                        structure_used.add("printed_party")
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
@@ -20250,6 +20272,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 code_rows.append((record, of_code, asks_currency))
             if one_code in asked_codes and asked_codes[one_code] is None:
                 asked_codes[one_code] = record
+            if party_line:
+                member_count += 1
+                continue  # Name and number of the payment above say nothing of the account or the table.
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
             if _block_currency_read() and header_no is not None and index > header_no + 1 and record["disposition"] != "accepted":

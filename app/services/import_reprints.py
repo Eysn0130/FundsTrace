@@ -21,6 +21,7 @@ import json
 
 from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
+from app.table_printed_party import clearer
 from . import import_posting_overlap as overlap
 
 PLAN_KEY = "_relisted_rows"
@@ -1017,6 +1018,8 @@ def candidates(case, incoming, history, replays):
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
+    named = lambda row: (row.get("payee_name" if _own_side(row) == "payer" else "payer_name") or "")
+    companies = {row["_source_row"] for row in wanted if named(row) and clearer(named(row))}
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
                      unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
@@ -1035,10 +1038,12 @@ def candidates(case, incoming, history, replays):
         apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
         columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
         pairs = _crowd_pairs(
-            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
-            db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
-                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
-                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
+            # The payment company one of the two names is no other counterparty (posting_prints.agree): as if it were not written.
+            crowds, {row["pos"]: {**row, "other": "" if row["pos"] in companies else row["other"]} for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            [{**row, "other": "" if row["name"] and clearer(row["name"]) else row["other"]} for row in db.q_raw(f"""
+                         with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
+                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number,case when w.paid then v.payee_name else v.payer_name end "name"
+                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case])])
         flows = {row["id"]: row for row in db.q_raw(
             f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",
             [case, sorted({flow for _, flow in pairs})])} if pairs else {}
@@ -1047,12 +1052,16 @@ def candidates(case, incoming, history, replays):
     if columns[0]:
         for row in db.q_raw(f"""
                 with {asked}
-                select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
+                select w.pos,v.id,(w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal) meets,
+                       {",".join("v." + name for name in FIELDS)}
                 from flows v join w on {booked}
                 where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
-                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
+                  and (w.other='' or {there} in ('',w.other) or v.balance=w.bal or w.number<>'' and v.trade_no=w.number)""",
                             [*columns, case]):
-            found[row.pop("pos")][row["id"]] = row
+            pos, meets, name = row.pop("pos"), row.pop("meets"), named(row)
+            # The payment company one of the two names is no other counterparty, beside one number or balance (posting_prints.agree).
+            if meets or bool(name and clearer(name)) != (pos in companies):
+                found[pos][row["id"]] = row
     return found
 
 
