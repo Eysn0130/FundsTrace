@@ -7,7 +7,7 @@ proves what an unknown heading says (a unit, the other party's own book). A line
 reading too, but there the rows may prove that the old columns hold: the balance runs on from the rows above, or follows
 the amounts on its own, on an account the rows above write as well or on one new account, while the other party changes.
 Without such a line only what contradicts the old columns ends the reading: the amounts follow the balance instead of
-the other way round, money in and out move it the wrong way, the own account changes from row to row on one running balance or beside one constant other party,
+the other way round, money in and out move it the wrong way, the own account changes from row to row on one running balance that starts anew there, or while the one above stands as the other party,
 two columns that wrote numbers and words above write words and numbers, no balance follows its amount any more where
 every one did and another figure of the row moves it, or, after a blank line, the balance starts anew and all rows name one other party.
 
@@ -224,10 +224,14 @@ def _owners(held, rows):
     pairs = list(zip(below, below[1:]))
     if sum(one.own != other.own for one, other in pairs) * 2 < len(pairs):
         return None
+    turned = [step for one, other in pairs if (step := _exchanged(one, other)) is not None]
     running = [step for one, other in pairs if (step := _follows(one, other) or bool(_exchanged(one, other))) is not None]
-    others = {row.other for row in below}
-    constant = len(others) == 1 and "" not in others and others.isdisjoint(held.others | {row.other for row in rows[:at]})
-    return at if _nearly_all(running) or constant else None
+    # Many payers into one account is what a collecting account's own list looks like, its balance running on. Another
+    # table is shown where the account of the rows above stands as the other party now, or the balance as the amount.
+    # So does a balance that starts anew where the accounts change, one party beside all of them and several above.
+    named = sum(row.other == own for row in below) * 5 >= len(below) * 4
+    anew = _follows(above[-1], below[0]) is False and len({row.other for row in below}) == 1 < len({row.other for row in above} - {""})
+    return at if _nearly_all(running) and (named or anew or _nearly_all(turned)) else None
 
 
 def apart(entries):
