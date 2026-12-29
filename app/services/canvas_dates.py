@@ -116,13 +116,6 @@ def clocks(text):
 _NOT_THESE = r"除了|除去|除开|去掉|(?<!算)不算|不含|(?<!要)不要|不看|不包括|剔除|排除|扣除"
 _NOT_BEFORE = re.compile(rf"(?:{_NOT_THESE}|(?<!在)不在|(?<!是)不是)(?:在|从|每天|每晚)*$")
 _NOT_AFTER = re.compile(rf"^(?:这段|时间|时段|期间|的|流水|转账|交易|付款|收款|钱|都)*(?:以外|之外|除外|(?:{_NOT_THESE})(?:在内|了|的)*$)")
-
-
-def not_these(before, after):
-    """Whether the words around a stretch take it out of what is asked for."""
-    return bool(_NOT_BEFORE.search(before) or _NOT_AFTER.search(after))
-
-
 _CLAUSE = re.compile(r"[，,。；;？?！!]")
 
 
@@ -160,7 +153,7 @@ def _stretches(question):
         at = 0
         for match in _CLOCKS.finditer(clause):
             start, stop = match.groups()[1:6], match.groups()[8:13]
-            if not (stop[1] or match["after"] or match["before"]) or not_these(clause[:match.start()], clause[match.end():]):
+            if not (stop[1] or match["after"] or match["before"]) or _NOT_BEFORE.search(clause[:match.start()]) or _NOT_AFTER.search(clause[match.end():]):
                 continue
             bare = start[0] is None and 0 < int(start[1]) <= 12 and start[2] is None
             ways = []
