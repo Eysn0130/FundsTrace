@@ -75,6 +75,8 @@ class Edge:
     currency: str
     count: int
     amount: Decimal | None  # None where a record's own amount could not be read.
+    joined: int = 0  # Of payments written in two currencies, those counted under the other one.
+    rest: int | None = None  # The payer's record, where this is only what no receipt of the payment covers: a fee, a part.
 
 
 def load(connection, insert, registered):
@@ -299,7 +301,7 @@ def edges(snap, where="true", params=(), label=None):
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         case_database.give_way(snap.case_id)
         _at(snap)
-        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount)
+        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount),0 joined,null::bigint rest
             from sided_rows base where ({where}) and not decided group by all order by all""", params).fetchall()
         shared = snap.connection.execute(f"""select flow_no,payer_key,payee_key,amount::varchar,currency,{by}
             from sided_rows base where ({where}) and decided order by flow_no""", params).fetchall()
@@ -308,14 +310,15 @@ def edges(snap, where="true", params=(), label=None):
             source = """select ?::bigint case_id,unnest(?::bigint[]) id,unnest(?::varchar[]) payer_account,unnest(?::varchar[]) payee_account,
                 unnest(?::varchar[])::decimal(18,2) amount,unnest(?::varchar[]) currency,null::decimal(18,2) balance"""
             rows += [tuple(row.values()) for row in db.q_raw(funds_projection.totals_cte(source) + """
-                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount
+                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount,
+                    count(*) filter(where fact_joined and not fact_rest) joined,case when fact_rest then id end rest
                 from ordinary_facts f join (select unnest(?::bigint[]) flow,unnest(?::varchar[]) label) l on l.flow=f.id
                 group by all order by all""", [snap.case_id, flows, payers, payees, amounts, currencies, flows, labels])]
     sums = {}
-    for *key, count, known, amount in rows:
-        before = sums.get(tuple(key), (0, Decimal(0)))
-        sums[tuple(key)] = before[0] + count, None if before[1] is None or known < count else before[1] + amount
-    return [Edge(*key, count, amount) for key, (count, amount) in sums.items()]
+    for *key, count, known, amount, joined, rest in rows:
+        before = sums.get((*key, rest), (0, Decimal(0), 0))
+        sums[*key, rest] = before[0] + count, None if before[1] is None or known < count else before[1] + amount, before[2] + joined
+    return [Edge(*key, *found, rest) for (*key, rest), found in sums.items()]
 
 
 def drawn(snap, canvas_id):
@@ -337,3 +340,23 @@ def undecided(snap, payments):
         if key not in snap.kept:
             snap.kept[key] = funds_projection.undecided_among(snap.case_id, [payments])[0]
         return snap.kept[key]
+
+
+def open_part(snap, flows, back, ending, account):
+    """``confirmed_totals.state``, and what may fall away of the sum of these records: ``{currency: (payments, amount)}``.
+    Each picks among the records of payments in question. ``flows``: those the answer counts. ``back``: those that went the
+    other way between the same ends. ``ending``: of the first, those counted only as far as they reached the payee; of a
+    payment two books write in two amounts the payer's row then falls away. ``account``: the sum is of one party's own, so
+    a record whose direction or party is asked is open too."""
+    from .. import analysis_snapshot, confirmed_totals
+    from . import case_database
+    with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
+        _at(snap)
+        read = confirmed_totals.Reading(snap.case_id)
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}
+        known = sorted(read.questions.fact_of)
+        chosen = flows(known)
+        facts, turned, reached = (confirmed_totals.among(read, some) for some in (chosen, back(known), ending(chosen)))
+        return read.state, read.questions.open_part(facts, facts | turned, account, reached)
