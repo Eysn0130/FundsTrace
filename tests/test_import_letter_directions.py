@@ -293,3 +293,49 @@ def test_a_later_table_closes_every_column_above_it(heads):
         [rows], lambda heading: table_import._names_the_direction(heading, table_import.IDENTITY_PROFILE),
         lambda row: table_import._heads_a_table(row, table_import.IDENTITY_PROFILE))
     assert "pair" not in facts
+
+
+FOOTS = ["本页小计,无,无,无,无", "制表人,张三,复核人,李四", "以下,空白,制表,复核", "制表人,张三,复核人,李四,经办人,王五"]
+SMALL = [[",,项目,等级", ",,丙,D", ",,丙,J"], [",,,等级", ",,,D", ",,,J"], ["姓名,客户级别2,网点1,等级", "虚构甲,一,二,D", "虚构甲,一,二,J"],
+         ["项目1,说明,值,等级", "甲,乙,丙,D", "甲,乙,丙,J"]]
+
+
+@pytest.mark.parametrize("foot", FOOTS)
+def test_a_foot_within_a_ledger_hides_no_letter_below_it(client, make_case, foot):
+    ledger = flagged(["D", "D", "J", "J"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger[:3], foot, *ledger[3:]]) == {"in": "90.00", "out": "70.00"}
+
+
+@pytest.mark.parametrize("small", SMALL)
+def test_a_small_list_below_a_ledger_says_nothing_of_the_letters_elsewhere(client, make_case, small):
+    ledger = flagged(["借", "贷"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger, "", *small]) == {"in": "20.00", "out": "70.00"}
+
+
+@pytest.mark.parametrize("above, summed", [(["借", "贷"], {"in": "20.00", "out": "70.00"}), (["D", "D"], {"in": "0.00", "out": "60.00"}), (["D", "J"], {"in": "110.00", "out": "70.00"})])
+def test_a_row_that_may_head_another_table_or_be_a_foot_lends_no_letter_either_way(client, make_case, above, summed):
+    """甲, 乙, blank, 类别: D and J below it are no pair with a D above it, nor letters of 借 and 贷. They wait, and turn no other sheet."""
+    below = ["甲,乙,,类别", "虚构,2024-03-05,40.00,D", "虚构,2024-03-06,50.00,J"]
+    assert _two_sheets(client, make_case, [*flagged(above, balances=False), "", *below], waits=above != ["D", "J"]) == summed
+
+
+def _two_sheets(client, make_case, first, waits=False):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, lines in ((sheets.active, first), (sheets.create_sheet(), flagged(["D"] * 3, balances=False))):
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert bool(summary["reason_counts"].get("missing_direction")) is waits
+    return summary["currency_direction_totals"]["CNY"]
+
+
+@pytest.mark.parametrize("remark", ["见附件", "备注续行"])
+def test_one_remark_under_the_direction_heading_parts_no_letters(client, make_case, remark):
+    ledger = flagged(["D", "D", "J", "J"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger[:3], f",,,{remark},,", *ledger[3:]]) == {"in": "90.00", "out": "70.00"}

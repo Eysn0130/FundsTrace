@@ -41,10 +41,19 @@ def test_one_row_that_writes_its_own_day_has_no_clock_and_changes_no_other():
     assert found == [f"{day} {clock}" for day, clock in zip(DAYS, ["00:00:00", "00:00:00", "08:15:10", "23:59:01", "10:20:30"])]
 
 
-@pytest.mark.parametrize("figures", [["101010"] * 5, ["23060509"] * 5, ["100001", "100002", "100003", "100004"], ["100004", "100003", "100002"]])
+@pytest.mark.parametrize("figures", [["101010"] * 5, ["23060509"] * 5, ["100001", "100002", "100003", "100004"], ["100004", "100003", "100002"],
+                                     ["100001", "100002", "100003", "100005", "100006"]])
 def test_figures_that_count_the_rows_or_repeat_are_no_clock(figures):
     found, _reasons = times(figures)
     assert found == [f"{day} 00:00:00" for day in DAYS[:len(figures)]]
+
+
+def test_the_card_names_the_figures_that_were_no_clock(client, make_case):
+    from test_import_notes_on_payments import flows, imported, notes
+
+    lines = "".join(f"2024-11-09,{clock},6200990000000000001,6000990000000000011,借,{n}.00\n" for n, clock in enumerate(("110924", "093005", "150000"), 1))
+    case = imported(client, make_case, ("a.csv", "交易日期,交易时间,本方账号,对方账号,收付标志,交易金额\n" + lines))
+    assert ["110924" in " ".join(notes(client, case, row)) for row in flows(client, case)] == [True, False, False]
 
 
 def test_two_payments_a_second_apart_keep_their_clocks():
