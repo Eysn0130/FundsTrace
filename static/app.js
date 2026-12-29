@@ -8009,7 +8009,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
   const cells = row => (row.number_cells || []).map(cell => ` · ${esc(cell.heading)} ${esc(cell.value)}`).join('');
   const where = row => { const text = place(row.id, visible); return text ? ` · <em class="sg-place">${esc(text)}</em>` : ''; };
   const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(fmtTradeTime(row) || '—')}</time>
-    · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}${where(row)}</span>`;
+    · ${moneyHtml(row.amount, row.currency)}${row.currency_note ? ` · ${esc(row.currency_note)}` : ''}${cells(row)}${origin(row)}${where(row)}</span>`;
   const judged = { same: '已认定同一笔', separate: '已认定不是同一笔', excluded: '另一条已与编号不同的记录认定为同一笔，不能再是同一笔' };
   const items = groups.map(group => {
     const key = esc(group.group_key), page = group.pair_page;
