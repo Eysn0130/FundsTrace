@@ -18,7 +18,7 @@ For a choice among n ≥ 2 with top probability p, [b12548](https://github.com/g
 
 | Contract | Native choice confidence | 90/10 | 50/50 |
 |---|---|---:|---:|
-| b12548 LFM2 D1 | max(0, (p − 1/n) / (1 − 1/n)) | 0.800000 | 0 |
+| b12548 pinned LFM3 D1 | p | 0.900000 | 0.5 |
 | b12548 D3 | clamp(1 + Σ pᵢ ln(pᵢ) / ln(n), 0, 1), omit zero terms | 0.531004 | 0 |
 | vLLM D3 at cited revision | p × label mass, D3 sets mass to one | 0.900000 | 0.5 |
 

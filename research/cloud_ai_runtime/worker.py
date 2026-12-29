@@ -1,0 +1,262 @@
+"""Isolated Linux CPU adapter. One child process and one private socket at a time."""
+import ctypes
+import hashlib
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import time
+
+import stage
+
+FIRST = ('d1-2b', 'd3-nano')
+QWEN = 'qwen35-9b'
+EMBED = 'qwen3-embedding-06b'
+CLOCK = time.monotonic_ns
+
+
+def check(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def encode(x):
+    return json.dumps(x, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def unique(pairs):
+    d = dict(pairs)
+    check(len(d) == len(pairs), 'duplicate keys')
+    return d
+
+
+def decode(s):
+    def invalid(_):
+        raise ValueError('nonfinite JSON')
+    return json.loads(s, object_pairs_hook=unique, parse_constant=invalid)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def verify_server(root):
+    archive = root / 'llama.tar.gz'
+    stage.verify(archive, 23009747, stage.ARCHIVE)
+    folder = root / 'b12548'
+    check(not folder.is_symlink(), 'server directory')
+    names = set()
+    with tarfile.open(archive) as tf:
+        for member in tf:
+            if member.isdir():
+                continue
+            path = folder / Path(member.name).name
+            names.add(path.name)
+            if member.issym():
+                check(path.is_symlink() and os.readlink(path) == member.linkname
+                      and path.resolve().parent == folder, 'library link')
+            else:
+                check(member.isfile() and not path.is_symlink()
+                      and path.read_bytes() == tf.extractfile(member).read(), 'server integrity')
+    check(names == {p.name for p in folder.iterdir()}, 'extra server files')
+    return folder / 'llama-server'
+
+
+def owner(pid, port):
+    inodes = {os.readlink(f) for f in Path(f'/proc/{pid}/fd').iterdir() if f.is_symlink()}
+    listeners = [row.split() for row in Path(f'/proc/{pid}/net/tcp').read_text().splitlines()[1:]
+                 if row.split()[1].endswith(f':{port:04X}') and row.split()[3] == '0A']
+    check(len(listeners) == 1 and listeners[0][1].startswith('0100007F:')
+          and 'socket:['+listeners[0][9]+']' in inodes, 'unowned endpoint')
+
+
+def death_signal():
+    if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0):
+        os._exit(71)
+    if os.getppid() == 1:
+        os._exit(72)
+
+
+def usage(pid):
+    status = Path(f'/proc/{pid}/status').read_text().splitlines()
+    return int(next(s.split()[1] for s in status if s.startswith('VmHWM:')))
+
+
+def validate(role, body):
+    obj = decode(body)
+    check(isinstance(obj, dict), 'object required')
+    if role in FIRST:
+        check(set(obj) == {'state','questions'} and isinstance(obj['state'],str)
+              and set(obj['questions']) == {'choice'} and len(body.encode()) <= 131072, 'packet')
+        q = obj['questions']['choice']
+        check(set(q) == {'type','instructions','criteria'} and q['type']=='choice'
+              and isinstance(q['instructions'],str) and isinstance(q['criteria'],dict)
+              and len(q['criteria']) >= 2 and all(isinstance(x,str) for x in q['criteria'].values()), 'choice')
+        return '/v1/systemone'
+    check(obj.get('model') == role, 'alias')
+    if role == EMBED:
+        check(set(obj)=={'input','model'} and isinstance(obj['input'],list) and obj['input']
+              and all(isinstance(x,str) and x for x in obj['input']), 'embedding')
+        return '/v1/embeddings'
+    check(role == QWEN and obj.get('stream') is True and obj.get('messages')
+          and all(isinstance(m.get('content'), (str,type(None))) for m in obj['messages'])
+          and obj.keys() <= {'model','messages','stream','stream_options','store','temperature',
+                             'seed','cache_prompt','chat_template_kwargs','max_tokens','tools',
+                             'parallel_tool_calls','json_schema','tool_choice'}
+          and obj.get('parallel_tool_calls') is not True, 'chat contract')
+    return '/v1/chat/completions'
+
+
+def choice(role, body, response):
+    obj = decode(response)
+    options = decode(body)['questions']['choice']['criteria']
+    check(set(obj)=={'model','usage','answers'} and obj['model']==role
+          and set(obj['answers'])=={'choice'}, 'role or shape')
+    u = obj['usage']
+    check(set(u)=={'input_tokens','output_tokens'} and type(u['input_tokens']) is int
+          and 0 < u['input_tokens'] <= 8192 and type(u['output_tokens']) is int
+          and u['output_tokens']==0, 'judge usage')
+    a = obj['answers']['choice']
+    check(set(a)=={'type','choice','probabilities','confidence'} and a['type']=='choice', 'answer shape')
+    p = a['probabilities']
+    check(set(p)==set(options) and all(type(x) in (float,int) and 0<=x<=1
+          for x in [*p.values(),a['confidence']]) and abs(sum(p.values())-1)<1e-6, 'probabilities')
+    best = max(options,key=p.get)
+    n = len(p)
+    conf = (p[best] if role==FIRST[0] else
+            1+sum(x*math.log(x) for x in p.values() if x)/math.log(n))
+    check(role in FIRST and a['choice']==best and abs(a['confidence']-conf)<1e-6, 'confidence contract')
+    return a
+
+
+class Server:
+    def __init__(self, root, role, threads=4):
+        start = CLOCK()
+        root = Path(root).resolve()
+        self.role = role
+        rec = next(i for i in stage.manifest() if i['id']==role)
+        weight = root/(role+'.gguf')
+        stage.verify(weight, rec['bytes'], rec['sha256'])
+        exe = verify_server(root)
+        check(threads in (1,2,3,4), 'threads')
+        self.key = secrets.token_hex(32)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            self.port = sock.getsockname()[1]
+        ctx = 32768 if role==QWEN else 8192
+        args = ['--threads-batch',str(threads),'--threads','4'] if role==QWEN else ['--threads',str(threads)]
+        args += ('--host 127.0.0.1 --offline --no-webui --no-slots --parallel 1 '
+                 '--no-cache-prompt --cache-ram 0 --ctx-checkpoints 32 --fit off '
+                 f'--ctx-size {ctx} --gpu-layers 0 --device none --log-disable').split()
+        if role in FIRST:
+            args += '--batch-size 8192 --ubatch-size 8192'.split()
+        if role==EMBED:
+            args += '--embedding --pooling last --batch-size 2048 --ubatch-size 2048'.split()
+        launch = CLOCK()
+        self.proc = subprocess.Popen([exe,'--model',weight,'--alias',role,'--port',str(self.port),*args],
+            stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,cwd=exe.parent,
+            env={'LLAMA_API_KEY':self.key,'LD_LIBRARY_PATH':str(exe.parent)}, preexec_fn=death_signal)
+        pid = self.proc.pid
+        try:
+            while CLOCK()-launch < 120_000_000_000:
+                check(self.proc.poll() is None, 'worker exited')
+                try:
+                    with socket.create_connection(('127.0.0.1',self.port),timeout=.3):
+                        pass
+                    owner(pid,self.port)
+                    status, raw, _ = self.http('/health',None,2)
+                    if status==200:
+                        break
+                except (OSError,http.client.HTTPException):
+                    pass
+                time.sleep(.04)
+            else:
+                raise TimeoutError('health')
+            status, raw, _ = self.http('/props',None,2)
+            props = decode(raw)
+            check(status==200 and props['build_info'].startswith('b12548-f8caa5ea3')
+                  and props['model_alias']==role and props['total_slots']==1
+                  and props['default_generation_settings']['n_ctx']==ctx, 'wrong server properties')
+            self.info = dict(pid=pid,birth=Path(f'/proc/{pid}/stat').read_text().split()[21],
+                role=role,weight=rec['sha256'],server=sha(exe.read_bytes()),archive=stage.ARCHIVE,
+                build=props['build_info'],params=sha(encode(args).encode()),threads=threads,context=ctx,
+                verify_ms=(launch-start)/1e6,load_ms=(CLOCK()-launch)/1e6,peak_kib=usage(pid))
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+    def http(self,path,body,timeout):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port,timeout=timeout)
+        try:
+            conn.connect()
+            check(self.proc.poll() is None, 'dead worker')
+            owner(self.proc.pid,self.port)
+            conn.request('POST' if body is not None else 'GET',path,body=body,
+                         headers={'Authorization':'Bearer '+self.key,'Content-Type':'application/json'})
+            res = conn.getresponse()
+            first = {}
+            limit = 131072 if path=='/v1/systemone' else 16<<20
+            if path=='/v1/chat/completions' and res.status==200:
+                buf = bytearray()
+                while True:
+                    line = res.readline(limit+1)
+                    if not line:
+                        break
+                    buf.extend(line)
+                    check(len(buf)<=limit,'stream too large')
+                    if line.startswith(b'data:') and line[5:].strip()!=b'[DONE]':
+                        for part in decode(line[5:]).get('choices',[]):
+                            delta=part.get('delta',{})
+                            for k in ('content','tool_calls'):
+                                if delta.get(k):
+                                    first.setdefault(k,CLOCK())
+                raw=bytes(buf)
+            else:
+                expected=res.length
+                raw=res.read(limit+1)
+                check(len(raw)<=limit and (expected is None or expected==len(raw)), 'invalid length')
+            return res.status,raw,first
+        finally:
+            conn.close()
+
+    def ask(self,body,timeout=180):
+        path=validate(self.role,body)
+        wire=body.encode()
+        start=CLOCK()
+        status,raw,first=self.http(path,wire,timeout)
+        end=CLOCK()
+        check(status==200, f'HTTP {status}')
+        if self.role in FIRST:
+            choice(self.role,body,raw)
+        check(end-start<=timeout*1e9,'deadline')
+        return dict(start_ns=start,end_ns=end,ms=(end-start)/1e6,bytes=len(wire),request=sha(wire),
+                    response=sha(raw),raw=raw.decode(),first_ms={k:(v-start)/1e6 for k,v in first.items()},
+                    peak_kib=usage(self.proc.pid),pid=self.proc.pid)
+
+
+if __name__=='__main__':
+    death_signal()
+    server=Server(sys.argv[1],sys.argv[2],int(sys.argv[3]))
+    try:
+        print(encode(server.info),flush=True)
+        for line in sys.stdin:
+            cmd=decode(line)
+            print(encode(server.ask(cmd['body'],cmd['timeout'])),flush=True)
+    finally:
+        server.close()
