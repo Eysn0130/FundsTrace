@@ -116,6 +116,22 @@ All 100 old fetches were aborted and all 100 older promises were stale. ASGI rep
 
 After closing both drawers and two explicit collections, no watched old drawer, root, list, row, action or page response remained accessible. The live graph still owns relationship records, so the response-object check covers only event and observation data. Used JS heap went from 23459812 to 22961272 bytes, event listeners stayed at 874 and DOM nodes went from 6704 to 6705. Across 2837 sweeps, peak Chromium RSS was 778.5 MiB, runner 382.7 MiB and the largest simultaneous sum 1158.1 MiB. The longest sampling gap was 487.02 ms.
 
+## Corrected server cancellation observations
+
+Reran `test_cancel_body.py` against two payloads and an empty terminator. Both the disconnected and uninterrupted controls passed with one hold and one receive. Then `cancel_lab.py --rounds 2 --relations --retirement` passed ten served exchanges. The series below reruns 20 per group with V5. All 100 interrupted exchanges and five uninterrupted controls produced **two** ASGI body messages and a single hold. The five controls stayed connected for 150.76 to 153.64 ms. Every measured disconnect followed the controller's replacement command. The withdrawn column above is superseded.
+
+Each cell gives median / p95 / worst in ms. Read, signal, settlement and ready are the browser measures described above. Hold and dispatch end at the server's first disconnect. Hold begins when the payload is ready, dispatch just before asking the browser to replace the request. Dispatch includes command transport and browser work. Neither is a browser-to-server one-way latency. The hold starts after the real query, so this verifies cancellation of pending delivery.
+
+| Source | Read | Signal | Settled | Hold | Dispatch | Ready |
+|---|---:|---:|---:|---:|---:|---:|
+| Edge, events | 1014.75 / 1186.40 / 1365.20 | 0.20 / 1.20 / 2.70 | 19.65 / 29.30 / 30.40 | 36.90 / 60.24 / 62.37 | 36.38 / 56.88 / 61.62 | 1825.75 / 2366.50 / 2714.90 |
+| Edge, observations | 727.35 / 1370.30 / 1546.00 | 0.20 / 0.30 / 1.00 | 16.65 / 37.80 / 37.80 | 28.70 / 54.57 / 73.94 | 28.56 / 53.19 / 73.66 | 793.40 / 1329.40 / 1455.10 |
+| Node, events | 923.85 / 1331.70 / 1367.40 | 0.20 / 0.40 / 0.50 | 19.35 / 27.00 / 35.00 | 43.75 / 74.52 / 79.27 | 43.12 / 74.25 / 74.30 | 1978.80 / 2874.30 / 3137.70 |
+| Node, observations | 1034.55 / 1713.70 / 1874.80 | 0.20 / 0.40 / 1.80 | 20.10 / 41.70 / 48.10 | 49.57 / 85.39 / 86.67 | 49.08 / 84.05 / 85.91 | 1131.95 / 1822.40 / 2059.20 |
+| Node, relationships | 927.70 / 1382.40 / 1388.00 | 0.10 / 0.20 / 1.30 | 18.65 / 40.60 / 46.70 | 39.54 / 88.32 / 108.72 | 37.62 / 87.99 / 104.82 | 1904.60 / 2756.80 / 2990.80 |
+
+All 100 superseded fetches aborted and all 100 returned stale. Every replacement displayed the expected page and order. The longest stale settlement took 48.10 ms and the slowest replacement took 3137.70 ms. No watched retired object remained accessible after closing the drawers and collecting twice. JS heap changed from 23409532 to 22970852 bytes, listeners stayed at 874 and DOM nodes changed from 6704 to 6705. Browser, runner and simultaneous sampled peak RSS were 776.7, 383.4 and 1154.4 MiB. The in-process sampler recorded 1994 sweeps with a worst gap of 321.61 ms.
+
 ## Gesture pilot at 8000 accounts
 
 The two-cycle `journey_lab.py` pilot used stable order, Rust first and the unmodified renderer second. After a real addition each arm performed ten actions with 34 trusted events in the measured windows. After both cycles it removed the same payment. All ten final poses matched. Each of the four view pairs matched on full node and edge hashes, camera, clarity counts, bitmap, caption text, position and centre hit ownership. Targets included the stationary camera during node drag and the anchored world point during zoom.

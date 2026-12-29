@@ -45,6 +45,7 @@ python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/test_cancel_body.py"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 20 --relations --retirement
 python -B "$R/reader_lab.py" --wasm "$W" --capture --appendix
@@ -156,7 +157,7 @@ Use `--visit-originals` to open the context of **every** observation through its
 
 For the explicit endpoint-free crossing, append `--through` to the coverage sweep. The final camera moves onto the long closing relationship. The probe tests sampled points against the actual stroke, competing owners and the G6 picker. A browser click on a free stretch must select the edge. Another click on its label followed by Enter must reach the original observation through the drawer. In the publication lifetime test a cycle is add, undo, redo, remove. Each step compares the full graph after publication. The probe holds weak references to old graph, index and frame objects. The optional strict check fails if any remain after two requested garbage collections at the final observation. Pass `--base` to the lifetime or gesture test for the production control.
 
-For the cancellation test an ASGI wrapper pauses one real response body after its headers. Each replacement must abort the old fetch, reach a server disconnect and present the correct middle or final page. The reported server wait includes orchestration. The database query has already completed when the hold starts.
+For the cancellation test an ASGI wrapper pauses one real response body after its headers. Each replacement must abort the old fetch, reach a server disconnect and present the correct middle or final page. The reported server wait includes orchestration. The database query has already completed when the hold starts. The harness holds only the first nonempty payload once, even if a separate empty terminal body follows. For each mode an uninterrupted control must remain connected through a 150 ms hold. The reported server times run from the first hold and the controller's replacement command on the server clock. The latter also includes browser command dispatch. The browser measures abort, settlement and readiness on its own clock. No clock subtraction crosses processes.
 
 For the separate hover diagnostic, run `matrix.py --served --motion --capture --stable-wire --settle-hover --sizes 144 --rounds 1 --wasm "$W"`. Compare the printed directory's two prefixes `base-144-capture-` and `rust-144-capture-` with `visual_diff.py`. It retains live, outside, matched and full-repaint failures. With the correction active, native regional pixels can differ from the candidate even when both arms agree after a full draw. Keep that distinction in the report.
 

@@ -19,11 +19,15 @@ from workbench import mount
 
 
 class PendingBody:
-    def __init__(self, path):
+    def __init__(self, path, control=False):
         self.path = path
         self.requested = threading.Event()
         self.closed = threading.Event()
-        self.disconnect = None
+        self.finished = threading.Event()
+        self.control = control
+        self.parts = 0
+        self.holds = 0
+        self.started = self.ended = self.disconnected = None
 
 
 class HoldOneBody:
@@ -47,18 +51,29 @@ class HoldOneBody:
             if message['type'] == 'http.response.start':
                 assert message['status'] == 200
             elif message['type'] == 'http.response.body':
-                started = time.monotonic()
-                pending.requested.set()
-                try:
-                    await asyncio.wait_for(until_disconnect(), timeout=12)
-                    pending.disconnect = (time.monotonic() - started) * 1000
-                except asyncio.TimeoutError:
-                    pass
-                finally:
-                    pending.closed.set()
+                # BaseHTTPMiddleware relays payload chunks and then a final
+                # empty body. A second receive after disconnection can return
+                # immediately. Never let it replace the original observation.
+                pending.parts += 1
+                if pending.parts == 1:
+                    assert message.get('body'), 'expected a nonempty first payload'
+                    pending.holds += 1
+                    pending.started = time.monotonic()
+                    pending.requested.set()
+                    try:
+                        await asyncio.wait_for(until_disconnect(), timeout=0.15 if pending.control else 12)
+                        pending.disconnected = time.monotonic()
+                    except asyncio.TimeoutError:
+                        pass
+                    finally:
+                        pending.ended = time.monotonic()
+                        pending.closed.set()
             await send(message)
 
-        await self.app(scope, receive, deliver)
+        try:
+            await self.app(scope, receive, deliver)
+        finally:
+            pending.finished.set()
 
 
 ARM = """mode=>{
@@ -117,6 +132,11 @@ def trials(page, queue, fan, mode, rounds):
     path = '/api/flows/by-ids' if mode == 'events' else '/api/flows'
     samples = []
     expected = {}
+    # Hold the reference request without replacing it. It must still
+    # deliver the whole page after the timeout without a disconnect.
+    control = PendingBody(path, control=True)
+    queue.append(control)
+    parts = []
     for next_page in (2, 11):
         keys = page.evaluate(
             """async ([p,mode])=>{
@@ -135,16 +155,25 @@ def trials(page, queue, fan, mode, rounds):
             assert all(left < int(k) <= left + 501 for k in keys)
         expected[next_page] = keys
     assert set(expected[2]).isdisjoint(expected[11])
+    assert control.finished.wait(15) and control.holds == 1 and control.disconnected is None
+    control_ms = 1000 * (control.ended - control.started)
+    assert control_ms >= 145, control_ms
     for i in range(rounds):
         next_page = 2 if i % 2 == 0 else 11
         pending = PendingBody(path)
         queue.append(pending)
         page.evaluate(ARM, mode)
         assert pending.requested.wait(30), 'body did not start'
+        assert not pending.closed.is_set(), 'old read ended before the replacement'
+        issued = time.monotonic()
         row = page.evaluate(REPLACE, next_page)
-        assert pending.closed.wait(15) and pending.disconnect is not None, 'disconnect did not reach ASGI'
+        assert pending.finished.wait(15) and pending.holds == 1, 'incomplete ASGI exchange'
+        assert pending.disconnected is not None, 'disconnect did not reach ASGI'
+        assert pending.started <= issued <= pending.disconnected <= pending.ended
         assert row.pop('ids') == expected[next_page]
-        row['holdToDisconnect'] = pending.disconnect
+        row['holdToDisconnect'] = 1000 * (pending.disconnected - pending.started)
+        row['dispatchToDisconnect'] = 1000 * (pending.disconnected - issued)
+        parts.append(pending.parts)
         samples.append(row)
     print(
         json.dumps(
@@ -152,6 +181,9 @@ def trials(page, queue, fan, mode, rounds):
                 fan=fan,
                 mode=mode,
                 rounds=rounds,
+                controlMs=control_ms,
+                controlParts=control.parts,
+                observedParts={k: parts.count(k) for k in sorted(set(parts))},
                 ms={k: summary([s[k] for s in samples]) for k in samples[0]},
             )
         ),
