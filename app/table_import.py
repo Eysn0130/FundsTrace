@@ -6087,8 +6087,10 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             entries.append((table_second_part.GAP, index))
             block_values.add(last)
             continue
-        # 六百 or USD as the amount of a payment with its own time is that row's matter and no unit of the rows below.
-        paid = len([text for text in texts if text]) > 2 and any(_time(_value(row, item)) is not None for item in times)
+        # 六百 or USD as the amount of a payment with its own time is that row's matter and no unit of the rows below; so is
+        # the remark of a line that lost its time and its amount and still names both accounts.
+        paid = len([text for text in texts if text]) > 2 and (any(_time(_value(row, item)) is not None for item in times) or all(
+            sum(map(str.isdigit, number(row, columns))) >= 8 for columns in (owns, others)))
         if not paid and other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
             # A unit always counts, in however few cells and right below the heading.
             entries += [(table_second_part.GAP, index), (table_second_part.HEADING, index, False)]
