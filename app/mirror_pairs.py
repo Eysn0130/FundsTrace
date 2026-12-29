@@ -137,6 +137,9 @@ from .table_import import _ISO_CURRENCIES
 # going out of the receiving one (mirror_same_number._passed_on).
 # v73: that nobody knows the holder of the only book that prints a card is no contradiction to the account table's holder; a name
 # the row writes must then be the table's (mirror_cards._Step._printed_here).
+# v74: missing knowledge and other people's rows no longer keep a whole book from proving its only row (mirror_named): a holder nobody
+# knows, a bank's or a payment house's name on the row, an equal row further off whose number is somebody else's. And one card of
+# several accounts is, on one record, the account whose very row prints it (mirror_cards._Step._several_accounts).
 POLICY = "ledger-mirror-pairs-v74"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"

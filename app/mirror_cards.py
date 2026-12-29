@@ -815,7 +815,7 @@ class _Step:
         stated = self.links.declared.get(row["card"], set())
         shown = {card for card in map(_whole, other["own_cards"] or ()) if card and card != _whole(other["raw_self_account"])}
         if row["other"] in self.links.own:
-            return None
+            return True if self._several_accounts(row, other, stated) else None
         if stated and account not in stated:
             return True if self._printed_here(row, other, stated) else None
         if shown and row["card"] not in shown:
@@ -843,6 +843,43 @@ class _Step:
                 and not any(_apart(name, ours) or _apart(name, said) or _apart(name, holders - {name}) for name in holders)
                 and not any(_apart(name, called - {name}) or holders and not _agrees(name, holders) for name in called)
                 and bool(ours or said and holders or not counterparty.given(written, name=True)))
+
+    def _several_accounts(self, row, other, stated):
+        """Whether a number the case reads as another book's is this book's on this one record (v74): one card of several accounts,
+        which the very record of this book bears. No third book prints or lists it, nor does the account table give it to a third account;
+        and the holders of the two books are not two people, nor is either another than the row names. What the number's own book
+        says of the transfer is asked once the pair is found (_of_the_numbers_book)."""
+        card, whose = row["card"], row["other"]
+        both = {whose, other["self_account"]}
+        if (card not in self._prints[other["id"]] or row["self_account"] in both or not self.links.printed.get(card, set()) <= both
+                or not self.links.listed.get(card, set()) <= both or not stated <= both):
+            return False
+        holders, ours = (_holders(self.names[one] | self.links.holders(one)) for one in (whose, other["self_account"]))
+        said = _holders({row["payee_name" if _paying(row) else "payer_name"]})
+        return not any(_apart(name, ours) or _apart(name, said) for name in holders)
+
+    def _of_the_numbers_book(self, found):
+        """The payer record IDs of the pairs of _several_accounts whose number has a book that may hold the other half itself: it has
+        a row of the amount and the way within WHOLE_REACH, whatever that writes, or it lacks one by its balances."""
+        read = [(payer, payee, row, other) for payer, payee in found for row, other in ((payer, payee), (payee, payer))
+                if row["other"] != other["self_account"] and row["other"] in self.links.own and not self._one_card(row, other)]
+        if not read:
+            return set()
+        reach = mirror_pairs.WHOLE_REACH + _DAY
+        fits = {(row["id"], row["book"]) for row in db.q_raw("""with asked as (select unnest(?::bigint[]) id,unnest(?::varchar[]) book,unnest(?::boolean[]) paying,
+                    unnest(?::varchar[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) low,unnest(?::timestamp[]) high)
+                select distinct a.id,a.book from asked a join ledger_key_flows f on f.case_id=? and f.currency=a.currency and f.amount=cast(a.amount as decimal(38,10))
+                    and (f.self_account=f.payer_account)=a.paying and coalesce(f.trade_time_utc,f.trade_time) between a.low and a.high
+                left join standing_ledger_identities i on i.case_id=? and i.member=f.self_account where coalesce(i.ledger,f.self_account)=a.book""", [
+            *map(list, zip(*((row["id"], row["other"], not _paying(row), str(row["amount"]), row["currency"], mirror_pairs._clamped(row["clock"], -reach),
+                              mirror_pairs._clamped(row["clock"], reach)) for _, _, row, _ in read))), self.case_id, self.case_id])}
+        # The number's own book stands in the place of the one that was found.
+        instead = [tuple({**one, "self_account": row["other"], "raw_self_account": row["other"]} if one is other else one for one in (payer, payee))
+                   for payer, payee, row, other in read]
+        lacks = mirror_pairs._broken(self.case_id, [self._read(*pair) for pair in instead], self.dated, self.classes.unposted, strict=True,
+                                     account_claims=self.classes.ledger_claims[1], owed=self.classes.owed)
+        return {payer["id"] for (payer, payee, row, other), lacking in zip(read, lacks)
+                if (row["id"], row["other"]) in fits or lacking[0 if other is payer else 1]}
 
     @cached_property
     def _prints(self):
@@ -940,7 +977,7 @@ class _Step:
                                       account_claims=self.classes.ledger_claims[1], owed=self.classes.owed)
         # A card says less than an account: either book known to lack such a row speaks against the pair.
         against |= {payer["id"] for (payer, _), lacking in zip(found, broken) if any(lacking)}
-        against |= self._booked(found, read)
+        against |= self._booked(found, read) | self._of_the_numbers_book(found)
         # A run of one amount at regular intervals may stand one off throughout, as in any rule of two minutes.
         against |= mirror_pairs._shifted(self.case_id, read, self._relations(read), _relation,
                                          {row["id"] for pair in read for row in pair}, self.dated, self.classes)
