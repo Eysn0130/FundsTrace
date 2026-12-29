@@ -302,7 +302,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
             收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}
           {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
-            币种待定 {count(stats.currency_files.waiting)} 份原件</button>}</div>}
+            币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>

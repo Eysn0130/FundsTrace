@@ -224,7 +224,7 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
-    # The files that ask for the currency of their rows, and those the user answered for.
+    # The accounts of files that ask for the currency of their rows, and those the user answered for.
     currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
     # file with payments while their books are being compared or could not be.
@@ -1074,6 +1074,7 @@ class CurrencyQuestion(ContractModel):
     member_path: str
     source_row: int
     filename: str
+    account: str
     rows: int
     proven: str
     value: str | None

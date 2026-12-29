@@ -36,17 +36,20 @@ export function CurrencyQuestionsDialog({ client, scopeSignal, onSettled, onClos
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(count => count + 1); }
     } finally { unlink(); if (!controller.signal.aborted) setBusy(false); }
   }
+  // A sheet's path is no name the user knows; a file of an archive has its own.
+  const name = (item: Question) => item.member_path === item.filename || /(^|\/)worksheets\/\d+$/.test(item.member_path) ? item.filename : `${item.filename} · ${item.member_path}`;
   return <Modal title="币种待定" className="modal row-directions-dialog" onClose={onClose} busy={busy}>
     {error && <div role="alert" className="error-banner">{error}{!data && <button onClick={() => { setError(''); setReload(count => count + 1); }}>重新加载</button>}</div>}
     <div className="table-scroll" role="region" tabIndex={0} aria-label="币种待定的原件" aria-busy={!data || busy}>
       <table className="flow-table"><thead><tr>
-        <th scope="col">来源</th><th scope="col">原因</th><th scope="col" className="align-right">记录</th><th scope="col">币种</th>
+        <th scope="col">来源</th><th scope="col">账户</th><th scope="col">原因</th><th scope="col" className="align-right">记录</th><th scope="col">币种</th>
       </tr></thead><tbody>
         {data?.items.map(item => <tr key={`${item.source_id}:${item.member_path}:${item.source_row}`}>
-          <td title={item.filename}>{item.filename} · 原始第 {item.source_row} 行起</td>
+          <td title={name(item)}>{name(item)} · 原始第 {item.source_row} 行起</td>
+          <td className="mono">{item.account}</td>
           <td>{item.proven ? `原件未写币种，其他行已证明是 ${item.proven}` : '原件未写币种'}</td>
           <td className="align-right mono">{item.rows.toLocaleString('zh-CN')} 条</td>
-          <td><select className="ft-row-direction" aria-label={`${item.filename}币种`} value={item.value ?? ''} disabled={busy || !client.answerImport}
+          <td><select className="ft-row-direction" aria-label={`${name(item)} ${item.account}币种`} value={item.value ?? ''} disabled={busy || !client.answerImport}
             onChange={event => { used.current = event.target; void choose(item, event.target.value || null); }}>
             <option value="">待定</option>
             {[...new Set([...data.currencies, ...(item.value && item.value !== AS_COUNTED ? [item.value] : [])])].map(currency => <option key={currency} value={currency}>{currency}</option>)}

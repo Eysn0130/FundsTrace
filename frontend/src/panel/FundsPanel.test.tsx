@@ -131,16 +131,16 @@ describe('FundsPanel host isolation', () => {
 
   it('leads from the files whose currency is open to the answer, and comes back to the renewed count', async () => {
     const read = vi.fn().mockResolvedValueOnce({ ...stats('1'), undecided_groups: [], currency_files: { waiting: 1, answered: 0 } }).mockResolvedValue({ ...stats('1'), undecided_groups: [], currency_files: { waiting: 0, answered: 1 } });
-    const item = { source_id: 'a'.repeat(32), member_path: 'table.csv', source_row: 4, filename: '合成.csv', rows: 3, proven: 'USD', value: null };
+    const item = { source_id: 'a'.repeat(32), member_path: 'table.csv', source_row: 4, filename: '合成.csv', account: '62000001', rows: 3, proven: 'USD', value: null };
     const bound = session('1', 'currencies', 0, { stats: read, currencyQuestions: vi.fn(async () => ({ case_id: '1', currencies: ['USD'], items: [item] })),
       answerImport: vi.fn(async () => ({ case_id: '1', import_id: item.source_id, started: false })) });
     render(<FundsPanel host={host(bound.value)} />);
-    fireEvent.click(await screen.findByRole('button', { name: '币种待定 1 份原件' }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '合成.csv币种' }), { target: { value: 'USD' } });
+    fireEvent.click(await screen.findByRole('button', { name: '币种待定 1 组' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '合成.csv · table.csv 62000001币种' }), { target: { value: 'USD' } });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     await waitFor(() => expect((screen.getByRole('button', { name: '关闭对话框' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '币种待定 0 份原件' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '币种待定 0 组' })));
   });
 
   it('says how many files were not read apart from undecided rows, and nothing when all were read', async () => {

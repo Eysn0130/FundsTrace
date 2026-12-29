@@ -449,8 +449,8 @@ def answered(case_id):
 
 
 def listed(case_id):
-    """The case's files that ask for the currency of their rows, then those answered: each with the row that asks, how many
-    rows the answer is about, the currency other rows of the file are proven in, and the answer."""
+    """The accounts of the case's files that ask for the currency of their rows, then those answered: each with the row that
+    asks, how many rows the answer is about, the currency other rows of the file are proven in, and the answer."""
     waiting = {}
     for row in questions(case_id):
         waiting.setdefault(row["book"], []).append(row)
@@ -458,12 +458,10 @@ def listed(case_id):
     [names, currencies] = [{row["source_id"]: row["filename"] for row in db.q_raw("select source_id,filename from import_sources where case_id=?", [case_id])},
                            [row["currency"] for row in db.q_raw(f"""select distinct currency from {db.case_flows(case_id)} where case_id=?
                                and currency<>'CNY' and currency in (select unnest(?::varchar[])) order by 1""", [case_id, list(KNOWN_CURRENCIES)])]]
-    proven = {row["file"]: row["currency"] for row in db.q_raw(
-        "select file,min(currency) currency from assumed_currencies where case_id=? and file is not null group by 1", [case_id])}
-    items = [{"source_id": rows[0]["source_id"], "member_path": rows[0]["member_path"], "source_row": rows[0]["source_row"], "rows": len(rows),
-              "proven": proven[book], "value": None} for book, rows in sorted(waiting.items())]
+    items = [{"source_id": rows[0]["source_id"], "member_path": rows[0]["member_path"], "source_row": rows[0]["source_row"], "account": rows[0]["own"], "rows": len(rows),
+              "proven": rows[0]["proven"], "value": None} for _, rows in sorted(waiting.items())]
     counted = {book: len(flows) for book, flows in _silent_books(case_id, _all_of(case_id, said)).items()} if said else {}
-    items += [{**{key: row[key] for key in ("source_id", "member_path", "source_row", "value")}, "rows": counted.get(book, 0), "proven": ""}
+    items += [{**{key: row[key] for key in ("source_id", "member_path", "source_row", "value")}, "account": book[1], "rows": counted.get(book, 0), "proven": ""}
               for book, row in sorted(said.items())]
     return {"case_id": str(case_id), "currencies": currencies,
             "items": [{**item, "filename": names.get(item["source_id"], "")} for item in items]}
@@ -473,12 +471,13 @@ _COUNTS = {}  # case: (revision, its file counts); the answers stand in the jour
 
 
 def file_counts(case_id):
-    """``{waiting, answered}`` files of ``listed``, None where there is neither."""
+    """``{waiting, answered}``: the questions of ``listed``, None where there is neither."""
     from . import analysis_snapshot
     revision = analysis_snapshot.revision(case_id)
     held = _COUNTS.get(int(case_id))
     if held is None or held[0] != revision:
-        [waiting] = db.q_raw("select count(distinct file) n from assumed_currencies where case_id=?", [case_id])
+        [waiting] = db.q_raw("""select count(distinct (a.file,f.self_account)) n from assumed_currencies a
+            join flows f on f.case_id=a.case_id and f.id=a.flow_id where a.case_id=? and a.file is not null""", [case_id])
         counts = {"waiting": waiting["n"], "answered": len(answers(case_id))}
         if len(_COUNTS) >= 32:
             _COUNTS.clear()
@@ -496,8 +495,9 @@ def questions(case_id, flow_ids=None):
     if not db.q_raw("select 1 from assumed_currencies where case_id=? and file is not null limit 1", [case_id]):
         return []
     return db.q_raw(f"""select l.source_id,i.record_no,i.member_path,i.source_row,m.sha256,'currency' field,a.flow_id,null::bigint again,
-            'CNY' currency,'counted' state,a.file book,null::bigint asks_at,false owner_open,false scale_open
-        from assumed_currencies a join flow_sources l on l.case_id=a.case_id and l.flow_id=a.flow_id
+            'CNY' currency,'counted' state,a.file||' '||f.self_account book,f.self_account own,a.currency proven,
+            null::bigint asks_at,false owner_open,false scale_open
+        from assumed_currencies a join flows f on f.case_id=a.case_id and f.id=a.flow_id join flow_sources l on l.case_id=a.case_id and l.flow_id=a.flow_id
         join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
         join import_records i on i.case_id=l.case_id and i.source_id=l.source_id and i.record_no=l.source_row
         left join import_members m on m.case_id=i.case_id and m.source_id=i.source_id and m.member_path=i.member_path

@@ -1953,6 +1953,10 @@
         "additionalProperties": false,
         "description": "The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in.",
         "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
           "filename": {
             "title": "Filename",
             "type": "string"
@@ -1994,6 +1998,7 @@
           "member_path",
           "source_row",
           "filename",
+          "account",
           "rows",
           "proven",
           "value"

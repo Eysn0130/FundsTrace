@@ -2236,7 +2236,7 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
               for field, count in counted([item for item in here if item["state"] == "counted"
                                            and item["flow_id"] not in neither and "book" not in item])]
     if books := [item for item in here if "book" in item]:
-        notes.append(f"{len({item['book'] for item in books})} 份原件没写币种，其他行已证明是外币，其中 {len(books)} 条记录仍按人民币计入，币种待判定")
+        notes.append(f"{len({item['book'].rpartition(' ')[0] for item in books})} 份原件没写币种，其他行已证明是外币，其中 {len(books)} 条记录仍按人民币计入，币种待判定")
     reversals = reversal_counts(case_id)
     if reversals["possible_reversal"]:
         notes.append(f"本案 {reversals['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，已按证明的方向计入或待判定")
