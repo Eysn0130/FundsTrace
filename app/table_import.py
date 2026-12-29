@@ -39,7 +39,7 @@ from .table_mapping import (
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, table_quotes, table_structure_reading
+from . import original_currency, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -586,6 +586,7 @@ REASONS = {
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
     table_structure_reading.TOTAL_REASON: table_structure_reading.TOTAL_TEXT,
     table_structure_reading.TOTAL_PENDING_REASON: "像合计行但金额无法与本页计入行核对，待核",
+    table_row_doubts.BALANCE_LINE_REASON: table_row_doubts.BALANCE_LINE_DEFAULT,
     table_structure_reading.SUMMARY_ROW_REASON: table_structure_reading.SUMMARY_ROW_DEFAULT,
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
@@ -5001,6 +5002,110 @@ def _total_moves(row, candidates, previous, order=None, below=lambda: None):
         # Two rows of one second printed the other way round leave a step of either order.
         return True if order.get("reverse", 0) > order.get("forward", 0) else UNORDERED
     return None
+
+
+def _balance_word_columns(candidates, headers):
+    """(remark, type and unnamed columns, the other party's number columns, its name columns) that may say a balance."""
+    taken = {item["index"] for field, items in candidates.items() if field not in ("summary", "channel")
+             for item in items if isinstance(item, dict) and item.get("index") is not None}
+    party, named = ([item["index"] for field in fields for item in candidates.get(field, ()) if item.get("index") is not None]
+                    for fields in (("counter_account", "counter_card"), ("counter_name",)))
+    return ([index for index, heading in enumerate(headers) if index not in taken
+             and not table_row_doubts.NAMING_HEADING.search(_text(heading))], party, named)
+
+
+def _balance_line_word(row, columns):
+    """(kind, column, text) of the cell of a row that says nothing but a balance or total word, else None.
+
+    kind is "balance" (期末余额, 承前页, BALANCE B/F), "total" (TOTAL) or "carried" (结转, which a bank writes on real
+    postings too). In the other party's cells a statement prints the word too: a name counts only without a number
+    beside it, since a firm may bear such a name.
+    """
+    remarks, party, named = columns
+    found = None
+    for index in remarks:
+        if kind := table_row_doubts.line_kind(_text(_value(row, {"index": index}))):
+            if kind == "balance":
+                return kind, index, _text(row[index])
+            if kind != "sum":
+                found = found or (kind, index, _text(row[index]))
+    numbers = [_text(_value(row, {"index": index})) for index in party]
+    for index, text in zip(party, numbers):
+        if table_row_doubts.line_kind(text) in ("balance", "total", "sum"):
+            return "balance", index, text
+    for index in named if not any(re.search("[0-9]", text) for text in numbers) else ():
+        if table_row_doubts.line_kind(text := _text(_value(row, {"index": index}))) == "balance":
+            return "balance", index, text
+    return found
+
+
+def _names_party(row, candidates, aside=None):
+    """Whether a row names another party, by number or name; the column ``aside`` is left out."""
+    return (any(_names_one(field, _text(_value(row, item))) for field in ("counter_account", "counter_card", "counter_name")
+                for item in candidates.get(field, ()) if item.get("index") != aside) or _names_two_ends(row, candidates))
+
+
+def _row_time(row, candidates):
+    return next((stamp for item in candidates.get("trade_time", ()) if (stamp := _time(_value(row, item))) is not None), None)
+
+
+def _book_beside(rows, candidates, ledger, region_header):
+    """The first row with a time and an amount among ``rows``, if it is of the book ``ledger``, else None.
+
+    The same heading printed again and page marks are passed over; a line naming a long number may open another book."""
+    for row in rows:
+        if not any(_cell_present(cell) for cell in row or ()):
+            continue
+        if _row_time(row, candidates) is None or not _movement(row, candidates)[0]:
+            if [_text(cell) for cell in row] != region_header and any(re.search(r"\d{8}", _text(cell)) for cell in row):
+                return None
+            continue
+        return row if _own_ledger(row, candidates) == ledger else None
+    return None
+
+
+def _book_key(own_account, region_header, row, candidates):
+    """What tells the book of a row: the account stated above it, its own cells, and the heading its cells stand under."""
+    return _text(own_account["cell"]["value"]) if own_account else "", tuple(region_header or ()), _own_ledger(row, candidates)
+
+
+def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None):
+    """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
+
+    ``previous`` is the last transaction row above it in the same book, ``first`` whether the book has none so far.
+    A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. An amount
+    equal to the balance proves nothing: the balance before it would be a zero nobody wrote.
+    """
+    kind, column, text = word
+    amount = abs(_movement(row, candidates)[0])
+    items = candidates.get("balance", ())
+    balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
+    if not amount or _names_party(row, candidates, column):
+        # A payer may write any word: what the other headings say of a payment stays (ruling of 2026-12-24).
+        return None
+    ledger, when = _own_ledger(row, candidates), _row_time(row, candidates)
+    below = _book_beside(rows_below, candidates, ledger, region_header)
+    above_time, below_time = (_row_time(line, candidates) if line else None for line in (previous, below))
+    newest_first = (above_time > when if above_time and when and above_time != when
+                    else below_time < when if below_time and when and below_time != when
+                    else order["reverse"] > order.get("forward", 0) if order and order.get("reverse")
+                    # One day, and no order shown: the row above may have moved the balance on from this one.
+                    else not (order or {}).get("forward") and previous is not None and below is None and balance is not None
+                    and (above := _money(_value(previous, items[0]), items[0])[0]) is not None
+                    and abs(above - balance) == abs(_movement(previous, candidates)[0]))
+    heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
+    if kind == "carried":
+        if balance is None or abs(balance) != amount or not (below is None if newest_first else first):
+            return None
+        return (f"“{heading}”只写「{text}」，本行是这个账户最早的一行，金额等于余额，也没有写对方，"
+                "可能只是转来的余额，不是一笔交易。本行未计入资金统计，待核。")
+    older = below if newest_first else previous
+    before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
+    if balance is not None and before is not None and abs(balance) != amount and abs(balance - before) == amount:
+        return None
+    why = ("原表没有可读的余额" if balance is None else "没有更早的余额可以核对" if before is None or abs(balance) == amount
+           else "余额没有按这个金额变动")
+    return f"“{heading}”只写「{text}」，像结余或合计，不像一笔交易；{why}。本行未计入资金统计，待核。"
 
 
 def _entry_clock(row, candidates):
@@ -19290,6 +19395,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 failed_facts.append(fact)
                             if posting := table_amount_sign.idle_posting(fact):
                                 parsed_details[table_amount_sign.POSTING_FIELD] = posting
+                doubt = None
+                if structure and table_structure_reading.clocks_and_parties() and result is not None and disposition == "accepted":
+                    if last_entry.get("words", (None,))[0] is not candidates:
+                        last_entry["words"] = candidates, _balance_word_columns(candidates, headers)
+                    if word := _balance_line_word(row, last_entry["words"][1]):
+                        books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
+                        doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
+                                              islice(raw_rows, index, None), region_header, last_entry.get("order"))
+                if doubt:
+                    # After the signs are read: the row's balance still serves the rows beside it.
+                    result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": doubt,
+                                      **({balance_chain.PENDING_FIELD: facts} if balance_reading_on() and not unread_book and (
+                                          facts := _pending_row_facts(money_row, row_candidates, headers, None)) else {})}
+                    summable = False
                 if profile in SOURCE_LEDGER_PROFILES and "source_ledger_evidence" in parsed_details:
                     observation = json.loads(parsed_details["source_ledger_evidence"])
                     observation["header_scope"] = document["header_rows"][-1]
@@ -19565,6 +19685,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
                     previous_entry = _entry_cells(row, candidates)
+                    if table_structure_reading.clocks_and_parties():
+                        last_entry.setdefault("book_rows", {})[_book_key(own_account, region_header, row, candidates)] = previous_entry
                 if table_structure_reading.both_sides() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
                     _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
                 if table_structure_reading.party_accounts() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
@@ -19606,7 +19728,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          ("signed", written)):
                         for value, side in cells:
                             added[basis, side] = added.get((basis, side), Decimal(0)) + value
-                if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
+                if not counted and record["reason_code"] != table_row_doubts.BALANCE_LINE_REASON and ((
+                        not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
                 for asked in (table_structure_reading.TIME_QUESTION_FIELD, table_structure_reading.TAIL_QUESTION_FIELD):

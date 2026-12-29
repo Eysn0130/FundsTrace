@@ -1,0 +1,202 @@
+"""Rows written like a payment that may be none (0.2.1): balance lines, ditto marks, scaled number formats, split thousands.
+
+Every file goes through the upload and the commit. All rows are invented; what each is worth was written down before the
+program read it. Each rule has its near misses: what must wait, and what must go on counting."""
+import asyncio
+from decimal import Decimal
+import io
+import json
+
+from fastapi import UploadFile
+import pytest
+
+from app.services import imports, upgrade_reread
+from test_upgrade_reread import NEXT, load
+
+OWN, OTHER = "6200990000000000001", "6200990000000000028"
+PARTY = "6000990000000000011"
+HEAD = ["账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", "摘要"]
+
+
+def day(number):
+    return f"2024-03-{number:02d} 09:30:00"
+
+
+def paid(number, amount, way, balance, remark="转账", own=OWN, party=PARTY, name="虚构公司"):
+    return [own, day(number), amount, way, party, name, balance, remark]
+
+
+def line(number, amount, balance, remark, way="进", own=OWN):
+    return paid(number, amount, way, balance, remark, own, "", "")
+
+
+ROWS = [paid(5, "100.00", "进", "5100.00"), paid(6, "40.00", "出", "5060.00"), paid(7, "250.00", "进", "5310.00")]
+
+
+def csv_of(*lines):
+    return "\n".join(",".join(cells) for cells in lines).encode()
+
+
+@pytest.fixture
+def book(database, make_case, monkeypatch):
+    """What the upload path makes of a file: ({line: (own account, signed amount, other account)} of what will count,
+    {line: (code, reason)} of what waits, the records by line)."""
+    plans, real = [], imports._parse_read
+    monkeypatch.setattr(imports, "_parse_read", lambda *a, **k: plans.append(real(*a, **k)) or plans[-1])
+    cid = make_case()
+
+    def read(blob, name="a.csv", head=HEAD):
+        plans.clear()
+        if not isinstance(blob, bytes):
+            blob = csv_of(head, *blob)
+        ready = asyncio.run(imports.upload(cid, UploadFile(file=io.BytesIO(blob), filename=name)))
+        plan = next(found for item in (plans[-1] if isinstance(plans[-1], tuple) else plans[-1:])
+                    if (found := item if isinstance(item, dict) else getattr(item, "attrs", {}).get("table_plan")))
+        records = {int(record["source_row"]): record for record in plan["records"]}
+        lines = {record["record_no"]: line for line, record in records.items()}
+        counted = {}
+        for row in plan["rows"]:
+            out = row["payer_account"] == row["self_account"]
+            counted[lines[row["_source_row"]]] = (
+                row["self_account"], ("-" if out else "") + format(row["amount"], ".2f"), row["payee_account"] if out else row["payer_account"])
+        waits = {line: (record["reason_code"], record["details"].get("reason", "")) for line, record in records.items()
+                 if record["disposition"] == "unresolved"}
+        assert ready["automatic"] is True or not counted
+        return counted, waits, records
+    return read
+
+
+def booked(database, cid):
+    rows = database.q_raw("""select r.source_row, r.disposition, r.reason_code, r.details_json, f.self_account, f.payer_account,
+            f.payee_account, cast(f.amount as varchar) amount from import_records r
+        join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        left join flows f on f.case_id=s.case_id and f.id=s.flow_id where r.case_id=? order by r.source_row""", [cid])
+    counted = {}
+    for row in rows:
+        if row["disposition"] == "imported":
+            out = row["payer_account"] == row["self_account"]
+            counted[int(row["source_row"])] = (row["self_account"], ("-" if out else "") + str(Decimal(row["amount"]).quantize(Decimal("0.01"))),
+                                               row["payee_account"] if out else row["payer_account"])
+    waits = {int(row["source_row"]): (row["reason_code"], json.loads(row["details_json"]).get("reason", ""))
+             for row in rows if row["disposition"] == "unresolved"}
+    return counted, waits
+
+
+def amounts(counted):
+    return {at: amount for at, (_own, amount, _party) in counted.items()}
+
+
+# Balance lines and carried-over balances -----------------------------------------------------------------------------
+
+BALANCE_WORDS = ["期末余额", "期初余额", "承前页", "过次页", "本期结余", "上年结转", "转下页", "期末餘額", "月末余额：", "账户期末余额", "BALANCE B/F",
+                 "Closing Balance", "Balance Brought Forward", "TOTAL", "Grand Total"]
+
+
+def test_a_balance_line_waits_first_and_last(book):
+    for word in BALANCE_WORDS:
+        counted, waits, _ = book([line(1, "5000.00", "5000.00", word), *ROWS, line(9, "5310.00", "5310.00", word)])
+        assert amounts(counted) == {3: "100.00", 4: "-40.00", 5: "250.00"}, word
+        assert {at: code for at, (code, _) in waits.items()} == {2: "balance_line_pending", 6: "balance_line_pending"}, word
+        assert all("待核" in reason and word in reason for _, reason in waits.values())
+
+
+def test_a_balance_word_counts_where_the_balance_moves_by_the_amount(book):
+    for word in ("期末余额", "过次页", "TOTAL", "结转"):
+        counted, waits, _ = book([*ROWS, line(8, "60.00", "5370.00", word), paid(9, "10.00", "出", "5360.00")])
+        assert amounts(counted) == {2: "100.00", 3: "-40.00", 4: "250.00", 5: "60.00", 6: "-10.00"} and not waits, word
+
+
+def test_newest_first_the_older_row_below_proves_the_movement(book):
+    rows = [paid(9, "10.00", "出", "5360.00"), line(8, "60.00", "5370.00", "期末余额"), *reversed(ROWS)]
+    counted, waits, _ = book(rows)
+    assert len(counted) == 5 and not waits
+    counted, waits, _ = book([line(8, "5310.00", "5310.00", "期末余额"), *reversed(ROWS), line(1, "5000.00", "5000.00", "期初余额")])
+    assert sorted(counted) == [3, 4, 5] and sorted(waits) == [2, 6]
+
+
+def test_a_word_inside_a_longer_remark_changes_nothing(book):
+    head = [*HEAD[:6], *HEAD[7:]]
+    for remark in ["期末余额查询费", "支付期初余额款", "余额", "账户余额", "余额支付", "TOTAL公司货款", "Total Energies", "合计货款返还",
+                   "结转利息", "年终结转损益", "转账结余退回", "balance", "承前"]:
+        counted, waits, _ = book([[*cells[:6], *cells[7:]] for cells in (*ROWS, line(8, "60.00", "", remark))], head=head)
+        assert sorted(counted) == [2, 3, 4, 5] and not waits, remark
+
+
+def test_without_a_balance_column(book):
+    head = [*HEAD[:6], *HEAD[7:]]
+    for word, waiting in (("期末余额", True), ("TOTAL", True), ("BALANCE C/F", True), ("结转", False)):
+        counted, waits, _ = book([[*cells[:6], *cells[7:]] for cells in (*ROWS, line(8, "5310.00", "", word))], head=head)
+        assert (sorted(counted), sorted(waits)) == (([2, 3, 4], [5]) if waiting else ([2, 3, 4, 5], [])), word
+
+
+def test_each_account_of_a_file_has_a_first_line(book):
+    """The balance above belongs to another account: 5310.00 less 310.00 is no movement of this one."""
+    second = [line(1, "310.00", "5000.00", "期初余额", "出", OTHER), paid(5, "1.00", "进", "5001.00", own=OTHER)]
+    counted, waits, _ = book([*ROWS, *second])
+    assert sorted(counted) == [2, 3, 4, 6] and sorted(waits) == [5]
+
+
+def test_a_row_that_names_the_other_party_counts_whatever_the_remark_says(book):
+    for word in ("期末余额", "承前页", "TOTAL", "结转"):
+        for party, name in ((PARTY, ""), ("", "虚构公司")):
+            counted, waits, _ = book([*ROWS, paid(8, "60.00", "出", "", word, party=party, name=name)])
+            assert sorted(counted) == [2, 3, 4, 5] and not waits, word
+
+
+def test_a_firm_named_total_is_paid(book):
+    named = paid(8, "60.00", "出", "", "TOTAL", name="TOTAL")
+    counted, waits, _ = book([*ROWS, named])
+    assert sorted(counted) == [2, 3, 4, 5] and not waits
+
+
+def test_a_balance_word_under_the_other_party(book):
+    rows = [*ROWS, [OWN, day(9), "5310.00", "进", "期末余额", "", "5310.00", ""], [OWN, day(9), "5310.00", "进", "", "期末余额", "5310.00", ""]]
+    counted, waits, _ = book(rows)
+    assert sorted(counted) == [2, 3, 4] and sorted(waits) == [5, 6]
+
+
+def carried(number, amount, balance, **more):
+    return [*line(number, amount, balance, ""), "结转"] if not more else [*paid(number, amount, "进", balance, "", **more), "结转"]
+
+
+TYPED = [*HEAD, "交易类型"]
+FEW = [[*cells, "转账"] for cells in ROWS]
+
+
+def test_a_carried_over_balance_waits_as_the_first_row_of_its_book(book):
+    counted, waits, _ = book([carried(1, "5000.00", "5000.00"), *FEW], head=TYPED)
+    assert sorted(counted) == [3, 4, 5] and list(waits) == [2] and "最早的一行" in waits[2][1]
+    # The last row where the newest comes first, and the first of a second account.
+    counted, waits, _ = book([*reversed(FEW), carried(1, "5000.00", "5000.00")], head=TYPED)
+    assert sorted(counted) == [2, 3, 4] and list(waits) == [5]
+    counted, waits, _ = book([*FEW, carried(1, "70.00", "70.00", own=OTHER, party="", name="")], head=TYPED)
+    assert sorted(counted) == [2, 3, 4] and list(waits) == [5]
+
+
+def test_a_real_posting_under_the_word_goes_on_counting(book):
+    for rows in (
+        # With another party; with a balance before it; the newest row of a newest-first file; in the middle at a zero balance.
+        [carried(1, "5000.00", "5000.00", party=PARTY, name=""), *FEW],
+        [carried(1, "5000.00", "5000.00", party="", name="虚构公司"), *FEW],
+        [carried(1, "20.00", "5000.00"), *FEW],
+        [carried(8, "20.00", "20.00"), [*paid(7, "5310.00", "出", "0.00"), "转账"], [*paid(7, "250.00", "进", "5310.00"), "转账"], *reversed(FEW[:2])],
+        [*FEW, [*paid(8, "5310.00", "出", "0.00"), "转账"], carried(9, "20.00", "20.00")],
+    ):
+        counted, waits, _ = book(rows, head=TYPED)
+        assert len(counted) == len(rows) and not waits, rows
+
+
+def test_a_reread_takes_no_counted_line_out(client, database, make_case, monkeypatch):
+    from app import table_import
+    cid = make_case()
+    with monkeypatch.context() as former:
+        former.setattr(table_import, "_balance_line", lambda *_a, **_k: None)
+        load(client, cid, csv_of(TYPED, carried(1, "5000.00", "5000.00"), *FEW), "a.csv")
+    before = booked(database, cid)
+    assert sorted(before[0]) == [2, 3, 4, 5]
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
+    upgrade_reread.run_pending()
+    assert booked(database, cid) == before
+    [waiting] = client.get(f"/api/v1/cases/{cid}/reread").json()["needs_review"]
+    assert waiting["reason"] == upgrade_reread.LOSES
