@@ -33,7 +33,7 @@ from types import MappingProxyType, SimpleNamespace
 from weakref import ref
 
 from .desktop_model_trial import ProviderError
-from .. import diagnostics
+from .. import diagnostics, write_resources
 from . import answer_check, inference_slot, qwen_device
 
 
@@ -456,7 +456,7 @@ class _Process:
 
 
 def _total_memory():
-    """Physical memory in bytes, or None where it cannot be read."""
+    """Physical memory usable by the process, or None when unavailable."""
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -475,9 +475,10 @@ def _total_memory():
             return None
         return int(status.ullTotalPhys) if ok else None
     try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        physical = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (OSError, ValueError, AttributeError):
-        return None
+        physical = None
+    return write_resources.memory_capacity(physical)
 
 
 def _windows_cores(kernel):
@@ -540,7 +541,7 @@ class ModelRuntime:
         self._owner_check = owner_check if owner_check is not None else _default_owner_check()
         self._launcher = tuple(launcher)
         # The two first answers keep their measured batch and worker limits.
-        cpus = os.cpu_count() or 1
+        cpus = write_resources.cpu_capacity()
         self._threads = min(4, cpus)
         self._qwen_threads = _qwen_workers(cpus, sys.platform, _physical_cores())
         self._lease_lock = Lock()

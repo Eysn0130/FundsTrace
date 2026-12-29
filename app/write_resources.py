@@ -49,16 +49,31 @@ def _linux_groups():
     yield base
 
 
-def _linux_available(physical):
-    # A parent's charge includes the other containers in that slice. Treat
-    # page cache as occupied rather than promising it to an active reread.
+def _linux_limits():
     for group in _linux_groups():
         try:
             limit = (group / "memory.max").read_text(encoding="ascii").strip()
-            if limit == "max":
-                continue
+            if limit != "max":
+                yield group, max(0, int(limit))
+        except (OSError, ValueError):
+            continue
+
+
+def memory_capacity(physical):
+    """Stable ceiling for model residency, independent of transient page cache."""
+    if sys.platform == "linux":
+        for _, limit in _linux_limits():
+            physical = limit if physical is None else min(limit, physical)
+    return physical
+
+
+def _linux_available(physical):
+    # A parent's charge includes the other containers in that slice. Treat
+    # page cache as occupied rather than promising it to an active reread.
+    for group, limit in _linux_limits():
+        try:
             used = int((group / "memory.current").read_text(encoding="ascii"))
-            physical = min(physical, max(0, int(limit) - used))
+            physical = min(physical, max(0, limit - used))
         except (OSError, ValueError):
             continue
     return physical
@@ -73,6 +88,18 @@ def _linux_workers(allowed):
         except (OSError, ValueError):
             continue
     return allowed
+
+
+def cpu_capacity():
+    """A stable upper bound, unaffected by other work at model startup."""
+    total = os.cpu_count() or 1
+    if sys.platform != "linux":
+        return total
+    try:
+        total = min(total, max(1, len(os.sched_getaffinity(0))))
+    except (AttributeError, OSError, ValueError):
+        pass
+    return _linux_workers(total)
 
 
 def available_bytes() -> int | None:

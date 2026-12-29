@@ -10,6 +10,7 @@ import sys
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -1045,3 +1046,32 @@ def test_a_large_write_stops_batch_embedding_and_refuses_searches_until_it_ends(
                         pass
     with runtime.embed(10) as port:
         assert isinstance(port, int) and set(lab.pids(runtime)) == {mr.EMBED}
+
+
+def test_linux_model_receipt_and_residency_obey_the_same_process_limits(lab, tmp_path, monkeypatch):
+    from app import write_resources
+    parent = tmp_path / "limits"
+    child = parent / "runtime"
+    child.mkdir(parents=True)
+    monkeypatch.setattr(write_resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(write_resources, "_linux_groups", lambda: iter((child, parent)))
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {2, 3, 6}, raising=False)
+    monkeypatch.setattr(mr, "_physical_cores", lambda: None)
+    for group, capacity, quota in ((parent, 16, "200000"), (child, 32, "max")):
+        (group / "memory.max").write_text(str(capacity * GIB))
+        (group / "cpu.max").write_text(quota + " 100000")
+    assert write_resources.memory_capacity(64 * GIB) == 16 * GIB
+    assert write_resources.memory_capacity(12 * GIB) == 12 * GIB
+    assert write_resources.memory_capacity(None) == 16 * GIB
+    if sys.platform == "linux":
+        runtime = lab.runtime(total_memory=None)
+        facts = runtime.facts()
+        assert runtime._split and facts["threads"] == facts["qwen_threads"] == 2
+        assert str(mr.ANSWER_THREADS) == mr.PARAMETERS["recheck"][1] == "4"
+    (parent / "cpu.max").write_text("max 100000")
+    (parent / "memory.max").write_text("max")
+    assert write_resources.cpu_capacity() == 3
+    assert write_resources.memory_capacity(64 * GIB) == 32 * GIB
+    if sys.platform == "linux":
+        assert runtime.facts() == facts  # no late switch behind a published receipt
