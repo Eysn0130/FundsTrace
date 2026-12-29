@@ -15,21 +15,23 @@ SIMPLER = str.maketrans(
     "级细终绍经绑结给统续编缴联荐虚补计记证识询该调财账货质贷贸费资轧转辅过还进钱银销间际项预额介系系注划周里冲并占抬托库户台"
     "台群汇账")
 
-_IN, _OUT, _PAYER, _PAYEE, _ACCOUNT, _NOTHING = "in", "out", "payer", "payee", "account", ""
+_IN, _OUT, _PAYER, _PAYEE, _ACCOUNT, _NOTHING, _MORE = "in", "out", "payer", "payee", "account", "", "more"
 # In this order: 收款人 before 收, 付款时 (when paying) before 付款.
 _CHINESE = [(re.compile(pattern), kind) for pattern, kind in (
+    (r"收付款?|付收款?", None),
     (r"(?:付款|支付|转出|汇出)(?=时|则|的?时候|交易)", _OUT), (r"(?:收款|收到|转入|汇入)(?=时|则|的?时候|交易)", _IN),
     (r"(?:付款|支付|汇款|打款|转出|汇出|来款)(?:方|人|单位|户(?!号))|付方|付款(?=[账卡])|来源方?", _PAYER),
     (r"(?:收款|转入|汇入|受款)(?:方|人|单位|户(?!号))|收方|收款(?=[账卡])|去向方?", _PAYEE),
     (r"账[/、或]?卡号|卡[/、或]?账号|账户号码?|账户|账号|卡号", _ACCOUNT),
     (r"收入|入账|进账|来账|转入|汇入|贷方|贷记|[收入进贷]", _IN), (r"支出|出账|往账|转出|汇出|借方|借记|[支出付借]", _OUT),
-    (r"交易|对方|方向|时候?|则|的|为|是|即|填写?|写|记|显示|或者?|及|和|行|方|款", _NOTHING))]
+    (r"交易|对方|方向|的|行|方|款", _MORE), (r"时候?|则|为|是|即|填写?|写|记|显示|或者?|及|和", _NOTHING))]
 _ENGLISH = {**dict.fromkeys(("incoming", "inflow", "inflows", "credit", "credits", "cr", "in", "received", "receipts"), _IN),
             **dict.fromkeys(("outgoing", "outflow", "outflows", "debit", "debits", "dr", "out", "paid", "payments"), _OUT),
             **dict.fromkeys(("payer", "remitter", "sender", "originator"), _PAYER),
             **dict.fromkeys(("payee", "beneficiary", "receiver", "recipient"), _PAYEE),
             **dict.fromkeys(("account", "acct", "accounts", "card", "iban"), _ACCOUNT),
-            **dict.fromkeys(("for", "when", "if", "on", "of", "the", "is", "or", "and", "a", "rows", "no", "number", "transactions", "transfers", "s"), _NOTHING)}
+            **dict.fromkeys(("rows", "transactions", "transfers"), _MORE),
+            **dict.fromkeys(("for", "when", "if", "on", "of", "the", "is", "or", "and", "a", "no", "number", "s"), _NOTHING)}
 
 
 def _words(heading):
@@ -57,4 +59,35 @@ def names_payer_and_payee(heading):
     words = _words(heading)
     if words is None or _ACCOUNT not in words:
         return False
+    # What follows an account changes what is meant (…的交易行 is a bank), unless it belongs to the direction (支出的交易).
+    held = None
+    for word in words:
+        if word == _MORE and held == _ACCOUNT:
+            return False
+        held = word if word != _MORE else held
     return "".join({_IN: "i", _OUT: "o", _PAYER: "f", _PAYEE: "t"}.get(word, "") for word in words) in {"ifot", "otif", "fito", "tofi"}
+
+
+_LAID_OUT = re.compile(r"[\s\-‐–—_/.·]+")
+_MASKED = re.compile(r"[^\d]+")
+
+
+def may_be_one_number(cell, own):
+    """Whether a cell may write this own account in any way: with dashes, a label or a name around it, a sub-number behind
+    it, some of its digits hidden, or its last digits alone. Only what surely is another number says no."""
+    cell, own = (_LAID_OUT.sub("", re.sub(r"[.。]{2,}", "*", unicodedata.normalize("NFKC", str(text or "")))).casefold() for text in (cell, own))
+    if not cell or not own:
+        return False
+    runs = [[_MASKED.sub("*", run) for run in re.findall(r"[\d*•●#x×]+", text) if any(map(str.isdigit, run))] for text in (cell, own)]
+    return cell == own or any(_may_agree(one, other) for one in runs[0] for other in runs[1])
+
+
+def _may_agree(one, other):
+    """``one``, ``other``: digits, hidden ones as an asterisk."""
+    if "*" not in one + other:
+        short, long = sorted((one, other), key=len)
+        return len(short) >= 4 and long.endswith(short) or len(short) >= 8 and short in long
+    heads, tails = ([text.split("*")[end] for text in (one, other)] for end in (0, -1))
+    shown = min(map(len, heads))
+    short, long = sorted(tails, key=len)
+    return heads[0][:shown] == heads[1][:shown] and (long.endswith(short) or "*" not in one or "*" not in other) and short in long

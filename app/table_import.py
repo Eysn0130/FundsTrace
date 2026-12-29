@@ -3314,21 +3314,25 @@ def _row_counters(found, region_rows):
 
 def _payer_and_payee(headers, found, region_rows):
     """收入时付款人账号/支出时收款人账号: whatever way a row moves money, the party that is not the holder. The heading says
-    it (party_sides), so no question is asked; a row whose direction is not proved waits for that. A column that writes
-    the row's own account anywhere, or one of several such headings, is left to the user."""
-    if (any(found.get(field) for field in ("counter_account", "counter_card", "payer_account", "payee_account"))
-            or not found.get("trade_time") or not (own := [item for field in ("self_account", "self_card") for item in found.get(field, ())])
-            or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
+    it (party_sides), so no question is asked; a row whose direction is not proved waits for that. A column that may write
+    the row's own account anywhere, however spelled, one of several such headings, or one beside another column of the
+    other party is left to the user, who is told and may choose (``_open_parties``)."""
+    if any(found.get(field) for field in ("payer_account", "payee_account")) or not found.get("trade_time"):
         return
     placed = {item.get("index") for items in found.values() for item in items}
     named = [index for index, header in enumerate(headers) if index not in placed and party_sides.names_payer_and_payee(_text(header))]
-    if len(named) != 1:
+    if not named:
+        return
+    found["trade_time"][0]["sided_parties"] = tuple((index, _text(headers[index]), ("counter_account", "counter_card")) for index in named)
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
+    if (len(named) != 1 or not own or found.get("counter_account") or found.get("counter_card")
+            or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
         return
     rows, first = region_rows[:2]
     for row in rows[first:]:
         if not row or len(row) <= named[0] or not (text := _text(row[named[0]])):
             continue
-        if _party_key(text) in {_party_key(_text(_value(row, item))) for item in own}:
+        if any(party_sides.may_be_one_number(text, _text(_value(row, item))) for item in own):
             return
     found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                  "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
@@ -14779,7 +14783,7 @@ def _open_parties(candidates):
     None for one no rule reads at all). One the mapping names is open no more; one read cell by cell stays open, as some
     of its cells cannot be split (``unsplit_party``)."""
     found = [column for item in candidates.get("trade_time", ()) for column in (
-        *((item["open_party"],) if "open_party" in item else ()),
+        *((item["open_party"],) if "open_party" in item else ()), *item.get("sided_parties", ()),
         *((index, heading, None) for index, heading in item.get("unread_parties", ())))]
     unsplit = _unsplit_party(candidates)
     found = [column for column in found if not any(

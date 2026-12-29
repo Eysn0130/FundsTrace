@@ -239,6 +239,12 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
     *((word, False) for word in ("非对方账号", "对应往来方账号", "对方客户经理账号", "对方卡号后四位", "对方账号数量", "对方账号归属人", "对方账号户名", "对方账号备注", "对方登录账号", "对方证券账号",
                                 "对方行账号", "对方内部账号", "对方客户号/账号", "对手基金账号", "counterparty_id_account", "non_counterparty_account", "counterparty_acct_balance")),
     *((word, True) for word in ("对方银行账号", "交易对方银行卡号", "counterparty bank account no", "对方账号/卡号", "对方账/卡号", "往来客户的账号")),
+    # The account must be the last noun, one alone, and the own side not named beside it.
+    *((word, False) for word in ("对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "Counterparty account transaction no", "counterparty account bank no", "Counterparty bank no / account",
+                                "对方账号银行", "对方账号的银行", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "付款账号或对方账号", "客户对方账号", "Account and counterparty account",
+                                "对方账号/客户账号", "对方账号及账号", "对方行号/账号", "对方账号/交易单位")),
+    *((word, True) for word in ("对方卡/账号", "对方账号或卡号", "对方账号号码", "账号（对方）", "account of the other party", "Counterparty Account Number", "对方账户", "交易对手账号", "对方单位银行账户",
+                                "counterparty account / card no", "对方 账号")),
     # What the money does or an account is for, and the bookkeeping entry against it.
     *((word, False) for word in ("划转账号", "周转账号", "货款账号", "专用账号", "交割账号", "渠道账号", "集团账号", "拆借賬號", "contra_account", "transfer_account", "cash_account", "offset account")),
     *((word, True) for word in ("contra_party_account", "transfer_counterparty_account", "交易相对人账号")),
