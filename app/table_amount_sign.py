@@ -280,6 +280,8 @@ UNREAD_PARTY_REASON = "这一列的表头说的是对方，本行却没有读出
 # Cells beside a counted row that may be another payment: named with the same mark.
 OTHER_TABLE_REASON = "这几列没有表头说明，写有另一笔金额，可能是并排的另一张表，没有读入"
 OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
+OWN_OPEN_REASON = "本表每行写明付款方和收款方，没有写明这是哪一个账户的流水，各行没有认定本方"
+DAMAGED_REASON = "账号被表格软件写成科学计数，后面的数字已丢失，本表这个号码的各行都按残缺号码保留"
 BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
@@ -400,6 +402,8 @@ _LATER_DENIED = re.compile(r"(?:(?:未|非|不|没有|没|并未|尚未|未经|�
                            r"(?<![a-z])(?:non|not|no|un|never|without|cannot|can't)[\s_-]*(?:be(?:en)?\s*)?revers\w*|"
                            r"(?:红冲|冲红|冲回|沖回|revers(?:al|ed))\s*(?:交易|操作)?\s*(?:失败|未成功|不成功|未完成|处理中|待定|待确认|failed|rejected|declined|pending)|"
                            r"(?:红冲|冲回|沖回|reversal)\s*(?:手续费|工本费|申请|说明|通知|fee|request)", re.I)
+# What may be revoked, or takes a reversal back, reverses nothing (可撤销存款, 反冲正; ruling of 2026-12-29).
+_NO_REVERSAL = re.compile("可(?:撤销|撤銷|冲正|沖正)|反(?:冲正|沖正|撤销|撤銷)")
 _LATER_ORIGINAL_NUMBER = re.compile(
     r"原(?:交易|业务|核心|凭证)?(?:流水|编号|序号|单号)号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 
@@ -419,6 +423,8 @@ def reversal(text):
     table_status reads as a hold or another limit action)."""
     from . import table_status
     text = _FAILED.sub(" ", _NEGATED.sub(" ", text or ""))
+    if _later_words():
+        text = _NO_REVERSAL.sub(" ", text)
     if table_status.action(text) in {"hold", "unclear"}:
         return False
     return any(_REVERSAL.search(cell) or _REVOKED.search(_NOT_REVOKED.sub(" ", cell))

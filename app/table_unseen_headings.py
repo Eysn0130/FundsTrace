@@ -437,3 +437,153 @@ def outcome(codes, text):
 def _fields():
     from .table_import import _norm
     return {_norm(word): field for field, words in UNSEEN_SYNONYMS.items() for word in words}
+
+
+# Headings whose cells, unread, change nothing about a payment: who handled it, where, on which paper, of what kind.
+_HARMLESS = re.compile(
+    r"网点|网點|柜[员台面]|機構|机构|分行|支行|开户行|開戶行|行[名号]|银行|地[区点址方]|城市|省|国家|终端|設備|设备|\bip\b|\bmac\b|证件|证照|身份|电话|手机|联系|邮|"
+    r"凭证|传票|日志|流水|编号|編號|序号|序號|批[次号]|页[次码]|行次|单号|訂單|订单|日期|时间|日期|時間|打印|操作员|经办人|复核|授权|制单|记账员|"
+    r"渠道|现转|钞汇|鈔匯|科目|产品|商户|币[种别]|幣|类[型别]|種類|种类|方式|"
+    r"branch|teller|terminal|channel|currency|ccy|country|city|address|phone|serial|sequence|seq|voucher|date|time|product|merchant|type|category", re.I)
+# A heading that says what its codes are: a kind, a side, a party, an amount. Its two values are no question of the outcome.
+_CODE_OF_ELSE = re.compile(
+    _HARMLESS.pattern + r"|类|種|种|级|次数|笔数|号|號|部门|来源|系统|客户|收付|收支|借贷|借/贷|方向|进出|对方|对手|户|账|帐|卡|余额|金额|费|利[率息]|期数|"
+    r"备注|摘要|用途|附言|(?:交易|业务)代?码|是否|现金|转账|本行|跨行|境|公私|"
+    r"bank|card|account|class|kind|mode|side|direction|dr|cr|amount|balance|name|party|remark|no\b|number|source", re.I)
+_BARE_CODE = re.compile(r"[0-9]{1,4}|[A-Za-z]{1,2}|[A-Za-z][0-9]{1,3}")
+# A payment taken back, in words that a column no rule reads may write.
+_TAKEN_BACK = re.compile(r"撤[销銷消回单單]|取消|冲\s*[正销账帐抵补红回]|沖\s*[正銷賬帳回]|红\s*冲|抹[账帐]|作废|作廢|revers|cancel|void|revok", re.I)
+_NOT_TAKEN_BACK = re.compile(r"(?:未|无|没有|不|不可|可|反|非|不得|不予)(?:被|曾|能|可以)?(?:撤|取消|冲|沖|抹|作|红)|(?:撤|取消|冲|沖|抹).{0,4}(?:失败|不成功|未成功)|(?:not|non|ir|un)[- ]?(?:be )?(?:revers|cancel|revok)|"
+                             r"(?:revers|cancel|revok)(?:a|i)ble", re.I)
+
+UNREAD_COLUMNS = "unread_columns"
+
+
+class Unsaid:
+    """What a table that is read leaves unread or open, said once its rows are known (v25): the columns nobody read, a
+    code nothing explains, a payment another column says was taken back, a number a spreadsheet cut, and a table of
+    payers and payees that does not say whose it is."""
+
+    def __init__(self, parser):
+        self.parser, self.regions, self.places, self.numbers = parser, {}, {}, set()
+
+    def region(self, path, header_row, headers, candidates, rows):
+        """The columns of this table no rule reads, and which of them may tell of the outcome."""
+        parser = self.parser
+        if (path, header_row) in self.places:
+            return self.places[path, header_row]
+        key = path, tuple(map(parser._text, headers))  # The next page repeats its heading.
+        found = self.places[path, header_row] = self.regions.get(key)
+        if found is None:
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [], "ends": None,
+                                         "ended": 0, "first": None}
+            if header_row is None or not candidates.get("trade_time"):
+                return found
+            placed = {item[name] for items in candidates.values() for item in items for name in ("index", "row_count") if name in item}
+            stated = {index: parser.table_status.outcome_heading(heading) for index, heading in parser._status_columns(headers)[0]}
+            placed |= {index for index, kind in stated.items() if kind != "reply"}  # 应答 tells of failures in words only.
+            placed |= {*parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers)}
+            asked = {index for index, *_rest in parser._open_parties(candidates)}
+            open_columns = [index for index in range(len(headers)) if index not in placed]
+            if not open_columns:
+                return found
+            payments = [row for row in rows if row and len(row) == len(headers) and any(
+                parser._posted_day(parser._value(row, item)) is not None for item in candidates["trade_time"])]
+            for index in open_columns:
+                heading, cells = key[1][index], [(parser._text(row[index]).strip(), row) for row in payments]
+                cells = [(text, row) for text, row in cells if text and not parser._no_entry(text)]
+                if not cells:
+                    continue
+                if not _HARMLESS.search(heading) and index not in stated:
+                    found["left"][index] = heading
+                if index not in asked and heading and not _CODE_OF_ELSE.search(heading) and self._codes(cells, payments, candidates):
+                    found["codes"][index] = heading
+                elif not _HARMLESS.search(heading) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells):
+                    found["words"].append(index)
+        return found
+
+    def _codes(self, cells, payments, candidates):
+        """Whether the cells are a few bare codes on every payment that are not the payment's side in other letters."""
+        parser, sides = self.parser, {}
+        values = Counter(text for text, _row in cells)
+        if not (2 <= len(values) <= 4 and len(cells) == len(payments) > len(values) and all(map(_BARE_CODE.fullmatch, values))):
+            return False
+        for text, row in cells:
+            side = tuple(parser._text(parser._value(row, item)) for item in candidates.get("direction", ())) or tuple(
+                bool(parser._text(parser._value(row, item)).strip("0.,-+ ")) for field in _SIDES for item in candidates.get(field, ())) or tuple(
+                parser._text(parser._value(row, item)).strip()[:1] in ("-", "−", "(", "（") for item in candidates.get("amount", ()))
+            sides.setdefault(text, set()).add(side)
+        return min(values.values()) < 2 or not (all(len(said) == 1 for said in sides.values()) and len({next(iter(said)) for said in sides.values()}) == len(sides))
+
+    def counted(self, record, result, row, region, candidates):
+        """Note a counted row where its table leaves something to ask."""
+        own, payer, payee = (result.get(field) or "" for field in ("self_account", "payer_account", "payee_account"))
+        if not own and payer and payee:
+            region["ended"] += 1
+            region["first"] = region["first"] or (record, [
+                {"role": "own", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": self.parser._text(self.parser._value(row, item))[:80]}
+                for field in ("payer_account", "payee_account") for item in candidates.get(field, ())[:1] if "index" in item])
+            region["ends"] = {payer, payee} if region["ends"] is None else region["ends"] & {payer, payee}
+        if region["words"]:
+            told = next(((index, text) for index in region["words"] if index < len(row) and _taken_back(text := self.parser._text(row[index]).strip())), None)
+            region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
+                                   payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
+
+    def damaged(self, path, row, candidates):
+        """The cells of this row whose account number a spreadsheet cut (6.20099E+18), each number once a table."""
+        from .account_keys import partial_number
+        cells = []
+        for field in ("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account"):
+            for item in candidates.get(field, ()):
+                text = self.parser._text(self.parser._value(row, item)).strip()
+                if "E" in text.upper() and (part := partial_number(text)) and part[0] == "damaged" and (path, text) not in self.numbers:
+                    self.numbers.add((path, text))
+                    cells.append({"role": "damaged", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": text[:80]})
+        return cells
+
+    def finish(self, plan, write):
+        """Put the questions on the rows that count, and name the unread columns of each table."""
+        sign, status = self.parser.table_amount_sign, self.parser.table_status
+        documents = {item["member_path"]: item for item in plan["documents"]}
+        for region in self.regions.values():
+            document = documents.get(region["path"])
+            if document is not None and region["left"]:
+                document.setdefault(UNREAD_COLUMNS, []).extend(
+                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in list(region["left"].items())[:64])
+            if region["ended"] > 1 and len(region["ends"]) != 1 and region["first"][1]:
+                record, cells = region["first"]
+                write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
+            for record, told, other in _returns(region["rows"]):
+                index, text = told
+                cell = {"role": "status", "column": index + 1, "heading": region["left"].get(index, "")[:40], "raw": text[:80]}
+                for asks, beside in ((record, other), (other, record)):
+                    write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
+                        word=record["source_row"], other=beside["source_row"]), field="status"))
+
+
+def _taken_back(text):
+    return bool(_TAKEN_BACK.search(text) and not _NOT_TAKEN_BACK.search(text))
+
+
+def _names_a_party(heading):
+    from .sheet_statements import names_someone
+    return names_someone(heading)
+
+
+def _returns(rows):
+    """(record, (column, text), record) of each payment a column says was taken back and the nearest one that fits it:
+    the same account, amount, currency and other party, the other way."""
+    taken, books = set(), {}
+    if any(row[-1] for row in rows):
+        for at, (_record, *book, _number, _name, _told) in enumerate(rows):
+            books.setdefault(tuple(book), []).append(at)
+    for place, (record, own, way, amount, currency, number, name, told) in enumerate(rows):
+        if told is None or place in taken or record["disposition"] != "accepted":
+            continue
+        fits = [at for at in books.get((own, "in" if way == "out" else "out", amount, currency), ())
+                if at not in taken and rows[at][0]["disposition"] == "accepted"
+                and (number == rows[at][5] if number and rows[at][5] else name == rows[at][6] if name and rows[at][6] else True)]
+        if fits:
+            at = min(fits, key=lambda at: abs(at - place))
+            taken |= {place, at}
+            yield record, told, rows[at][0]

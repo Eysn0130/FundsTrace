@@ -1204,13 +1204,15 @@ _LATER_PARTY_GROUPS = {label + rest: party for party, labels in {
     for label in labels for rest in ("", "信息", "资料", "账户", "帐户", "账户信息", "帐户信息")}
 
 
+_KNOWN_GROUPS = {**_PARTY_GROUPS, **_LATER_PARTY_GROUPS}
+_GROUPS_ALONE = {label: party for label, party in _KNOWN_GROUPS.items() if label in _PARTY_GROUPS or party == "对方"}
+
+
 def _groups(above=()):
     """The labels that name a side, over a header whose upper row is ``above``."""
     if not clocks_and_parties():
         return _PARTY_GROUPS
-    known = {**_PARTY_GROUPS, **_LATER_PARTY_GROUPS}
-    other = any(known.get(label) == "对方" for label in above)
-    return known if other else {label: party for label, party in known.items() if label in _PARTY_GROUPS or party == "对方"}
+    return _KNOWN_GROUPS if any(_KNOWN_GROUPS.get(label) == "对方" for label in above) else _GROUPS_ALONE
 
 
 def _names_party(label):

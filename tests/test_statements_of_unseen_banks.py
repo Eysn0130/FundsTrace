@@ -10,7 +10,7 @@ from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import table_structure_reading
+from app import table_structure_reading, table_unseen_headings
 from app.services import imports
 
 OWN, PARTY = "6200990000000000001", "6000990000000000011"
@@ -282,7 +282,7 @@ def test_a_reversal_in_other_words_takes_both_rows_out(upload):
 def test_words_that_reverse_nothing_leave_the_rows(upload):
     whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
     for remark, second in (("转账", ""), ("还款（非冲回）", ""), ("未红冲", ""), ("转账", "non-reversal"), ("转账", "补充说明"),
-                           ("转账", "冲回失败")):
+                           ("转账", "冲回失败"), ("转账", "可撤销"), ("可撤销存款", ""), ("反冲正", "")):
         counted, waits, _ = upload(*reversed_book(remark, second))
         assert (sums(counted), waits) == (whole, {}), (remark, second)
 
@@ -418,3 +418,81 @@ def test_the_new_balance_headings_settle_a_missing_direction(upload):
     for heading in ("期前余额", "欠款余额", "可用额度"):
         counted, waits, _ = upload(["交易日期", "交易金额", heading], *rows)
         assert counted == {}, heading
+
+
+# What a table that is read leaves unread or open ----------------------------
+
+def asked(records, field="amount_sign_question"):
+    return [line for line, record in sorted(records.items()) if field in record["details"]]
+
+
+def codes_of(codes, heading, sides="oiio"):
+    """Payments without a balance, a code beside each."""
+    return [["交易日期", "支出金额", "收入金额", "对方户名", "对方账号", "摘要", heading],
+            *([f"2025-03-0{n}", *((f"{n}.00", "") if side == "o" else ("", f"{n}.00")), "合成乙", PARTY, "货款", code]
+              for n, (code, side) in enumerate(zip(codes, sides), 1))]
+
+
+def test_two_codes_nothing_explains_are_asked_about(upload):
+    for heading in ("核对码", "处理码", "标志", "应答", "Flag", "冲补标志"):
+        counted, waits, records = upload(*codes_of("1211", heading))
+        assert (sums(counted), waits, asked(records)) == ({1: "-1.00", 2: "2.00", 3: "3.00", 4: "-4.00"}, {}, [1, 2, 3, 4]), heading
+
+
+def test_codes_that_say_nothing_of_the_outcome_raise_no_question(upload):
+    for codes, heading in (("1211", "渠道代码"), ("1211", "网点"), ("1211", "钞汇标志"), ("1211", "交易类型"), ("1211", "客户级别"),
+                           ("1221", "核对码"),  # One code for money out, one for money in.
+                           ("1111", "核对码"), (("货款", "运费", "货款", "货款"), "核对码")):
+        counted, waits, records = upload(*codes_of(codes, heading))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), (codes, heading)
+
+
+def test_a_cancellation_in_a_column_nobody_reads_is_asked_about(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for note in ("客户撤单退回", "已取消", "customer cancelled", "作废"):
+        counted, waits, records = upload(*reversed_book("转账", note, heading="经办意见"))
+        assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), note
+    # The other row names another party, or another sum came back: nothing fits.
+    lines = reversed_book("转账", "客户撤单退回", heading="经办意见")
+    lines[3][3], lines[3][4], lines[4][4] = "9.00", "999.00", "994.00"
+    assert asked(upload(*lines)[2]) == []
+    lines = reversed_book("转账", "客户撤单退回", heading="经办意见")
+    lines[3][5:7] = "合成丁", PARTY[:-1] + "7"
+    assert asked(upload(*lines)[2]) == []
+    for note, heading in (("可撤销", "经办意见"), ("未冲正", "经办意见"), ("撤销失败", "经办意见"), ("客户要求加急", "经办意见"),
+                          ("撤单路支行", "开户网点"), ("取消贸易公司", "商户名称")):
+        counted, waits, records = upload(*reversed_book("转账", note, heading=heading))
+        assert (sums(counted), waits, asked(records)) == (whole, {}, []), (note, heading)
+
+
+def test_a_read_table_names_the_columns_it_leaves_unread(upload, monkeypatch):
+    seen, finish = [], table_unseen_headings.Unsaid.finish
+    monkeypatch.setattr(table_unseen_headings.Unsaid, "finish", lambda self, plan, write: (finish(self, plan, write), seen.append(plan))[0])
+    head, *rows = book("支出金额", "收入金额", "余额")
+    upload([*head, "经办意见", "网点", "空列", "可用余额"], *([*row, "加急", "0101", "", "7.00"] for row in rows))
+    [document] = seen[-1]["documents"]
+    assert document["unread_columns"] == [{"header_row": 3, "column": len(head) + 1, "heading": "经办意见"},
+                                          {"header_row": 3, "column": len(head) + 4, "heading": "可用余额"}]
+    upload(head, *rows)
+    assert "unread_columns" not in seen[-1]["documents"][0]
+
+
+def test_a_number_a_spreadsheet_cut_is_asked_about_once(upload):
+    head, *rows = book("支出金额", "收入金额", "余额")
+    place = head.index("对方账号")
+    counted, waits, records = upload(head, *([*row[:place], number, *row[place + 1:]] for row, number in zip(rows, ("6.00099E+18", PARTY, "6.00099E+18"))))
+    assert (sums(counted), waits, asked(records, "party_account_question")) == (BOOKED, {}, [1])
+    assert asked(upload(head, *rows)[2], "party_account_question") == []
+
+
+def ends(*pairs):
+    return [["交易日期", "付款账号", "付款户名", "收款账号", "收款户名", "金额"],
+            *([f"2025-03-0{n}", payer, "合成甲", payee, "合成乙", f"{n}.00"] for n, (payer, payee) in enumerate(pairs, 1))]
+
+
+def test_payers_and_payees_without_an_owner_are_asked_whose_they_are(upload):
+    third = PARTY[:-1] + "9"
+    for pairs, expected in ((((OWN, PARTY), (PARTY, OWN), (OWN, PARTY)), [1]), (((OWN, PARTY), (PARTY, third), (third, OWN)), [1]),
+                            (((OWN, PARTY), (third, OWN)), []), (((OWN, PARTY),), [])):
+        counted, waits, records = upload(*ends(*pairs), above=[["转账明细"]])
+        assert (len(counted), waits, asked(records, "party_account_question")) == (len(pairs), {}, expected), pairs

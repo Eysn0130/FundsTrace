@@ -11701,7 +11701,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         stated_status = [*(_text(_value(row, item)) for item in status_candidates),
                          *(_text(row[index]) for index, _heading in amount_sign.get("status_columns", ()) if index < len(row))]
 
-        codes, coded_outcomes = amount_sign.get("legend") or ({}, {})
+        codes, coded_outcomes, bare_codes = amount_sign.get("legend") or ({}, {}, {})
 
         def reported(text):
             # A status I or A that the source says nothing about is no record of the outcome.
@@ -11722,9 +11722,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             taken = {index for index, text in told.items() if index not in places or len(codes) > 1 or codes.get(text.strip().upper())}
             cells = [cell for cell, index in zip(cells, places) if index not in taken]
             cells += [("交易状态", table_unseen_headings.outcome(codes, text), "state") for index, text in told.items() if index in taken]
-        status_places += [(index, heading) for index, heading in coded_outcomes.items() if (index, heading) not in status_places]
+        # A few bare codes on every payment that nothing explains (核对码 1, 2) may say that some of them failed.
+        bare_codes = {index: heading for index, heading in bare_codes.items() if index not in coded_outcomes}
+        cells += [("交易状态", table_unseen_headings.outcome({}, _text(row[index]) if index < len(row) else ""), "state") for index in bare_codes]
+        status_places += [(index, heading) for index, heading in (*coded_outcomes.items(), *bare_codes.items()) if (index, heading) not in status_places]
         for index, heading in amount_sign.get("report_columns", ()):
-            if index in coded_outcomes:
+            if index in coded_outcomes or index in bare_codes:
                 continue
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
@@ -17926,6 +17929,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
         sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
     coded_columns = {}
+    unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.clocks_and_parties() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
@@ -18822,7 +18826,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "legend": (outcome_codes, _carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
                                                                     lambda: table_unseen_headings.legend_columns(
-                                                                        sys.modules[__name__], headers, candidates, raw_rows, outcome_codes))),
+                                                                        sys.modules[__name__], headers, candidates, raw_rows, outcome_codes)),
+                                            unsaid.region(sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows)["codes"]
+                                            if unsaid else {}),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
@@ -19538,6 +19544,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
+                    cut := unsaid.damaged(sheet["path"], row, row_candidates)):
+                details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
+                    {f"column_{cell['column']}" for cell in cut}, cut, table_amount_sign.DAMAGED_REASON, field="party")
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
@@ -19583,6 +19593,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
+            if unsaid and disposition == "accepted" and result is not None and len(row) == len(headers):
+                unsaid.counted(record, result, row, unsaid.region(
+                    sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows), row_candidates)
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
@@ -19917,6 +19930,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
+    if unsaid:
+        def put(record, field, question):
+            if record["disposition"] == "accepted" and field not in record["details"]:
+                details = {**record["details"], field: question}
+                record["details"] = details_pool.pack(details) if details_pool is not None else details
+        unsaid.finish(plan, put)
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)
