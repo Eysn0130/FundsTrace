@@ -204,3 +204,21 @@ The list made all 16000 entries addressable on both overview runs. The 163.5 ms 
 The seven combined checks passed. Both drawer sizes and the original placement control remained accessible. At 7999 and 8000, after each add and removal the independently expected 502 incident actions were still present and six altered models were refused. A keyboard action opened the intended offscreen CNY 0.07 source. Two trusted cycles at 144 and eight editor changes at 72 passed the gesture and lifetime harnesses. The 72-account offline sweep retained 13 overlapping pairs and one of eight wide and three of 47 narrow sampled center misses. The same caption, number 83, accounted for all four misses and was still accessible by list. The stale export returned 409 without a download.
 
 The 144-account stable order Chromium control passed the strict comparison on both checkbox edits. On Linux Electron 44.7.2 both live pairs matched on pixels, models, camera, text, positions, owner and clarity despite two different wire and painting orders. Neither arm had a blocked center. The earlier Linux Electron mismatches remain in the record.
+
+## Direction and membership after removing a pair
+
+A complete union of IDs and matching global totals cannot detect two equal-valued transactions assigned to each other's edges. The new negative control reverses two reciprocal pairs with the same EUR amount of 9999999999999999.99 and distinct wide observation IDs. It retains the aggregate amount, membership and currency. The directed check rejects the swap. Three test methods cover this case, permutations, a removed pair and eight corrupted records or relationships.
+
+The synthetic importer assigns the account and observation keys. Before requesting any graph, the harness matches each unique original serial number to its raw payer, payee, currency and amount. It checks a bijection between those source numbers and the application's account keys for this single-bank fixture. The oracle then checks each directed relationship independently on the authoritative graph and on the actual G6 model. It verifies both members of every declared pair, the exact strings per currency and equal lower and upper bounds. The source fixture supplies the confirmed pairs. The oracle makes no decision about whether real observations represent one payment.
+
+Both five-event pilots and the following five serial runs passed with `--history --align-menu --all-tools`. The larger runs verified 2514 event memberships and 5028 observations. Each history run checked the starting state, removal, undo, redo and final undo. All camera matrices and surviving positions stayed exact, including the fan where removal deleted a counterparty. For those five large cases this covers 2523 directed edge instances for each representation over the five states.
+
+| Shape | Events | Observations | Relationships before → after removal | Final observation page |
+|---|---:|---:|---:|---:|
+| Single relationship | 499 | 998 | 1 → 1 | 20 |
+| Single relationship | 500 | 1000 | 1 → 1 | 20 |
+| Single relationship | 501 | 1002 | 1 → 1 | 21 |
+| Single relationship | 513 | 1026 | 1 → 1 | 21 |
+| Node with distinct counterparties | 501 | 1002 | 501 → 500 | 21 |
+
+The runs again checked representative original articles and the 513-event refusal. They did not repeat the timed 1002-article walk. That walk is recorded separately above.

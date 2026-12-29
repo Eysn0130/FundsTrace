@@ -51,6 +51,7 @@ def population(url, count, fan):
         job = complete(client, 1, view, timeout=240)
         assert job['stage'] == 'done', job.get('message')
         expected = {}
+        directions, entities, numbers = {}, {}, {}
         for page in range(1, (len(ground) + 499) // 500 + 1):
             response = client.get(
                 '/api/flows', params=dict(case_id=1, granularity='observations', size=500, page=page)
@@ -61,10 +62,27 @@ def population(url, count, fan):
             for row in data['rows']:
                 source = ground.pop(row['trade_no'])
                 assert row['amount'] == source[1]['交易金额'] and row['currency'] == source[1]['交易币种']
+                # Bind the generator's raw endpoints to the case's own identifiers
+                # before looking at any graph. The fixture uses a single bank.
+                ends = []
+                for prefix, field in [('payer', '付款账号'), ('payee', '收款账号')]:
+                    number = source[1][field]
+                    account = row[prefix + '_account']
+                    assert row['raw_' + prefix + '_account'] == number, (
+                        prefix,
+                        number,
+                        row.get('raw_' + prefix + '_account'),
+                    )
+                    assert isinstance(account, str) and account
+                    assert entities.setdefault(number, account) == account
+                    assert numbers.setdefault(account, number) == number
+                    ends.append(account)
                 expected[str(row['id'])] = source
+                directions[str(row['id'])] = tuple(ends)
         assert not ground and len(expected) == len(records)
         track(client, 1, [{'id': k} for k in expected])
-    return expected, [{'amount': format(totals[k], '.2f'), 'currency': k} for k in sorted(totals)]
+    assert len(entities) == (count + 1 if fan else 2)
+    return expected, directions, [{'amount': format(totals[k], '.2f'), 'currency': k} for k in sorted(totals)]
 
 
 def check_record(page, key, expected):
@@ -196,7 +214,7 @@ class OriginalVisits:
         self.session.detach()
 
 
-def pages(page, expected, kind, count, fan, visit=None):
+def pages(page, expected, directions, kind, count, fan, visit=None):
     seen = set()
     refs = set()
     for n in range(1, (count + 49) // 50 + 1):
@@ -211,6 +229,8 @@ def pages(page, expected, kind, count, fan, visit=None):
             assert len(group) == (1 if kind == 'observations' else 2)
             assert not seen.intersection(group)
             assert str(row['id']) in group
+            pair = row['payer_account'], row['payee_account']
+            assert all(directions[key] == pair for key in group), (kind, n, pair)
             declarations = [expected[k][1] for k in group]
             reference = declarations[0]['跨账簿事件参考号']
             assert all(
@@ -250,7 +270,7 @@ def pages(page, expected, kind, count, fan, visit=None):
         assert len(refs) == count
 
 
-def follow_incidence(page, expected, count):
+def follow_incidence(page, expected, directions, count):
     """Check every pair of independently numbered source rows through the node list."""
     covered = set()
     peers = set()
@@ -270,6 +290,7 @@ def follow_incidence(page, expected, count):
         for entry in entries:
             ids = entry['ids']
             assert len(set(ids)) == len(ids) == 2 and not covered.intersection(ids)
+            assert all(directions[k] == (entry['source'], entry['target']) for k in ids), entry['key']
             rows = [expected[k][1] for k in ids]
             a, b = rows
             assert a['跨账簿事件参考号'] == b['跨账簿事件参考号']
@@ -344,7 +365,37 @@ def open_remove_menu(page, trigger, align):
         assert state['phase'] == 'ready' and state['focus'] == 'edgeRemove', state
 
 
-def removal_history(page, expected, events, fan, align):
+def verify_projection(expected, directions, want, actual):
+    """Verify each directed edge against generated rows, including the surviving peers after undo."""
+    groups = {}
+    assert want <= expected.keys() and want <= directions.keys()
+    for key in want:
+        pair = directions[key]
+        keys, events = groups.setdefault(pair, (set(), {}))
+        keys.add(key)
+        declaration = expected[key][1]
+        ref = declaration['跨账簿事件参考号']
+        currency, amount = declaration['交易币种'], declaration['交易金额']
+        observations, unit, value = events.setdefault(ref, (set(), currency, amount))
+        observations.add(key)
+        assert (unit, value) == (currency, amount)
+    assert len(groups) == len(actual)
+    for source, target, members, amounts, ranges in actual:
+        pair = (source, target)
+        assert pair in groups, pair
+        keys, events = groups.pop(pair)
+        assert len(members) == len(keys) and set(members) == keys, pair
+        totals = {}
+        for observations, currency, value in events.values():
+            assert len(observations) == 2
+            totals[currency] = totals.get(currency, Decimal(0)) + Decimal(value)
+        exact = [dict(currency=unit, amount=format(value, '.2f')) for unit, value in sorted(totals.items())]
+        assert amounts == exact, (pair, amounts, exact)
+        assert ranges == [dict(a, lower=a['amount'], upper=a['amount']) for a in exact], pair
+    assert not groups
+
+
+def removal_history(page, expected, directions, events, fan, align):
     """Exercise the native later-page menu and editor history on a paired event."""
     from interaction_lab import idle
 
@@ -368,21 +419,27 @@ def removal_history(page, expected, events, fan, align):
         want = complete if included else reduced
         result = page.evaluate("""()=>{
           const g=state.graph,v=state.graphView,data=state.lastGraph;
-          const ids=[],pairs=new Set();
+          const ids=[],pairs=new Set(),drawn=[];
+          const project=e=>[e.source,e.target,e.ids.map(String),e.amount_totals,e.funds.totals];
           for(const item of g.getEdges()){
             const model=item.getModel(),key=edgeKey(model),edge=v.fullIndex.edgeByKey.get(key);
             if(!edge || pairs.has(key) || v.edgeItems.get(key)!==item ||
                model.fundsLabel!==edgeLabel(edge) || JSON.stringify(model.data.ids)!==JSON.stringify(edge.ids))
               throw Error('stale display edge');
+            if(model.source!==edge.source || model.target!==edge.target || JSON.stringify(project(edge))!==JSON.stringify(project(model.data)))
+              throw Error('relationship facts diverged from index');
+            drawn.push(project(model.data));
             pairs.add(key);
             ids.push(...edge.ids.map(String));
           }
           return {tracked:[...state.tracked].map(String),published:data.tracked_ids.map(String),
-            ids,count:pairs.size,events:data.funds.confirmed_event_count,
+            drawn,projection:data.edges.map(project),ids,count:pairs.size,events:data.funds.confirmed_event_count,
             observations:data.funds.observation_count,totals:data.funds.totals,
             digest:data.membership_digest,camera:g.get('group').getMatrix(),
             positions:g.getNodes().map(item=>{const m=item.getModel();return [m.id,m.x,m.y];}).sort()};
         }""")
+        for name in ['projection', 'drawn']:
+            verify_projection(expected, directions, want, result.pop(name))
         for name in ['tracked', 'published', 'ids']:
             assert len(result[name]) == len(want) and set(result[name]) == want, name
         count = len(want) // 2
@@ -445,8 +502,14 @@ def removal_history(page, expected, events, fan, align):
         reference = before if included else short
         for field in ('camera', 'positions', 'digest'):
             assert state[field] == reference[field], (action, field)
+        positions = {key: (x, y) for key, x, y in before['positions']}
+        assert state['camera'] == before['camera'], (action, state['camera'], before['camera'])
+        assert {key for key, _, _ in state['positions']} == {
+            endpoint for key in want for endpoint in directions[key]
+        }
+        assert all(positions[key] == (x, y) for key, x, y in state['positions']), action
         if not fan:
-            assert state['camera'] == before['camera'] and state['positions'] == before['positions'], action
+            assert state['positions'] == before['positions'], action
         prior = want
     print(
         'paired event removed from page', number, 'members', len(complete), 'undo redo undo exact', flush=True
@@ -460,10 +523,10 @@ def run(args):
         raise ValueError('History control requires at least two events')
     if args.all_originals and (args.fan or args.events > 512):
         raise ValueError('all-originals needs one edge within the native 1024-member cap')
-    mount(main.app)
+    mount(main.app, all_tools=args.all_tools)
     server, thread, url, _ = serve(0, args.wasm)
     try:
-        expected, totals = population(url, args.events, args.fan)
+        expected, directions, totals = population(url, args.events, args.fan)
         print('source population', len(expected), totals, flush=True)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.browser)
@@ -518,18 +581,18 @@ def run(args):
                     verify_all(page, expected)
                 page.click('#ctxClose')
                 print('complete aggregate edge review', len(expected), flush=True)
-            pages(page, expected, 'events', args.events, args.fan)
+            pages(page, expected, directions, 'events', args.events, args.fan)
             if args.visit_originals:
                 visits = OriginalVisits(page)
                 with Peak() as peak:
-                    pages(page, expected, 'observations', len(expected), args.fan, visits)
+                    pages(page, expected, directions, 'observations', len(expected), args.fan, visits)
                 visits.report(expected, peak)
             else:
-                pages(page, expected, 'observations', len(expected), args.fan)
+                pages(page, expected, directions, 'observations', len(expected), args.fan)
             if args.fan:
-                follow_incidence(page, expected, args.events)
+                follow_incidence(page, expected, directions, args.events)
             if args.history:
-                removal_history(page, expected, args.events, args.fan, args.align_menu)
+                removal_history(page, expected, directions, args.events, args.fan, args.align_menu)
             assert not errors, errors
             browser.close()
     finally:
@@ -540,6 +603,7 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--events', type=int, default=501)
     cli.add_argument('--fan', action='store_true')
+    cli.add_argument('--all-tools', action='store_true')
     cli.add_argument('--all-originals', action='store_true')
     cli.add_argument(
         '--visit-originals',

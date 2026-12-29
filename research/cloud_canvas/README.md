@@ -102,6 +102,11 @@ python -B "$R/source_lab.py" --wasm "$W" --events 5 --history --visit-originals
 python -B "$R/source_lab.py" --wasm "$W" --events 5 --fan --history --visit-originals --align-menu
 python -B "$R/source_lab.py" --wasm "$W" --events 51 --history
 python -B "$R/source_lab.py" --wasm "$W" --events 501 --history
+python -B "$R/test_source_routes.py"
+for events in 499 500 501 513; do
+  python -B "$R/source_lab.py" --wasm "$W" --events "$events" --history --align-menu --all-tools
+done
+python -B "$R/source_lab.py" --wasm "$W" --events 501 --fan --history --align-menu --all-tools
 python -B "$R/precision_lab.py" --wasm "$W"
 python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
