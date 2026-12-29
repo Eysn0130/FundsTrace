@@ -289,3 +289,15 @@ The verifier is at cross_books. Next check the original windows and three additi
 Remote verified through `829ee1975d616ffe9358618508df07dfa82e2ab5`. 91521 now has 17 of 19 markers and confirmed all 39 original positions, including 15/15 original registered route records compared individually against the first execution. The 24 further direction results match exactly. Through open_readers direction, 16 raw stage outputs match byte for byte and the remaining difference is confined to the fresh source IDs already reconciled. All edits since the measured code are documentation and the reviewed JSON.
 
 Next wait for open_readers issuer (partial records in .local/open-issuer-10kvtfx3) and window, then check the final output against the saved receipt and each digest chain, and publish the README update and final continuation record. Keep this active comparison, .local/verify-efsbsobp and every prior archive. First read the record and Git state after interruption.
+
+### Last comparison stage and cloud Git transport · 07:07 UTC
+
+All 32 issuer records in the new comparison matched their originals. 91521 has 18 complete markers, with only open_readers window in flight under .local/open-window-uim8ynm4. The first 17 byte-identical outputs and the separately verified variable source IDs remain intact. Preserve the complete measurement .local/verify-f94lr1jy and the new comparison .local/verify-efsbsobp. If interrupted, read this record and Git state first, then inspect that session and resume only the new comparison if needed.
+
+The existing cloud HTTPS Git client's branch lookup began returning "could not read Username" even on the sandbox-approved read. No personal login or additional credentials requested. The authorized GitHub connector independently resolved the dedicated branch to `bb7b34dcd6b39408db17ba24f1d234fcf82fd0d5`, the same as the cloud checkout. Created and verified the ignored .local/recovery-8d1ee492/cloud-2p1-bb7b34dc.bundle from the original base through this tip. SHA256 1f33ce6f08ca87c8125599e8f64f5adec92ce7a19fc4360869588f27e904f71a. This includes the reviewed publication and first handoff. No other refs were included.
+
+Next finish comparing the full verification, document its result in README.md and this record and check Git access again. If needed, use the authorized GitHub Git data connector, requiring exactly the same parent and tree as the local checkout with only these two documentation changes. Require an ordinary fast-forward with the expected remote SHA, no force, no PR and no workflow activation. Preserve a private recovery copy, compare all Git object identities, verify the final remote SHA and clean branch.
+
+### HTTPS access recovered · 07:08 UTC
+
+Two fresh `git ls-remote --exit-code origin refs/heads/codex/cloud-2p1-evidence` checks returned `bb7b34dcd6b39408db17ba24f1d234fcf82fd0d5` without any credential or configuration change. This agrees with the authenticated read-only GitHub connector. Continue normal Git fast-forward saves. No alternative write path was used. Keep the verified recovery bundle. Next complete 91521 and the final handoff described above.
