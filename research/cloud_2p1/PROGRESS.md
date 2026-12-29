@@ -798,3 +798,11 @@ Verified 580858138979ed25016d1de60769fc8f2247e10f. The first open probe used the
 See UNIT_SCOPE.md. 124 physical observations, two verified reversal rows, 122 live, 18 folds, 104 projected, 59 retained after first withdrawal. Forty of 44 positions reconcile to explicit source currencies. Four unresolved originals were counted as CNY in the real readback, two surviving the first retirement. Zero folds touch a blank unit. These are observed currency assumptions. The correct units are unknown. A clean identity score does not establish a fully evidenced ledger.
 
 No frozen candidate or receipt changed. Assembly is running. Next bind full source and exact units before any opt-in payment import, retain failures and keep unknowns available for investigation. All comparisons remain independent. Runtime handoff at b48080a7fb67517d2f6bbc12c2b4beb52a5cdac0 unchanged.
+
+### Complete original regression · 19:43 UTC
+
+Verified b77cb0f6405d81297a931c4ee8ec92548e198075. Ran application_census --assemble against all three final stores, regression, regression --assemble, results and a second application_census read. All succeeded. The original assembly and published summary are byte-identical. Both census reads match. Original receipt digest 61d53e53377479a7edbba3ed8b763f6b5f98273f1c5d7df5f0dfad528a6b8977. New summary 25887e44fca4dc0181818cc00771e4581c59000d4d339f46ede23ded92aca12d.
+
+See CENSUS.md. All 127 decisions and 33 priorities, with 14 of 36 imports, 18 of 44 payment groups and 21 of 47 traces completed. Gains of 14, 16 and 3. All 53 supported, 74 unresolved, no incorrect adoptions or supported omissions on the original scorer. Final opens after 147 withdrawals passed. The independent exposure check still reports four unbound units in withheld observations. No unconditional financial safety, generalization or model attribution claim.
+
+All six new business applications finished the first stage. Started the original observe --trial local model diagnostic after the application stage cleared. The original rules campaign remains unchanged. Preserve the real deadline and continue the other cold reads. Next verify the opt-in intake boundary separately. Do not publish any protected observations or read the original key.

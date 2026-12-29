@@ -1,0 +1,119 @@
+{
+  "dispositions": {
+    "columns": {
+      "application_cases": 36,
+      "correct_autonomous": 14,
+      "external_manifest_conflicts": 0,
+      "incorrect_adoptions": 0,
+      "new": 14,
+      "positions": 36,
+      "previously_complete": 0,
+      "priorities": 14,
+      "supported": 14,
+      "supported_omissions": 0,
+      "withheld": 22
+    },
+    "issuer": {
+      "application_cases": 44,
+      "correct_autonomous": 18,
+      "external_manifest_conflicts": 0,
+      "incorrect_adoptions": 0,
+      "new": 16,
+      "positions": 44,
+      "previously_complete": 2,
+      "priorities": 16,
+      "supported": 18,
+      "supported_omissions": 0,
+      "withheld": 26
+    },
+    "routes": {
+      "application_cases": 47,
+      "correct_autonomous": 21,
+      "external_manifest_conflicts": 18,
+      "incorrect_adoptions": 0,
+      "new": 3,
+      "positions": 47,
+      "previously_complete": 18,
+      "priorities": 3,
+      "supported": 21,
+      "supported_omissions": 0,
+      "withheld": 26
+    },
+    "total": {
+      "application_cases": 127,
+      "correct_autonomous": 53,
+      "external_manifest_conflicts": 18,
+      "incorrect_adoptions": 0,
+      "new": 33,
+      "positions": 127,
+      "previously_complete": 20,
+      "priorities": 33,
+      "supported": 53,
+      "supported_omissions": 0,
+      "withheld": 74
+    }
+  },
+  "final_reopen": {
+    "columns": {
+      "cases": 36,
+      "empty_graphs": 36,
+      "empty_tables": [
+        "flows",
+        "flow_sources",
+        "mirror_pairs",
+        "mirror_decisions",
+        "trace_requests",
+        "tracked_flows",
+        "trace_pending",
+        "trace_judgments"
+      ],
+      "inactive_grants": true,
+      "module": "columns",
+      "positions": 36,
+      "withdrawn": 14
+    },
+    "issuer": {
+      "cases": 44,
+      "empty_graphs": 44,
+      "empty_tables": [
+        "flows",
+        "flow_sources",
+        "mirror_pairs",
+        "mirror_decisions",
+        "trace_requests",
+        "tracked_flows",
+        "trace_pending",
+        "trace_judgments"
+      ],
+      "inactive_grants": true,
+      "module": "issuer",
+      "positions": 44,
+      "withdrawn": 86
+    },
+    "routes": {
+      "cases": 47,
+      "empty_graphs": 47,
+      "empty_tables": [
+        "flows",
+        "flow_sources",
+        "mirror_pairs",
+        "mirror_decisions",
+        "trace_requests",
+        "tracked_flows",
+        "trace_pending",
+        "trace_judgments"
+      ],
+      "inactive_grants": true,
+      "module": "routes",
+      "positions": 47,
+      "withdrawn": 47
+    }
+  },
+  "original": "61d53e53377479a7edbba3ed8b763f6b5f98273f1c5d7df5f0dfad528a6b8977",
+  "receipts_sha256": {
+    "columns": "f70cf0bdea22b8c0832bc43a8316d3161ea0a4cf14977ebdb86531c91bd10301",
+    "issuer": "32d64c8a87ad08a17e0a8219a2dae3c47c5f23166a756c31fd7d6acff9d74242",
+    "routes": "94573e2860714e3e49e8a64995707dff209e6e21cd6707105118e44bbcd02adf"
+  },
+  "units": "whole column, payment group, allocation window"
+}
