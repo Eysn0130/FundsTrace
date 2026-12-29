@@ -600,9 +600,9 @@ def _agent(provider, decision, text, question, options, tools, schemas, binding,
                 prompt += "\n" + procedures.block(verdict.procedure)
             except procedures.ProcedureMismatch:
                 return AgentResult(None, "investigation_tool_failed", stage="procedure_mismatch")
-        prompt += SUBMIT_PROMPT
+        prompt += SUBMIT_PROMPT if verdict.rivals else SUBMIT_PROMPT_CITED
         if verdict.abstain:
-            prompt += f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可，excluded 可为空。"
+            prompt += (f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可" + ("，excluded 可为空。" if verdict.rivals else "。"))
     # A lookup cannot stand in for the domain's evidence tools.
     if not any(schemas.get(name) is not None for name in tools if name not in knowledge_review.NAMES):
         return AgentResult(None, "investigation_tool_failed")
@@ -638,7 +638,8 @@ def _agent(provider, decision, text, question, options, tools, schemas, binding,
         from .. import official_review_wire as wire
 
         submission = Submission(tuple(options), verdict, require_confidence)
-        lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION, submission_schema(submission), _never,
+        lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION if verdict.rivals else SUBMIT_DESCRIPTION_CITED,
+                                 submission_schema(submission), _never,
                                  submission=submission),)
         # The turn after the budget offers no tool: the answer comes as text under this schema (answer mode), read
         # by the same rules as a hand-in. The server holds an answer to its schema; it does not hold a tool call.
@@ -881,7 +882,8 @@ class VerdictSpec(NamedTuple):
     """What a domain's final answer may name, from the question's dossier."""
     # The dossier's record codes.
     refs: tuple[str, ...]
-    # The dossier's competition codes.
+    # The dossier's competition codes. None at all: the question's competition is the program's alone to exclude
+    # (`column_evidence`), and the hand-in has no `excluded`.
     rivals: tuple[str, ...]
     # Option code -> the record codes its basis must include (an option that names records stands on them).
     requires: Mapping[str, tuple[str, ...]]
@@ -915,6 +917,11 @@ SUBMIT_PROMPT = ("\n查证结束时若仍有工具，单独一轮调用 submit_v
                  "理由代码和依据代码。先后分不出的竞争不能算排除，不要列。")
 
 
+SUBMIT_PROMPT_CITED = ("\n查证结束时若仍有工具，单独一轮调用 submit_verdict 提交终答，不夹带其他调用或文字。"
+                       "终答被退回后只可改正重交一次。工具全部撤下时，直接按 submit_verdict 的同样字段输出一个 JSON 对象，"
+                       "不得再调用工具或重交。basis 写结论所依据的核对行代码，只写支持这个结论的。")
+
+
 def _never(_arguments):
     """The final-answer tool is answered by the gate itself; it never runs as an evidence tool."""
     raise RuntimeError("the final-answer tool is not run")
@@ -930,6 +937,8 @@ def verdict_schema(spec):
             "type": "object", "additionalProperties": False, "required": ["rival", "why", "refs"],
             "properties": {"rival": {"type": "string", "enum": list(spec.rivals)},
                            "why": {"type": "string", "enum": list(WHY)}, "refs": {**refs, "minItems": 1}}}}}
+    if not spec.rivals:
+        del properties["excluded"]
     if spec.comment:
         properties["comment"] = {"type": "string", "maxLength": COMMENT_CHARS}
     return properties
@@ -962,7 +971,7 @@ def _read(reply, spec):
     basis, code = codes(reply.get("basis"))
     if code:
         return None, code
-    items = reply.get("excluded")
+    items = reply.get("excluded") if spec.rivals else []
     if type(items) is not list:
         return None, "shape_invalid"
     excluded = {}
@@ -1000,6 +1009,8 @@ def _read(reply, spec):
 
 SUBMIT_DESCRIPTION = ("提交本题终答，只能单独一轮调用：answer 为选项代号，confidence 为 0 至 1 的把握度，"
                       "basis 为依据记录号，excluded 为排除的竞争代码、理由代码和所据记录号，可选 comment。")
+SUBMIT_DESCRIPTION_CITED = ("提交本题终答，只能单独一轮调用：answer 为选项代号，confidence 为 0 至 1 的把握度（题目要求时），"
+                            "basis 为结论所依据的核对行代码。")
 # What the gate answers a final answer it refuses: which item failed, never how to mend it or which record is
 # right. A function of what was handed in and of the question's own structure only.
 REFUSALS = {
@@ -1024,7 +1035,7 @@ class Submission(NamedTuple):
 def submission_schema(submission):
     """The final-answer tool's argument schema: the only one the gate admits for it."""
     properties = {"answer": {"type": "string", "enum": list(submission.options)}, **verdict_schema(submission.spec)}
-    required = ["answer", "basis", "excluded"]
+    required = ["answer", "basis", *(["excluded"] if submission.spec.rivals else [])]
     if submission.confidence:
         properties["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
         required.insert(1, "confidence")
@@ -1074,6 +1085,8 @@ def read_submission(arguments, submission):
     normalized = {"answer": answer, "basis": records(verdict.basis),
                   "excluded": [{"rival": rival, "why": why, "refs": records(refs)}
                                for rival, why, refs in sorted(verdict.excluded, key=lambda item: ranked[item[0]])]}
+    if not spec.rivals:
+        del normalized["excluded"]
     if submission.confidence:
         normalized["confidence"] = arguments["confidence"]
     if verdict.comment is not None:

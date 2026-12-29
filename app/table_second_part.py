@@ -13,7 +13,9 @@ every one did and another figure of the row moves it, or, after a blank line, th
 
 What this cannot tell, since nothing written shows it: a part without any heading line whose columns are exchanged where
 neither a balance nor a constant account speaks, or whose exchanged columns are only names and texts; nor the other
-party's own book right below, its accounts exchanged, which reads like the same book after missing rows.
+party's own book right below, its accounts exchanged, which reads like the same book after missing rows; nor a few rows
+exchanged, amount and balance or money in and out, on several accounts first seen there: up to four, or up to eight on
+fifteen accounts, since hardly any account has a second row.
 
 This module is pure: ``table_import._second_parts`` reads the lines.
 """
@@ -65,19 +67,31 @@ def _sense(rows, last=()):
 
 
 def _of_a_debt(rows, senses):
-    """``senses`` without the steps of an account among others that has moved the other way from its first rows here on:
-    a loan or a card among deposits keeps its own way and says nothing of the columns."""
-    way, own, found = _majority(senses), {}, []
-    for row, sense in zip(rows, senses):
-        steps = own.setdefault(row.own, [])
-        found.append(0 if sense == -way and len(steps) >= _SURE and set(steps) == {-way} else sense)
-        if sense:
-            steps.append(sense)
-    return found if len(own) > 1 else senses
-
-
-def _majority(senses):
-    return (senses.count(1) > senses.count(-1)) - (senses.count(1) < senses.count(-1))
+    """``senses`` without the steps of an account that has moved the other way from its first rows here on, while the
+    others between its first row and its last mostly don't: a loan or a card among deposits keeps its own way and says
+    nothing of the columns. Where the others turn as well, the columns are exchanged."""
+    places, ones, others = {}, [0], [0]
+    for at, (row, sense) in enumerate(zip(rows, senses)):
+        places.setdefault(row.own, []).append(at)
+        ones.append(ones[-1] + (sense == 1))
+        others.append(others[-1] + (sense == -1))
+    found = list(senses)
+    for own in places.values():
+        said = [(at, senses[at]) for at in own if senses[at]]
+        run = next((place for place, (_at, sense) in enumerate(said) if sense != said[0][1]), len(said))
+        if run <= _SURE:
+            continue
+        way = said[0][1]
+        first, last = own[0], own[-1] + 1
+        same, against = ((counts[last] - counts[first]) - sum(sense == one for _at, sense in said)
+                         for counts, one in ((ones, 1), (others, -1))[::way])
+        # One stretch of others that turn, amid a book that keeps its way, is the exchanged one: a debt stands among them throughout.
+        other = others if way == 1 else ones
+        among = sum(other[at] > other[before + 1] for (before, _), (at, _) in zip(said, said[1:]))
+        if against >= max(2 * same, _SURE) and among >= _SURE:
+            for at, _sense in said[:run]:
+                found[at] = 0
+    return found
 
 
 def _turned(senses):
@@ -190,13 +204,15 @@ def _holds(held, below, named):
 def _anew(above, below):
     """Whether the rows below start another balance on an account of the rows above and all name one other party, where
     those above named several: it may be that party's own book, its two accounts exchanged."""
-    own, others = below[0].own, {row.other for row in below}
+    own, party = below[0].own, below[0].other
+    if not own or not party or len(below) < 2 or any(row.own != own or row.other != party for row in below):
+        return False
     before = next((row for row in reversed(above) if row.own == own), None)
-    return (bool(own) and len(below) >= 2 and before is not None and _follows(before, below[0]) is False and len(others) == 1 and "" not in others
-            and all(row.own == own for row in below) and len({row.other for row in above if row.own == own} - {""}) >= 2 and _nearly_all(_steps(below)))
+    return (before is not None and _follows(before, below[0]) is False
+            and len({row.other for row in above if row.own == own} - {""}) >= 2 and _nearly_all(_steps(below)))
 
 
-def _goes_on(every, at, follows, senses, turned, sense):
+def _goes_on(every, at, follows, senses, raw, turned, sense):
     """The place behind ``at`` from which the rows fit the heading again as well as those above it did, or None.
 
     A long table of many accounts holds payments printed out of order, and among so many sums a few that look like an
@@ -204,7 +220,7 @@ def _goes_on(every, at, follows, senses, turned, sense):
     follows nowhere. Accounts first seen below say nothing by themselves (2026-12-29)."""
     above = [step for step in follows[:at] if step is not None]
     rest = [step for step in follows[at:] if step is not None]
-    if not any(above) or sense and senses[at:].count(sense) <= senses[at:].count(-sense):
+    if not any(above) or sense and raw[at:].count(sense) <= raw[at:].count(-sense):
         return None  # Accounts of debts among others move the other way; where most do, the two columns are exchanged.
 
     def as_well(good, told, least):
@@ -215,7 +231,7 @@ def _goes_on(every, at, follows, senses, turned, sense):
         if place > at and follows[place] is not False and as_well(good, told, _ENOUGH):
             near = [step for step in follows[place:place + _ENOUGH] if step is not None][:_LOST + 1]
             if (as_well(sum(near), len(near), _LOST) and turned[place + 1:place + 3] != [True] * 2
-                    and not (sense and _turned(senses[place:place + _SURE + 1]) == -sense)
+                    and not (sense and -sense in [way for way in senses[place:place + _ENOUGH] if way][:_SURE + 1])
                     and _same_kinds(every[max(at - _NEAR, 0):at], every[place:place + _NEAR])):
                 return place
         if follows[place] is not None:
@@ -228,6 +244,7 @@ def _exchange(held, rows, gaps):
     rows below don't fit the heading as those above do (``_goes_on``)."""
     every, first = [*held.near, *rows], len(held.near)
     last, follows, turned = {}, [], _turns(every)
+    opens = {row.own: place for place, row in reversed([*enumerate(every)])}
     senses = _of_a_debt(every, raw := _sense(every))
     for row in every:
         follows.append(_follows(last[row.own], row) if row.own in last else None)
@@ -258,10 +275,16 @@ def _exchange(held, rows, gaps):
         gap = every[at].index in gaps
         parted = gap or every[at].own != every[at - 1].own
         sense = two_sided and _turned(senses[max(at - _NEAR, 0):at])
+        if sense and sum(map(bool, senses[max(at - _NEAR, 0):at])) == 1:
+            # One movement speaks for its own account alone, not for the rows of others.
+            told_by = next(every[place].own for place in range(at - 1, -1, -1) if senses[place])
+            sense = sense if any(row.own == told_by for row in every[at:at + 2 + _SURE]) else 0
         if follows[at + 1:at + 1 + _LOST] == [False] * _LOST and at >= latest and elsewhere(at) and _nearly_all(
                 [step for step in follows[max(at - _NEAR, 0):at] if step is not None]):
             return at + bool(follows[at]), False
-        against = sense and senses[at + 1:at + 1 + _SURE] == [-sense] * _SURE
+        # Rows that are the first of their account say nothing between them.
+        against = sense and senses[at + 1:at + 2] != [sense] and [
+            way for way in senses[at + 1:at + 1 + 2 * _LOST] if way][:_SURE] == [-sense] * _SURE
         if follows[at] is False and told(at)[:2] == [True] * 2 and _nearly_all(
                 [step for step in follows[max(at - _NEAR, 0):at] if step is not None]):
             return at, not against  # The balance breaks off here, and the next rows show the two columns exchanged.
@@ -273,7 +296,7 @@ def _exchange(held, rows, gaps):
             return None
         if (steps := told(at)[:2]) and all(steps):
             return at, not against
-        if sense and all(way == -sense for way in senses[at + 1:at + 1 + _SURE - parted]) and len(senses) > at + _SURE - parted:
+        if sense and (against or all(way == -sense for way in senses[at + 1:at + 1 + _SURE - parted]) and len(senses) > at + _SURE - parted):
             return at + (senses[at] == sense), False  # The last row that holds stands above the first that doesn't.
         if gap and _nearly_all(above):
             end = next((place for place in range(at + 1, len(every)) if every[place].index in gaps), len(every))
@@ -285,12 +308,13 @@ def _exchange(held, rows, gaps):
     found, at = [], max(first, 1)
     while at < len(every):
         if (broken := breaks(at)) is None:
-            if (every[at].index in gaps or every[at].own != every[at - 1].own) and (at == 1 or any(follows[max(at - _NEAR, 0):at])) and _anew(every[:at], every[at:]):
+            if (every[at].index in gaps or every[at].own != every[at - 1].own) and (at == 1 or any(follows[max(at - _NEAR, 0):at])) and (
+                    at + 1 < len(every) and (every[at].own, every[at].other) == (every[at + 1].own, every[at + 1].other)) and _anew(every[:at], every[at:]):
                 return [*found, (at - first, len(rows))]
             at += 1
             continue
         sense = two_sided and _turned(senses[max(at - _NEAR, 0):at])
-        end = _goes_on(every, at, follows, raw, turned, sense)
+        end = _goes_on(every, at, follows, senses, raw, turned, sense)
         start, exchanged = broken
         if exchanged and fits_better(at, end):
             at += 1
@@ -300,6 +324,16 @@ def _exchange(held, rows, gaps):
             floor = max(first, at - _NEAR, found[-1][1] + first if found else 0)
             while start > floor and not (follows[start - 1] and not (sense and raw[start - 1] == -sense)):
                 start -= 1
+        if sense and not exchanged:
+            # Above the first step that shows it, the rows of the accounts that turn next belong to the stretch.
+            floor = max(first, at - _NEAR, found[-1][1] + first if found else 0, *(above + 1 for above in range(max(at - _NEAR, 0), start) if raw[above] == sense))
+            turning = {row.own for row, way in zip(every[start:start + _NEAR], raw[start:start + _NEAR]) if way == -sense}
+            start = next((place for place in range(floor, start) if every[place].own in turning and not raw[place]), start)
+        # The first row of an account seen nowhere above says nothing: beside such a stretch it waits with it.
+        while start > max(first, found[-1][1] + first if found else 0) and opens[every[start - 1].own] == start - 1 and start - 1 >= _SURE:
+            start -= 1
+        while end is not None and end < len(every) and opens[every[end].own] == end:
+            end += 1
         found.append((start - first, len(rows) if end is None else end - first))
         if end is None:
             break

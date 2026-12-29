@@ -38,14 +38,21 @@ def test_a_minute_beside_the_second_of_another_file_is_asked(client, make_case, 
     assert found == [(6, 3)] * 2
 
 
-@pytest.mark.parametrize("change", [{NUMBER: "SYN-OTHER9"}, {BALANCE: "7777.00"}, {"对方账号": "6222000088880", NUMBER: "", BALANCE: ""}],
+@pytest.mark.parametrize("change", [{NUMBER: "815000733100000968"}, {BALANCE: "7777.00"}, {"对方账号": "6222000088880", NUMBER: "", BALANCE: ""}],
                          ids=["number", "balance", "counterparty"])
 def test_what_tells_two_payments_apart_asks_nothing(client, make_case, change):
-    row = ledger(1)[0]
+    row = ledger(1, **{NUMBER: "815000412700000353"})[0]
     if BALANCE in change and NUMBER in change:
         row = without([row], NUMBER, BALANCE)[0]
     other = [change.get(name, cell) for name, cell in zip(HEAD, row)]
     assert book(client, make_case(), [[row, *cut([other], 10)]]) == (2, 0)
+
+
+def test_a_short_number_beside_another_does_not_tell_two_payments_apart(client, make_case):
+    """A counter says nothing, neither for one payment nor for two (ruling of 2026-12-29); beside one balance it is asked."""
+    row = ledger(1, **{NUMBER: "815000412700000353"})[0]
+    other = ["17" if name == NUMBER else cell for name, cell in zip(HEAD, row)]
+    assert book(client, make_case(), [[row, *cut([other], 10)]]) == (2, 1)
 
 
 def test_each_row_is_asked_beside_one_other(client, make_case):

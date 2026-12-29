@@ -61,6 +61,18 @@ def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resol
             "import_coverage": coverage}
 
 
+def assert_split(certainty, value):
+    """What is confirmed and what is open are what is counted; before the accounts are compared neither is stated."""
+    if certainty["state"] != "settled":
+        assert certainty == {"state": "pending", "confirmed": None, "open": None}
+        return
+    parts = certainty["confirmed"], certainty["open"]
+    assert sum(part["cnt"] for part in parts) == (value["flows"] or 0)
+    for total in value["amount_totals"]:
+        held = [row["amount"] for part in parts for row in part["amount_totals"] if (row["currency"] or None) == (total["currency"] or None)]
+        assert total["amount"] is None and None in held or sum(map(Decimal, held)) == Decimal(total["amount"])
+
+
 def assert_stats(client, cid, **arguments):
     response = client.get(f"/api/v1/cases/{cid}/stats")
     assert response.status_code == 200, response.text
@@ -69,6 +81,7 @@ def assert_stats(client, cid, **arguments):
     revision = value.pop("analysis_revision")
     assert len(revision) == 32
     assert value.pop("event_summary") is None
+    assert_split(value.pop("certainty"), value)
     if expected['resolution'] is None and value.get('resolution') is not None:
         # New source-observation profiles register identity replay even when
         # this fixture supplies no typed facts. Check that registry separately;
@@ -447,6 +460,7 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
         value = response.json()
         assert len(value.pop("analysis_revision")) == 32
         assert value.pop("event_summary") is None
+        assert_split(value.pop("certainty"), value)
         assert value == stats_value(case_id, observations=count, accounts=2, batches=batches,
                                     bounds=[(currency, amount)], coverage=expected_coverage, ordinary=[(currency, amount)])
     assert len(captured) == 2
@@ -519,6 +533,7 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
     value = response.json()
     assert len(value.pop("analysis_revision")) == 32
     assert value.pop("event_summary") is None
+    assert_split(value.pop("certainty"), value)
     assert value == stats_value(cid, observations=size, accounts=2, batches=0,
                                 bounds=[("CNY", "5248.00")], coverage=coverage_value(), ordinary=[('CNY', '5248.00')])
     assert len(captured) == 1
@@ -639,6 +654,8 @@ def test_public_stats_keeps_money_and_resolution_in_one_committed_snapshot(
         generations = [value.pop("analysis_revision") for value in values]
         assert all(len(revision) == 32 for revision in generations) and generations[0] != generations[1]
         assert all(value.pop("event_summary") is None for value in values)
+        for value in values:
+            assert_split(value.pop("certainty"), value)
         assert values == [expected("1.25", before), expected("2.50", after)]
         assert committed_inside == [True, True]
     finally:

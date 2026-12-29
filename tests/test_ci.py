@@ -1,12 +1,14 @@
 """Dependency-free regressions for CI planning and its required result gate."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -19,6 +21,7 @@ GROUPS = ("python", "react", "desktop")
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = "0" * 64
 TOTAL = 2 * ci.PYTHON_SHARDS  # Two tests on every shard.
+DEALT = ",".join(["2"] * ci.PYTHON_SHARDS)
 
 
 def flags(*groups):
@@ -28,7 +31,8 @@ def flags(*groups):
 def shard_outputs(total=TOTAL, digest=DIGEST):
     counts = [total // ci.PYTHON_SHARDS + (shard < total % ci.PYTHON_SHARDS)
               for shard in range(ci.PYTHON_SHARDS)]
-    return {f"shard_{shard}": f"{digest} {shard} {count} {total}" for shard, count in enumerate(counts, 1)}
+    dealt = ",".join(map(str, counts))
+    return {f"shard_{shard}": f"{digest} {shard} {count} {dealt} {total}" for shard, count in enumerate(counts, 1)}
 
 
 def needs_for(*groups):
@@ -55,10 +59,10 @@ class ShardTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("PYTEST_XDIST_WORKER", None)
 
-    def deal(self, items, shard, report=None, name=None, directory=None, shards=regression.PYTHON_SHARDS):
+    def deal(self, items, shard, report=None, name=None, directory=None, shards=regression.PYTHON_SHARDS, whole=None):
         retained, deselected = list(items), []
         options = {"--ci-shard": shard, "--ci-shard-report": report, "--ci-pass": name,
-                   "--ci-pass-dir": directory, "--ci-shards": shards}
+                   "--ci-pass-dir": directory, "--ci-shards": shards, "--ci-whole": whole}
         config = SimpleNamespace(getoption=options.get,
             hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
         regression.pytest_collection_modifyitems(config, retained)
@@ -96,7 +100,7 @@ class ShardTests(unittest.TestCase):
         # Dealt to another number than the machines there are, tests would be lost without a failure.
         affected = workflow.split("\n  affected:\n", 1)[1].split("\n  upgrade:\n", 1)[0]
         self.assertIn("PART: ${{ matrix.part }}\n          PARTS: ${{ strategy.job-total }}\n", affected)
-        self.assertIn('--ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}"', affected)
+        self.assertIn('--ci-shard "$PART" --ci-shards "$PARTS" --ci-whole "$RUNNER_TEMP/tests"\n', affected)
         self.assertEqual(re.findall(r"^ +if: matrix.*$", affected, re.MULTILINE), ["        if: matrix.part == 1"])
 
     def test_each_shard_reports_the_same_collection_and_its_own_count(self):
@@ -107,11 +111,74 @@ class ShardTests(unittest.TestCase):
                 path = Path(temporary) / f"shard-{shard}"
                 selected = self.deal(items, shard, str(path))
                 reports[f"shard_{shard}"] = path.read_text(encoding="ascii").strip()
-                self.assertEqual(reports[f"shard_{shard}"].split()[1:], [str(shard), str(len(selected)), "25"])
+                counts = ",".join(["1"] * 25 + ["0"] * (regression.PYTHON_SHARDS - 25))
+                self.assertEqual(reports[f"shard_{shard}"].split()[1:], [str(shard), str(len(selected)), counts, "25"])
         ci.check_python_shards(reports)
-        reordered = items[1:] + items[:1]
-        self.assertNotEqual(regression.shard_report(reordered, 1, []).split()[0],
-                            regression.shard_report(items, 1, []).split()[0])
+        digest = lambda items, owner: regression.shard_report(items, 1, [], owner, 2).split()[0]
+        owner = [1, 2] * 12 + [1]
+        self.assertNotEqual(digest(items[1:] + items[:1], owner), digest(items, owner))
+        self.assertNotEqual(digest(items, owner[1:] + owner[:1]), digest(items, owner))
+
+    def test_tests_are_dealt_by_measured_time_and_none_is_lost(self):
+        nodeids = [f"tests/test_a.py::test_case[{index}]" for index in range(200)] + ["tests/test_validation_guard.py::test_b"]
+        seconds = [float(1 + index * index % 97) for index in range(200)] + [60.0]
+        owner = regression.deal(nodeids, seconds, 7)
+        self.assertEqual(owner, regression.deal(nodeids, seconds, 7))
+        self.assertEqual((len(owner), set(owner)), (201, set(range(1, 8))))
+        load = [sum(value for value, machine in zip(seconds, owner) if machine == shard) for shard in range(1, 8)]
+        # The last test runs alone and keeps all workers of its machine busy.
+        load[owner[-1] - 1] += 60.0 * (regression.WORKERS - 1)
+        self.assertLess(max(load) - min(load), 5)
+        # Without any times, or with none at all, every test still has exactly one machine.
+        self.assertEqual(regression.expected_seconds(nodeids[:2], "tests/no-such-file.json"), [5.0, 5.0])
+        self.assertEqual(sorted(regression.deal(nodeids, [0.0] * 201, 7)).count(1), 29)
+
+    def test_the_recorded_times_are_read_by_function_then_by_file(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-times-") as temporary:
+            path = Path(temporary) / "durations.json"
+            path.write_text(json.dumps({"files": {"tests/test_a.py": 2.5}, "functions": {
+                regression.function_key("tests/test_a.py::test_slow"): 40}}), encoding="ascii")
+            self.assertEqual(regression.expected_seconds(
+                ["tests/test_a.py::test_slow[one[two]]", "tests/test_a.py::test_other", "tests/test_b.py::test_c"], path),
+                [40.0, 2.5, regression.UNKNOWN_SECONDS])
+        known = json.loads(regression.DURATIONS.read_text(encoding="ascii"))
+        self.assertEqual(set(known), {"files", "functions"})
+        self.assertTrue(known["files"] and known["functions"])
+        self.assertTrue(all(value >= 0 for group in known.values() for value in group.values()))
+
+    def test_an_own_check_runs_named_files_whole_and_some_tests_of_every_other_file(self):
+        nodeids = [f"tests/test_{name}.py::test_case[{index}]" for name in "abc" for index in range(12)]
+        seconds = [4.0] * 24 + [100.0] * 12
+        chosen = regression.sample(nodeids, seconds, {"tests/test_a.py"})
+        count = lambda name: sum(nodeids[index].startswith(f"tests/test_{name}.py") for index in chosen)
+        self.assertEqual((count("a"), count("b"), count("c")), (12, 3, 1))
+        # The choice does not depend on what else is collected or in which order.
+        other = regression.sample(nodeids[:11:-1], [100.0] * 12 + [4.0] * 12, set())
+        self.assertEqual({nodeids[:11:-1][index] for index in other},
+                         {nodeids[index] for index in chosen if index >= 12})
+        items = [SimpleNamespace(nodeid=nodeid) for nodeid in nodeids]
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-whole-") as temporary:
+            whole = Path(temporary) / "tests"
+            whole.write_text("tests/test_a.py\n\n", encoding="utf-8")
+            parts = [self.deal(items, part, shards=4, whole=str(whole)) for part in range(1, 5)]
+        ran = [item.nodeid for part in parts for item in part]
+        self.assertEqual(len(ran), len(set(ran)))
+        self.assertTrue(set(nodeids[:12]) <= set(ran))
+        self.assertEqual({nodeid.split("::")[0] for nodeid in ran}, {f"tests/test_{name}.py" for name in "abc"})
+        # The full run never samples.
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        self.assertNotIn("--ci-whole", workflow.split("\n  python:\n", 1)[1].split("\n  affected:\n", 1)[0])
+
+    def test_only_the_tests_that_run_together_use_the_other_allocator(self):
+        calls = []
+        def call(command, cwd, env):
+            calls.append((next(part for part in command if part.startswith("--ci-pass=")), env.get("LD_PRELOAD")))
+            return 1
+        with patch.dict(os.environ, {"CI_ALLOCATOR": "/synthetic/allocator.so"}), \
+                patch.object(regression.subprocess, "call", side_effect=call):
+            os.environ.pop("LD_PRELOAD", None)
+            self.assertEqual(regression.main(["--ci-workers", "3"]), 1)
+        self.assertEqual(calls, [("--ci-pass=together", "/synthetic/allocator.so"), ("--ci-pass=alone", None)])
 
     def passes(self, items, shard, directory, finished=lambda name, count: count):
         ran = []
@@ -165,10 +232,32 @@ class ShardTests(unittest.TestCase):
                 left = list(codes)
                 run = lambda extra: (calls.append(extra), left.pop(0))[1]
                 self.assertEqual(regression.run_passes(run, 4, "synthetic"), expected)
-            self.assertEqual(calls[0][:4], ["-n", "4", "--dist", "worksteal"])
-            self.assertEqual(calls[1], ["--ci-pass=alone", "--ci-pass-dir=synthetic"])
+            limit = ["-o", f"faulthandler_timeout={regression.HANGS_AFTER_SECONDS}"]
+            self.assertEqual(calls[0][:8], [*limit, "-o", "faulthandler_exit_on_timeout=true", "-n", "4", "--dist", "worksteal"])
+            self.assertEqual(calls[1], [*limit, "--ci-pass=alone", "--ci-pass-dir=synthetic"])
         with redirect_stderr(io.StringIO()), tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
             self.assertEqual(regression.run_passes(lambda extra: 0, 4, temporary), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("xdist"), "needs requirements-ci.lock")
+    def test_a_test_that_hangs_shows_its_place_fails_and_takes_no_other_with_it(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-hang-") as temporary, \
+                patch.object(regression, "HANGS_AFTER_SECONDS", 3), patch.object(regression, "PASSES", ("together",)):
+            (Path(temporary) / "test_a.py").write_text(
+                "import threading\nimport pytest\n\n\ndef waits_for_ever():\n    threading.Event().wait()\n\n\n"
+                "def test_hangs():\n    waits_for_ever()\n\n\n"
+                "@pytest.mark.parametrize('at', range(12))\ndef test_ends(at):\n    pass\n", encoding="utf-8")
+            done = []
+
+            def run(extra):
+                options = [part for part in extra if not part.startswith("--ci-pass")]
+                done.append(subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--rootdir={temporary}",
+                                            "-c", os.devnull, *options, temporary], capture_output=True, text=True, cwd=temporary, timeout=120))
+                return done[-1].returncode
+            self.assertEqual(regression.run_passes(run, 2, temporary), 1)
+        said = done[0].stdout + done[0].stderr
+        self.assertIn("in waits_for_ever", said)
+        self.assertRegex(said, "FAILED.*test_hangs")
+        self.assertIn("1 failed, 12 passed", said)
 
     def test_ids_from_another_root_are_refused(self):
         # Such IDs match no entry of ALONE, so timed tests would run beside others.
@@ -340,6 +429,76 @@ class GitDiffTests(unittest.TestCase):
 
 
 class AffectedTests(unittest.TestCase):
+    def git(self, root, *args):
+        return subprocess.check_output(["git", "-c", "commit.gpgsign=false", "-c",
+                                        f"core.hooksPath={root / 'no-hooks'}", *args], cwd=root).decode().strip()
+
+    def test_an_own_check_compares_with_the_nearest_train_and_not_with_an_old_main(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-base-") as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q")
+            self.git(root, "config", "user.name", "Synthetic CI Test")
+            self.git(root, "config", "user.email", "synthetic@example.invalid")
+
+            def commit(name):
+                (root / name).write_text(name, encoding="utf-8")
+                self.git(root, "add", ".")
+                self.git(root, "commit", "-qm", name)
+                return self.git(root, "rev-parse", "HEAD")
+
+            def train(name, revision):
+                self.git(root, "update-ref", f"refs/remotes/origin/train/{name}", revision)
+
+            old_main = commit("main")
+            commit("one")
+            first = commit("two")
+            head = commit("change")
+            self.assertEqual(ci.nearest_base(old_main, head, root), old_main)
+            train("1", first)
+            self.assertEqual(ci.nearest_base(old_main, head, root), first)
+            # The next train took the change in: it is still compared with what was there before it.
+            self.git(root, "checkout", "-q", "-b", "next", first)
+            commit("three")
+            self.git(root, "merge", "-q", "--no-ff", "-m", "join", head)
+            train("2", self.git(root, "rev-parse", "HEAD"))
+            self.assertEqual(ci.nearest_base(old_main, head, root), first)
+            # A PR that names the train itself keeps it, also when an older train exists.
+            self.assertEqual(ci.nearest_base(first, head, root), first)
+            # A train cut from before the PR's own base cannot widen the comparison.
+            self.git(root, "checkout", "-q", "-b", "side", old_main)
+            commit("other")
+            train("3", self.git(root, "rev-parse", "HEAD"))
+            self.assertEqual(ci.nearest_base(first, head, root), first)
+
+    def test_a_train_begun_on_the_pull_request_hides_none_of_its_commits(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-begun-") as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q", "-b", "main")
+            self.git(root, "config", "user.name", "Synthetic CI Test")
+            self.git(root, "config", "user.email", "synthetic@example.invalid")
+
+            def commit(name):
+                (root / name).write_text(name, encoding="utf-8")
+                self.git(root, "add", name)
+                self.git(root, "commit", "-qm", name)
+                return self.git(root, "rev-parse", "HEAD")
+
+            main = commit("main")
+            self.git(root, "checkout", "-q", "-b", "other")
+            other = commit("other")
+            self.git(root, "checkout", "-q", "-b", "pr", main)
+            for name in ("a", "b", "c"):
+                head = commit(name)
+            train = "refs/remotes/origin/train/1"
+            self.git(root, "update-ref", train, head)
+            self.assertEqual(ci.nearest_base(main, head, root), main)
+            # The same once that train has taken in other work.
+            self.git(root, "checkout", "-q", "-b", "train", head)
+            self.git(root, "merge", "-q", "--no-ff", "-m", "join", other)
+            self.git(root, "update-ref", train, "HEAD")
+            self.assertEqual(ci.nearest_base(main, head, root), main)
+            self.assertEqual(ci.changed_paths(main, head, root), ["a", "b", "c"])
+
     def test_changed_tests_come_first_then_the_closest_to_each_source(self):
         with tempfile.TemporaryDirectory(prefix="funds-trace-ci-affected-") as temporary:
             root = Path(temporary)
@@ -358,6 +517,10 @@ class AffectedTests(unittest.TestCase):
                 ["tests/test_changed.py", "tests/test_importer_rows.py", "tests/test_view.py",
                  "tests/test_many.py", "tests/test_some.py"])
             self.assertEqual(ci.affected_tests(["docs/a.md", "scripts/test.py"], root), [])
+            # A changed test file brings those that take helpers from it, not those that only name it.
+            (root / "tests" / "test_borrows.py").write_text("from test_some import helper", encoding="utf-8")
+            (root / "tests" / "test_names.py").write_text("# see test_some", encoding="utf-8")
+            self.assertEqual(ci.affected_tests(["tests/test_some.py"], root), ["tests/test_some.py", "tests/test_borrows.py"])
             (root / "tests" / "test_desktop_resources.py").write_text("", encoding="utf-8")
             (root / "tests" / "test_layout.py").write_text("layout_harness.mjs rows.csv", encoding="utf-8")
             self.assertEqual(ci.affected_tests(["LICENSE", "tests/layout_harness.mjs", "tests/fixtures/rows.csv"], root),
@@ -400,16 +563,21 @@ class GateTests(unittest.TestCase):
             "success only": lambda outputs: outputs.update(shard_2="success"),
             "empty": lambda outputs: outputs.update(shard_2=""),
             "not text": lambda outputs: outputs.update(shard_2=None),
-            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 2 {TOTAL}"),
-            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {TOTAL + 1}"),
-            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 3 {TOTAL}"),
-            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} {ci.PYTHON_SHARDS} 1 {TOTAL}"}),
+            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 2 {DEALT} {TOTAL}"),
+            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {DEALT} {TOTAL + 1}"),
+            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 3 {DEALT} {TOTAL}"),
+            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} {ci.PYTHON_SHARDS} 1 {DEALT} {TOTAL}"}),
             # Two legs ran shard 1, with equal counts and sums; shard 3 never ran.
             "a shard run twice": lambda outputs: outputs.update(shard_3=outputs["shard_1"]),
-            "shard counts swapped": lambda outputs: outputs.update(shard_1=f"{DIGEST} 1 1 {TOTAL}", **{
-                last: f"{DIGEST} {ci.PYTHON_SHARDS} 3 {TOTAL}"}),
-            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 2 {TOTAL}"),
-            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {TOTAL} extra"),
+            "shard counts swapped": lambda outputs: outputs.update(shard_1=f"{DIGEST} 1 1 {DEALT} {TOTAL}", **{
+                last: f"{DIGEST} {ci.PYTHON_SHARDS} 3 {DEALT} {TOTAL}"}),
+            "other deal": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 3,1{DEALT[3:]} {TOTAL}"),
+            "tests dealt to nobody": lambda outputs: outputs.update({
+                name: value[:-len(str(TOTAL))] + str(TOTAL + 1) for name, value in outputs.items()}),
+            "one shard too few dealt": lambda outputs: outputs.update({
+                name: value.replace(DEALT, DEALT[:-2]) for name, value in outputs.items()}),
+            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 2 {DEALT} {TOTAL}"),
+            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 {DEALT} {TOTAL} extra"),
         }
         for name, change in broken.items():
             needs = needs_for("python")

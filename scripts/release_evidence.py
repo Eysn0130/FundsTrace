@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import struct
+import tempfile
 import zipfile
 import zlib
 
@@ -45,6 +46,8 @@ STANDARD_FILES = {
     "standard-user-environment.json",
 }
 FRESH_ARCHIVE = "fresh-user-compatibility.zip"
+UPDATE_ARCHIVE = "update-user-compatibility.zip"
+UPDATE_REPORTS = {"native-prior-presentation-baseline.json", "native-production-update.json"}
 FRESH_REPORTS = {"fresh-startup-smoke.json", "installed-formats-smoke.json"}
 CANDIDATE_REPORTS = {
     "nativeManifestSha256": "build-manifest.json",
@@ -73,7 +76,7 @@ STARTUP_NATIVE_SCREENSHOTS = {
     "minimumCapture": "native-installed-app.startup-native-minimum.png",
 }
 OPTIONAL_EVIDENCE_FILES = {name: name for name in (
-    {ICON_REPORT, LLAMA_RECEIPT, TASKBAR_SCREENSHOT, FRESH_ARCHIVE} | UPDATE_SCREENSHOTS
+    {ICON_REPORT, LLAMA_RECEIPT, TASKBAR_SCREENSHOT, FRESH_ARCHIVE, UPDATE_ARCHIVE} | UPDATE_SCREENSHOTS
     | set(STARTUP_RENDERER_SCREENSHOTS.values()) | set(STARTUP_NATIVE_SCREENSHOTS.values()))}
 TASKBAR_UNAVAILABLE_REASONS = {"SHELL_TASKBAR_UNAVAILABLE", "TASKBAR_CAPTURE_FAILED"}
 
@@ -548,6 +551,57 @@ def fresh_evidence_files(candidate, tag, app):
     return standard_evidence_files({**candidate, "inAppUpdateFixture": False}, tag, app) | FRESH_REPORTS
 
 
+def update_declaration(candidate, tag):
+    """The account that updated inside the app, from the prior release and on to the next one."""
+    _require(isinstance(candidate, dict) and isinstance(candidate.get("checks"), dict),
+             "Invalid Windows candidate checks")
+    has_check = "inAppUpdate" in candidate["checks"]
+    _require(has_check == ("updateUserCompatibilitySha256" in candidate),
+             "In-app update declaration requires its check and report digest")
+    _require(_version(tag) < (0, 2, 1) or has_check, "This candidate version requires in-app update evidence")
+    if has_check:
+        _require(candidate["checks"]["inAppUpdate"] == "passed" and _sha(candidate["updateUserCompatibilitySha256"]),
+                 "The in-app update check did not run in this build")
+    return has_check
+
+
+def update_evidence_files(candidate, tag, app, images):
+    """images: the prior client's own screenshots, as candidate_recheck.verify_update_user returns them."""
+    _require(update_declaration(candidate, tag), "In-app update evidence is not declared")
+    return STANDARD_FILES | UPDATE_REPORTS | set(images) | set(account_screenshots(
+        app, tag, "update-user", private_update=True, icons=_icon_declaration(candidate, tag)))
+
+
+def _update_reports(candidate, summary, contents, installer, sums, application_icon):
+    """Read the archived account with the rules that let its build pass."""
+    try:
+        from . import candidate_recheck
+    except ImportError:
+        import candidate_recheck
+    version = summary["tag"][1:]
+    identity = upgrade_baseline.lifecycle_identity(summary["sourceRun"], summary.get("sourceAttempt"),
+                                                   summary["sourceCommit"], installer["sha256"])
+    pair = candidate.get("upgradeBaseline")
+    _require(isinstance(pair, dict), "Missing candidate upgrade baseline")
+    baseline = upgrade_baseline.validate_baseline(
+        {key: pair.get(key) for key in ("schemaVersion", "targetVersion", "prior")}, version)
+    with tempfile.TemporaryDirectory(prefix="fundstrace-update-evidence-") as temporary:
+        folder = Path(temporary)
+        for name, value in contents.items():
+            _require("/" not in name, "Unsafe update-user ZIP member name")
+            (folder / name).write_bytes(value)
+        images = candidate_recheck.verify_update_user(folder, baseline, installer["sha256"], installer["bytes"],
+                                                      identity=identity, application_icon=application_icon)
+    app = _json_value(contents["native-installed-app-smoke.json"])
+    _require(set(contents) == update_evidence_files(candidate, summary["tag"], app, images),
+             "Unexpected or missing update-user ZIP members")
+    for name, value in contents.items():
+        _require(hashlib.sha256(value).hexdigest() == sums.get("build/desktop/update-user/" + name),
+                 f"Update-user original checksum mismatch: {name}")
+    _require(candidate["updateUserCompatibilitySha256"] == sums.get("build/desktop/update-user/compatibility.json"),
+             "Update-user candidate checksum mismatch")
+
+
 def llama_declaration(candidate, tag):
     """The first shipped model runtime requires its own build receipt."""
     _require(isinstance(candidate, dict), "Invalid llama candidate")
@@ -696,6 +750,8 @@ def _required_files(candidate, tag, app, installer, standard, fresh, *, root, in
     if fresh_declaration(candidate, tag):
         check_account(fresh, "fresh-user", STANDARD_FILES | FRESH_REPORTS, False)
         files[FRESH_ARCHIVE] = FRESH_ARCHIVE
+    if update_declaration(candidate, tag):
+        files[UPDATE_ARCHIVE] = UPDATE_ARCHIVE
     return files, captures, icons
 
 
@@ -891,7 +947,8 @@ def verify_evidence(directory: Path) -> dict:
     installer_path = f"build/desktop/electron/{installer['name']}"
     _require(sums.get(installer_path) == installer["sha256"], "Installer candidate checksum mismatch")
     for name, source_path in required.items():
-        if name not in {"windows-candidate.sha256", "standard-user-compatibility.zip", FRESH_ARCHIVE, "release-verification.json"}:
+        if name not in {"windows-candidate.sha256", "standard-user-compatibility.zip", FRESH_ARCHIVE, UPDATE_ARCHIVE,
+                        "release-verification.json"}:
             _require(sums.get("build/desktop/" + source_path) == files["evidence/" + name]["sha256"],
                      f"Original artifact checksum mismatch: {name}")
     for key, name in CANDIDATE_REPORTS.items():
@@ -909,6 +966,12 @@ def verify_evidence(directory: Path) -> dict:
                  and _digest(evidence / FRESH_ARCHIVE) == summary["freshUserArchiveSha256"],
                  "Fresh-user ZIP checksum mismatch")
         _lifecycle_reports(candidate, summary, evidence, standard, fresh, installer, sums)
+    if UPDATE_ARCHIVE in required:
+        path = _regular(evidence, UPDATE_ARCHIVE)
+        _require(_sha(summary.get("updateUserArchiveSha256")) and _digest(path) == summary["updateUserArchiveSha256"],
+                 "Update-user ZIP checksum mismatch")
+        _update_reports(candidate, summary, _standard_contents(path), installer, sums,
+                        _json(evidence / ICON_REPORT)["application"])
     if optional in files:
         _snapshot(_json(evidence / "release.original.json"), manifest["tag"], installer,
                   {name: files["evidence/" + name] for name in required})

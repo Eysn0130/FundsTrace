@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from app import main
-from app import license as licensing
+from app import account_identity, license as licensing
 from app.services import cases, imports
 from funds_assertions import unresolved_funds
 
@@ -114,6 +114,9 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
         (high + 3, other, None, "SYN-other1", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
     ]
     database.executemany("insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,balance,summary) values (?,?,?,?,?,?,?,?,?,?)", values)
+    with database.transaction():  # As a write does: nothing is confirmed before the accounts are compared.
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(60)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(stats.pop("analysis_revision")) == 32
     assert stats.pop("event_summary") is None
@@ -122,6 +125,8 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
                      "amount_total": "10000000000000001.00", "currency": "CNY",
                      "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00"}],
                      "currency_counts": [{"currency": "CNY", "count": 3}], "undecided_groups": [],
+                     "certainty": {"state": "settled", "open": {"cnt": 0, "amount_totals": []}, "confirmed": {
+                         "cnt": 3, "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00", "count": 3}]}},
                      "tmin": "2026-01-01 10:00:00", "tmax": "2026-01-01 10:00:00", "time_basis": "unqualified",
                      "funds": unresolved_funds(3, ("CNY", "10000000000000001.00")),
                      "statistics_policy": "selected-transactions-v1",

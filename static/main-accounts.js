@@ -215,7 +215,7 @@
               : value.action === 'remove' ? '已取消该账号的主账号标记' : value.action === 'clear-auto' ? `已清除 ${value.result.cleared} 个自动标记`
                 : `新增 ${value.result.added_count} 个 · 已有自动 ${value.result.existing_auto_count} 个 · 保留手动 ${value.result.manual_preserved} 个`;
             // Automatically drawn steps the change took off the canvas are said, as on import.
-            if (value.withdrawn) view.message += `；有 ${value.withdrawn} 条自动追踪的去向因新数据不再唯一，已撤下。`;
+            if (value.withdrawn) view.message += `；有 ${value.withdrawn} 条追踪的去向没有足够证明，已撤下。`;
           }
         } catch (error) {
           recovery(value, '', '操作已完成，主账号资料未能刷新。请核对当前标记，无需再次提交。');

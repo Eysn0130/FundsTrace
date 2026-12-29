@@ -9,7 +9,7 @@ const summary = {
   by_currency: [{ currency: 'CNY', added: 1, removed: 0, changed: 1, added_amount: '20.00', removed_amount: '0.00' }],
   rows: [
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 3, change: 'added' as const, before: null,
-      after: { amount: '20.00', currency: 'CNY', payer_account: '000101', payee_account: '000303', trade_time: null, balance: null } },
+      after: { amount: '20.00', currency: 'CNY', payer_account: '000101', payee_account: '000303', trade_time: '2026-01-01 00:00:00', balance: null } },
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 4, change: 'changed' as const,
       before: { amount: '100.00', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null },
       after: { amount: '100.10', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null } },
@@ -34,6 +34,7 @@ describe('the case revision an upgrade re-read wrote', () => {
     expect(screen.getByText('CNY（按不同流水计）：新增 1 笔（20.00），移除 0 笔（0.00），内容变化 1 笔')).toBeTruthy();
     // A name or summary read anew is shown apart, without facts it does not change.
     expect(screen.getByText('statement.csv · table.csv 第 5 行 · 显示信息变化')).toBeTruthy();
+    expect(screen.getByText(/000101→000303 2026-01-01$/)).toBeTruthy();  // a day, no 00:00:00
     expect(screen.getByText(/statement\.csv · table\.csv 第 4 行 · 内容变化 · 100\.00 CNY 000101→000404 → 100\.10 CNY 000101→000404/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '退回上一修订' }));
     expect(revertReread).not.toHaveBeenCalled();

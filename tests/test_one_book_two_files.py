@@ -7,6 +7,7 @@ order of import changes nothing, and what a withdrawal leaves counts alone. Amou
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import permutations
+import re
 from time import perf_counter
 
 import pytest
@@ -99,10 +100,16 @@ def test_a_file_with_the_day_alone_and_one_with_the_time_are_one_book(client, ma
         assert counted(client, case) == (left, _sum(rows) if left else [])
 
 
-def test_days_and_times_under_two_numbers_are_two_books_of_postings(client, make_case):
+@pytest.mark.parametrize("issued, questions", [(True, 0), (False, 12)], ids=["the bank's own numbers", "counters"])
+def test_days_and_times_under_two_numbers_are_two_books_of_postings(client, make_case, issued, questions):
+    """Two numbers the bank issued are two payments. Two counters say nothing: beside one balance they are asked (2026-12-29)."""
     case, rows = make_case("SYN days, other numbers"), _book(12)
-    _import(client, case, _file("days.csv", ACCOUNT, rows, day=True, serial="N"), _file("times.csv", ACCOUNT, rows, serial="M"))
-    assert (counted(client, case), _asked(case)) == ((24, _sum(rows * 2)), 0)
+    files = [_file("days.csv", ACCOUNT, rows, day=True, serial="N"), _file("times.csv", ACCOUNT, rows, serial="M")]
+    if issued:
+        files = [(name, re.sub(rb"[NM]([0-9]{7})", lambda found: b"%d" % ((8151 + turn) * 10**14 + (int(found[1]) * 77_777_771 + 5) ** 2 % 10**14), content))
+                 for turn, (name, content) in enumerate(files)]
+    _import(client, case, *files)
+    assert (counted(client, case), _asked(case)) == ((24, _sum(rows * 2)), questions)
 
 
 @pytest.mark.parametrize("rows,extra", [(_book(12, still=True), {}), (_book(12), {"balance": False}), (_book(2), {})],
