@@ -121,6 +121,29 @@ def test_a_book_whose_balance_never_moves_is_shown_by_the_banks_own_numbers_alon
     _once(client, make_case("six, and the bank's numbers"), [(own, listed(rows)) for own in NUMBERS[:numbers]], rows)
 
 
+@pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
+@pytest.mark.parametrize("other", ["a row written otherwise", "its last row left out"])
+def test_the_banks_own_numbers_show_a_still_book_row_for_row_only(client, make_case, still, other):
+    """One row written otherwise, or left out, and nothing shows one book: every row counts, those both lists hold are asked."""
+    cid, rows = make_case(), _busy(40)
+    cells = _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    theirs = cells[:-1] if "last" in other else _change(cells, (7,), 摘要="往来")
+    _apart(client, cid, [(ACCOUNT, cells), (THIRD, theirs)], rows + rows[:len(theirs)])
+    assert undecided_count(cid) == len(theirs)
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["the bank's numbers", "no number"])
+def test_a_book_paid_at_one_hour_a_day_counts_once_by_the_banks_own_numbers_alone(client, make_case, numbered):
+    """A company may pay its people at one hour a day from two accounts funded alike; one number the bank gave both rows
+    shows one payment (2026-12-29)."""
+    rows = [(START + timedelta(days=day), *rest) for day, (_stamp, *rest) in enumerate(_busy(40))]
+    cid, cells = make_case(), _rows(rows)
+    if numbered:
+        return _once(client, cid, [(own, cells) for own in NUMBERS[:2]], rows)
+    _apart(client, cid, [(own, _change(cells, range(40), 交易流水号="")) for own in NUMBERS[:2]], rows * 2)
+    assert undecided_count(cid) == 40
+
+
 def test_a_clock_to_the_minute_is_no_reason_to_hold_a_listing(client, make_case):
     rows, form = _busy(60), "%Y-%m-%d %H:%M"
     _once(client, make_case(), [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows)
