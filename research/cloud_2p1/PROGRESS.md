@@ -890,3 +890,11 @@ Verified 0970199c726cd28ba527dc213ff29277414fbf4c. Continued the public flag_pra
 Reviewed only the public runtime report dc2ec1bf6f669718e465ff3590878b150c796e4c. Spread BA's issuer parser refusal and window upstream size refusal give no basis for deployment or a business conclusion. See DSH_REPLAY.md for the exact bindings. No changes to the original failed observations, runtime, budget or scoring.
 
 Next verify the remaining public application stages and changed-receipt denials, then publish the independent specification before generating any reserved subjects. Twelve original blind observations are finished and the old verifier is still running.
+
+### Public correlation container check · 21:01 UTC
+
+Verified 6bfadfde3c13913a4bd0f9088b101a9b49334c3b. The original join classified a list or object ID as malformed at set membership. The v1 header path and the public compatibility rules assign unsupported_scope to a present invalid ID. Reproduced both differences before adding an optional input check. Neither legacy path released the record. No change to the original code, tool ordering, clocks, permissions or receipts.
+
+Ran attempt_input_spec with the five original pinned public inputs in DSH_REPLAY.md. The four original histories matched. Reproduced all 16 historical array and object refusals. The typed comparison and original header reader passed 88 alias checks and 33 header checks, three authority controls and 108 reuse denials across both paths. No measured application write follows.
+
+The two guarded columns also passed the cold application step, including repeated commit and stale withdrawal. Next complete retirement and empty read, then verify the new public direction evidence. The remaining original model measurements and offline verifier continue.

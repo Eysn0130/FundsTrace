@@ -347,3 +347,17 @@ Read the [public handoff](https://github.com/Eysn0130/FundsTrace/blob/dc2ec1bf6f
 * Spread BA reports a complete issuer reply refused at the parser. Window chat nine hit the 131,072-byte cap at 131,073 bytes before parsing with 1,199.092 s remaining. The reported request SHA-256 `edb7b14b7c2b88a846de64f68812998c0231659a84c1bdd6e1e5691070b86d5d` does not belong to the historical development pair.
 
 No verified resolution, independent application adoption or basis for promotion follows from either order. Keep both attempts outside the original four-attempt comparison with eight aliases and the original 1,800 s timeout pair. Neither converts an unknown into a failed proof. The clean build checks and actual invocation remain separate.
+
+### Correlation value types · additional FT25 v1 checks
+
+Use [TypedComparison](attempt_input.py) at the optional input boundary of [the same crosswalk](COMPATIBILITY.md). The [additional vectors](alias_vectors.json) are public. No change to the original schemas, producer records, parser, consumer or four joined histories.
+
+A well-formed JSON array or object in `correlation_id` is a present invalid ID. The original join tried to use it as a set key and caught the type error as `malformed`. The v1 header reader already classified it as `unsupported_scope`. Both refused release. The typed boundary now checks the field before indexing, under the same single-use authority. Missing IDs yield `missing_constraint`. Invalid IDs never become aliases. A revoked grant is still refused first. A late change invalidates the read.
+
+With the five public files under [Four public attempt joins](#four-public-attempt-joins), run
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.attempt_input_spec "$SIDE" "$REF_AB" "$REF_BA" "$AB" "$BA"
+```
+
+All four positive outputs match the prior receipt. The test reproduces 16 historical container refusals, checks all 88 typed alias and 33 header refusals, three invalidations and 108 reuse refusals. The counts cover overlapping controls. The [vector bytes](alias_vectors.json) hash to `2d9d2ae9158dd390da1f581baaaa542b6c51c05d53447055c234e1096d58f7e5`. Measured financial write remains null.

@@ -1,0 +1,16 @@
+{
+  "schema": "ft25-attempt/1",
+  "synthetic_only": true,
+  "production": false,
+  "activation": false,
+  "correlation_id": {
+    "invalid": [null, false, 0, [], {}, "", "invalid", "syn-ft25-", "syn-ft25-X", "syn-ft25-123456789012345678901234567890123"],
+    "present": "unsupported_scope",
+    "absent": "missing_constraint",
+    "historical_container": "malformed"
+  },
+  "before_read": "revoked",
+  "late_change": "stale",
+  "late_withdrawal": "revoked",
+  "repeat": "unsupported_scope"
+}
