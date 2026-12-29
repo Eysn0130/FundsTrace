@@ -33,6 +33,7 @@ _WRITERS = re.compile(r"import-[0-9a-f]{8}|case-package-import")
 
 _guard = threading.Lock()
 _open = 0
+_open_imports = 0  # those of them that write an import
 _quiet_from = 0.0  # the monotonic time from which the user's last write no longer holds background work back
 imported_at = 0.0  # when an import was last seen at work
 _written_at = 0.0  # when the user's last write was answered
@@ -71,17 +72,19 @@ class request:
         self._begun = False
 
     def __enter__(self):
-        global _open
+        global _open, _open_imports
         self._token = _writing.set(self._writes)
         self._read = _reading.set(self._reads)
         self._this = _request.set(self)
         with _guard:
             _open += 1
+            _open_imports += self._imports
 
     def __exit__(self, *exc):
-        global _open
+        global _open, _open_imports
         with _guard:
             _open -= 1
+            _open_imports -= self._imports
             if self._writes:
                 _ended(self._imports)
         _writing.reset(self._token)
@@ -112,6 +115,18 @@ def importing():
     this = threading.current_thread()
     return any(thread is not this and (thread.name == "import-resume" or _WRITERS.fullmatch(thread.name))
                for thread in threading.enumerate())
+
+
+def imports():
+    """The user imports: a file is read or written, or was a moment ago and the next may follow.
+
+    Unlike ``busy`` no other request counts: the canvas asks again and again for the very work that waits here."""
+    global imported_at
+    writing = importing()
+    with _guard:
+        if writing:
+            imported_at = time.monotonic()
+        return writing or _open_imports > 0 or imported_at > 0 and time.monotonic() < imported_at + AFTER_WRITE
 
 
 def answering():
