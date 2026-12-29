@@ -136,6 +136,9 @@ python -B "$R/coverage_lab.py" --wasm "$W" --n 72 --dense --ink --light --dpr 2
 python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --through-only
 python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --through-only --base
 python -B "$R/coverage_lab.py" --wasm "$W" --n 7999 --reuse
+python -B "$R/test_replay.py"
+python -B "$R/replay_lab.py" --wasm "$W" --n 144 --checkbox --reuse --rounds 3 --surface --roam --hits audit
+python -B "$R/replay_lab.py" --wasm "$W" --n 7999 --checkbox --reuse --rounds 5 --surface --roam --hits distinct
 python -B "$R/replay_lab.py" --wasm "$W" --n 7999 --reverse --surface --roam --reuse
 python -B "$R/replay_lab.py" --wasm "$W" --n 8000 --reverse --move --surface --roam
 python -B "$R/replay_lab.py" --wasm "$W" --n 144 --reverse --move --surface --roam --reuse --fan 30 --hits audit
@@ -149,6 +152,8 @@ Use `--fan 500` in the replay to add 500 outgoing relationships on 500 existing 
 During a synchronous crossing audit, `--hits distinct` reuses a G6 hit only for exactly identical numerical canvas coordinates. `--hits audit` calls G6 at every pair and verifies stability for repeated locations. Both compare complete ordered records. Their output shows a digest instead of potentially hundreds of thousands of entries. This observer runs outside latency tests.
 
 For a dense camera, `--placements 40` compares the Rust plan with a full JavaScript search on 40 snapshots using identical measured boxes, route segments, candidate positions and edit order. It checks all choices, times them separately from geometry collection and samples 999 positions on remaining constrained routes with the other labels fixed.
+
+In `replay_lab.py`, `--checkbox` uses the matrix's actual table, grid and readiness checks. By default replay uses the application's direct membership command and a scene with manual geometry. Use `--rounds` for complete addition and removal cycles. Each publication has its own identity order and an independently recomputed projection. Replay and `--stable-wire` are correctness controls. They have different ordering and CPU costs than the live timing run.
 
 In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen coordinates, styles, transforms, arrowheads and text bounds on the opening and both edits. `--roam` then checks another four cameras. `--move` additionally shifts an unrelated endpoint at publication to test the ordering of dependent route updates. The separate coverage sweep uses actual G6 shape commands and independently subdivides curves to find viewport crossings. Its checks for omitted or invisible elements, label placement and unambiguous hit owners are separate from its reported overlaps, tiny type and boundary clipping.
 

@@ -13,7 +13,7 @@ import zlib
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
-from lab import HERE, seed_fan, serve, stop_service
+from lab import HERE, open_payment, prepare_grid, seed_fan, serve, stop_service, toggle_payment
 from workbench import mount
 
 
@@ -29,6 +29,7 @@ class Permutations:
 
     def arm(self, phase, candidate):
         assert self.selected is None
+        assert (phase in self.digests) == candidate, ('unexpected replay phase', phase)
         self.selected = phase, candidate
 
     def __call__(self, *args, **kwargs):
@@ -43,7 +44,7 @@ class Permutations:
             identity = phase, name
             if not candidate:
                 if phase == 'opening' or self.reverse:
-                    items.sort(key=key, reverse=phase == 'add')
+                    items.sort(key=key, reverse=phase.split()[0] == 'add')
                 self.order[identity] = {key(item): i for i, item in enumerate(items)}
             order = self.order[identity]
             assert len(order) == len(items)
@@ -99,11 +100,23 @@ def run_arm(browser, args, url, controller, candidate):
     else:
         page.evaluate('()=>{lab.reference=FundsGraphView.createIndex;}')
     assert controller.selected is None
-    page.evaluate('()=>{gestures.layout(false);lab.camera();}')
-    page.wait_for_timeout(350)
+    if args.checkbox:
+        prepare_grid(page)
+        page.evaluate('lab.camera()')
+        page.wait_for_timeout(300)
+        page.evaluate('lab.install()')
+    else:
+        page.evaluate('()=>{gestures.layout(false);lab.camera();}')
+        page.wait_for_timeout(350)
     page.evaluate('([n,f])=>auditCanvas(n,false,f)', [args.n, args.fan])
     samples = {'opening': snapshot(page, args.surface, args.hits)}
-    for phase, added in [('add', True), ('remove', False)]:
+    for edit in range(2 * args.rounds):
+        added = edit % 2 == 0
+        phase = 'add' if added else 'remove'
+        if args.rounds > 1:
+            phase += f' {edit // 2 + 1}'
+        if args.checkbox:
+            box = open_payment(page, args.n + 1, added)
         controller.arm(phase, candidate)
         if args.move:
             # Inject only a scheduled position change at the point of
@@ -121,10 +134,24 @@ def run_arm(browser, args, url, controller, candidate):
             }""",
                 ['A199' if args.n >= 201 else 'A3', 1 if added else -1],
             )
-        receipt = page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)', [args.n + 1, added])
-        assert receipt['ok'] and controller.selected is None
+        if args.checkbox:
+            page.evaluate('lab.begin()')
+            toggle_payment(page, box)
+        else:
+            receipt = page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)', [args.n + 1, added])
+            assert receipt['ok']
         page.wait_for_function('([id,a])=>lab.settled(id,a)', arg=[args.n + 1, added])
-        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        if args.checkbox:
+            sample = page.evaluate('lab.end()')
+            # Match the timed harness's unit-zoom tolerance. The scene digest
+            # still compares the full camera matrix across the two contexts.
+            gate = {k: sample[k] for k in ['enabled', 'zoom', 'protocol', 'net']}
+            print('frame', phase, gate, flush=True)
+            assert sample['enabled'] and abs(sample['zoom'] - 1) <= 1e-15 and len(sample['net']) == 1, gate
+            assert sample['protocol'] == ('json' if args.n < 8000 else 'references')
+        else:
+            page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        assert controller.selected is None
         if args.move:
             assert page.evaluate(
                 """({id,x,y,degree})=>{
@@ -173,7 +200,7 @@ def run_arm(browser, args, url, controller, candidate):
             samples['focus ' + account] = snapshot(page, hits=args.hits)
     if candidate:
         stats = page.evaluate('canvasDelta')
-        assert stats['patches'] == 2 and not stats['fallbacks'], stats
+        assert stats['patches'] == 2 * args.rounds and not stats['fallbacks'], stats
         if args.reuse and args.n < 8000:
             assert stats.get('reuse', {}).get('partial'), stats
     assert not errors, errors
@@ -269,6 +296,17 @@ def run(args):
             base = run_arm(browser, args, url, controller, False)
             candidate = run_arm(browser, args, url, controller, True)
             browser.close()
+        assert list(base) == list(candidate) and len(controller.digests) == 2 * args.rounds + 1
+        print(
+            'replayed',
+            len(controller.digests),
+            'verified projections, distinct node and edge orders',
+            *(
+                len({tuple(order) for (_, key), order in controller.order.items() if key == name})
+                for name in ('nodes', 'edges')
+            ),
+            flush=True,
+        )
         results = [compare(phase, base[phase], candidate[phase]) for phase in base]
         assert all(results), 'preserve the differential above'
     finally:
@@ -286,6 +324,14 @@ if __name__ == '__main__':
         choices=['distinct', 'audit'],
         help='reuse only exact same-frame crossing queries or check each repeat as well',
     )
+    cli.add_argument(
+        '--checkbox',
+        action='store_true',
+        help='use the timed matrix grid, trusted checkbox and usable-frame gate',
+    )
+    cli.add_argument(
+        '--rounds', type=int, default=1, help='complete add and remove cycles in each browser context'
+    )
     cli.add_argument('--reverse', action='store_true')
     cli.add_argument('--move', action='store_true', help='change an unrelated endpoint at publication')
     cli.add_argument(
@@ -298,6 +344,12 @@ if __name__ == '__main__':
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
+    if args.rounds < 1:
+        cli.error('Provide at least one complete round.')
+    if args.checkbox and args.fan:
+        cli.error(
+            'The matrix checkbox fixture requires the unchecked payment on the first table page. Use direct membership for the high-degree fixture.'
+        )
     if not 0 <= args.fan <= args.n - 2:
         cli.error('Additional counterparties must be existing accounts other than A0 and A1.')
     if not 104 <= args.n <= 8001:

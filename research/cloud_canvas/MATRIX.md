@@ -167,3 +167,16 @@ Within each arm, the same checks pair block 1 with 2 and block 3 with 4 by edit 
 - At 8000 and 8001 the compact scene declined partial refresh in all 80 edits. Pooled add and remove p95 were worse for the candidate at both sizes. Some blocks reversed direction. The server median was also higher in both candidate runs. The 8002 control uses an existing server optimization in both arms. Its smaller server times and mixed per-block results do not transfer to the other workloads.
 - The largest candidate gap was still 2736.8 ms. The browser and runner reached a sampled 2562.8 MiB together. The old sampler shared the server process. Actual sample gaps reached 2629.2 ms across the series, so short peaks could have been substantially higher.
 - Strict comparison exited 1. All 40 cross-arm and 40 repeat pairs at 7999 differed in paint order. The 21 cross-arm bitmap failures occurred at edits **1, 2, 3, 5, 8, 9** in block 1, **3, 4, 7, 8** in block 2, **1, 2, 3, 6, 8** in block 3 and **2, 3, 5, 6, 8, 10** in block 4. Odd positions are additions. Within-arm comparisons differed in 8 of 20 base and 9 of 20 candidate images. In every comparison with the same G6 draw order the pixels agreed. These observations motivate an equal-order replay. They do not excuse the live failures or prove that order alone caused them.
+
+## Same-order replay through the real checkbox
+
+This control uses a fresh projection per arm for every phase. It records only ordered identities and a digest used to check the second projection. It aligns the second projection to the first without carrying any row contents to the next arm. Full projected facts must then match, normalizing only the ordering of the tracked ID set for the comparison. Separate tests reject changes to a single exact amount digit, changed membership, duplicate endpoints, missing nodes and invalid pairing. Repeated phases have their own order. The data fixture must return to the initial membership before changing arms.
+
+The checkbox variant shares the same grid, click, overlay dismissal and usable-frame probe as the timing matrix. It does extra comparison work around the real GET. Its elapsed times are excluded from performance claims. The first 144-account test failed on a combined readiness assertion without recording which condition failed. The next trial printed the checks for all 12 arm edits. Each had one graph request, an enabled canvas and zoom 0.9999999999999999. The readiness assertion now uses the same absolute 1e-15 unit-zoom tolerance as the timing matrix. The comparison between arms still requires equality of the full camera.
+
+| V6 control at 144 | Projections | Distinct node / edge orders | Views | All drawing comparisons | Crossing pairs / distinct samples | Mismatched views |
+|---|---:|---:|---:|---:|---:|---:|
+| Checkbox, three rounds | 7 | 7 / 7 | 11 | 7 | 0 / 0 | 0 |
+| Direct editor, two rounds, 30 extra links, moved endpoint | 5 | 2 / 2 | 9 | 5 | 2739 / 15 | 0 |
+
+Each row checks the opening, all additions and removals and four subsequent cameras. The drawing comparison covers offscreen G6 shapes in the opening and edit views. Every view checks live pixels, modeled styles, label data, order, incident lists and overlapping picks. In the second control `--hits audit` repeated the pick even at identical coordinates. Neither row is a large-graph comparison.

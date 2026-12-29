@@ -139,6 +139,31 @@ def stop_service(server, thread):
     db.close()
 
 
+def prepare_grid(page):
+    """Identical manual geometry for timing and live row-order replay."""
+    page.evaluate('''() => {
+      for (const row of state.lastGraph.nodes) {
+        const i=Number(row.account.slice(1)), y=Math.floor(i/100);
+        state.positions[row.account]={x:(y%2?99-i%100:i%100)*230,y:y*145};
+      }
+      state.forceFit=false;
+      renderGraph();
+    }''')
+
+
+def open_payment(page, payment, included):
+    page.click('#btnFlowOverview')
+    box = page.locator(f'#flowTbody .flow-ck[data-id="{payment}"]')
+    box.wait_for()
+    assert box.is_checked() != included
+    return box
+
+
+def toggle_payment(page, box):
+    box.click()
+    page.click('#btnCloseFlowOverview')
+
+
 def run(args):
     if args.served:
         from app.main import app
@@ -173,14 +198,7 @@ def run(args):
                 page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
                 assert page.evaluate("!!lab.reference && !!ledgerLab && !!canvasCamera && !!canvasExact")
             if args.grid:
-                page.evaluate('''() => {
-                  for (const row of state.lastGraph.nodes) {
-                    const i=Number(row.account.slice(1)), y=Math.floor(i/100);
-                    state.positions[row.account]={x:(y%2?99-i%100:i%100)*230,y:y*145};
-                  }
-                  state.forceFit=false;
-                  renderGraph();
-                }''')
+                prepare_grid(page)
             page.evaluate("lab.camera()")
             page.wait_for_timeout(300)
             if args.wasm and not args.served:
@@ -196,18 +214,14 @@ def run(args):
             page.evaluate('auditCanvas(%d,false)' % args.n)
             for i in range(2 * args.rounds):
                 included = i % 2 == 0
-                page.click('#btnFlowOverview')
-                box = page.locator(f'#flowTbody .flow-ck[data-id="{args.n + 1}"]')
-                box.wait_for()
-                assert box.is_checked() != included
+                box = open_payment(page, args.n + 1, included)
                 spans.clear()
                 with Peak() as peak:
                     if motion:
                         motion.arm()
                     else:
                         page.evaluate('lab.begin()')
-                    box.click()
-                    page.click('#btnCloseFlowOverview')
+                    toggle_payment(page, box)
                     if motion:
                         sample = motion.drive(args.n + 1, included)
                     else:
