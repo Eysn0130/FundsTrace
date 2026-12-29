@@ -111,3 +111,9 @@ The V6 binary matched the recorded SHA-256. Natural comparisons are running seri
 [The visit report](PAGING.md#complete-visits-and-overlapping-requests) passed six unit checks and reproduced the previous two ordered controls. It still refused the repeated 80-account pilot under strict comparison with 18 differences per arm, and refused a single ordered profile under the full protocol. In the prior ordered 8000 run the 11 exact-account requests occupied 7734.1 of 11388.5 ms on the full JS mixed opening and 8121.9 of 11590.1 ms on Rust. These are single intervals. The original application owns the reads.
 
 The unmodified serial natural comparisons continue at 7999. Next validate all three completed profiles with both reports, retain the full output differences and compare visit, input, frame and memory tails. Continue the scheduled camera, offline, edit, interaction, retention and regression checks.
+
+## M72 · 2026-12-29 UTC · first natural block at 7999
+
+[The first 20 complete walks](PAGING.md#natural-7999-first-block) agreed on source membership and all 35110 row appearances and 20 originals per arm. The 127 paired differences included all fan images and 37 edge model digests. Later page p95 was 1793.6 ms for full JS and 1795.2 ms for Rust. The two ten-walk profiles are part of the ongoing comparison. No speed conclusion.
+
+The new account contract and direct Space-pan probes passed static checks only. Their live tests follow the serial queue. Next check the reversed block and other sizes, isolate model differences with the same wire order, and continue the remaining V6 verification. A separate feasibility check will test the existing exact-account request limit while keeping visible pages at 50. The primary comparisons are unchanged.

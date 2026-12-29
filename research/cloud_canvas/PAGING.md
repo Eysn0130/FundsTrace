@@ -167,3 +167,16 @@ The single ordered controls have the following **individual** mixed openings. Bo
 | 8000 | Rust | 35206.0 | 11590.1 | 11369.5 | 8121.9 | 2594.9 | 220.6 | 53.3 |
 
 Both ordered controls passed strict comparison with `--pilot`. Without that flag the single ordered block at 8000 was rejected. The three-walk ordered pilot at 80 reproduced 18 differences in each arm against the first walk, zero when comparing the last walk against the second, and zero between arms. Strict comparison still exited 1. These results reuse the earlier sessions and do not increase sample sizes.
+
+## Natural 7999 first block
+
+The first completed block of the long run used the M70 browser code without the header experiment. Before the reversed block, the profile checks confirmed the three plain JSON graph replies, 9000 tracked observations and identical opening and closing inventories in each arm. For each arm the ten walks contained 910 trusted inputs, 790 page views, 35110 row appearances, 20 original articles and 1410 foreground requests with 74114190 encoded body bytes. The three larger natural runs use 50 for both the pre-opening checks and the visible page size.
+
+| Arm | Mixed open p95 | Edge open p95 | Fan open p95 | Unknown open p95 | Later page p95 | Original p95 | Worst gap | Active combined MiB | Full combined MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Full JS | 14488.3 | 1892.7 | 4996.1 | 6070.0 | 1793.6 | 4718.5 | 348.5 | 1835.93 | 2457.83 |
+| Rust | 15961.6 | 1937.0 | 5527.1 | 6922.2 | 1795.2 | 4352.8 | 364.1 | 1995.10 | 2318.03 |
+
+Times are in ms. The ten-sample opening p95 values are maxima. The full-profile sampler gaps reached 355.1 and 584.5 ms respectively. Retained heap changed by +991160 and +1084684 bytes after the first walk. Document, node and listener counts stayed fixed between first use and the end.
+
+The independent comparison reproduced **127 paired differences**. All 40 camera pairs changed wire and draw order. All ten fan images differed. The sorted edge model digest also differed in all ten unknown views and in the mixed, edge and fan views on walks two through ten. The 37 digest differences do not identify a specific style or coordinate. None of the page memberships, sequences, labels, camera matrices, measured picks or original article fields differed between arms. In both profiles walks three through ten matched walk two. These first ten walks are part of the twenty-walk series. They must not be counted again.
