@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v15``).
+"""Which identifiers name one ledger (``ledger-identity-v16``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -57,7 +57,8 @@ from . import account_keys, balance_chain, counterparty
 # v12 (the same day): one book pays at many hours of the day, and what is paid in one run is left out (``_own_book``, ``_singly``).
 # v13 (the same day): in one table those hours count over all days, and a balance of 0 is a balance (``_hours_paid``).
 # v15 (the same day): in one table the holder pays four parties, by whichever proof (``_own_book``). v14 was a trial.
-POLICY = "ledger-identity-v15"
+# v16 (the same day): the bank's own numbers on payments outside runs prove one book as well (``_own_serials``).
+POLICY = "ledger-identity-v16"
 
 
 class Bar(NamedTuple):
@@ -978,6 +979,21 @@ def _own_book(matched, sides):
     return _kin_book([leg for leg in single if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
 
 
+def _own_serials(matched, only, sides, own, received):
+    """Whether the bank's own transaction numbers show the payments two listings share to be one holder's (ruling of
+    2026-12-29): the bank gives two payments two. ``own``: the shared rows under a number the bank issued (``issued_numbers``), in a
+    column that names it the bank's (``BANK_SERIALS``) and on that row alone in either listing; an order's, a voucher's or a
+    customer's number stands on both halves of what a program pays from two accounts. Payments made in one run are left out,
+    the others go to ``PAID_PARTIES`` counterparties on ``OWN_DAYS`` days. A bank that pays one instruction in halves from
+    two accounts may give both one number: so either list holds every row of the other, what comes in included, and
+    another party's payment to the holder (``received``) is among them, under such a number."""
+    numbers = [Counter(map(_serial, side)) for side in sides]
+    told = [leg for leg in _singly(matched) if leg.amount and leg in own and all(count[_serial(leg)] == 1 for count in numbers)]
+    paid = [leg for leg in told if leg.direction < 0]
+    return (not any(only) and len(_sides(paid)[1]) >= PAID_PARTIES and len({leg.clock[1].date() for leg in paid}) >= OWN_DAYS
+            and any(leg.direction > 0 and received(leg) for leg in told))
+
+
 def _whole_listing(rows, sides, stated=False):
     """Whether what one table lists under two numbers proves one book whatever number its rows bear: neither number has a
     row of its own, every row states a balance and each follows from the one before it in its currency, and the rows are the holder's own
@@ -991,7 +1007,8 @@ def _whole_listing(rows, sides, stated=False):
         return False
 
 
-def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False):
+def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False, named=lambda leg: False,
+            received=lambda leg: False):
     """Whether one table lists one book under two own numbers, so that a row both state counts once: the verdict, or
     None where this does not show it. Whether the two numbers are one account as well is another question (``Copies.own``).
 
@@ -1009,7 +1026,8 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
     alone they do not, for wages paid in batches move two accounts alike. So do they where the rows are the whole proof
     (``_whole_listing``): a short number, a counter, a batch's or none then leaves nothing open. ``batch``: which numbers the case shows to name one.
     ``stated``: the case writes the two numbers as card and account of one book (``written_as_one``); without that the rows
-    have to show the holder's own dealings (``_own_book``).
+    have to show the holder's own dealings (``_own_book``), or the bank's own numbers do (``_own_serials``; ``named``: whether
+    the column of a row's number names it so; ``received``: whether another party than the holder paid what a row receives).
     """
     # The cell as the table writes it, a word too: here it is one table's, and ``posted_apart`` reads it so.
     def written(leg):
@@ -1061,7 +1079,8 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
           and all(one.counter == other.counter for one, other in pairs)
           and (same_cells is None or (alike := same_cells()) is not False)):
         bar = "row_for_row"
-    if bar is None or not stated and not _own_book(matched, (left, right)):
+    if bar is None or not stated and not _own_book(matched, (left, right)) and not _own_serials(
+            matched, only, (left, right), {leg for leg in matched if written(leg) in issued and named(leg)}, received):
         return None
     # A word is no number here: standing once in each list, it makes no two payments one.
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
@@ -1532,6 +1551,19 @@ def written_as_one(case_id, keys):
             for pair in combinations(sorted({key for number in numbers for key in whole.get(number, ())}), 2)}
 
 
+def _declared_names(case_id):
+    """``{number: holder names}`` as the account tables of the case print them, for the account and the card of each entry."""
+    found = defaultdict(set)
+    for row in _query("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as holder
+            from (select json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
+                  join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
+                  where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
+            where said->>'$.role'='account' and coalesce(trim(said->>'$.name'),'')<>''""", [case_id]):
+        for number in {account_keys.full_number(row[name] or "") for name in ("card", "account")} - {"", None}:
+            found[number].add(row["holder"])
+    return found
+
+
 def _named_apart(case_id, pairs):
     """Those of ``pairs`` of related numbers that the case names as two accounts: rows stand under a third number that is one
     of the two with a sequence, or the reverse, or the rows of each print a card and none in common."""
@@ -1829,12 +1861,24 @@ def _compatible(ours, theirs):
                for held in ([parties.get(None)] if not serial else [parties.get(serial), parties.get("")]))
 
 
+# How a statement heads the number of a transaction, and the number the bank itself gives it (``_own_serials``): "流水号" alone may be
+# the customer's.
+SERIAL_HEADINGS = frozenset(("交易流水号", "银行交易流水号", "银行流水号", "交易流水"))
+BANK_SERIALS = SERIAL_HEADINGS | {"核心流水号"}
+
+
 def _transaction_serial(cells, serial):
     from . import table_import
     return any(cell.get("field") == "trade_no" and (cell.get("raw") or "").strip() == serial
                and (cell.get("role") == "source_transaction_id" or cell.get("role") == "trade_no"
-                    and table_import._norm(cell.get("column")) in {"交易流水号", "银行交易流水号", "银行流水号", "交易流水"})
+                    and table_import._norm(cell.get("column")) in SERIAL_HEADINGS)
                for cell in cells)
+
+
+def _bank_serial(cells, serial):
+    from . import table_import
+    return any(cell.get("field") == "trade_no" and (cell.get("raw") or "").strip() == serial
+               and table_import._norm(cell.get("column")) in BANK_SERIALS for cell in cells)
 
 
 def _vouchers(cells):
@@ -1844,14 +1888,15 @@ def _vouchers(cells):
 
 
 def _references(case_id, keys):
-    """Registered transaction serials on both sides, independent numbers and declared issuers.
+    """Registered transaction serials on both sides, independent numbers and declared issuers, and the rows whose
+    number stands under a heading of the bank's own (``BANK_SERIALS``).
 
     The mapped trade_no also carries vouchers, order numbers and legacy fallbacks.
     Use the physical row, including its reference role, never the file-wide mapping.
     """
     from . import same_side_pairs
     from .services import import_posting_overlap
-    issued, references, numbered, issuers = set(), {}, set(), {}
+    issued, references, numbered, issuers, own = set(), {}, set(), {}, set()
     has_numbers = bool(_query("select 1 from source_number_cells where case_id=? and kind='issued' limit 1",
                               [case_id]))
     # The records of these keys by their source row, kept once: the journal is then read a stretch of a
@@ -1885,9 +1930,11 @@ def _references(case_id, keys):
                     if extra := _vouchers(cells):
                         references.setdefault(row["id"], set()).update((None, reading) for reading in extra)
                     if (not row["limited"] and not import_posting_overlap.is_placeholder(row["serial"])
-                            and row["basis"] in (None, "source_transaction_id")
-                            and _transaction_serial(cells, row["serial"])):
-                        issued.add(row["id"])
+                            and row["basis"] in (None, "source_transaction_id")):
+                        if _transaction_serial(cells, row["serial"]):
+                            issued.add(row["id"])
+                        if _bank_serial(cells, row["serial"]):
+                            own.add(row["id"])
     finally:
         # A failed drop must not hide why the reading failed; the next reading replaces the table.
         with suppress(Exception):
@@ -1900,7 +1947,7 @@ def _references(case_id, keys):
             for record in records:
                 if record["issued"]:
                     references.setdefault(flow, set()).update(record["issued"].items())
-    return issued, references, issuers
+    return issued, references, issuers, own
 
 
 def _tables(case_id, keys):
@@ -2110,7 +2157,7 @@ def _joined(case_id, withheld):
     for left, right in pairs:
         parent[find(left)] = find(right)
     keys = sorted(parent)
-    issued, references, issuers = _references(case_id, keys)
+    issued, references, issuers, own_serials = _references(case_id, keys)
     entities = {row["entity_id"]: row for row in _query("""
         select entity_id,kind,bank,json_extract_string(details_json,'$.status') status
         from resolution_entities where case_id=? and entity_id in (select unnest(?::varchar[]))""", [case_id, keys])}
@@ -2122,6 +2169,11 @@ def _joined(case_id, withheld):
     for key, item in entities.items():
         if item["bank"]:
             issuers.setdefault(key, set()).add(balance_chain._issuer(item["bank"]))
+    # The holder's name where no row prints it.
+    declared = _declared_names(case_id)
+    # Numbers with a row the comparison leaves out: one without a time, or without a direction.
+    unlisted = {row["k"] for row in _query(f"""select distinct k from ({_OWN})
+        where k in (select unnest(?::varchar[])) and (trade_time is null or dir is null)""", [case_id, keys])}
     parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
     cards = {row["own_card"] for row in _query(
         "select distinct own_card from flow_source_cards where case_id=? and own_card in (select unnest(?::varchar[]))",
@@ -2287,7 +2339,12 @@ def _joined(case_id, withheld):
                 batch = partial(batch_of, left, right, ours)
                 listed_as = partial(_listed, ours, theirs, lambda: same_cells(flows, left, right),
                                     lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch,
-                                    stated=frozenset((left, right)) in one_by_table)
+                                    stated=frozenset((left, right)) in one_by_table,
+                                    named=lambda leg, held=(flows.get(left, {}), flows.get(right, {})): all(
+                                        own_serials.issuperset(side.get(leg.posting()) or (None,)) for side in held),
+                                    received=lambda leg, held=[names.get(key) or declared.get(account_keys.full_number(key), set()) for key in (left, right)]:
+                                        not unlisted & {left, right} and all(strangers({name}, own) for own in held for key in (left, right)
+                                                                             for _, name in parties[key][leg.posting()]))
 
                 def in_table(proved=False):
                     if (told := listed_as(proved=proved)) is None or told.status == "same":

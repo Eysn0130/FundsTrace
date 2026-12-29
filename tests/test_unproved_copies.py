@@ -4,7 +4,7 @@ Each case is a couple of accounts of its own. Synthetic files only."""
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
-from itertools import product
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
@@ -459,6 +459,170 @@ def test_a_holder_who_pays_once_a_day_has_one_book(client, make_case):
     brought(client, case, text)
     counted(case)
     assert not questions(case) and client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 3 * 90
+
+
+def paid_daily(index, parties=5, batch=1, payer="合成付款人甲"):
+    """Payments of one hour, every second day to another party, beside a balance that never moves; every ninth row bears no number.
+    One row in the middle is what ``payer`` pays the holder."""
+    return [payment(DAY + timedelta(days=turn // batch, seconds=turn), 700 + 13 * turn + index, 0,
+                    "" if turn % 9 == 8 else str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn // batch)),
+                    f"6000990000000{500 + (9 if turn == 20 and payer else turn % parties)}", "贷" if turn == 20 and payer else "借")
+            | {"name": payer if turn == 20 and payer else "合成收款人乙"} for turn in range(48)]
+
+
+# What the column of the numbers is called, the rows, and whether they are one book.
+NUMBER_FORMS = {"the bank's": ("交易流水号", {}, True), "a voucher's": ("凭证号", {}, False), "unnamed": ("流水号", {}, False),
+                "a batch's": ("交易流水号", {"batch": 2}, False), "one party": ("交易流水号", {"parties": 1}, False),
+                "blank in one": ("交易流水号", {}, False), "another in one": ("交易流水号", {}, False),
+                "no receipt": ("交易流水号", {"payer": ""}, False), "the holder's transfer": ("交易流水号", {"payer": "own"}, False),
+                "a row more": ("交易流水号", {}, False)}
+
+
+@pytest.mark.parametrize("forms", [("the bank's", "a batch's", "one party", "blank in one", "another in one", "no receipt", "the holder's transfer", "a row more"), ("a voucher's",), ("unnamed",)],
+                         ids=lambda forms: forms[0])
+def test_the_banks_own_numbers_prove_one_book(client, make_case, forms):
+    """Beside a balance that says nothing, and at one hour of the day. The bank gives two payments two numbers; what a company's
+    program writes, or a batch, stands on both halves of what it pays from two accounts. So may the bank's own number of one
+    instruction: either list holds every row of the other, and what another party pays the holder (rulings of 2026-12-29)."""
+    case, text, said, asked = make_case("numbers"), {}, {}, 0
+    for index, form in enumerate(forms):
+        column, how, once = NUMBER_FORMS[form]
+        rows, one, other = paid_daily(index, **how | ({"payer": f"合成户{index}"} if "payer" in how and how["payer"] else {})), account(index), twin(index)
+        second = [{**row, "number": {"blank in one": "", "another in one": row["number"][::-1]}[form]} if turn == 5 and form.endswith("in one") else row for turn, row in enumerate(rows)][:47 if form == "a row more" else 48]
+        text[one] = "\n".join([HEAD.replace("交易流水号", column) + ",本方户名,对方户名", *(
+            f"{line},合成户{index},{row['name']}" for line, row in zip((lines(one, rows) + lines(other, second)).split("\n")[1:], rows + second))])
+        said[form] = one, other, once, len(second)
+    brought(client, case, text)
+    told = counted(case)
+    waiting = Counter(questions(case))
+    # Only a heading that names the bank's own number counts, however the column was mapped.
+    headed = {name: account_identity._bank_serial([{"field": "trade_no", "raw": "8150079190", "column": name}], "8150079190")
+              for name in ("交易流水号", "核心流水号", "流水号", "凭证号", "凭证号码", "业务流水号", "订单号")}
+    assert [name for name, own in headed.items() if own] == ["交易流水号", "核心流水号"]
+    for form, (one, other, once, held) in said.items():
+        assert (told[one][0], told[other][0]) == (48, 48 if once else held) and (waiting[tuple(sorted((one, other)))] == 0) == once, form
+
+
+@pytest.mark.parametrize("column", ["凭证号", "凭证号码", "订单号", "交易流水号"])
+def test_a_payroll_in_halves_under_one_number_loses_no_half(client, make_case, column):
+    """The voucher or the order a company writes stands on both halves of a wage, and what is paid in one run proves nothing
+    under the bank's own number either: people paid from two accounts funded alike, 15 in a run and four an hour apart. The same
+    four under the bank's own numbers are one book."""
+    case, text, whole = make_case("halves"), {}, {}
+    for index, pace in enumerate(("another hour", "hours apart")):
+        rows = payroll(index, "another hour", 15 if pace == "another hour" else 4, 6, True, True)
+        if pace == "hours apart":  # No run, and the balance never moves: the number alone is left to tell.
+            rows = [{**row, "at": row["at"] + timedelta(hours=turn % 5), "balance": 0} for turn, row in enumerate(rows)]
+        head, *told = listed([(account(index), rows), (twin(index), rows)]).split("\n")
+        text[account(index)] = "\n".join([head.replace("交易流水号", column) + ",本方户名,对方户名", *(
+            f"{line},合成户{index},{'合成拨款人甲' if row['side'] == '贷' else '合成收款人乙'}" for line, row in zip(told, rows + rows))])
+        whole[index] = len(rows)
+    brought(client, case, text)
+    asked = Counter(questions(case))
+    # The bank gives two payments two numbers: its own on every row, outside runs, tells one book.
+    found = [asked[tuple(sorted((account(index), twin(index))))] for index in range(2)]
+    once = column == "交易流水号"
+    assert found == [whole[0], 0 if once else whole[1]]
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2 * whole[0] + (1 if once else 2) * whole[1]
+
+
+def answer(client, case, verdict, own, other, row=0):
+    """One answer about one of the questions between the rows of two numbers, and what the question says it decides."""
+    pairs = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p join flows f on f.case_id=p.case_id and f.id=p.left_id
+        join flows g on g.case_id=p.case_id and g.id=p.right_id where p.case_id=? and f.self_account in (?,?) and g.self_account in (?,?)
+        order by f.trade_time,p.left_id""", [case, own, other, own, other])
+    pair = pairs[row]
+    [shown] = [item for item in client.get(f"/api/v1/cases/{case}/same-side-groups/{pair['group_key']}/pairs").json()["items"]
+               if {item["left"]["id"], item["right"]["id"]} == {str(pair["left_id"]), str(pair["right_id"])}]
+    told = client.post(f"/api/v1/cases/{case}/same-side-decisions", json={
+        "group_key": pair["group_key"], "member_ids": [str(pair["left_id"]), str(pair["right_id"])], "verdict": verdict,
+        "analysis_revision": client.get(f"/api/v1/cases/{case}/stats").json()["analysis_revision"]})
+    assert account_identity.wait_idle(60)
+    return told.status_code, shown["covers_rows"], shown["covers_accounts"] and set(shown["covers_accounts"]) == {own, other}
+
+
+def listed(books):
+    """One table that states each ``(own number, rows)`` below the other."""
+    return "\n".join([HEAD, *(line for own, rows in books for line in lines(own, rows).split("\n")[1:])])
+
+
+def test_one_answer_holds_for_the_rows_one_table_lists_alike_under_two_numbers(client, make_case):
+    """The user is asked once for the couple, is told how many rows that decides, and takes it back on any of them. Rows that only one
+    of the two has, or has twice, stay as they are; a couple with less than nine rows of ten alike, or with one payment under two
+    numbers of the bank, keeps every question (rulings of 2026-12-29)."""
+    case, text = make_case("answers"), {}
+    for index, form in enumerate(("alike", "a row less", "three rows less", "another number")):
+        rows = payroll(index, "seconds", 15, 1, True, True)
+        second = {"a row less": rows[:-1], "three rows less": rows[:-3],
+                  "another number": [*rows[:-1], {**rows[-1], "number": rows[-1]["number"][::-1]}]}.get(form, rows)
+        text[account(index)] = listed([(account(index), rows), (twin(index), second)])
+    brought(client, case, text)
+
+    def state():
+        found = Counter(questions(case))
+        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], *(found[tuple(sorted((account(index), twin(index))))] for index in range(4))
+
+    def told(verdict, index, row):
+        return answer(client, case, verdict, account(index), twin(index), row)
+    count, *asked = before = state()
+    assert asked[:3] == [16, 15, 13]
+    assert told("same", 0, 3) == (200, 16, True) and state() == (count - 16, 0, *asked[1:])
+    assert told("separate", 0, 8) == (409, 16, True)  # Another row's answer says they are one: that is taken back first.
+    assert told("open", 0, 8) == (200, 16, True) and state() == before
+    assert told("separate", 0, 2) == (200, 16, True) and state() == (count, 0, *asked[1:])
+    assert told("open", 0, 5) == (200, 16, True) and state() == before
+    assert told("same", 1, 14) == (200, 15, True) and state() == (count - 15, 16, 0, *asked[2:])
+    assert told("open", 1, 0) == (200, 15, True) and state() == before
+    for index in (2, 3):
+        assert told("same", index, 0) == (200, None, None) and state()[index + 1] == asked[index] - 1
+        assert told("open", index, 0)[0] == 200 and state() == before
+
+
+def test_a_row_that_stands_twice_keeps_its_own_question(client, make_case):
+    """Either of two equal rows may be the copy of either in the other list: the answer about the couple does not say which."""
+    case = make_case("twice")
+    rows = [payment(DAY + timedelta(days=min(turn, 10), seconds=min(turn, 10)), 700 + 13 * min(turn, 10), 0, "", PEER, "借") for turn in range(12)]
+    brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), rows, "none")})
+    before = Counter(questions(case))[tuple(sorted((account(0), twin(0))))]
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 24 and before > 10
+    assert answer(client, case, "same", account(0), twin(0), 1) == (200, 10, True)
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 14
+    assert Counter(questions(case))[tuple(sorted((account(0), twin(0))))] == before - 10
+
+
+def test_two_answers_settle_three_numbers_one_table_lists_alike(client, make_case):
+    """What is one with the first is one with the other: the third couple needs no answer of its own, and each answer that is taken
+    back takes its own rows along and no others."""
+    case, rows = make_case("three"), payroll(0, "seconds", 15, 1, True, True)
+    owns = account(0), twin(0), twin(1)
+    brought(client, case, {owns[0]: listed([(own, rows) for own in owns])})
+
+    def state():
+        found = Counter(questions(case))
+        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], *(found[tuple(sorted(pair))] for pair in combinations(owns, 2))
+    assert state() == (48, 16, 16, 16)
+    assert answer(client, case, "same", owns[0], owns[1], 2) == (200, 16, True) and state()[:2] == (32, 0)
+    assert answer(client, case, "same", owns[0], owns[2], 7) == (200, 16, True) and state() == (16, 0, 0, 0)
+    assert answer(client, case, "separate", owns[1], owns[2], 4)[0] == 409
+    assert answer(client, case, "open", owns[0], owns[1], 9) == (200, 16, True) and state()[0] == 32 and state()[2] == 0
+    assert answer(client, case, "open", owns[0], owns[2], 1) == (200, 16, True) and state() == (48, 16, 16, 16)
+
+
+def test_the_holders_name_may_stand_in_the_account_table_alone(client, make_case):
+    """The statement prints no name of its own: whether another party paid the holder is told by the name the account table gives."""
+    case, text, entries = make_case("declared"), {}, []
+    for index, payer in enumerate(("合成付款人甲", "合成户1")):
+        rows = paid_daily(index, payer=payer)
+        text[account(index)] = "\n".join([HEAD + ",对方户名", *(f"{line},{row['name']}" for line, row in zip(
+            listed([(account(index), rows), (twin(index), rows)]).split("\n")[1:], rows + rows))])
+        entries += [{**folder.account(own, own), "账户开户名称": f"合成户{index}"} for own in (account(index), twin(index))]
+    sent = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("accounts.zip", folder.archive([
+        ("SYN-R1/Synthetic bank账户信息.csv", folder.table("account", entries)),
+        ("scope.csv", folder.table("task", [{"请求单号": "SYN-R1", "银行名称": "Synthetic bank"}]))]))})
+    assert folder.complete(client, case, sent.json())["stage"] == "done"
+    brought(client, case, text)
+    asked = Counter(questions(case))
+    assert [asked[tuple(sorted((account(index), twin(index))))] for index in range(2)] == [0, 48]
 
 
 @pytest.mark.parametrize("form", ["one table", "two files"])

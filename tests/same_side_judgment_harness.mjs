@@ -200,4 +200,7 @@ test('a pair whose amounts differ says which amount counts once judged one payme
     judged: null, kept: null, amount_difference: null }]));
   assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
   assert.match(equal, /同一账本、同时同额同对手的 2 条记录/);
+  const whole = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'possible',
+    judged: null, kept: null, amount_difference: null, covers_rows: 253, covers_accounts: ['6000990000000001', '6000990000000002'] }]));
+  assert.match(whole, /6000990000000001、6000990000000002 在同一张表里逐行相同，认定或撤回都用于这 253 行/, 'one answer says how much it decides');
 });
