@@ -316,7 +316,7 @@ def test_a_dated_total_beside_the_main_account_changes_no_own_account(client, ma
     assert {item["self_account"] for item in view["preview"] if item["amount"] in ("100.00", "40.25")} == {"6200990000000000001"}
 
 
-@pytest.mark.parametrize("text, spells", [("1109", True), ("1107", True), ("1106", False), ("1110", False), ("091124", True), ("241109", True),
+@pytest.mark.parametrize("text, spells", [("1109", True), ("1107", True), ("1106", False), ("1110", True), ("1111", False), ("091124", True), ("241109", True),
                                           ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False)])
 def test_figures_that_write_the_posting_day_are_no_clock(text, spells):
     from datetime import datetime

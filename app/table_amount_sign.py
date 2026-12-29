@@ -737,9 +737,10 @@ _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|�
 PINYIN_ELSEWHERE = ContextVar("pinyin_elsewhere", default=frozenset())
 
 
-def pinyin_facts(sheets, directs):
+def pinyin_facts(sheets, directs, heads_table):
     """What the direction columns of these tables write: "pair" where one has D and J and no C, "debit" where one has C
-    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction."""
+    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction, ``heads_table`` whether a row is
+    the heading row of a table."""
     facts = set()
 
     def closed(letters):
@@ -749,7 +750,7 @@ def pinyin_facts(sheets, directs):
 
     letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
     for rows in sheets:
-        # The other texts above a letter, nearest last, and the last of those that was a heading, for each column.
+        # The other texts above a letter with their rows, nearest last, and what the last heading said, for each column.
         above, heads, found = defaultdict(dict), {}, defaultdict(set)
         for row in rows:
             for index, cell in enumerate(row or ()):
@@ -760,13 +761,14 @@ def pinyin_facts(sheets, directs):
                     if len(cell) <= 60 and not cell.isspace():
                         texts = above[index]
                         texts.pop(cell, None)
-                        texts[cell] = None
+                        texts[cell] = row
                         if len(texts) > 32:  # A direction column writes no more than a few words.
                             del texts[next(iter(texts))]
                     continue
-                for text in reversed(above.pop(index, {})):
-                    # An opening row (-, 期初) or a note under the heading (D/J) is neither; 现转标志 begins another column.
-                    if (named := directs(text)) or len(text) > 2 and _FLAG_HEADING.search(text):
+                for text, place in reversed(above.pop(index, {}).items()):
+                    # An opening row (-, 期初) or a note under the heading (D/J) is neither; any text in the heading row of
+                    # a later table (渠道, 现转标志) begins another column.
+                    if (named := directs(text)) or heads_table(place):
                         closed(found.pop(index, ()))
                         heads[index] = named
                         break
