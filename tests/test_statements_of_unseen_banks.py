@@ -824,3 +824,25 @@ def test_the_first_payment_against_the_balance_the_statement_opens_with(upload):
                               ("the end", [title, ["期末余额：1000.00"], own], lines), ("a gap", [title, ["期初余额：1000.00"], own], broken),
                               ("a debt", [["信用卡交易明细"], ["期初余额：1000.00"], own], lines)):
         assert upload(*body, above=above)[1].get(1) == "missing_direction", name
+
+
+@pytest.mark.parametrize("form", ["opening", "flag", "minus", "working day"])
+def test_what_these_readings_count_is_booked(client, make_case, form):
+    from test_reselect_unread_column import booked, commit
+    own, other = (OWN, "合成甲"), (PARTY, "合成乙")
+    options, lines = {
+        "opening": lambda: ledger(["交易时间", "交易金额", "余额", "对方账号"], lambda at, _way, amount, after: [when(at), amount, after, PARTY],
+                                  above=[["账户交易明细"], ["期初余额：1000.00"], [f"账号：{OWN}"]]),
+        "flag": lambda: ledger(["交易时间", "增减标志", "交易金额", "对方账号"], lambda at, way, amount, _after: [when(at), "增" if way == "进" else "减", amount, PARTY]),
+        "minus": lambda: ledger(["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"], lambda at, way, amount, _after: [
+            when(at), *(own if way == "出" else other), *(other if way == "出" else own), ("-" if way == "出" else "") + amount]),
+        "working day": lambda: ledger(["工作日期", "工作时间", "入帐时间", "借贷标志", "交易金额", "余额", "对方账号"], lambda at, way, amount, after: [
+            when(at)[:10], f"23:30:0{at}", when(at + 1)[:10], "借" if way == "出" else "贷", amount, after, PARTY]),
+    }[form]()
+    case = make_case()
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*options["above"], *lines))})
+    assert answer.status_code == 200, answer.text
+    if answer.json().get("ready_evidence"):
+        commit(client, case, answer.json())
+    assert {amount: sides[0] for amount, sides in booked(client, case).items()} == {
+        amount: OWN if way == "出" else PARTY for way, amount, _after in LEDGER}
