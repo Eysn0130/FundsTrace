@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>실제 작업 화면</h2><p>모든 영상은 소리가 없습니다. 기능 시연에는 가상 데이터를 사용했으며 일부 장면을 편집하거나 재생 속도를 조정했습니다.</p></div>
-<div class="chooser" aria-label="실제 작업 화면"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a><a id="tab-meeting" href="#meeting">공통 수취인</a><a id="tab-export" href="#export">내보내기</a></div>
+<div class="chooser" aria-label="실제 작업 화면"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-notes" href="#notes">노트</a></span><span role="presentation"><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">공통 수취인</a><a id="tab-export" href="#export">내보내기</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">그래프 옆에서 Agent에 질문하기</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>절차와 근거</summary>
-<div class="detail-body"><p>지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.</p><p>위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다.</p><div class="links"><a href="../assets/library-links.webp">지식 그래프 보기</a> <a href="../assets/library-source.webp">운임표 원본 보기</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">인용 확인</a></div><h4>4월 22일 배차 기록에서 최종 청구서까지</h4><p>화물차는 밤에 출발했고 인수증에는 다음 날 서명했습니다. 어느 날짜를 기준으로 운임을 계산할까요?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="편집기에 자정 이후 서명한 인수증에 관한 기존 항목이 추천됩니다." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>검토 메모에 <code>[[跨日</code>을 입력하고 자정 이후에 서명한 인수증을 확인하는 방법을 선택합니다.</figcaption></figure><p>이 계약에서는 출발 시각이 기준입니다. 지식 그래프에서 ‘查关联’을 선택하면 추가 배차 기록에서 최종 청구서까지 세 단계로 연결됩니다.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="추가 배차 기록, 두 차례의 배차 요약, 운임 검토 메모, 최종 청구서 요약이 인용선 세 개로 이어집니다." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>화살표는 인용 방향을 나타냅니다. 메모 편집기와 그래프는 가상 자료로 촬영했습니다.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">저장한 메모 보기</a></div></div>
+<div class="detail-body"><p>지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.</p><p>위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다.</p><div class="links"><a href="../assets/library-links.webp">지식 그래프 보기</a> <a href="../assets/library-source.webp">운임표 원본 보기</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">인용 확인</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">4월 22일 배차 기록에서 최종 청구서까지</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/ko/citations.vtt" srclang="ko" label="한국어">
+  <a href="../assets/citations.mp4">노트와 링크 세 개 확인하기 · 24초</a>
+</video>
+<div class="legend"><span id="basis-notes">전체 창을 조작 순서대로 편집했습니다. 테스트 프로그램에서 가상 노트를 별도 파일에 저장하고 다시 열어 링크를 확인합니다.</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">원본 크기의 정지 화면</a> <a href="../assets/citations.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 3" data-cue="출발일과 인수일 중 어느 날이 기준일까요?"><time datetime="PT0S">00:00</time> <span>자정을 넘겨 인수한 화물에는 어느 날의 운임을 적용할까요? 4월 운임 검토 노트를 엽니다.</span></li>
+  <li data-range="3 6.25" data-cue="이번 운임은 출발 시간이 기준입니다."><time datetime="PT3S">00:03</time> <span>다음 날 인수한 건을 다루는 항목에 이번 야간 운임은 출발 시간을 기준으로 한다고 적습니다.</span></li>
+  <li data-range="6.25 9.75" data-cue="다음 날 인수 시 확인할 내용을 연결합니다."><time datetime="PT6.25S">00:06</time> <span>‘[[跨日’를 입력하고 추천 목록에서 다음 날 인수 건을 확인하는 방법을 선택해 링크를 넣습니다.</span></li>
+  <li data-range="9.75 12.75" data-cue="파일을 다시 열어 링크를 확인합니다."><time datetime="PT9.75S">00:09</time> <span>노트를 미리 봅니다. 테스트 환경에서 파일을 따로 저장한 뒤 다시 열면 본문 끝에 링크가 남아 있습니다.</span></li>
+  <li data-range="12.75 16.75" data-cue="4월 22일 배차 기록과 최종&#10;정산서를 선택합니다."><time datetime="PT12.75S">00:12</time> <span>지식 그래프에서 ‘查关联’을 엽니다. 시작점은 4월 22일 추가 배차 기록, 도착점은 최종 정산서 요약으로 지정합니다.</span></li>
+  <li data-range="16.75 20.5" data-cue="두 노트를 거치는 세 개의 링크가 보입니다."><time datetime="PT16.75S">00:16</time> <span>두 항목 사이에 세 개의 링크가 있습니다. 추가 운행 두 건의 요약과 4월 운임 검토 노트를 거칩니다.</span></li>
+  <li data-range="20.5 24" data-cue="22:18 출발, 다음 날 00:26 인수."><time datetime="PT20.5S">00:20</time> <span>배차 기록으로 돌아갑니다. 4월 22일 22:18에 출발해 23일 00:26에 인수했습니다. 운임 745위안과 통행료 184.65위안을 합하면 929.65위안입니다.</span></li>
+</ol>
+<a href="tracks/ko/citations.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>화물차는 밤에 출발했고 인수증에는 다음 날 서명했습니다. 어느 날짜를 기준으로 운임을 계산할까요?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="편집기에 자정 이후 서명한 인수증에 관한 기존 항목이 추천됩니다." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>검토 메모에 <code>[[跨日</code>을 입력하고 자정 이후에 서명한 인수증을 확인하는 방법을 선택합니다.</figcaption></figure><p>이 계약에서는 출발 시각이 기준입니다. 지식 그래프에서 ‘查关联’을 선택하면 추가 배차 기록에서 최종 청구서까지 세 단계로 연결됩니다. 화살표는 인용한 항목을 가리킵니다.</p><div class="links"><a href="../assets/note-saved.webp">저장한 메모 보기</a></div></div>
 </details>
 </div>
 </section>

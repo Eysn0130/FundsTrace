@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>L’application en images</h2><p>Toutes les vidéos sont sans son. Les démonstrations utilisent des données fictives. Certaines séquences ont été montées ou leur vitesse modifiée.</p></div>
-<div class="chooser" aria-label="L’application en images"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Bibliothèque</a><a id="tab-trace" href="#trace">Suivi</a><a id="tab-coast" href="#coast">Graphe</a><a id="tab-meeting" href="#meeting">Bénéficiaire</a><a id="tab-export" href="#export">Export</a></div>
+<div class="chooser" aria-label="L’application en images"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Bibliothèque</a><a id="tab-notes" href="#notes">Notes</a></span><span role="presentation"><a id="tab-trace" href="#trace">Suivi</a><a id="tab-coast" href="#coast">Graphe</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">Bénéficiaire</a><a id="tab-export" href="#export">Export</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">L’Agent à côté du graphe</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>Étapes et sources</summary>
-<div class="detail-body"><p>Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.</p><p>Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume.</p><div class="links"><a href="../assets/library-links.webp">Voir le graphe de connaissances</a> <a href="../assets/library-source.webp">Voir le barème</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Vérification des références</a></div><h4>Du départ du 22 avril à la facture définitive</h4><p>Le camion est parti de nuit. Le bon de réception a été signé le lendemain. Quelle date détermine le tarif ?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="L’éditeur suggère la fiche existante sur les bons signés après minuit." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Dans la note de contrôle, tapez <code>[[跨日</code> et choisissez la fiche sur les réceptions après minuit.</figcaption></figure><p>Ici, le contrat retient l’heure de départ. Dans le graphe, la commande « 查关联 » relie la course supplémentaire à la facture définitive en trois étapes.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Trois citations relient le départ, le récapitulatif des deux courses, la note de contrôle et le résumé de la facture définitive." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Les flèches indiquent le sens des citations. Les captures de l’éditeur et du graphe utilisent des données fictives.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Lire la note enregistrée</a></div></div>
+<div class="detail-body"><p>Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.</p><p>Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume.</p><div class="links"><a href="../assets/library-links.webp">Voir le graphe de connaissances</a> <a href="../assets/library-source.webp">Voir le barème</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Vérification des références</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">Du départ du 22 avril à la facture définitive</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/fr/citations.vtt" srclang="fr" label="Français">
+  <a href="../assets/citations.mp4">Voir la note et les trois liens · 24 s</a>
+</video>
+<div class="legend"><span id="basis-notes">Captures de la fenêtre entière, dans l’ordre des opérations. L’outil de test enregistre la note fictive dans un fichier distinct, puis la rouvre pour vérifier les liens.</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">Image en taille réelle</a> <a href="../assets/citations.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 3" data-cue="Quel jour détermine le tarif ?"><time datetime="PT0S">00:00</time> <span>La livraison a été signée après minuit. Le tarif de quel jour s’applique ? Ouvrez la note de contrôle des frais de transport d’avril.</span></li>
+  <li data-range="3 6.25" data-cue="Ici, c’est l’heure de départ qui compte."><time datetime="PT3S">00:03</time> <span>Dans la rubrique sur les livraisons à cheval sur deux jours, précisez que, pour ce trajet, le tarif de nuit dépend de l’heure de départ.</span></li>
+  <li data-range="6.25 9.75" data-cue="Lier la note sur les livraisons de nuit."><time datetime="PT6.25S">00:06</time> <span>Saisissez « [[跨日 » et choisissez la note proposée sur le contrôle des réceptions du lendemain.</span></li>
+  <li data-range="9.75 12.75" data-cue="Rouvrir le fichier pour vérifier le lien."><time datetime="PT9.75S">00:09</time> <span>Vérifiez l’aperçu. L’outil de test enregistre la note dans un fichier distinct, puis la relit. Le lien figure toujours à la fin.</span></li>
+  <li data-range="12.75 16.75" data-cue="Relier le bon du 22 avril&#10;à la facture définitive."><time datetime="PT12.75S">00:12</time> <span>Dans le graphe de connaissances, cherchez le lien entre le bon du 22 avril et le résumé de la facture définitive.</span></li>
+  <li data-range="16.75 20.5" data-cue="Trois liens, avec deux&#10;notes intermédiaires."><time datetime="PT16.75S">00:16</time> <span>Trois références les relient en passant par la synthèse des deux trajets et la note de contrôle d’avril.</span></li>
+  <li data-range="20.5 24" data-cue="Départ à 22 h 18, réception&#10;à 0 h 26 le lendemain."><time datetime="PT20.5S">00:20</time> <span>Revenez au bon. Départ le 22 avril à 22 h 18, réception le 23 à 0 h 26. Les 745 CNY de transport et les 184,65 CNY de péage font 929,65 CNY.</span></li>
+</ol>
+<a href="tracks/fr/citations.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><p>Le camion est parti de nuit. Le bon de réception a été signé le lendemain. Quelle date détermine le tarif ?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="L’éditeur suggère la fiche existante sur les bons signés après minuit." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Dans la note de contrôle, tapez <code>[[跨日</code> et choisissez la fiche sur les réceptions après minuit.</figcaption></figure><p>Ici, le contrat retient l’heure de départ. Dans le graphe, la commande « 查关联 » relie la course supplémentaire à la facture définitive en trois étapes. Les flèches vont de la note qui cite à celle qui est citée.</p><div class="links"><a href="../assets/note-saved.webp">Lire la note enregistrée</a></div></div>
 </details>
 </div>
 </section>

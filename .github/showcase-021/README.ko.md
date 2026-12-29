@@ -56,9 +56,9 @@
 
 이 계약에서는 출발 시각이 기준입니다. 지식 그래프에서 ‘查关联’을 선택하면 추가 배차 기록에서 최종 청구서까지 세 단계로 연결됩니다.
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="추가 배차 기록, 두 차례의 배차 요약, 운임 검토 메모, 최종 청구서 요약이 인용선 세 개로 이어집니다." width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="추가 배차 기록, 두 차례의 배차 요약, 운임 검토 메모, 최종 청구서 요약이 인용선 세 개로 이어집니다." width="1200"></a></p>
 
-<p align="center"><sub>화살표는 인용 방향을 나타냅니다. 메모 편집기와 그래프는 가상 자료로 촬영했습니다.</sub></p>
+<p align="center"><sub>화살표는 인용한 항목을 가리킵니다. 전체 창을 조작 순서대로 편집했습니다. 테스트 프로그램에서 가상 노트를 별도 파일에 저장하고 다시 열어 링크를 확인합니다.<br><a href="assets/citations.mp4?raw=1">노트와 링크 세 개 확인하기 · 24초</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="film.ko.md#notes">장면 설명 읽기</a></sub></p>
 
 </details>
 

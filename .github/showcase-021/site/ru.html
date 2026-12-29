@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>Окна приложения</h2><p>Все видео без звука. В демонстрациях использованы вымышленные данные. Отдельные эпизоды смонтированы или показаны с изменённой скоростью.</p></div>
-<div class="chooser" aria-label="Окна приложения"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">База знаний</a><a id="tab-trace" href="#trace">Путь денег</a><a id="tab-coast" href="#coast">Граф</a><a id="tab-meeting" href="#meeting">Получатель</a><a id="tab-export" href="#export">Экспорт</a></div>
+<div class="chooser" aria-label="Окна приложения"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">База знаний</a><a id="tab-notes" href="#notes">Заметки</a></span><span role="presentation"><a id="tab-trace" href="#trace">Путь денег</a><a id="tab-coast" href="#coast">Граф</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">Получатель</a><a id="tab-export" href="#export">Экспорт</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">Панель Agent рядом с графом</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>Действия и источники</summary>
-<div class="detail-body"><p>Установите движок базы знаний и настройте необходимые модели, чтобы искать по материалам дела и проверять источники по ссылкам из Wiki.</p><p>Если ссылка однозначно указывает на строку или ячейку, откройте её. Иначе сверьтесь с исходным файлом. Общая библиотека служит для справки. Пересказ в Wiki не является независимым подтверждением исходного документа.</p><div class="links"><a href="../assets/library-links.webp">Открыть граф знаний</a> <a href="../assets/library-source.webp">Открыть тарифы</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Проверка ссылок</a></div><h4>От рейса 22 апреля до итогового счёта</h4><p>Машина выехала ночью, а получатель расписался на следующий день. По какой дате определяют тариф?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="Редактор предлагает ссылку на статью о документах, подписанных после полуночи." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Введите <code>[[跨日</code> в заметке о сверке и выберите статью о приёмке после полуночи.</figcaption></figure><p>В этом договоре важно время выезда. Команда «查关联» в графе знаний показывает путь от записи о дополнительном рейсе до итогового счёта за три шага.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Три ссылки связывают запись о рейсе, сводку двух рейсов, заметку о сверке и резюме итогового счёта." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Стрелки показывают направление ссылок. На снимках редактора и графа использованы вымышленные документы.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Прочитать сохранённую заметку</a></div></div>
+<div class="detail-body"><p>Установите движок базы знаний и настройте необходимые модели, чтобы искать по материалам дела и проверять источники по ссылкам из Wiki.</p><p>Если ссылка однозначно указывает на строку или ячейку, откройте её. Иначе сверьтесь с исходным файлом. Общая библиотека служит для справки. Пересказ в Wiki не является независимым подтверждением исходного документа.</p><div class="links"><a href="../assets/library-links.webp">Открыть граф знаний</a> <a href="../assets/library-source.webp">Открыть тарифы</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Проверка ссылок</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">От рейса 22 апреля до итогового счёта</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/ru/citations.vtt" srclang="ru" label="Русский">
+  <a href="../assets/citations.mp4">Заметка и три ссылки · 24 с</a>
+</video>
+<div class="legend"><span id="basis-notes">Кадры всего окна в порядке действий. Тестовая программа сохраняет заметку с вымышленными данными в отдельный файл и заново открывает его для проверки ссылок.</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">Снимок в полном размере</a> <a href="../assets/citations.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 3" data-cue="По какой дате считать тариф?"><time datetime="PT0S">00:00</time> <span>Груз приняли после полуночи. По какой дате считать тариф? Открываем заметку о сверке перевозок за апрель.</span></li>
+  <li data-range="3 6.25" data-cue="Здесь важно время отправления."><time datetime="PT3S">00:03</time> <span>В разделе о приёмке на следующий день записываем, что ночной тариф для этого рейса определяется по времени выезда.</span></li>
+  <li data-range="6.25 9.75" data-cue="Добавляем ссылку на порядок сверки."><time datetime="PT6.25S">00:06</time> <span>Вводим «[[跨日» и выбираем из подсказок заметку о том, как сверять дату приёмки на следующий день.</span></li>
+  <li data-range="9.75 12.75" data-cue="Открываем файл и проверяем ссылку."><time datetime="PT9.75S">00:09</time> <span>Проверяем текст в режиме просмотра. Тестовая программа записывает заметку в отдельный файл и открывает его заново. Ссылка остаётся в конце текста.</span></li>
+  <li data-range="12.75 16.75" data-cue="От рейса 22 апреля к итоговому счёту."><time datetime="PT12.75S">00:12</time> <span>В графе знаний выбираем «查关联». Указываем дополнительный рейс 22 апреля и выдержку из итогового счёта.</span></li>
+  <li data-range="16.75 20.5" data-cue="Три ссылки через две заметки."><time datetime="PT16.75S">00:16</time> <span>Между ними три ссылки. Путь проходит через сводку двух дополнительных рейсов и заметку об апрельской сверке.</span></li>
+  <li data-range="20.5 24" data-cue="Выезд в 22:18, приёмка на&#10;следующий день в 00:26."><time datetime="PT20.5S">00:20</time> <span>Возвращаемся к записи о рейсе. Выезд 22 апреля в 22:18, приёмка 23 апреля в 00:26. К 745 юаням за рейс прибавляем 184,65 юаня за проезд по платной дороге. Итого 929,65 юаня.</span></li>
+</ol>
+<a href="tracks/ru/citations.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><p>Машина выехала ночью, а получатель расписался на следующий день. По какой дате определяют тариф?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="Редактор предлагает ссылку на статью о документах, подписанных после полуночи." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Введите <code>[[跨日</code> в заметке о сверке и выберите статью о приёмке после полуночи.</figcaption></figure><p>В этом договоре важно время выезда. Команда «查关联» в графе знаний показывает путь от записи о дополнительном рейсе до итогового счёта за три шага. Стрелки указывают направление ссылок.</p><div class="links"><a href="../assets/note-saved.webp">Прочитать сохранённую заметку</a></div></div>
 </details>
 </div>
 </section>

@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>O aplicativo em uso</h2><p>Todos os vídeos são silenciosos. As demonstrações usam dados fictícios. Algumas cenas foram editadas ou tiveram a velocidade alterada.</p></div>
-<div class="chooser" aria-label="O aplicativo em uso"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Acervo</a><a id="tab-trace" href="#trace">Rastrear</a><a id="tab-coast" href="#coast">Grafo</a><a id="tab-meeting" href="#meeting">Destino</a><a id="tab-export" href="#export">Exportar</a></div>
+<div class="chooser" aria-label="O aplicativo em uso"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Acervo</a><a id="tab-notes" href="#notes">Notas</a></span><span role="presentation"><a id="tab-trace" href="#trace">Rastrear</a><a id="tab-coast" href="#coast">Grafo</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">Destino</a><a id="tab-export" href="#export">Exportar</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">O Agent ao lado do grafo</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>Passos e fontes</summary>
-<div class="detail-body"><p>Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.</p><p>Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume.</p><div class="links"><a href="../assets/library-links.webp">Abrir o grafo de conhecimento</a> <a href="../assets/library-source.webp">Abrir a tabela de preços</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Verificação de citações</a></div><h4>Da saída de 22 de abril à fatura final</h4><p>O caminhão saiu à noite. O recibo foi assinado no dia seguinte. Qual data define a tarifa?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="O editor sugere o tópico existente sobre recibos assinados após a meia-noite." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Digite <code>[[跨日</code> na nota de conferência e escolha o tópico sobre recibos assinados após a meia-noite.</figcaption></figure><p>Neste contrato vale o horário de saída. No grafo de conhecimento, a opção “查关联” liga a viagem extra à fatura final em três passos.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Três referências ligam o registro de saída, o resumo das duas viagens extras, a nota de conferência e o resumo da fatura final." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>As setas mostram a direção das citações. As telas do editor e do grafo usam registros fictícios.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Ler a nota salva</a></div></div>
+<div class="detail-body"><p>Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.</p><p>Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume.</p><div class="links"><a href="../assets/library-links.webp">Abrir o grafo de conhecimento</a> <a href="../assets/library-source.webp">Abrir a tabela de preços</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Verificação de citações</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">Da saída de 22 de abril à fatura final</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/pt-BR/citations.vtt" srclang="pt-BR" label="Português">
+  <a href="../assets/citations.mp4">Ver a nota e os três links · 24 s</a>
+</video>
+<div class="legend"><span id="basis-notes">Capturas da janela inteira em sequência. O programa de teste salva a nota fictícia em um arquivo separado e reabre o arquivo para conferir os links.</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">Imagem em tamanho real</a> <a href="../assets/citations.mp4" download>Salvar vídeo</a></div></div>
+<details class="words">
+<summary>Ler a descrição das cenas</summary>
+<ol class="cues" data-action="Reproduzir daqui">
+  <li data-range="0 3" data-cue="Qual data define a tarifa?"><time datetime="PT0S">00:00</time> <span>A entrega foi assinada depois da meia-noite. Qual data define a tarifa? Abra a nota de conferência dos fretes de abril.</span></li>
+  <li data-range="3 6.25" data-cue="Neste caso, vale a hora da saída."><time datetime="PT3S">00:03</time> <span>Na seção sobre entregas no dia seguinte, anote que a tarifa noturna desta viagem depende do horário de saída.</span></li>
+  <li data-range="6.25 9.75" data-cue="Inserir o link para a nota de conferência."><time datetime="PT6.25S">00:06</time> <span>Digite “[[跨日” e selecione a nota sugerida sobre a conferência de recibos assinados no dia seguinte.</span></li>
+  <li data-range="9.75 12.75" data-cue="Reabrir o arquivo e conferir o link."><time datetime="PT9.75S">00:09</time> <span>Confira a prévia. O ambiente de teste salva a nota em um arquivo separado e o abre novamente. O link continua no fim do texto.</span></li>
+  <li data-range="12.75 16.75" data-cue="Ligar a viagem de 22 de&#10;abril à fatura final."><time datetime="PT12.75S">00:12</time> <span>No grafo de conhecimento, procure a ligação entre a viagem extra de 22 de abril e o resumo da fatura final.</span></li>
+  <li data-range="16.75 20.5" data-cue="Três links passam por duas notas."><time datetime="PT16.75S">00:16</time> <span>Três referências passam pelo resumo das duas viagens extras e pela nota de conferência de abril.</span></li>
+  <li data-range="20.5 24" data-cue="Saída às 22h18 e recebimento&#10;à 0h26 do dia seguinte."><time datetime="PT20.5S">00:20</time> <span>Volte ao registro da viagem. A saída foi em 22 de abril às 22h18 e o recebimento em 23 de abril à 0h26. O frete de CNY 745 e o pedágio de CNY 184,65 somam CNY 929,65.</span></li>
+</ol>
+<a href="tracks/pt-BR/citations.vtt" download>Descrição das cenas (VTT)</a>
+</details>
+<details class="steps">
+<summary>Passos e fontes</summary>
+<div class="detail-body"><p>O caminhão saiu à noite. O recibo foi assinado no dia seguinte. Qual data define a tarifa?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="O editor sugere o tópico existente sobre recibos assinados após a meia-noite." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Digite <code>[[跨日</code> na nota de conferência e escolha o tópico sobre recibos assinados após a meia-noite.</figcaption></figure><p>Neste contrato vale o horário de saída. No grafo de conhecimento, a opção “查关联” liga a viagem extra à fatura final em três passos. As setas apontam para os itens citados.</p><div class="links"><a href="../assets/note-saved.webp">Ler a nota salva</a></div></div>
 </details>
 </div>
 </section>

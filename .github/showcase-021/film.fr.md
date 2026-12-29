@@ -5,7 +5,7 @@
 
 [Retour à FundsTrace](README.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Bibliothèque](#library) · [Suivi](#trace) · [Graphe](#coast) · [Bénéficiaire](#meeting) · [Export](#export) · [Chronologie](#time)
+[Agent](#agent) · [Bibliothèque](#library) · [Notes](#notes) · [Suivi](#trace) · [Graphe](#coast) · [Bénéficiaire](#meeting) · [Export](#export) · [Chronologie](#time)
 
 Toutes les vidéos sont sans son. Les démonstrations utilisent des données fictives. Certaines séquences ont été montées ou leur vitesse modifiée. Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur.
 
@@ -40,6 +40,22 @@ Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’
 - `00:16` La sélection de la clause sur le tarif de nuit et la manutention affiche un extrait à droite.
 - `00:23` On passe de l’extrait à la page d’origine, puis on agrandit la clause.
 - `00:28` Entre 22 h et 5 h le lendemain, les 745 CNY par trajet comprennent la manutention.
+
+<a name="notes"></a>
+
+## Du départ du 22 avril à la facture définitive
+
+[Voir la note et les trois liens · 24 s](assets/citations.mp4?raw=1) · [Image en taille réelle](assets/note-path.webp?raw=1) · [Description des images (VTT)](site/tracks/fr/citations.vtt?raw=1)
+
+Captures de la fenêtre entière, dans l’ordre des opérations. L’outil de test enregistre la note fictive dans un fichier distinct, puis la rouvre pour vérifier les liens.
+
+- `00:00` La livraison a été signée après minuit. Le tarif de quel jour s’applique ? Ouvrez la note de contrôle des frais de transport d’avril.
+- `00:03` Dans la rubrique sur les livraisons à cheval sur deux jours, précisez que, pour ce trajet, le tarif de nuit dépend de l’heure de départ.
+- `00:06` Saisissez « [[跨日 » et choisissez la note proposée sur le contrôle des réceptions du lendemain.
+- `00:09` Vérifiez l’aperçu. L’outil de test enregistre la note dans un fichier distinct, puis la relit. Le lien figure toujours à la fin.
+- `00:12` Dans le graphe de connaissances, cherchez le lien entre le bon du 22 avril et le résumé de la facture définitive.
+- `00:16` Trois références les relient en passant par la synthèse des deux trajets et la note de contrôle d’avril.
+- `00:20` Revenez au bon. Départ le 22 avril à 22 h 18, réception le 23 à 0 h 26. Les 745 CNY de transport et les 184,65 CNY de péage font 929,65 CNY.
 
 <a name="trace"></a>
 

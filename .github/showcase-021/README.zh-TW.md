@@ -56,9 +56,9 @@
 
 這份合約按發車時間計價。在知識圖譜按「查关联」，就能從加派紀錄沿三條引用找到定稿。
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="三條引用串起加派紀錄、兩次加派的摘要、運費複核筆記及定稿摘要。" width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="三條引用串起加派紀錄、兩次加派的摘要、運費複核筆記及定稿摘要。" width="1200"></a></p>
 
-<p align="center"><sub>箭頭代表引用方向。筆記編輯器及圖譜以模擬資料實拍。</sub></p>
+<p align="center"><sub>箭頭代表引用方向。以完整視窗實拍，依操作順序剪輯。測試程式將模擬筆記存入獨立檔案，再讀取檔案查看引用。<br><a href="assets/citations.mp4?raw=1">看筆記與三步引用 · 24 秒</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="film.zh-TW.md#notes">閱讀分鏡說明</a></sub></p>
 
 </details>
 

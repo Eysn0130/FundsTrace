@@ -5,7 +5,7 @@
 
 [Voltar ao FundsTrace](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Acervo](#library) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
+[Agent](#agent) · [Acervo](#library) · [Notas](#notes) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
 
 Todos os vídeos são silenciosos. As demonstrações usam dados fictícios. Algumas cenas foram editadas ou tiveram a velocidade alterada. As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub.
 
@@ -40,6 +40,22 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 - `00:16` Ao selecionar a cláusula sobre tarifa noturna e manuseio, o trecho original aparece à direita.
 - `00:23` A tela passa do trecho à página original e amplia a cláusula.
 - `00:28` Das 22h às 5h do dia seguinte, o valor de 745 CNY por viagem inclui carga e descarga.
+
+<a name="notes"></a>
+
+## Da saída de 22 de abril à fatura final
+
+[Ver a nota e os três links · 24 s](assets/citations.mp4?raw=1) · [Imagem em tamanho real](assets/note-path.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/citations.vtt?raw=1)
+
+Capturas da janela inteira em sequência. O programa de teste salva a nota fictícia em um arquivo separado e reabre o arquivo para conferir os links.
+
+- `00:00` A entrega foi assinada depois da meia-noite. Qual data define a tarifa? Abra a nota de conferência dos fretes de abril.
+- `00:03` Na seção sobre entregas no dia seguinte, anote que a tarifa noturna desta viagem depende do horário de saída.
+- `00:06` Digite “[[跨日” e selecione a nota sugerida sobre a conferência de recibos assinados no dia seguinte.
+- `00:09` Confira a prévia. O ambiente de teste salva a nota em um arquivo separado e o abre novamente. O link continua no fim do texto.
+- `00:12` No grafo de conhecimento, procure a ligação entre a viagem extra de 22 de abril e o resumo da fatura final.
+- `00:16` Três referências passam pelo resumo das duas viagens extras e pela nota de conferência de abril.
+- `00:20` Volte ao registro da viagem. A saída foi em 22 de abril às 22h18 e o recebimento em 23 de abril à 0h26. O frete de CNY 745 e o pedágio de CNY 184,65 somam CNY 929,65.
 
 <a name="trace"></a>
 

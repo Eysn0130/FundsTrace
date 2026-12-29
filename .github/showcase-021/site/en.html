@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>Inside the app</h2><p>All videos are silent. The walkthroughs use synthetic data. Some sequences have been edited or retimed.</p></div>
-<div class="chooser" aria-label="Inside the app"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Library</a><a id="tab-trace" href="#trace">Trace</a><a id="tab-coast" href="#coast">Canvas</a><a id="tab-meeting" href="#meeting">Payee</a><a id="tab-export" href="#export">Export</a></div>
+<div class="chooser" aria-label="Inside the app"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Library</a><a id="tab-notes" href="#notes">Notes</a></span><span role="presentation"><a id="tab-trace" href="#trace">Trace</a><a id="tab-coast" href="#coast">Canvas</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">Payee</a><a id="tab-export" href="#export">Export</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">Ask the Agent</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>Steps and sources</summary>
-<div class="detail-body"><p>With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.</p><p>A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source.</p><div class="links"><a href="../assets/library-links.webp">Open the knowledge graph</a> <a href="../assets/library-source.webp">Open the rate sheet</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Checking citations</a></div><h4>From the April 22 dispatch to the final bill</h4><p>The truck left at night. The receipt was signed the next day. Which date sets the rate?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="The editor suggests the existing note about receipts signed after midnight." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Type <code>[[跨日</code> in the review note and select the entry on receipts signed after midnight.</figcaption></figure><p>This contract uses departure time. In the knowledge graph, select “查关联” to see the three links between the extra trip and the final bill.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Three citations connect the dispatch record, a summary of two extra trips, the review note and the final bill summary." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Arrows show which entries cite others. The editor and graph are shown with synthetic records.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Read the saved note</a></div></div>
+<div class="detail-body"><p>With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.</p><p>A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source.</p><div class="links"><a href="../assets/library-links.webp">Open the knowledge graph</a> <a href="../assets/library-source.webp">Open the rate sheet</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Checking citations</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">From the April 22 dispatch to the final bill</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/en/citations.vtt" srclang="en" label="English">
+  <a href="../assets/citations.mp4">Watch the note and its citation path · 24 s</a>
+</video>
+<div class="legend"><span id="basis-notes">Edited from full-window captures. The test harness saves a synthetic note to a separate file and reads it back to check the links.</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">Full-size still</a> <a href="../assets/citations.mp4" download>Save video</a></div></div>
+<details class="words">
+<summary>Read the visual transcript</summary>
+<ol class="cues" data-action="Play from here">
+  <li data-range="0 3" data-cue="Which date sets the freight rate?"><time datetime="PT0S">00:00</time> <span>The receiver signed after midnight. Which date sets the rate? Open the April freight review note.</span></li>
+  <li data-range="3 6.25" data-cue="Use the departure time for this run."><time datetime="PT3S">00:03</time> <span>Under the section on overnight deliveries, record that the night rate for this trip depends on departure time.</span></li>
+  <li data-range="6.25 9.75" data-cue="Link the note on overnight deliveries."><time datetime="PT6.25S">00:06</time> <span>Type “[[跨日” and select the suggested note on checking a receipt dated the next day.</span></li>
+  <li data-range="9.75 12.75" data-cue="Save the file and reopen&#10;it to check the link."><time datetime="PT9.75S">00:09</time> <span>Preview the note. The test harness saves it to a separate file and reads it back. The link remains at the end.</span></li>
+  <li data-range="12.75 16.75" data-cue="Connect the April 22&#10;dispatch to the final bill."><time datetime="PT12.75S">00:12</time> <span>In the knowledge graph, search for a connection from the April 22 dispatch to the final bill’s summary.</span></li>
+  <li data-range="16.75 20.5" data-cue="Three links pass through two notes."><time datetime="PT16.75S">00:16</time> <span>Three citations connect them through the two-trip summary and the April freight review note.</span></li>
+  <li data-range="20.5 24" data-cue="Out at 22:18. Signed for&#10;at 00:26 the next day."><time datetime="PT20.5S">00:20</time> <span>Open the dispatch again. The truck left at 22:18 on April 22. The receiver signed at 00:26 on April 23. The CNY 745 fare plus CNY 184.65 in tolls comes to CNY 929.65.</span></li>
+</ol>
+<a href="tracks/en/citations.vtt" download>Visual descriptions (VTT)</a>
+</details>
+<details class="steps">
+<summary>Steps and sources</summary>
+<div class="detail-body"><p>The truck left at night. The receipt was signed the next day. Which date sets the rate?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="The editor suggests the existing note about receipts signed after midnight." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Type <code>[[跨日</code> in the review note and select the entry on receipts signed after midnight.</figcaption></figure><p>This contract uses departure time. In the knowledge graph, select “查关联” to see the three links between the extra trip and the final bill. Arrows point from an entry to the one it cites.</p><div class="links"><a href="../assets/note-saved.webp">Read the saved note</a></div></div>
 </details>
 </div>
 </section>

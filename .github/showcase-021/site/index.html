@@ -54,7 +54,7 @@
 </details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>工作台实拍</h2><p>所有影片均无声。功能演示使用合成数据，部分操作经过剪辑或调速。</p></div>
-<div class="chooser" aria-label="工作台实拍"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">知识库</a><a id="tab-trace" href="#trace">右键追踪</a><a id="tab-coast" href="#coast">画布</a><a id="tab-meeting" href="#meeting">共同收款</a><a id="tab-export" href="#export">导出</a></div>
+<div class="chooser" aria-label="工作台实拍"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">知识库</a><a id="tab-notes" href="#notes">笔记</a></span><span role="presentation"><a id="tab-trace" href="#trace">右键追踪</a><a id="tab-coast" href="#coast">画布</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">共同收款</a><a id="tab-export" href="#export">导出</a></span></div>
 <section id="agent" class="module">
 <h3 id="title-agent">图谱旁的 Agent</h3>
 <div class="viewer" id="watch-agent">
@@ -107,7 +107,35 @@
 </details>
 <details class="steps">
 <summary>查看操作与依据</summary>
-<div class="detail-body"><p>安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。</p><p>引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。</p><div class="links"><a href="../assets/library-links.webp">查看知识图谱</a> <a href="../assets/library-source.webp">查看计价原页</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">引文核对</a></div><h4>从 4 月 22 日的派车单到结算定稿</h4><p>车在夜里发出，回单却签在第二天。这次结算按哪一天核价？</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="笔记下方的建议列表里出现《跨日签收的核对方法》。" width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>在复核笔记里输入 <code>[[跨日</code>，选中《跨日签收的核对方法》。</figcaption></figure><p>本次按发车时间核价。在知识图谱里点「查关联」，三步就能从加派记录找到定稿。</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="加派记录、两次加派的汇总、运费复核笔记和定稿摘要由三条引用连接。" width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>箭头表示引用方向。这里用合成材料实拍笔记编辑和图谱组件。</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">查看写入后的笔记</a></div></div>
+<div class="detail-body"><p>安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。</p><p>引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。</p><div class="links"><a href="../assets/library-links.webp">查看知识图谱</a> <a href="../assets/library-source.webp">查看计价原页</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">引文核对</a></div></div>
+</details>
+</div>
+</section>
+<section id="notes" class="module">
+<h3 id="title-notes">从 4 月 22 日的派车单到结算定稿</h3>
+<div class="viewer" id="watch-notes">
+<video width="1920" height="1080" src="../assets/citations.mp4" poster="../assets/note-path.webp" controls playsinline preload="none" aria-labelledby="title-notes" aria-describedby="basis-notes">
+  <track kind="captions" src="tracks/zh-CN/citations.vtt" srclang="zh-CN" label="简体中文">
+  <a href="../assets/citations.mp4">看笔记与三步引用 · 24 秒</a>
+</video>
+<div class="legend"><span id="basis-notes">整窗实拍按步骤剪辑。测试程序把合成笔记存入独立文件，再读回查看引文。</span>
+<div class="resource"><time datetime="PT24S">0:24</time> <a href="../assets/note-path.webp">静态原图</a> <a href="../assets/citations.mp4" download>保存视频</a></div></div>
+<details class="words">
+<summary>分镜文字说明</summary>
+<ol class="cues" data-action="从这里播放">
+  <li data-range="0 3" data-cue="按发车日，还是按签收日？"><time datetime="PT0S">00:00</time> <span>夜班车在次日签收。这趟车按哪一天的运价结算？打开北仓四月的复核笔记。</span></li>
+  <li data-range="3 6.25" data-cue="核价看发车时间。"><time datetime="PT3S">00:03</time> <span>在「下次遇到跨日回单」下写明，本次核对夜班运价以发车时间为准。</span></li>
+  <li data-range="6.25 9.75" data-cue="输入「[[跨日」，选中核对方法。"><time datetime="PT6.25S">00:06</time> <span>输入「[[跨日」，选中《跨日签收的核对方法》，把链接插入笔记。</span></li>
+  <li data-range="9.75 12.75" data-cue="保存后再打开，链接仍在。"><time datetime="PT9.75S">00:09</time> <span>预览笔记。测试程序把笔记保存到独立文件后重新读入，文末仍有这条链接。</span></li>
+  <li data-range="12.75 16.75" data-cue="从 4 月 22 日的加派记录查到定稿。"><time datetime="PT12.75S">00:12</time> <span>打开知识图谱的「查关联」。起点选「4 月 22 日加派」，终点选「四月运费定稿.pdf · 摘要」。</span></li>
+  <li data-range="16.75 20.5" data-cue="三步引用，途经汇总和复核笔记。"><time datetime="PT16.75S">00:16</time> <span>两端相隔三条引用，中间是「两次临时加派」和「北仓四月运费复核」。</span></li>
+  <li data-range="20.5 24" data-cue="22:18 发车，次日 00:26 签收。"><time datetime="PT20.5S">00:20</time> <span>点回加派记录。4 月 22 日 22:18 发车，23 日 00:26 签收。745 元运价加 184.65 元通行费，合计 929.65 元。</span></li>
+</ol>
+<a href="tracks/zh-CN/citations.vtt" download>画面说明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>查看操作与依据</summary>
+<div class="detail-body"><p>车在夜里发出，回单却签在第二天。这次结算按哪一天核价？</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="笔记下方的建议列表里出现《跨日签收的核对方法》。" width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>在复核笔记里输入 <code>[[跨日</code>，选中《跨日签收的核对方法》。</figcaption></figure><p>本次按发车时间核价。在知识图谱里点「查关联」，三步就能从加派记录找到定稿。箭头表示引用方向。</p><div class="links"><a href="../assets/note-saved.webp">查看写入后的笔记</a></div></div>
 </details>
 </div>
 </section>

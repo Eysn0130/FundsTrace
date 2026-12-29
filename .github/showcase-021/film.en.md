@@ -5,7 +5,7 @@
 
 [Back to FundsTrace](README.en.md) · [User guide](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Library](#library) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
+[Agent](#agent) · [Library](#library) · [Notes](#notes) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
 
 All videos are silent. The walkthroughs use synthetic data. Some sequences have been edited or retimed. The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version.
 
@@ -40,6 +40,22 @@ Does the night rate include loading? Follow the reference to the original rate s
 - `00:16` Selecting the night rate and handling clause shows the source excerpt on the right.
 - `00:23` The view switches from the excerpt to the original page and zooms in on the clause.
 - `00:28` The CNY 745 rate per trip covers handling from 22:00 to 05:00 the next day.
+
+<a name="notes"></a>
+
+## From the April 22 dispatch to the final bill
+
+[Watch the note and its citation path · 24 s](assets/citations.mp4?raw=1) · [Full-size still](assets/note-path.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/citations.vtt?raw=1)
+
+Edited from full-window captures. The test harness saves a synthetic note to a separate file and reads it back to check the links.
+
+- `00:00` The receiver signed after midnight. Which date sets the rate? Open the April freight review note.
+- `00:03` Under the section on overnight deliveries, record that the night rate for this trip depends on departure time.
+- `00:06` Type “[[跨日” and select the suggested note on checking a receipt dated the next day.
+- `00:09` Preview the note. The test harness saves it to a separate file and reads it back. The link remains at the end.
+- `00:12` In the knowledge graph, search for a connection from the April 22 dispatch to the final bill’s summary.
+- `00:16` Three citations connect them through the two-trip summary and the April freight review note.
+- `00:20` Open the dispatch again. The truck left at 22:18 on April 22. The receiver signed at 00:26 on April 23. The CNY 745 fare plus CNY 184.65 in tolls comes to CNY 929.65.
 
 <a name="trace"></a>
 

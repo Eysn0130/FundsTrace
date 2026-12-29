@@ -56,9 +56,9 @@ Le camion est parti de nuit. Le bon de réception a été signé le lendemain. Q
 
 Ici, le contrat retient l’heure de départ. Dans le graphe, la commande « 查关联 » relie la course supplémentaire à la facture définitive en trois étapes.
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Trois citations relient le départ, le récapitulatif des deux courses, la note de contrôle et le résumé de la facture définitive." width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="Trois citations relient le départ, le récapitulatif des deux courses, la note de contrôle et le résumé de la facture définitive." width="1200"></a></p>
 
-<p align="center"><sub>Les flèches indiquent le sens des citations. Les captures de l’éditeur et du graphe utilisent des données fictives.</sub></p>
+<p align="center"><sub>Les flèches vont de la note qui cite à celle qui est citée. Captures de la fenêtre entière, dans l’ordre des opérations. L’outil de test enregistre la note fictive dans un fichier distinct, puis la rouvre pour vérifier les liens.<br><a href="assets/citations.mp4?raw=1">Voir la note et les trois liens · 24 s</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="film.fr.md#notes">Lire la description des scènes</a></sub></p>
 
 </details>
 

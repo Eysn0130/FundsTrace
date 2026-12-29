@@ -56,9 +56,9 @@
 
 この契約では出発時刻が基準です。知識グラフの「查关联」で、増便記録から確定版までの 3 つのつながりをたどれます。
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="増便記録、増便 2 件のまとめ、運賃の照合メモ、確定版の要約を 3 本の引用線が結んでいます。" width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="増便記録、増便 2 件のまとめ、運賃の照合メモ、確定版の要約を 3 本の引用線が結んでいます。" width="1200"></a></p>
 
-<p align="center"><sub>矢印は引用の向きです。メモの編集画面とグラフには架空の資料を使用しています。</sub></p>
+<p align="center"><sub>矢印は引用の向きを示します。画面全体を操作順に記録・編集しています。テスト用の別ファイルに架空のノートを保存し、読み直してリンクを確認します。<br><a href="assets/citations.mp4?raw=1">ノートと 3 つのリンクを見る · 24 秒</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="film.ja.md#notes">映像の内容を読む</a></sub></p>
 
 </details>
 

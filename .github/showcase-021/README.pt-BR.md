@@ -56,9 +56,9 @@ O caminhão saiu à noite. O recibo foi assinado no dia seguinte. Qual data defi
 
 Neste contrato vale o horário de saída. No grafo de conhecimento, a opção “查关联” liga a viagem extra à fatura final em três passos.
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Três referências ligam o registro de saída, o resumo das duas viagens extras, a nota de conferência e o resumo da fatura final." width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="Três referências ligam o registro de saída, o resumo das duas viagens extras, a nota de conferência e o resumo da fatura final." width="1200"></a></p>
 
-<p align="center"><sub>As setas mostram a direção das citações. As telas do editor e do grafo usam registros fictícios.</sub></p>
+<p align="center"><sub>As setas apontam para os itens citados. Capturas da janela inteira em sequência. O programa de teste salva a nota fictícia em um arquivo separado e reabre o arquivo para conferir os links.<br><a href="assets/citations.mp4?raw=1">Ver a nota e os três links · 24 s</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="film.pt-BR.md#notes">Ler a descrição das cenas</a></sub></p>
 
 </details>
 

@@ -56,9 +56,9 @@
 
 本次按发车时间核价。在知识图谱里点「查关联」，三步就能从加派记录找到定稿。
 
-<p align="center"><a href="showcase-021/assets/note-path.webp?raw=1"><img src="showcase-021/assets/note-path.webp" alt="加派记录、两次加派的汇总、运费复核笔记和定稿摘要由三条引用连接。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/citations.mp4?raw=1"><img src="showcase-021/assets/note-path.webp" alt="加派记录、两次加派的汇总、运费复核笔记和定稿摘要由三条引用连接。" width="1200"></a></p>
 
-<p align="center"><sub>箭头表示引用方向。这里用合成材料实拍笔记编辑和图谱组件。</sub></p>
+<p align="center"><sub>箭头表示引用方向。整窗实拍按步骤剪辑。测试程序把合成笔记存入独立文件，再读回查看引文。<br><a href="showcase-021/assets/citations.mp4?raw=1">看笔记与三步引用 · 24 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/note-path.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#notes">分镜文字说明</a></sub></p>
 
 </details>
 

@@ -56,9 +56,9 @@ The truck left at night. The receipt was signed the next day. Which date sets th
 
 This contract uses departure time. In the knowledge graph, select “查关联” to see the three links between the extra trip and the final bill.
 
-<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Three citations connect the dispatch record, a summary of two extra trips, the review note and the final bill summary." width="1200"></a></p>
+<p align="center"><a href="assets/citations.mp4?raw=1"><img src="assets/note-path.webp" alt="Three citations connect the dispatch record, a summary of two extra trips, the review note and the final bill summary." width="1200"></a></p>
 
-<p align="center"><sub>Arrows show which entries cite others. The editor and graph are shown with synthetic records.</sub></p>
+<p align="center"><sub>Arrows point from an entry to the one it cites. Edited from full-window captures. The test harness saves a synthetic note to a separate file and reads it back to check the links.<br><a href="assets/citations.mp4?raw=1">Watch the note and its citation path · 24 s</a> &nbsp;·&nbsp; <a href="assets/note-path.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="film.en.md#notes">Read the visual transcript</a></sub></p>
 
 </details>
 
