@@ -36,7 +36,10 @@ window.bindingChecks=(n=>{
   async function gate(path,launch,intervene) {
     const arrived=Promise.withResolvers(),release=Promise.withResolvers();
     const t=performance.now(), responses=[];
-    let waiting=true,blockMs;
+    let waiting=true,blockMs,timeout;
+    const deadline=new Promise((_,reject)=>{
+      timeout=setTimeout(()=>reject(Error('test gate timed out '+path)),90000);
+    });
     try {
       window.fetch=async function(url,options) {
         if (!String(url).startsWith(path)) return real.apply(this,arguments);
@@ -53,13 +56,13 @@ window.bindingChecks=(n=>{
         return response;
       };
       const pending=launch();
-      await Promise.race([arrived.promise,pending.then(x=>{throw Error('no receipt '+JSON.stringify(x));})]);
-      const check=await intervene();
+      await Promise.race([deadline,arrived.promise,pending.then(x=>{throw Error('no receipt '+JSON.stringify(x));})]);
+      const check=await Promise.race([intervene(),deadline]);
       release.resolve();
       const receipt=await pending;
       await check(receipt);
       return {responses,blockMs,elapsed:performance.now()-t,status:receipt?.status};
-    } finally {release.resolve();window.fetch=real;}
+    } finally {clearTimeout(timeout);release.resolve();window.fetch=real;}
   }
   let canvas;
   async function setup() {
@@ -71,7 +74,7 @@ window.bindingChecks=(n=>{
     await put([extra],canvas,[]);
     return canvas;
   }
-  async function roundTrip(mode) {
+  async function roundTrip(mode,holdWrite=false) {
     const old=caseContext();
     const switchTo=mode==='case'?selectCase:activateCanvas;
     switchTo(mode==='case'?2:canvas);
@@ -84,6 +87,17 @@ window.bindingChecks=(n=>{
     assert(editor.history.status().count===0,'history crossed binding');
     switchTo(mode==='case'?1:0);
     assert(!isCurrentCase(old),'retired A current');
+    if (holdWrite) {
+      // New A must wait for the previous A's already-sent write. Return
+      // control to gate so it can deliver that receipt before we await A.
+      const sequence=graphRequestSequence;
+      let finished=false;
+      const resuming=refresh().then(()=>{finished=true;});
+      await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+      assert(!finished && sequence===graphRequestSequence && !editor.membership.snapshot().available,
+        'A read or edited before settlement');
+      return {resuming};
+    }
     await refresh();
     assert(editor.history.status().count===0,'ABA restored stale history');
   }
@@ -132,8 +146,9 @@ window.bindingChecks=(n=>{
   }
   async function switchWrite() {
     return gate('/api/track/state',()=>editor.membership.set([extra],false),async()=>{
-      await roundTrip('canvas');
+      const {resuming}=await roundTrip('canvas',true);
       return async result=>{
+        await resuming;
         assert(!result.ok && result.status==='stale','late write activated');
         await confirm(false);
         assert(editor.history.status().count===0,'late history entry');

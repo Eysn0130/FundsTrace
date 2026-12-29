@@ -11,10 +11,9 @@ from lab import HERE, serve
 def run(cli):
     with tempfile.TemporaryDirectory(prefix='canvas-runtime-') as tmp:
         os.environ['FUND_DATA_DIR']=tmp+'/synthetic'
-        if not cli.base:
-            from app import main
-            from workbench import mount
-            mount(main.app)
+        from app import main
+        from workbench import mount
+        mount(main.app,probes=True,base=cli.base)
         server,thread,url,_=serve(cli.n,cli.wasm,True)
         try:
             env=dict(HOME=tmp,PATH=os.environ['PATH'],LANG='C.UTF-8',XDG_RUNTIME_DIR=tmp,

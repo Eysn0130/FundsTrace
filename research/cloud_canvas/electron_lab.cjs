@@ -1,8 +1,6 @@
 // Private Linux BrowserWindow. No product host, preload, IPC bridge or user profile.
 'use strict';
 const { app, BrowserWindow, session }=require('electron');
-const fs=require('node:fs');
-const path=require('node:path');
 const url=process.env.CANVAS_LAB_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('only an ephemeral loopback origin is supported');
 const count=Number(process.env.CANVAS_LAB_COUNT);
@@ -23,11 +21,16 @@ app.whenReady().then(async()=>{
   const contents=win.webContents;
   contents.setWindowOpenHandler(()=>({action:'deny'}));
   const js=src=>contents.executeJavaScript(src);
+  contents.on('console-message',details=>{
+    if (details.level==='error') console.error('renderer',details.message);
+  });
   const until=expr=>js(`new Promise((ok,reject)=>{
     const t=performance.now();
     const timer=setInterval(()=>{
-      if (${expr}) {clearInterval(timer);ok(true);}
-      else if (performance.now()-t>90000) {clearInterval(timer);reject(Error('wait timed out'));}
+      try {
+        if (${expr}) {clearInterval(timer);ok(true);}
+        else if (performance.now()-t>90000) throw Error('wait timed out '+${JSON.stringify(expr)});
+      } catch (err) {clearInterval(timer);reject(err);}
     },25);
   })`);
   const click=async selector=>{
@@ -45,17 +48,14 @@ app.whenReady().then(async()=>{
     for (const type of ['mouseDown','mouseUp'])
       contents.sendInputEvent({type,x,y,button:'left',clickCount:1});
   };
-  // Add only the same observation scripts as the Chromium matrix. No remote
-  // debugging port, viewport override or injection into another application.
-  contents.debugger.attach('1.3');
-  for (const file of ['probe.js','check.js']) {
-    const source=fs.readFileSync(path.join(__dirname,file),'utf8');
-    await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source});
-  }
-  await win.loadURL(url+(candidate?'/lab/':'/'));
+  // The isolated service loads the same observers in the head in both
+  // arms. No debugger endpoint, viewport override or product host.
+  console.error('loading isolated renderer');
+  await win.loadURL(url+'/lab/');
+  console.error('waiting for graph');
   await until(`state.lastGraph?.nodes.length===${count} && !state.firstScreen && !layoutJob`);
   if (candidate) await until("document.documentElement.dataset.canvasLab==='ready'");
-  contents.debugger.detach();
+  console.error('opening settled');
   win.focus();
   contents.focus();
   await js(`(()=>{
@@ -78,6 +78,7 @@ app.whenReady().then(async()=>{
   },100);
   for (let i=0;i<rounds*2;i++) {
     const included=i%2===0,selector=`#flowTbody .flow-ck[data-id="${count+1}"]`;
+    console.error('opening table',i);
     await click('#btnFlowOverview');
     await until(`document.querySelector('${selector}')?.getBoundingClientRect().width>0`);
     if (await js(`document.querySelector('${selector}').checked`)==included) throw Error('unexpected selection');

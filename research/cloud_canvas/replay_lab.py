@@ -62,9 +62,11 @@ def snapshot(page):
     model=page.evaluate('sceneDigest()')
     order=page.evaluate("""()=>({
       nodes:state.graph.getNodes().map(item=>item.getModel().id),
+      incident:state.graph.getNodes().map(item=>item.getEdges().map(e=>edgeKey(e.getModel()))),
+      paint:state.graph.get('edgeGroup').get('children').map(c=>edgeKey(c.get('item').getModel())),
       edges:state.graph.getEdges().map(item=>edgeKey(item.getModel()))
     })""")
-    return visual,image,model,order
+    return visual,image,model,order,page.evaluate("sceneDigest(true)")
 
 
 def run_arm(browser,args,url,controller,candidate):
@@ -103,8 +105,15 @@ def run_arm(browser,args,url,controller,candidate):
 
 
 def compare(phase,base,candidate):
-    a,p,m,order=base
-    b,q,n,current=candidate
+    a,p,m,order,before=base
+    b,q,n,current,after=candidate
+    if before!=after:
+        names=['key','x','y','size','type','label','fundsLabel','controls','lane','curve','style','labelStyle']
+        for kind,left,right in zip(['node','edge'],json.loads(before),json.loads(after),strict=True):
+            diffs=[(x[0],{name:[u,v] for name,u,v in zip(names,x,y,strict=True) if u!=v})
+                   for x,y in zip(left,right,strict=True) if x!=y]
+            if diffs:
+                print(phase,kind,'model differences',len(diffs),str(diffs[:3])[:1400],flush=True)
     diff=ImageChops.difference(p,q)
     changed=sum(count for count,pixel in diff.getcolors(1<<24) if any(pixel))
     mismatched=[k for k in a if a[k]!=b[k]]

@@ -7,14 +7,17 @@ import tempfile
 from lab import HERE, serve
 
 
-def mount(app):
+def mount(app, *, probes=False, base=False):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
     scripts=('exact.js','camera.js','adapter.js','drill.js','geometry.js','start.js')
 
+    scripts=() if base else scripts
+    observers=('probe.js','check.js') if probes else ()
+
     @app.get('/lab/assets/{name}')
     def asset(name:str):
-        if name not in scripts:
+        if name not in scripts+observers:
             raise HTTPException(404)
         return FileResponse(HERE/name,media_type='text/javascript')
 
@@ -22,6 +25,10 @@ def mount(app):
     def page():
         html=(HERE.parents[1]/'static/index.html').read_text()
         tags=''.join(f'<script src="/lab/assets/{file}"></script>' for file in scripts)
+        if observers:
+            head=''.join(f'<script src="/lab/assets/{file}"></script>' for file in observers)
+            assert html.count('<head>')==1
+            html=html.replace('<head>','<head>'+head)
         assert html.count('</body>')==1
         return HTMLResponse(html.replace('</body>',tags+'</body>'),
                             headers={'Cache-Control':'no-store'})

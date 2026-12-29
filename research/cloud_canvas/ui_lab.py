@@ -30,6 +30,7 @@ def controls(page):
     assert not result['overlap'] and result['inside'],result
     assert result['body']<=1 and result['drawer']<=1,result
     assert len(result['heights'])==4 and min(result['heights'])>=24 and all(result['labels']),result
+    assert page.locator('#labLedger button.primary[aria-pressed=true]').count()==1
     return result
 
 
@@ -109,11 +110,17 @@ def run(args):
                     drawer(page,True,shots,tag)
                     drawer(page,False,shots,tag)
                     page.click('#ribbonTab-view')
-                    page.click('#btnDisplayActions')
+                    if page.locator('#btnDisplayActions').is_visible():
+                        page.click('#btnDisplayActions')
                     button=page.get_by_role('button',name='避让重叠金额',exact=True)
                     button.wait_for()
                     bounds=button.bounding_box()
                     assert bounds and bounds['x']>=0 and bounds['x']+bounds['width']<=w+1,bounds
+                    assert button.evaluate('''el=>{
+                      const r=el.getBoundingClientRect();
+                      return [r.left+4,r.right-4].every(x=>[r.top+4,r.bottom-4].every(y=>
+                        el.contains(document.elementFromPoint(x,y))));
+                    }'''),bounds
                     if shots:
                         page.screenshot(path=shots/f'{tag}-placement.png')
                     button.press('Enter')

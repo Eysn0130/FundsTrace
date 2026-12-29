@@ -159,11 +159,60 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     // Keep production layout, labels, clipping, selection and camera handling.
     let retained=false;
     g.changeData=function(data,...rest) {
-      if (v.index!==plan.idx || !Array.isArray(data.edges) || data.edges.length!==oldEdges.size ||
-          data.nodes.length!==oldNodes.size || data.nodes.some(n=>!oldNodes.has(n.id)) ||
-          data.edges.some(e=>!oldEdges.has(edgeKey(e)))) return change.call(this,data,...rest);
+      // G6 4.8.19 diffItems keeps existing node containers in place but
+      // enumerates nodes and freshly created anonymous edges in input order.
+      // Edge paint, hits and node-local incidence must follow that order too.
+      const layer=g.get('edgeGroup'), children=layer?.get('children');
+      const native=()=>change.call(this,data,...rest);
+      if (G6.version!=='4.8.19' || v.index!==plan.idx || g.get('enabledStack') ||
+          g.get('animate') || g.get('edgeMapper') || g.get('nodeMapper') || data.combos ||
+          g.getCombos().length || !Array.isArray(data.edges) || !Array.isArray(data.nodes) ||
+          data.edges.length!==oldEdges.size || data.nodes.length!==oldNodes.size ||
+          !Array.isArray(children) || children.length!==data.edges.length ||
+          data.edges.some(e=>e.id || e.stateStyles)) return native();
+      const nodes=data.nodes.map(n=>oldNodes.get(n.id));
+      const edges=data.edges.map(e=>oldEdges.get(edgeKey(e)));
+      const groups=new Set(children);
+      if (new Set(nodes).size!==nodes.length || nodes.some(n=>!n || n.destroyed || n.passive) ||
+          edges.some(e=>!e || e.destroyed || e.passive || !groups.delete(e.getContainer()))) return native();
+      const adj=new Map(nodes.map(n=>[n,[]]));
+      for (const e of edges) {
+        if (!adj.has(e.getSource()) || !adj.has(e.getTarget())) return native();
+        adj.get(e.getSource()).push(e);
+        adj.get(e.getTarget()).push(e);
+      }
+      if (nodes.some(n=>n.getEdges().length!==adj.get(n).length)) return native();
       retained=true;
-      return patch(g,data.nodes,data.edges,oldNodes,oldEdges);
+      g.emit('beforechangedata');
+      for (const items of [nodes,edges]) {
+        for (const item of items) if (item.getStates().length) g.clearItemStates(item);
+      }
+      g.set({nodes,edges});
+      for (let i=0;i<edges.length;i++) children[i]=edges[i].getContainer();
+      // updateItem on a node can refresh adjacent edges. getShapeCfg merges
+      // all internal state presets into their models on refresh. A fresh
+      // edge model has only the configured presets at first draw. Retain
+      // the internal presets for the next interaction in item.get('styles').
+      const defaults=g.get('defaultEdge')?.style || {};
+      const configured=g.get('edgeStateStyles') || {};
+      const supplied=data.edges.map(e=>e.style);
+      patch(g,data.nodes,data.edges,oldNodes,oldEdges);
+      for (let i=0;i<edges.length;i++) {
+        const item=edges[i], model=item.getModel();
+        for (const k in item.get('styles')) {
+          if (Object.hasOwn(model.style,k) && !Object.hasOwn(configured,k) &&
+              !Object.hasOwn(defaults,k) && !Object.hasOwn(supplied[i],k)) delete model.style[k];
+        }
+        // applyGraphEdgeDetail may have replaced the style wholesale for
+        // the last viewport's highlighted edges. Supply the graph's preset
+        // again before production applies its current focus overrides.
+        for (const k in configured) {
+          if (!Object.hasOwn(model.style,k)) model.style[k]=configured[k];
+        }
+      }
+      for (const [node,list] of adj) node.set('edges',list);
+      g.emit('afterchangedata');
+      return g;
     };
     try {
       const result=render.apply(this,arguments);

@@ -74,13 +74,15 @@
     const root=document.createElement('section');
     root.id='labLedger';
     root.style.cssText='padding:10px 0;min-width:0;flex:none;background:var(--surface);color:var(--text-primary)';
+    root.setAttribute('aria-label','已追踪流水与来源观察');
+    if (!edge) root.style.paddingInline='24px';
     root.innerHTML=`<div style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="btn small" data-kind="events">按笔查看</button>
       <button class="btn small" data-kind="observations">来源观察（${members.length} 条）</button>
       <button class="btn small" data-prev aria-label="上一页">上一页</button>
       <button class="btn small" data-next aria-label="下一页">下一页</button></div>
       <p role="status" style="margin:8px 0" aria-live="polite"></p>
-      <div tabindex="0" style="max-height:32vh;overflow:auto">
+      <div tabindex="0" role="region" aria-label="本页明细" style="max-height:32vh;overflow:auto">
       <table class="tbl" style="width:max-content;white-space:nowrap"><thead><tr>
       <th>核对</th><th>来源编号</th><th>时间</th><th>付款账号</th><th>收款账号</th>
       <th>金额</th><th>状态</th><th>摘要</th></tr></thead><tbody></tbody></table></div>`;
@@ -89,7 +91,11 @@
     const ledger=edge && document.querySelector('.edge-ledger');
     const scroll=body.parentElement.parentElement;
     if (edge) ledger.before(root);
-    else document.querySelector('#drawerBody').prepend(root);
+    else {
+      const identity=document.querySelector('#drawerBody .node-identity');
+      if (identity) identity.after(root);
+      else document.querySelector('#drawerBody').prepend(root);
+    }
     let seq=0, controller, page=1, kind='observations', total=members.length, rows=[];
     function cancel() {
       seq++;
@@ -111,6 +117,7 @@
       const token=seq, before=performance.now();
       controller=new AbortController();
       const {signal}=controller;
+      scroll.setAttribute('aria-busy','true');
       body.replaceChildren();
       rows=[];
       status.textContent='正在读取…';
@@ -181,11 +188,15 @@
           button.onclick=()=>{if (valid(token)) return openContext(String(row.id));};
           tr.insertCell().append(button);
           const values=[(row.observation_ids||[row.id]).join(', '),row.trade_time,row.payer_account,
-            row.payee_account,moneyLabel(row.amount,row.currency),row.event_state,row.summary];
+            row.payee_account,moneyLabel(row.amount,row.currency),
+            row.event_state==='unknown'?'未知':row.event_state,row.summary];
           for (const value of values) tr.insertCell().textContent=value??'未知';
         }
         status.textContent=`第 ${page} / ${Math.ceil(total/size)} 页 · 共 ${total} ${kind==='events'?'笔':'条'} · 每页 50`;
-        for (const b of root.querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
+        for (const b of root.querySelectorAll('[data-kind]')) {
+          b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
+          b.classList.toggle('primary',b.dataset.kind===kind);
+        }
         find('[data-prev]').disabled=page===1;
         find('[data-next]').disabled=page*size>=total;
         stats.lastMs=performance.now()-before;
@@ -197,7 +208,10 @@
         status.textContent=error.message+' · 点击查看按钮重试';
         return false;
       } finally {
-        if (seq===token) controller=null;
+        if (seq===token) {
+          scroll.setAttribute('aria-busy','false');
+          controller=null;
+        }
       }
     }
     for (const b of root.querySelectorAll('[data-kind]')) b.onclick=()=>read(1,b.dataset.kind);
