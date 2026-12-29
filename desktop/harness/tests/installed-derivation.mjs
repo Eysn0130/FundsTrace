@@ -105,9 +105,10 @@ export function idle(samples, seconds, now) {
 // Runs in the page. What a user opens while the case is derived, each asked again a minute after its answer. At most
 // five wait at once, as the browser has six connections to the application and its own page needs one. An answer is
 // [milliseconds, status or error, whether it says that the case waits]; the figures keep the first count they gave.
-export function askReads(target, urls, pause) {
+// The page with filters is asked every few seconds: beside each round of a large derivation it says that the case waits.
+export function askReads(target, urls, pause, often) {
   const said = target.ftReads = { over: false, reads: Object.fromEntries(Object.keys(urls).map(name => [name, { answers: [], since: null }])) };
-  const names = Object.keys(urls), last = names.slice(4), ask = async name => {
+  const names = Object.keys(urls).filter(name => name !== 'filtered'), last = names.slice(3), ask = async name => {
     const read = said.reads[name], from = read.since = Date.now();
     const reply = await fetch(urls[name]);
     const body = await reply.text();
@@ -115,14 +116,15 @@ export function askReads(target, urls, pause) {
     read.answers.push([Date.now() - from, reply.status, reply.status === 409 && (reply.headers.get('X-FundsTrace-Case') === 'waits' || body.includes('"case_waits"'))]);
     read.since = null;
   };
-  const again = async group => {
+  const again = async (group, pause) => {
     while (!said.over) {
       for (const name of group) if (!said.over) await ask(name).catch(error => { said.reads[name].answers.push([Date.now() - said.reads[name].since, String(error).slice(0, 80), false]); said.reads[name].since = null; });
       await new Promise(resolve => setTimeout(resolve, pause));
     }
   };
-  for (const name of names.slice(0, 4)) again([name]);
-  if (last.length) again(last);
+  for (const name of names.slice(0, 3)) again([name], pause);
+  if (last.length) again(last, pause);
+  if (urls.filtered) again(['filtered'], often);
 }
 
 // {name: seconds of the first and the longest answer, how many, how many said that the case waits, how many were no
@@ -133,7 +135,7 @@ export function readsOf(reads, now) {
     answers: answers.length, first: answers.length ? seconds(answers[0][0]) : null,
     longest: answers.length ? seconds(Math.max(...answers.map(([time]) => time))) : null,
     failed: answers.filter(([, status, waits]) => status !== 200 && !waits).length,
-    caseWaits: answers.filter(([, , waits]) => waits).length, waiting: since === null ? null : seconds(now - since) }]));
+    caseWaits: answers.filter(([, , waits]) => waits).length, rounds: answers.filter(([, , waits], at) => waits && !answers[at - 1]?.[2]).length, waiting: since === null ? null : seconds(now - since) }]));
 }
 
 // Runs in the page, from the end of the derivation: when each of ``urls`` first gives the new state, and how often it said
@@ -272,11 +274,11 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const before = await figures();
     const flow = await inPage(`return (await (await fetch('${CASE}/flows?page_size=1')).json()).items[0].id`, 1800000);
     const canvas = await inPage(`const c=await (await fetch('/api/canvases?case_id=1')).json();return c[0]?.id??0`, 600000);
-    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases', canvas: '/api/graph?case_id=1&canvas_id=' + canvas,
+    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', canvas: '/api/graph?case_id=1&canvas_id=' + canvas, counts: '/api/v1/cases',
       canvases: '/api/canvases?case_id=1', filtered: CASE + '/flows?page_size=50&account=6230000000000101',
       account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
-    const asking = pause => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause});true`);
-    await asking(600000);
+    const asking = (pause, often) => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause},${often});true`);
+    await asking(600000, 600000);
     await until(async () => Object.values(await readsNow(false)).every(read => read.answers), 3600000);
     const rest = await readsNow(true);
     say('reads at rest', rest);
@@ -312,7 +314,7 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     opened = await open('old, to the end');
     const again = opened.waits;
     await delay(60000);
-    await asking(60000);
+    await asking(60000, 5000);
     // The writes of a user: two marks. Each is saved at once, or refused in clear words and saved when it is repeated.
     await delay(30000);
     const writes = [], mark = async (account, on) => {
@@ -325,7 +327,11 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
       const during = await waiting() === 'pending';
       writes.push({ name: account.slice(-3), during, ...await mark(account, true) });
     }
-    say('writes during the derivation', writes);
+    // A canvas is saved beside the derivation, never refused.
+    const kept = await waiting() === 'pending', [time, status, saved] = await inPage(`const from=Date.now(),r=await fetch('/api/canvases/save',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({case_id:1,name:'SYN BESIDE',snapshot:{}})}),j=await r.json();return [Date.now()-from,r.status,j.canvas_id??0]`, 1800000);
+    const canvasWrite = { name: 'canvas', during: kept, seconds: Math.round(time / 100) / 10, status, waits: '' };
+    say('writes during the derivation', [...writes, canvasWrite]);
     const earlier = await until(() => evaluate('window.ftReads.reads.figures.flows'), 600000).catch(() => null);
     const shown = { earlier, before: earlier !== null && await pageWill(earlier, 60000) };
     const now = () => evaluate(`(async()=>{const j=await (await fetch('/api/graph/ledgers-unread?case_id=1')).json();return [j.ledgers_unread,j.analysis_revision]})()`);
@@ -335,6 +341,7 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     await until(async () => { await delay(2000); const [why, revision] = await now(); reason = why; return why !== 'pending' || revision !== old; }, 10800000);
     const derived = Date.now(), line = measured('derivation', opened.answering, derived), reads = await readsNow(true);
     say('reads during the derivation', reads);
+    say('rounds of the derivation', made.rows >= LARGE ? reads.filtered.rounds : 'not seen below the large case');
     await evaluate(`(${askNew.toString()})(window,${JSON.stringify({ figures: { url: urls.figures, field: 'flows', value: before.flows },
       transactions: { url: urls.transactions, field: 'cnt', value: totals.transactions }, canvas: { url: urls.canvas },
       filtered: { url: urls.filtered, field: 'cnt', value: totals.filtered } })},'/api/graph/ledgers-unread?case_id=1',2000);true`);
@@ -354,6 +361,9 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const marked = await inPage(`const g=await (await fetch('${urls.canvas}')).json();
       return (g.focus_nodes||[]).map(one=>String(one.account??one))`, 600000);
     writes.forEach((write, at) => { write.stands = marked.includes(MARKED[at]); });
+    canvasWrite.stands = await inPage(`return (await (await fetch('/api/canvases?case_id=1')).json()).some(one=>one.id===${saved})`, 600000);
+    if (canvasWrite.stands) await inPage(`return (await fetch('/api/canvases/${saved}?case_id=1',{method:'DELETE'})).status`, 600000);
+    writes.push(canvasWrite);
     say('writes in the end', writes);
     for (const account of MARKED) await mark(account, false);
     await resting(3600000);
