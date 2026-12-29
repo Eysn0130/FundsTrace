@@ -80,6 +80,22 @@ def _exchanged(before, row):
     return None if _follows(before, row) else True
 
 
+def _turns(rows):
+    """[``_exchanged``] of each row beside the one above it, the first False.
+
+    Amounts of two accounts differ by any figure, so by a balance too now and then. Where the row's balance follows on
+    its own account under the present columns, a hit beside another account's row says nothing (2026-12-29)."""
+    last, found = {}, []
+    for place, row in enumerate(rows):
+        before, own = rows[place - 1] if place else None, last.get(row.own)
+        if before is None or before.own != row.own and own and _follows(own, row):
+            found.append(False)
+        else:
+            found.append(_exchanged(own, row) or _exchanged(before, row) if own else _exchanged(before, row))
+        last[row.own] = row
+    return found
+
+
 def _steps(rows, last=()):
     """[whether the balance follows] over the rows, each beside the row before it of its own account."""
     last, found = dict(last), []
@@ -164,15 +180,18 @@ def _anew(above, below):
 def _exchange(held, rows, gaps):
     """The place in ``rows`` from which the balances contradict the columns, or None."""
     every, first = [*held.near, *rows], len(held.near)
-    last, follows, turned = {}, [], [False]
+    last, follows, turned = {}, [], _turns(every)
     senses = _sense(every)
-    for place, row in enumerate(every):
+    for row in every:
         follows.append(_follows(last[row.own], row) if row.own in last else None)
         last[row.own] = row
-        if place:
-            turned.append(_exchanged(every[place - 1], row))
     latest, two_sided = max((place for place, step in enumerate(follows) if step), default=0), any(senses)
-    told = lambda at: [step for step in turned[at + 1:at + 7] if step is not None]
+
+    def told(at):
+        """What the next rows say of an exchange; nothing where nearly all their balances follow as they stand."""
+        if _nearly_all([step for step in follows[at + 1:at + 7] if step is not None]):
+            return []
+        return [step for step in turned[at + 1:at + 7] if step is not None]
 
     def elsewhere(at):
         """Whether figures of other cells move the balance from here on."""
@@ -224,7 +243,9 @@ def _owners(held, rows):
     pairs = list(zip(below, below[1:]))
     if sum(one.own != other.own for one, other in pairs) * 2 < len(pairs):
         return None
-    turned = [step for one, other in pairs if (step := _exchanged(one, other)) is not None]
+    if _nearly_all(_steps(below)):
+        return None  # Each account's own balance runs on under the present columns.
+    turned = [step for step in _turns(below)[1:] if step is not None]
     running = [step for one, other in pairs if (step := _follows(one, other) or bool(_exchanged(one, other))) is not None]
     # Many payers into one account is what a collecting account's own list looks like, its balance running on. Another
     # table is shown where the account of the rows above stands as the other party now, or the balance as the amount.
@@ -250,7 +271,7 @@ def apart(entries):
             waits.update((row.index, heading) for row in part)
             return
         if below is not None and not held.last:
-            told = [step for one, other in zip(part, part[1:]) if (step := _exchanged(one, other)) is not None]
+            told = [step for step in _turns(part)[1:] if step is not None]
             if _nearly_all(told):
                 waits.update((row.index, below) for row in part)
                 return
