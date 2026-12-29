@@ -18675,7 +18675,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and not candidates.get("self_account") and not candidates.get("self_card")
                     and _shape({**candidates, "self_account": [{}]}, profile) == "B")
         if inherits and preamble_end and not sections:
-            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
+            lines_above = raw_rows[:preamble_end]
+            if structure and any((mapping or {}).get(field) for field in ("counter_account", "counter_card")):
+                # The user has said that the listed numbers are the other side's: 单位账号 above them is the own one.
+                lines_above = [[re.sub(r"^\s*(?:付款|收款|代发|代收|扣款|结算)?(?:单位)?(?:付款|收款|代发|代收|扣款|结算)?(?=[账帐][号户]\s*(?:[:：]|$))", "", cell)
+                                if isinstance(cell, str) else cell for cell in line or ()] for line in lines_above]
+            own_account, own_pending = _own_account_above(lines_above, candidates, profile, headers)
             if own_account:
                 actual_mode = "B"
         if inherits and header_no is not None and not sections and not own_account and not own_pending:
@@ -18721,6 +18726,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                            "cells": queried}
         told, card = next((item["others_numbers"] for item in candidates.get("trade_time", ()) if "others_numbers" in item), (None, None))
+        if any((mapping or {}).get(field) for field in ("self_account", "self_card", "counter_account", "counter_card")):
+            told = None  # The user has said whose numbers they are.
         if structure and header_no is not None and told and (not own_account or told != table_structure_reading.SHOP_STATEMENT) and not own_pending:
             # A number above such a list may be the payer's own account or not: it settles nothing by itself.
             own_account, own_segments = None, ()

@@ -86,3 +86,25 @@ def _books(each, turn=False):
 def test_true_statements_of_several_accounts_count(heads, rows, above):
     plan = _plan(heads, rows, above)
     assert len(plan["rows"]) == len(rows) and "pending_mapping" not in plan["documents"][0]
+
+
+def _said(form, above, **more):
+    heads, rows = LISTS[form]
+    out = io.StringIO()
+    csv.writer(out).writerows([*above, heads, *rows])
+    return table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv",
+                              mapping={"trade_time": "交易时间", "amount": "交易金额", "direction": "收付标志", **more})
+
+
+@pytest.mark.parametrize("above", [f"账号：{PAYER}", f"单位账号：{PAYER}", f"代发账号：{PAYER}"])
+@pytest.mark.parametrize("form, sides", [("payroll", ("payer_account", "payee_account")), ("fees", ("payee_account", "payer_account"))])
+def test_the_answer_the_other_side_s_takes_the_own_account_from_above(form, sides, above):
+    plan = _said(form, [[above]], counter_account="账号")
+    assert [tuple(row[side] for side in sides) for row in plan["rows"]] == [(PAYER, number) for number in NUMBER]
+    assert "pending_mapping" not in plan["documents"][0]
+
+
+def test_the_answer_own_numbers_counts_each_under_its_account_and_no_other_answer_does():
+    plan = _said("payroll", [[f"单位账号：{PAYER}"]], self_account="账号")
+    assert [row["payer_account"] for row in plan["rows"]] == NUMBER and "pending_mapping" not in plan["documents"][0]
+    assert not _said("payroll", [], counter_account="账号")["rows"]  # Nobody has named the own account.
