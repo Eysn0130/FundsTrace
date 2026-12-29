@@ -85,3 +85,84 @@ def ditto(text, name=False):
         return False
     text = table_structure_reading.plain(text).casefold()
     return (text.strip(".-—()[]") or text) in (_DITTO if name else _DITTO_NUMBER)
+
+
+# Number formats of a workbook: what a cell shows may be another number than it holds -------------------------------------
+
+_FORMAT_TOKEN = re.compile(r'"([^"]*)"|[\\!](.)|\[([^\]]*)\]|[_*].|(.)', re.S)
+_CONDITION = re.compile(r"(<=|>=|<>|<|>|=)(-?\d+(?:\.\d+)?)")
+_UNIT_LITERAL = re.compile(r"(?:人民币|RMB|CNY|[¥￥])?(亿|千万|百万|十万|万|千|百|K|M)?元?", re.I)
+_UNIT_VALUE = {"亿": 10 ** 8, "千万": 10 ** 7, "百万": 10 ** 6, "十万": 10 ** 5, "万": 10 ** 4, "千": 1000, "百": 100, "K": 1000, "M": 10 ** 6}
+_HOLDS = {"<": lambda a, b: a < b, ">": lambda a, b: a > b, "=": lambda a, b: a == b, "<=": lambda a, b: a <= b,
+          ">=": lambda a, b: a >= b, "<>": lambda a, b: a != b}
+
+
+@lru_cache(maxsize=512)
+def _format_sections(number_format):
+    """[(condition or None, divisor, unit written behind the digits or None)] of a number format."""
+    sections, tokens, condition = [], [], None
+
+    def close():
+        places = [at for at, (kind, _) in enumerate(tokens) if kind == "digit"]
+        if not places:
+            sections.append((condition, 1, None))
+            return
+        point = next((at for at, (kind, _) in enumerate(tokens) if kind == "point"), None)
+        whole = [at for at in places if point is None or at < point]
+        divisor, last = 1, whole[-1] if whole else None
+        # A comma behind the last digit divides by a thousand each.
+        at = places[-1] + 1
+        for start in {at, last + 1 if last is not None else at}:
+            while start < len(tokens) and tokens[start][0] == "comma":
+                divisor, start = divisor * 1000, start + 1
+        # A point that is only text (0!.0000, 0"."0000) shifts the number by the digits behind it.
+        dot = next((at for at, (kind, text) in enumerate(tokens) if kind == "text" and text.strip() in (".", "．")
+                    and whole and whole[0] < at < whole[-1]), None)
+        if dot is not None:
+            divisor *= 10 ** sum(at > dot for at in whole)
+        tail = re.sub(r"[\s()（）+-]", "", "".join(text for kind, text in tokens[places[-1] + 1:] if kind == "text"))
+        unit = _UNIT_LITERAL.fullmatch(tail) if tail else None
+        word = unit and (unit[1] or "").upper()
+        sections.append((condition, divisor, Decimal(_UNIT_VALUE[word]) if word else Decimal(1) if unit and tail.endswith("元") else None))
+
+    for match in _FORMAT_TOKEN.finditer(number_format):
+        quoted, escaped, bracket, plain = match.groups()
+        if quoted is not None or escaped is not None:
+            tokens.append(("text", quoted if quoted is not None else escaped))
+        elif bracket is not None:
+            if found := _CONDITION.fullmatch(bracket):
+                condition = found[1], Decimal(found[2])
+        elif plain == ";":
+            close()
+            tokens, condition = [], None
+        elif plain is not None:
+            tokens.append((("digit" if plain in "0#?" else "comma" if plain == "," else "point" if plain == "."
+                            else "text" if ord(plain) > 127 else "other"), plain))
+    close()
+    return tuple(sections)
+
+
+def shown_scale(number_format, value):
+    """(divisor, unit) of what a workbook shows for a number: 100000 under 0!.0000 stands as 10.0000, a divisor of 10,000;
+    unit is the scale of a word the format writes behind the digits (万), None where it writes none."""
+    if not number_format or number_format == "General" or not re.search(r'[,!\\"]|[^\x00-\x7f]', number_format):
+        return 1, None
+    sections = _format_sections(number_format)
+    if any(condition for condition, *_ in sections):
+        chosen = next((section for section in sections if section[0] is None or _HOLDS[section[0][0]](value, section[0][1])), sections[-1])
+    else:
+        chosen = sections[1 if value < 0 and len(sections) > 1 else 2 if value == 0 and len(sections) > 2 else 0]
+    return chosen[1:]
+
+
+def held_factor(number_format, value, factor):
+    """What a number a cell holds is multiplied by to give yuan where its format shows another number or a unit of its
+    own: ``factor`` is the heading's. The shown number and its unit count; None where they and the heading disagree."""
+    divisor, unit = shown_scale(number_format, value)
+    if divisor == 1 and unit is None:
+        return factor
+    if unit is not None and unit != factor and factor != 1:
+        return None
+    if divisor == 1:
+        return factor if unit == factor else None
+    return Decimal(1) if (unit if unit is not None else factor) == divisor else None

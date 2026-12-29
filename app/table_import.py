@@ -8822,8 +8822,31 @@ def _written_cny(value):
     return mark is not None and (mark["lead"] or mark["trail"]).lower() in {"rmb", "cny"} and _read_spelling(1)
 
 
+def _shown_factor(value, candidate):
+    """The factor of an amount cell whose number format shows another number than the cell holds, else the candidate's own."""
+    number = _raw(value)
+    if (type(number) not in (int, float, Decimal) or not number or candidate["factor"] is None
+            or not table_structure_reading.clocks_and_parties()):
+        return candidate["factor"]
+    return table_row_doubts.held_factor(value.number_format, number, candidate["factor"])
+
+
+def _shown_otherwise(row, candidates):
+    """Why the amounts of a row have no certain unit: a number format shows another number than its cell holds."""
+    for field in _FOOTER_MONEY_FIELDS:
+        for item in candidates.get(field, ()):
+            value = _value(row, item)
+            if (isinstance(value, _WorkbookValue) and item.get("factor") is not None and item.get("index") is not None
+                    and _shown_factor(value, item) is None):
+                return (f"第 {item['index'] + 1} 列单元格里的数是 {_text(value)}，按原表的数字格式显示成别的数或另带单位，"
+                        "与表头写的单位合不上，金额单位不能确定，本行未计入资金统计，待核。")
+    return None
+
+
 def _money(value, candidate):
     """Read an amount cell exactly; an ordinary spelling the historical grammar rejects is read in it."""
+    if isinstance(value, _WorkbookValue) and (factor := _shown_factor(value, candidate)) != candidate["factor"]:
+        candidate = {**candidate, "factor": factor}
     amount, error = _historical_money(value, candidate)
     if error != "invalid_amount" or (plain := _plain_amount(_text(value))) is None:
         return amount, error
@@ -19092,6 +19115,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         f"第 {column + 1} 列写「{mark}」" for column, mark in sorted(dittos.items())) + "，不是账号，不能确定与上一行是同一账户，本行未计入资金统计，待核。"
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
+                if structure and result is None and reason == "unknown_unit" and (shown := _shown_otherwise(money_row, row_candidates)):
+                    parsed_details["reason"] = shown
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,

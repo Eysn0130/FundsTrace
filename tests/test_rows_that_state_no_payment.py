@@ -266,3 +266,42 @@ def test_cells_that_only_look_like_a_ditto_stay(book):
         counted, waits, records = book([ROWS[0], with_cells(ROWS[1], party=party, name=name)])
         assert counted[3] == (OWN, "-40.00", party) and not waits, name
         assert "ditto" not in records[3]["details"].get("table_structure_basis", ""), name
+
+
+# Number formats that show another number ----------------------------------------------------------------------------------
+
+def scaled(heading, number_format, values=(100000, 400000), balance=False):
+    """A workbook of numbers under one format; the balance runs on under the same one, else is blank."""
+    head = [heading if name == "交易金额" else "账户余额" + heading[4:] if name == "账户余额" else name for name in HEAD]
+    left, rows, formats = 5_000_000, [], {}
+    for at, value in enumerate(values):
+        left += value
+        rows.append([OWN, day(at + 5), value, "进", PARTY, "虚构公司", left if balance else "", "转账"])
+        formats.update({(at + 2, 3): number_format, **({(at + 2, 7): number_format} if balance else {})})
+    return xlsx_of(head, *rows, formats=formats)
+
+
+def test_a_format_that_shows_the_unit_of_the_heading_counts_what_the_cell_holds(book):
+    for heading, number_format in (("交易金额(万元)", "0!.0000"), ("交易金额(万元)", '0"."0000'), ("交易金额(万元)", '0!.0,"万"'),
+                                   ("交易金额", '0!.0,"万"'), ("交易金额", '[>=10000]0!.0,"万元";0.00"元"'), ("交易金额(千元)", "#,##0.00,")):
+        for balance in (False, True):
+            counted, waits, _ = book(scaled(heading, number_format, balance=balance), "a.xlsx")
+            assert amounts(counted) == {2: "100000.00", 3: "400000.00"} and not waits, (heading, number_format, balance)
+
+
+def test_ordinary_formats_change_nothing(book):
+    for number_format in ("General", "0.00", "#,##0.00", '#,##0.00"元"', "#,##0.00_);[Red](#,##0.00)", '_ ¥* #,##0.00_ ;_ ¥* -#,##0.00_ ;_ ¥* "-"??_ ;_ @_ ',
+                          '0"万"0000', "000,000.00"):
+        counted, waits, _ = book(scaled("交易金额", number_format), "a.xlsx")
+        assert amounts(counted) == {2: "100000.00", 3: "400000.00"} and not waits, number_format
+    for number_format in ("0.00", '0.00"万"', '#,##0.00"万元"'):
+        counted, waits, _ = book(scaled("交易金额(万元)", number_format, (10, 40)), "a.xlsx")
+        assert amounts(counted) == {2: "100000.00", 3: "400000.00"} and not waits, number_format
+
+
+def test_a_format_at_odds_with_the_heading_waits(book):
+    for heading, number_format in (("交易金额", "0!.0000"), ("交易金额", "#,##0,"), ("交易金额", '0.00"万"'), ("交易金额(万元)", '0.00"元"'),
+                                   ("交易金额(万元)", "#,##0,"), ("交易金额(千元)", '0!.0,"万"')):
+        counted, waits, _ = book(scaled(heading, number_format), "a.xlsx")
+        assert not counted and sorted(waits) == [2, 3], (heading, number_format)
+        assert waits[2][0] == "unknown_unit" and "数字格式" in waits[2][1], (heading, number_format)
