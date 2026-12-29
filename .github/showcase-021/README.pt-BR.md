@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Acompanhe as transferências no seu computador e confira cada lançamento no extrato original.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Vídeo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Vídeo</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="Janela inteira com uma seta turquesa no grafo à esquerda e a opção de permissões em destaque no menu do Agent à direita." width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
-<p align="center"><sub>Há uma ligação selecionada à esquerda. À direita, o menu do Agent está aberto. Interface em chinês. Todas as transações exibidas são fictícias.<br><a href="assets/commands.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Comandos do Agent</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Demonstração completa</a></sub></p>
+<p align="center"><sub>Uma seta selecionada à esquerda, duas transferências para conferir à direita.<br>Gravação da interface em chinês com dados fictícios. O Agente reproduz um diálogo preparado. O tempo exibido não mede a velocidade do modelo.<br><a href="assets/answer.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Ver o diálogo com o Agente</a></sub></p>
 
 ## O Agent ao lado do grafo
 
@@ -16,9 +16,18 @@ Com o grafo à vista, peça ao Agent que encontre movimentações de um dia, con
 
 O modelo escolhe a consulta. O programa calcula os valores. Só modelos locais autorizados a ler o caso inteiro podem usar as ferramentas de consulta do espaço de análise. A busca pode incluir transações fora do grafo.
 
+<details>
+<summary>Abra o menu de comandos do Agente para conferir as permissões.</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="Janela inteira com uma seta turquesa no grafo à esquerda e a opção de permissões em destaque no menu do Agent à direita." width="1200"></picture></a></p>
+
+<p align="center"><sub>Há uma ligação selecionada à esquerda. À direita, o menu do Agent está aberto.<br><a href="assets/commands.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Ver gravação</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Com uma conexão selecionada à esquerda, o Agent é aberto à direita. A pergunta é digitada, mas não é enviada." width="1200"></picture></a></p>
 
 <p align="center"><sub>O modo de somente leitura foi escolhido manualmente. A pergunta ainda é um rascunho.<br><a href="assets/agent.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Ver gravação</a></sub></p>
+
+</details>
 
 > Por padrão, o Agent tem permissões completas, inclusive para acessar arquivos locais e a rede. Modelos externos, plugins e serviços MCP podem transmitir conteúdo para fora do computador. Confira as permissões, os destinatários e os dados envolvidos antes de ativá-los.
 
@@ -129,7 +138,7 @@ O 2+1 depende da compilação para Windows, dos modelos locais e das configuraç
 
 Antes de compartilhar uma exportação, confira os campos sensíveis e as transações ligadas às conexões ocultas. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 
-A interface em chinês foi gravada com dados fictícios na prévia local do código 0.2.1. Consulte a página de downloads para ver quais versões podem ser instaladas. <a href="assets/walkthrough.mp4?raw=1">Demonstração completa</a>
+A interface em chinês foi gravada com dados fictícios na prévia local do código 0.2.1. Consulte a página de downloads para ver quais versões podem ser instaladas.
 
 ## Usar no Windows
 

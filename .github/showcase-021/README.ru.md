@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Справка</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Обзор</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Справка</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Обзор</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="Полное окно с выделенной бирюзовой стрелкой на графе слева. В меню Agent справа выделены разрешения." width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="1200"></a></p>
 
-<p align="center"><sub>Слева выбрана связь, справа открыто меню Agent. Интерфейс на китайском языке. Все операции на экране вымышлены.<br><a href="assets/commands.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Команды Agent</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Полная демонстрация</a></sub></p>
+<p align="center"><sub>Слева выбрана одна связь, справа можно сверить два перевода.<br>Запись китайского интерфейса с вымышленными данными. Показан заранее составленный диалог. По времени на экране нельзя судить о скорости модели.<br><a href="assets/answer.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Посмотреть диалог с агентом</a></sub></p>
 
 ## Панель Agent рядом с графом
 
@@ -16,9 +16,18 @@
 
 Модель выбирает запрос, а суммы рассчитывает программа. Инструменты запросов на холсте доступны только локальной модели с разрешением на чтение всего дела. В выборку могут войти операции за пределами графа.
 
+<details>
+<summary>Откройте меню команд агента и проверьте разрешения.</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="Полное окно с выделенной бирюзовой стрелкой на графе слева. В меню Agent справа выделены разрешения." width="1200"></picture></a></p>
+
+<p align="center"><sub>Слева выбрана связь, справа открыто меню Agent.<br><a href="assets/commands.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Запись действий</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Слева выбрана связь. Справа открывают Agent и набирают вопрос, не отправляя его." width="1200"></picture></a></p>
 
 <p align="center"><sub>Режим «Только просмотр» выбран вручную. Вопрос остался в черновике.<br><a href="assets/agent.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Запись действий</a></sub></p>
+
+</details>
 
 > По умолчанию у помощника полный доступ, в том числе к локальным файлам и сети. Внешние модели, плагины и службы MCP могут передавать данные за пределы компьютера. До включения проверьте разрешения, получателя и состав данных.
 
@@ -129,7 +138,7 @@
 
 Перед передачей файла проверьте конфиденциальные поля и операции по скрытым связям. <a href="../../docs/workspace-guide.md">Рабочее пространство</a>
 
-Китайский интерфейс записан в режиме просмотра на вымышленных данных из исходников 0.2.1. Доступные для установки версии перечислены на странице загрузки. <a href="assets/walkthrough.mp4?raw=1">Полная демонстрация</a>
+Китайский интерфейс записан в режиме просмотра на вымышленных данных из исходников 0.2.1. Доступные для установки версии перечислены на странице загрузки.
 
 ## Работа в Windows
 

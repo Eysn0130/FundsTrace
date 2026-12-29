@@ -4,11 +4,11 @@
 
 <p align="center"><strong>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="전체 화면 왼쪽의 그래프에는 선택한 청록색 화살표가, 오른쪽 Agent에는 권한 항목이 강조된 명령 메뉴가 보입니다." width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
 
-<p align="center"><sub>왼쪽에서 이체 경로를 선택하고 오른쪽에서 Agent 명령 메뉴를 열었습니다. 중국어 화면을 촬영했습니다. 화면 속 거래는 모두 합성 데이터입니다.<br><a href="assets/commands.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent 명령 메뉴</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">전체 시연</a></sub></p>
+<p align="center"><sub>왼쪽에서 화살표 하나를 선택하고 오른쪽에서 이체 두 건을 대조합니다.<br>중국어 화면에서 가상 거래 내역으로 녹화했습니다. Agent 대화는 미리 작성한 내용을 재생한 것으로 화면의 시간은 모델 속도와 무관합니다.<br><a href="assets/answer.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Agent 대화 다시 보기</a></sub></p>
 
 ## 그래프 옆에서 Agent에 질문하기
 
@@ -16,9 +16,18 @@
 
 모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.
 
+<details>
+<summary>Agent 명령 메뉴에서 권한을 확인하세요.</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="전체 화면 왼쪽의 그래프에는 선택한 청록색 화살표가, 오른쪽 Agent에는 권한 항목이 강조된 명령 메뉴가 보입니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>왼쪽에서 이체 경로를 선택하고 오른쪽에서 Agent 명령 메뉴를 열었습니다.<br><a href="assets/commands.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">화면 녹화 보기</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="왼쪽 연결선이 선택된 상태에서 오른쪽 Agent를 열고 질문을 입력합니다. 보내지는 않습니다." width="1200"></picture></a></p>
 
 <p align="center"><sub>보기 전용 모드를 직접 선택했습니다. 질문은 아직 보내지 않았습니다.<br><a href="assets/agent.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">화면 녹화 보기</a></sub></p>
+
+</details>
 
 > Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.
 
@@ -129,7 +138,7 @@
 
 내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 
-중국어 화면은 0.2.1 소스에서 합성 데이터 미리 보기를 실행해 촬영했습니다. 설치 가능한 버전은 다운로드 페이지에서 확인하세요. <a href="assets/walkthrough.mp4?raw=1">전체 시연</a>
+중국어 화면은 0.2.1 소스에서 합성 데이터 미리 보기를 실행해 촬영했습니다. 설치 가능한 버전은 다운로드 페이지에서 확인하세요.
 
 ## Windows에서 사용하기
 

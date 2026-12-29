@@ -4,11 +4,11 @@
 
 <p align="center"><strong>手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>公&#8288;式&#8288;サ&#8288;イ&#8288;ト</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>公&#8288;式&#8288;サ&#8288;イ&#8288;ト</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="左の口座グラフに水色の矢印、右の Agent にはコマンドメニューが表示され、権限の項目にフォーカスがあります。" width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
-<p align="center"><sub>左で口座間の線を選び、右で Agent のコマンドメニューを開いています。 中国語の操作画面です。すべて架空の取引データで撮影しています。<br><a href="assets/commands.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent のコマンド</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">操作の全編</a></sub></p>
+<p align="center"><sub>左側の矢印を選び、右側で 2 件の振込を照合。<br>中国語版の画面で架空の明細を使用。Agent の応答は事前に用意した会話の再生で、表示時間はモデルの速度を示すものではありません。<br><a href="assets/answer.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Agent の会話を再生</a></sub></p>
 
 ## グラフの横で Agent に質問
 
@@ -16,9 +16,18 @@
 
 照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。
 
+<details>
+<summary>Agent のコマンドメニューから権限を確認。</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="左の口座グラフに水色の矢印、右の Agent にはコマンドメニューが表示され、権限の項目にフォーカスがあります。" width="1200"></picture></a></p>
+
+<p align="center"><sub>左で口座間の線を選び、右で Agent のコマンドメニューを開いています。<br><a href="assets/commands.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">操作を見る</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="左で線を選ぶと、右で Agent を開いて質問を入力します。まだ送信していません。" width="1200"></picture></a></p>
 
 <p align="center"><sub>手動で閲覧のみに設定しました。質問は未送信です。<br><a href="assets/agent.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">操作を見る</a></sub></p>
+
+</details>
 
 > Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。
 
@@ -129,7 +138,7 @@
 
 書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 
-中国語の画面は 0.2.1 のソースから架空のデータで撮影しました。インストールできるバージョンはダウンロードページをご覧ください。 <a href="assets/walkthrough.mp4?raw=1">操作の全編</a>
+中国語の画面は 0.2.1 のソースから架空のデータで撮影しました。インストールできるバージョンはダウンロードページをご覧ください。
 
 ## Windows で使う
 

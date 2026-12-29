@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Démo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Démo</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="Sur le bureau complet, une flèche turquoise est sélectionnée à gauche. Le menu de l’Agent met en évidence les autorisations à droite." width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
 
-<p align="center"><sub>Une liaison est sélectionnée à gauche. Le menu de l’Agent est ouvert à droite. Interface en chinois. Toutes les opérations présentées sont fictives.<br><a href="assets/commands.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Commandes de l’Agent</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Démonstration complète</a></sub></p>
+<p align="center"><sub>Une flèche sélectionnée à gauche, deux virements à vérifier à droite.<br>Capture de l’interface chinoise avec des données fictives. L’Agent rejoue un échange préparé. Le temps affiché ne mesure pas la vitesse du modèle.<br><a href="assets/answer.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Revoir l’échange avec l’Agent</a></sub></p>
 
 ## L’Agent à côté du graphe
 
@@ -16,9 +16,18 @@ Gardez le graphe à l’écran et demandez à l’Agent de retrouver les opérat
 
 Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seuls les modèles locaux autorisés à lire l’ensemble du dossier peuvent interroger les données du canevas. La recherche peut inclure des opérations absentes du graphe.
 
+<details>
+<summary>Ouvrez le menu des commandes de l’Agent pour vérifier les autorisations.</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="Sur le bureau complet, une flèche turquoise est sélectionnée à gauche. Le menu de l’Agent met en évidence les autorisations à droite." width="1200"></picture></a></p>
+
+<p align="center"><sub>Une liaison est sélectionnée à gauche. Le menu de l’Agent est ouvert à droite.<br><a href="assets/commands.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Une liaison est sélectionnée à gauche. À droite, une question est saisie dans le volet Agent sans être envoyée." width="1200"></picture></a></p>
 
 <p align="center"><sub>Le mode lecture seule a été choisi manuellement. La question n’a pas été envoyée.<br><a href="assets/agent.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Voir l’enregistrement</a></sub></p>
+
+</details>
 
 > Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.
 
@@ -129,7 +138,7 @@ Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configur
 
 Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 
-L’interface chinoise a été capturée à partir des sources 0.2.1 en mode de démonstration avec des données fictives. Consultez la page de téléchargement pour connaître les versions disponibles. <a href="assets/walkthrough.mp4?raw=1">Démonstration complète</a>
+L’interface chinoise a été capturée à partir des sources 0.2.1 en mode de démonstration avec des données fictives. Consultez la page de téléchargement pour connaître les versions disponibles.
 
 ## Utiliser FundsTrace sous Windows
 

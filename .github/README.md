@@ -4,11 +4,11 @@
 
 <p align="center"><strong>在本机看资金流向，沿连线查回原始账单。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/walkthrough.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/agent.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
 
-<p align="center"><a href="showcase-021/assets/commands.webp"><img src="showcase-021/assets/agent-desktop.webp" alt="循迹完整桌面。左侧账户图谱中一条箭头呈青色，右侧 Agent 已展开命令菜单，焦点停在权限一项。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/answer.webp"><img src="showcase-021/assets/answer-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
-<p align="center"><sub>左侧选中转账关系，右侧展开 Agent 命令菜单。 中文界面实拍，使用合成数据。<br><a href="showcase-021/assets/commands.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/commands-motion.webp?raw=1">Agent 命令菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/walkthrough.mp4?raw=1">完整操作演示</a></sub></p>
+<p align="center"><sub>左侧选中一条连线，右侧对照两笔转账。<br>中文界面实拍，使用合成账单。Agent 回复为预写会话回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/answer.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/agent.mp4?raw=1">看 Agent 回放</a></sub></p>
 
 ## 图谱旁的 Agent
 
@@ -16,9 +16,18 @@
 
 模型选择查询工具，程序负责计算金额。画布的案件查询工具只对获准读取全案的本机模型开放，查询可能包括图外流水。
 
+<details>
+<summary>打开 Agent 的命令菜单，检查当前权限。</summary>
+
+<p align="center"><a href="showcase-021/assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/commands-motion.webp"><img src="showcase-021/assets/commands.webp" alt="循迹完整桌面。左侧账户图谱中一条箭头呈青色，右侧 Agent 已展开命令菜单，焦点停在权限一项。" width="1200"></picture></a></p>
+
+<p align="center"><sub>左侧选中转账关系，右侧展开 Agent 命令菜单。<br><a href="showcase-021/assets/commands.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/commands-motion.webp?raw=1">操作录像</a></sub></p>
+
 <p align="center"><a href="showcase-021/assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/askdraft.webp"><img src="showcase-021/assets/agent.webp" alt="左侧是选中的连线，右侧打开 Agent 后输入问题，停在发送前。" width="1200"></picture></a></p>
 
 <p align="center"><sub>演示时手动选择了「仅可查看」。问题已输入，未发送。<br><a href="showcase-021/assets/agent.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/askdraft.webp?raw=1">操作录像</a></sub></p>
+
+</details>
 
 > 助手初始设置为「完全权限」，可访问本机文件和网络。外部模型、插件和 MCP 服务可能把内容发出本机。启用前请核对权限、接收方和发送范围。
 
@@ -129,7 +138,7 @@
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 
-循迹 FundsTrace 的中文界面实拍来自 0.2.1 源码的合成预览。可安装版本以下载页为准。 <a href="showcase-021/assets/walkthrough.mp4?raw=1">完整操作演示</a>
+循迹 FundsTrace 的中文界面实拍来自 0.2.1 源码的合成预览。可安装版本以下载页为准。
 
 ## 在 Windows 上使用
 

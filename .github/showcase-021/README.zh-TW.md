@@ -4,11 +4,11 @@
 
 <p align="center"><strong>在本機查看資金流向，沿連線查回原始對帳單。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="循迹完整桌面。左側關係圖中有一支青色箭頭，右側 Agent 的命令選單已展開，焦點停在權限。" width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
-<p align="center"><sub>左側選取轉帳關係，右側開啟 Agent 命令選單。 簡體中文介面實拍，使用合成資料。<br><a href="assets/commands.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent 命令選單</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">完整操作演示</a></sub></p>
+<p align="center"><sub>左側選取一條連線，右側核對兩筆轉帳。<br>簡體中文介面實錄，採用模擬帳單。Agent 回覆是預先寫好的對話重播，畫面上的時間不代表模型速度。<br><a href="assets/answer.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">觀看 Agent 對話重播</a></sub></p>
 
 ## 關係圖旁的 Agent
 
@@ -16,9 +16,18 @@
 
 模型選擇查詢工具，金額由程式計算。畫布的案件查詢工具只開放給獲准讀取全案的本機模型。查詢範圍可能包含畫布外的交易。
 
+<details>
+<summary>開啟 Agent 的指令選單，檢查目前的權限。</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="循迹完整桌面。左側關係圖中有一支青色箭頭，右側 Agent 的命令選單已展開，焦點停在權限。" width="1200"></picture></a></p>
+
+<p align="center"><sub>左側選取轉帳關係，右側開啟 Agent 命令選單。<br><a href="assets/commands.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">操作錄影</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="左側選取連線，右側開啟 Agent 並輸入問題，停在送出前。" width="1200"></picture></a></p>
 
 <p align="center"><sub>此處手動選擇了「仅可查看」。問題已輸入，尚未送出。<br><a href="assets/agent.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">操作錄影</a></sub></p>
+
+</details>
 
 > 助手預設為「完全权限」，可以存取本機檔案與網路。外部模型、外掛程式和 MCP 服務可能將內容傳出電腦。啟用前請確認權限、接收方與傳送範圍。
 
@@ -129,7 +138,7 @@
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 
-簡體中文介面實拍取自 0.2.1 原始碼的合成預覽。可安裝的版本請以下載頁為準。 <a href="assets/walkthrough.mp4?raw=1">完整操作演示</a>
+簡體中文介面實拍取自 0.2.1 原始碼的合成預覽。可安裝的版本請以下載頁為準。
 
 ## 在 Windows 上使用循迹
 

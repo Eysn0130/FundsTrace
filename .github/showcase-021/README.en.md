@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Trace payments on your PC, right back to the original statement.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/walkthrough.mp4?raw=1"><strong>Tour</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Tour</strong></a></p>
 
-<p align="center"><a href="assets/commands.webp"><img src="assets/agent-desktop.webp" alt="The entire desktop. A turquoise arrow is selected on the account graph. In the Agent panel on the right, the command menu is open with Permissions highlighted." width="1200"></a></p>
+<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
-<p align="center"><sub>A transfer link is selected on the left. The Agent menu is open on the right. Chinese interface, captured using synthetic data.<br><a href="assets/commands.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Agent commands</a> &nbsp;·&nbsp; <a href="assets/walkthrough.mp4?raw=1">Full walkthrough</a></sub></p>
+<p align="center"><sub>One selected arrow on the left, two transfers to check on the right.<br>Recorded in the Chinese interface with synthetic data. The Agent replays a scripted exchange. The time shown does not measure model speed.<br><a href="assets/answer.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Watch the Agent replay</a></sub></p>
 
 ## Ask the Agent
 
@@ -16,9 +16,18 @@ Keep the graph in view while you ask the assistant to find transfers by date, ch
 
 The model selects a query. The software calculates the amounts. The canvas query tools require a local model authorized to read the entire case. That can include transactions outside the canvas.
 
+<details>
+<summary>Open the Agent command menu to check permissions.</summary>
+
+<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="The entire desktop. A turquoise arrow is selected on the account graph. In the Agent panel on the right, the command menu is open with Permissions highlighted." width="1200"></picture></a></p>
+
+<p align="center"><sub>A transfer link is selected on the left. The Agent menu is open on the right.<br><a href="assets/commands.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Watch the recording</a></sub></p>
+
 <p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="With a link selected on the left, the Agent opens on the right. A question is typed and left unsent." width="1200"></picture></a></p>
 
 <p align="center"><sub>View only was selected manually. The question is still a draft.<br><a href="assets/agent.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Watch the recording</a></sub></p>
+
+</details>
 
 > The assistant starts with full permissions, including access to local files and the network. External models, plugins and MCP services may send content off your computer. Check permissions, recipients and the scope of any transfer before you enable them.
 
@@ -129,7 +138,7 @@ FundsTrace must reread and verify the source before accepting a result. Anything
 
 Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 
-The Chinese interface was captured using the synthetic preview from the 0.2.1 source. See the downloads page for available builds. <a href="assets/walkthrough.mp4?raw=1">Full walkthrough</a>
+The Chinese interface was captured using the synthetic preview from the 0.2.1 source. See the downloads page for available builds.
 
 ## Using FundsTrace on Windows
 
