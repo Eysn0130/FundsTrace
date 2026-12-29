@@ -90,3 +90,22 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
 ```
 
 **Decision at this pin** · Baseline agrees. Both reviews failed to complete. No runtime candidate declared yet. No adoption.
+
+## Cloud 5 v1 control · independent receipt decision
+
+Cloud 2 source `5e1395a5c45507fee9d13d0c808ec65ef10fd45a`. Cloud 5 handoff `9e654f75a18b265c6dcdea3eb208ca6a8081d1bf`, blob `663725a8a40c5b1bad90559e45942ecc970b040d`. Its [preliminary receipt](https://github.com/Eysn0130/FundsTrace/blob/9e654f75a18b265c6dcdea3eb208ca6a8081d1bf/research/cloud_ai_runtime/evidence/ft25_v1_ab.json) SHA-256 `83ef9f0147fb5644deda8755a40db94c06341d7766e293092a3e498baee1fdf9` describes observer `781abcdfc90e3e31bb61e00fec85da95fe5459b1`. Run [the read-only check](peer_control.py) against the public artifact.
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/Eysn0130/FundsTrace/contents/research/cloud_ai_runtime/evidence/ft25_v1_ab.json?ref=9e654f75a18b265c6dcdea3eb208ca6a8081d1bf' \
+  | python -B -m research.cloud_2p1.phase2.know_v1.peer_control
+```
+
+The receipt binds six first responses, exact single and paired JSON, all source digests, host inputs, b12548-f8caa5ea3 processes by PID, start tick, port and parent, and the unchanged deadline. This checks reported transport consistency only. The remote worker was not observed from this VM.
+
+|case|first identical sends in two arm|elapsed s|delivery and close|decision|
+|---|---:|---:|---|---|
+|issuer|4|75.90|one blind chat, zero tools, no investigative hand-in|incomplete. Procedure mismatch on the peer mount. A matched blind result cannot substitute for investigation.|
+|window|7|648.11|ten chats, eight results, final balance recount, matched investigation|review_vote_unmeasured. No verified financial authority.|
+
+The window's first schema result matches by name, arguments and result. Its live call ID differs. The next two summaries match by arguments but differ from the archive by result. The fourth drill also has changed arguments. Preserve these differences. Do not infer semantic equivalence, correctness, or an optimization effect from a faster run. No candidate identified at this pin. The local resources tree is `7f5b62511e120cd2758d05a8b5949fd1b8b4224e` and the issuer Skill SHA-256 is `87ea1412c726174e78e920fc3123eed14c552470e115b1727b01a40eeddbcd62`. Retain it. No model write approved.
