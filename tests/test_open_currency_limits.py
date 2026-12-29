@@ -313,20 +313,20 @@ def test_a_foreign_flag_below_a_second_header_row_is_still_a_flag():
 def test_an_account_block_in_a_foreign_currency_leaves_a_blank_currency_column_open(currency):
     assert _sheet_of([_FLAGGED + ",币种", _paid(2, "贷", "100.00", "1100.00", ","), _paid(3, "借", "50.00", "1050.00", ","),
                       _BLOCK_TITLE + ",", f"2020-01-01,6222000000000002,合成户,{currency},1000.00,,,",
-                      _paid(4, "贷", "10.00", "1060.00", ","), _paid(5, "借", "20.00", "1040.00", ",")]) == ["币种待定"] * 4
+                      _paid(4, "贷", "10.00", "1060.00", ","), _paid(5, "借", "20.00", "1040.00", ",")]) == ["币种待定"] * 2  # Below an unknown heading the rows wait.
 
 
 @pytest.mark.parametrize("currency", ["HKD", "美元"])
 @pytest.mark.parametrize("named", [True, False])
-def test_payments_below_an_account_block_count_only_where_each_names_its_account(currency, named):
-    """Where the account stands only above the table the block may have changed it; a further line of the block is no payment."""
+def test_payments_below_an_account_block_wait(currency, named):
+    """The block's title may head another table: the rows below it wait, though each names its account. Where the account stands only above the table the block may have changed it; a further line of the block is no payment."""
     own = "6222000000000001," if named else ""
     def paid(day, amount, balance):
         return f"2026-01-0{day} 10:00:00,{own}622200000000900{day},贷,{amount},{balance},转账,"
     head = _FLAGGED if named else _FLAGGED.replace("本方账号,", "")
     block = [_BLOCK_TITLE + ",", f"2020-01-01,6222000000000002,合成户,{currency},1000.00,,,"]
     lines = ["账号：6222000000000001", head + ",币种", paid(2, "100.00", "1100.00"), paid(3, "50.00", "1150.00"), *block, paid(4, "10.00", "1160.00"), paid(5, "20.00", "1180.00")]
-    assert len(_sheet_of(lines)) == (4 if named else 2)
+    assert len(_sheet_of(lines)) == 2
     assert not named or set(_sheet_of(lines)) == {"币种待定"}
     assert len(_sheet_of([*lines[:6], f"2020-01-02,6222000000000003,合成户,{currency},2000.00,,,", *lines[6:]])) == 2
 
