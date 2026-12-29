@@ -405,6 +405,13 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportUnreadRegion(ContractModel):
+    """The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read."""
+    member_path: str
+    source_row: int  # the first of them
+    rows: int
+
+
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
@@ -493,6 +500,7 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    unread_regions: list[ImportUnreadRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
     member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)

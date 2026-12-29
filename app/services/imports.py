@@ -2007,6 +2007,14 @@ def _table_summary(plan, filename=None):
     headerless = {document["member_path"]: document for document in plan["documents"]
                   if "role" not in document and document.get("header_row") is None
                   and (document.get("sheet") or table_archive.archived_text(document, filename))}
+    # Tables of a file or sheet whose own heading the rules do not know: their rows wait, and the list says where.
+    regions = {}
+    if stats["reason_counts"].get("ambiguous_region_header"):
+        for record in (records.select(disposition="unresolved") if isinstance(records, StagedSequence) else records):
+            if record["reason_code"] == "ambiguous_region_header":
+                found = regions.setdefault(record["member_path"], {
+                    "member_path": record["member_path"], "source_row": int(record["source_row"]), "rows": 0})
+                found["rows"] += 1
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
@@ -2041,6 +2049,7 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"unread_regions": list(regions.values())} if regions else {}),
             **({"member_repeats": [{"member_path": path, "filename": name, **({"archive": archive} if archive else {}),
                                     "source_member": member}
                                    for path, (name, archive, member) in sorted(plan[evidence_resolution.MEMBER_REPEATS].items())]}

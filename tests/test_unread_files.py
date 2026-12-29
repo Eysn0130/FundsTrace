@@ -96,3 +96,19 @@ def test_a_sheet_that_was_not_read_is_called_a_sheet(client, make_case):
     case_figures, batches, cover = shown(client, case)
     assert case_figures == (8, 2, 0) and batches == [(8, 2, 0)]
     assert cover["unread_sheets"] == 1 and not {"unread_files", "unread_file_records"} & set(cover)
+
+
+def test_a_table_under_an_unclear_heading_below_a_good_one_is_named_with_its_place(client, make_case):
+    two = "\n".join([
+        "date,payer_account,payee_account,amount,extra1,extra2", f"2026-01-01,{OWN},{OTHER},1.23,,",
+        # Headings and a payment's values in one row: which columns the rows below it have is not known.
+        "2026-01-02,payee_account,payer_account,100,date,amount", f"2026-01-04,{OWN},{OTHER},99.00,2026-01-03,2.34"])
+    case = make_case("SYN below")
+    item = bring_in(client, case, "a.zip", zipped(**{"好.csv": payments(8), "两张.csv": two}))
+    summary = item["result"]["table_summary"]
+    assert summary["unread_regions"] == [{"member_path": "两张.csv", "source_row": 3, "rows": 2}] and "member_failures" not in summary
+    # They are rows without a meaning, not a file, in every figure.
+    case_figures, batches, cover = shown(client, case)
+    assert case_figures == (9, 2, 0) and batches == [(9, 2, 0)] and not cover["financial_interpretation_complete"]
+    case = make_case("SYN good")
+    assert "unread_regions" not in bring_in(client, case, "b.csv", payments(8).encode())["result"]["table_summary"]

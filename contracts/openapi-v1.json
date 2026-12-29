@@ -10290,6 +10290,31 @@
         "title": "ImportTrialColumnCheck",
         "type": "object"
       },
+      "ImportUnreadRegion": {
+        "additionalProperties": false,
+        "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
+        "properties": {
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "rows"
+        ],
+        "title": "ImportUnreadRegion",
+        "type": "object"
+      },
       "IntakeMaterial": {
         "additionalProperties": false,
         "properties": {
@@ -13357,6 +13382,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "unread_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportUnreadRegion"
+            },
+            "title": "Unread Regions",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",
