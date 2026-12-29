@@ -3317,6 +3317,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
+    if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and _shop_statement(headers, found, region_rows):
+        found["trade_time"][0]["shop_statement"] = next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
+        for field in ("self_account", "self_card"):
+            found.pop(field, None)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
@@ -3563,6 +3567,62 @@ def _row_counters(found, region_rows):
             del found["trade_no"]
             if times:
                 found["trade_time"] = [{**item, "row_count": items[0]["index"]} for item in found["trade_time"]]
+
+
+_SHOP_HEADING = re.compile(r"(?:特约|收单|交易)?商[户戶](?:编号|编码|号码?|代码|id|名称?|全称|简称)?|merchant(?:id|no|name|number|code)?", re.I)
+_SAID_OWN = re.compile("本方|本端|我方|本行|主账号|主卡|查询|本人|own", re.I)
+
+
+def _shop_figure(cell):
+    text = re.sub(r"[\s,¥￥]", "", unicodedata.normalize("NFKC", _text(cell)))
+    return Decimal(text) if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", text) else None
+
+
+def _shop_statement(headers, found, region_rows):
+    """Whether the cards in the only own-account column may be the customers of one shop, whose statement it is
+    (2026-12-29): each would then receive the money paid to the shop.
+
+    One shop stands on nearly every row while the card changes, and nothing proves whose book it is: a heading that says
+    本方, a further own column that stays the same, one holder's name, a card named above the table, or a balance that
+    runs on for each card. One row alone proves nothing either."""
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
+    if not own or not found.get("trade_time") or any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for item in own):
+        return False
+    shops = [index for index, header in enumerate(headers) if _SHOP_HEADING.fullmatch(_norm(_text(header)))]
+    holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in {"持卡人", "持卡人姓名", "持卡人名称", "户名", "姓名", "客户名称", "客户姓名", "账户名称", "账户名"}]
+    if not shops:
+        return False
+    rows, first = region_rows[:2]
+    paid, filled, one, names, numbers = 0, 0, {}, set(), defaultdict(set)
+    amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
+    last, steps = {}, []
+    for row, words in _region_rows(rows, first):
+        if words or not row or not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            continue
+        paid += 1
+        told = {index: text for index in shops if index < len(row) and (text := _text(row[index])) and not _no_entry(text)}
+        filled += bool(told)
+        for index, text in told.items():
+            if one.setdefault(index, text) != text:
+                return False  # Two shops: these are the payments of the cards.
+        names.update(_norm(text) for index in holders if index < len(row) and (text := _text(row[index])) and not _no_entry(text))
+        for item in own:
+            if text := _text(_value(row, item)):
+                numbers[item["index"]].add(re.sub(r"[\s\-]", "", text))
+        if found.get("balance"):
+            key = tuple(_text(_value(row, item)) for item in own)
+            money = {abs(value) for item in amounts if (value := _shop_figure(_value(row, item)))}
+            held = _shop_figure(_value(row, found["balance"][0]))
+            if held is not None:
+                if key in last and last[key][0] != held:
+                    steps.append(abs(held - last[key][0]) in money | last[key][1])
+                last[key] = held, money
+    if not paid or filled * 5 < paid * 4 or any(len(numbers[item["index"]]) == 1 for item in own) and paid > 1:
+        return False
+    if paid > 1 and len(names) == 1 or steps and sum(steps) * 5 >= len(steps) * 4:
+        return False
+    above = {re.sub(r"\D", "", run) for row in rows[:first - 1] for cell in row or () for run in re.findall(r"\d[\d \-]{7,}\d", _text(cell))}
+    return not any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers)
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -18378,6 +18438,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             actual_mode = region_mode or _shape(candidates, profile)
             own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                            "cells": queried}
+        if (structure and header_no is not None and not own_account and not own_pending
+                and (card := next((item["shop_statement"] for item in candidates.get("trade_time", ()) if "shop_statement" in item), None)) is not None):
+            own_pending = {"field": "self_account", "reason": table_structure_reading.SHOP_STATEMENT, "cells": [
+                {"row": line, "column": card + 1, "value": text} for line, row in enumerate(raw_rows[header_no + 1:header_no + 4], header_no + 2)
+                if row and len(row) > card and (text := _text(row[card]))]}
         if (inherits and identity_complement.active() and header_no is not None and not sections
                 and not own_account and _ranked(candidates)):
             # M1: an own account stated above the header or in the file or
