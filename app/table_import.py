@@ -13406,6 +13406,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 
 
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
+DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
 
 
@@ -14472,7 +14473,8 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None):
+        self.table_accounts = dict(table_accounts or {})
         self.party_uses = dict(party_uses or {})
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
         self.flag_values = {place: {_enum(text): way for text, way in words.items()} for place, words in (flag_values or {}).items()}
@@ -14595,7 +14597,8 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None):
+def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
+                    table_accounts=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -14607,12 +14610,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     original leaves open, after ``flag_values``.
     ``party_uses``: {(member_path, header_row, column): "account", "name", "both" or "none"}, what the user says a column
     left open as the other party's holds (PARTY_USES).
+    ``table_accounts``: {(member_path, header_row): "statement" or "dealings"}, the user's word on whether the account
+    printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts else None)
     try:
         yield
     finally:
@@ -14748,6 +14753,12 @@ def _row_answers(facts):
         return {}
     return {(fact["path"], fact["row"]): way for fact in facts
             if (way := readings.row_directions.get((_member_path(fact["path"]), fact["row"])))}
+
+
+def _table_account(path, header_rows):
+    """What the user said of the account printed above the table with this heading, or None."""
+    readings = _REGION_READINGS.get()
+    return readings.table_accounts.get((_member_path(path), header_rows[-1])) if readings and header_rows else None
 
 
 def _row_answered(path, row):
@@ -19203,6 +19214,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     counter_column = headers.index("交易对手账卡号") + 1
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "reason": f"R{index}C{agent_column} 与 R{index}C{counter_column} 的收付端点未能同时核准，保留原行待核。"}
+                if (result is not None and result.get("self_account") and _table_account(sheet["path"], document["header_rows"]) == "dealings"
+                        and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                    result, disposition, reason = None, "unresolved", "missing_identity"
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": DEALINGS_REASON}
                 if result is not None and (conflict := withdrawal_conflicts.get(index)):
                     header, column, note_row, note_column = conflict
                     if header != document["header_rows"][-1] or actual_mode != "B":
@@ -19525,15 +19540,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
             whose = None
+            if reason == "missing_identity" and _table_account(sheet["path"], document["header_rows"]) == "dealings":
+                details["reason"] = DEALINGS_REASON
             if (disposition == "accepted" and sign_book and result.get("self_account")
                     and not result.get("counter_account") and owed_tables.another_account(sign_book)
+                    and not _table_account(sheet["path"], document["header_rows"])
                     and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
                 account_table = sheet["path"], *document["header_rows"][-1:]
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
-                    {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account")
+                    {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
+                    and not table_amount_sign.user_told(details)
                     and details.get("direction_basis") not in {None, *table_amount_sign.WRITTEN_BASES}
                     and (sheet["path"], *document["header_rows"][-1:]) not in (amount_sign_overrides or {}).get("answered_debts", ())):
                 debt_table = sheet["path"], *document["header_rows"][-1:]

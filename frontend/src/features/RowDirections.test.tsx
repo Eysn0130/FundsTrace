@@ -93,3 +93,22 @@ it('goes on with the rows that moved up when some of a page were answered, and k
   fireEvent.click(screen.getByRole('button',{name:'下一页'}));
   await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(2,expect.any(AbortSignal)));
 });
+
+it('takes whose account stands above a table on the row that asks, and takes the answer back',async()=>{
+  const rows=[{...record(3,'imported'),table_account:{value:null}},record(4,'imported')];
+  const answered=[{...record(3,'unresolved'),table_account:{value:'dealings' as const}},record(4,'unresolved')];
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  const shown=render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行表上方的账号'}) as HTMLSelectElement;
+  expect([screen.getAllByRole('combobox').length,asks.value,[...asks.options].map(item=>item.value)]).toEqual([1,'',['','statement','dealings']]);
+  fireEvent.change(asks,{target:{value:'dealings'}});
+  await waitFor(()=>expect(replaced).toHaveBeenCalledWith(expect.objectContaining({import_id:NEXT,stage:'done'})));
+  expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'account',value:'dealings'}]},expect.any(AbortSignal));
+  shown.unmount();
+  // Where no row of the table counts any more, the column that takes the answer back still stands.
+  render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>({...review(source,answered),counts:{all:2,review:2,accepted:0}}))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const given=await screen.findByRole('combobox',{name:'原始第 3 行表上方的账号'}) as HTMLSelectElement;
+  expect(given.value).toBe('dealings');
+  fireEvent.change(given,{target:{value:''}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'account',value:null}]},expect.any(AbortSignal)));
+});

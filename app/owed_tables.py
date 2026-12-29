@@ -373,6 +373,13 @@ def _books(facts):
     return found
 
 
+def answered_books(rows, answers):
+    """The rows of a table by what an answer reaches: each own account with an answered row, and all the others together."""
+    books = [book for book in _books(rows).values() if any((fact["path"], fact["row"]) in answers for fact in book)]
+    there = {fact["row"] for book in books for fact in book}
+    return [*books, *filter(None, [[fact for fact in rows if fact["row"] not in there]])]
+
+
 def _sides(rows):
     """How often the rows with a balance write either side of it; empty where the column writes anything else."""
     told = Counter()
