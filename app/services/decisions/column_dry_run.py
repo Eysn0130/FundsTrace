@@ -3,27 +3,26 @@
 It measures the judges, the review and the check together. It touches no case and no session: ``keep`` appends to a
 file the caller names, and every record says ``effective: False``. Nothing in the program calls it.
 
-The facts lead. What they prove needs no judge, what they speak against no judge can carry. In between, an answer is
-``supported`` only where the judges (or the review of their dispute) name the same answer as the facts; without a fact
-that would differ if it were wrong, it stays a suggestion to the user.
+The answer about the column says which rows are worth checking and what the user is asked. It settles nothing by
+itself: only a row joined to a payment the case already holds (``column_rows``) is settled, and the others stay open.
+Nothing is taken back later: the joins are worked out again whenever the case changes.
 """
 from collections.abc import Collection, Mapping
 import hashlib
 import json
 from typing import NamedTuple
 
-from . import column_facts, gates
+from . import column_rows, gates
 
-VERSION = "column-dry-run-v1"
-RULE, SUPPORTED, SUGGESTED, OPEN = "rule", "supported", "suggested", "open"
+VERSION = "column-dry-run-v2"
 FORWARD, BACKWARD = "forward", "backward"
 
 
 class Outcome(NamedTuple):
-    state: str
-    answer: str | None
-    reason: str | None  # why it is not settled
-    by: str | None  # "facts", "judges" or "review"
+    answer: str | None  # what the column is, for the check and for the question to the user
+    reason: str | None  # why there is no answer
+    by: str | None  # "judges" or "review"
+    rows: list  # one `column_rows.Row` for each row of the table, empty without an answer the rows can be checked by
 
 
 def judged(first: Mapping[str, Mapping], review: Mapping[str, str] | None, *, threshold: float,
@@ -54,48 +53,27 @@ def judged(first: Mapping[str, Mapping], review: Mapping[str, str] | None, *, th
     return choice, None, "judges" if agreed else "review"
 
 
-def settle(finding: column_facts.Finding, first=None, review=None, *, threshold: float = 0.9,
-           meaning: Mapping[str, str], abstain: Collection[str] = ("OPEN",)) -> Outcome:
-    """What would become of the question. ``meaning`` maps the options that answer it to the answers of the facts;
-    any other option says that the column is something else, which these facts cannot check."""
-    if finding.grade == column_facts.PROVED:
-        return Outcome(RULE, finding.answer, None, "facts")
-    if finding.grade == column_facts.AGAINST:
-        return Outcome(OPEN, None, "facts_against", None)
-    if first is None:
-        return Outcome(OPEN, None, "not_asked", None)
+def settle(rows, statements, whole, first, review=None, *, threshold: float = 0.9, meaning: Mapping[str, str],
+           abstain: Collection[str] = ("OPEN",), book=None, company=None) -> Outcome:
+    """What would become of the question. ``meaning`` maps the options to the answers rows can be checked by; any
+    other option says that the column is something else, and joins no row."""
     choice, reason, by = judged(first, review, threshold=threshold, abstain=abstain)
     if choice is None:
-        return Outcome(OPEN, None, reason, None)
+        return Outcome(None, reason, None, [])
     answer = meaning.get(choice)
-    if finding.grade == column_facts.SUPPORTED:
-        if answer == finding.answer:
-            return Outcome(SUPPORTED, answer, None, by)
-        return Outcome(OPEN, None, "facts_and_words_disagree", None)
-    return Outcome(SUGGESTED, answer or choice, "no_checked_fact", by)
+    found = column_rows.join(rows, statements, whole, answer, book=book, company=company) if answer else []
+    return Outcome(answer or choice, None, by, found)
 
 
 def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def record(question: str, evidence, finding: column_facts.Finding, outcome: Outcome) -> dict:
-    """What is kept: no cell of the original, only its digest, so that the check can be made again on it."""
+def record(question: str, evidence, total: int, outcome: Outcome) -> dict:
+    """What is kept: no cell of the original, only its digest and how many rows ended how, out of all of them."""
     return {"version": VERSION, "effective": False, "question_sha256": digest(question), "evidence_sha256": digest(evidence),
-            "grade": finding.grade, "finding": finding.answer, "facts": {name: count for name, count in sorted(finding.facts.items()) if count},
-            **outcome._asdict()}
-
-
-def again(kept: Mapping, finding: column_facts.Finding) -> Outcome:
-    """The kept answer after the case changed: it stands only while the facts still name it."""
-    if kept["state"] not in (RULE, SUPPORTED):
-        return Outcome(kept["state"], kept["answer"], kept["reason"], kept["by"])
-    if finding.grade == column_facts.PROVED and finding.answer == kept["answer"]:
-        return Outcome(RULE, finding.answer, None, "facts")
-    if kept["state"] == SUPPORTED and finding.grade == column_facts.SUPPORTED and finding.answer == kept["answer"]:
-        return Outcome(SUPPORTED, kept["answer"], None, kept["by"])
-    refuted = finding.grade == column_facts.AGAINST or finding.answer not in (None, kept["answer"])
-    return Outcome(OPEN, None, "refuted_later" if refuted else "support_gone", None)
+            "answer": outcome.answer, "reason": outcome.reason, "by": outcome.by, "rows": total,
+            "states": dict(sorted(column_rows.counts(outcome.rows).items()))}
 
 
 def keep(path, kept: Mapping) -> None:

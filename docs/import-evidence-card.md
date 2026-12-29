@@ -74,30 +74,9 @@ A table with the columns 交易时间, 本方账号, 款项往来处账号, 对�
 If one 对方户名 were not the holder of the account beside it, the line NAMES would open with 反对, the program would
 end the question, and no model would be asked.
 
-## Version 3: one gate for both questions
-Question A: whose number does a heading name? Question C: a list without another party holds numbers under a plain
-heading; are they the books, or the other side of one book? `app/services/decisions/column_facts.py` works out the
-facts. Nothing calls it yet.
-
-For question A the import already has a stricter proof, `import_party_proof`: it needs the same posting number in both
-books, names and no rival column. That proof stays the one in force; `column_facts.party` only studies tables without a
-shared posting number.
-
-| Grade | Who settles it |
-| --- | --- |
-| proved | a rule, no model |
-| supported | the judges and the review, from the words; adopted only if the program finds the fact below |
-| against, or nothing found | a question to the user; for words alone, with a suggestion |
-
-The fact that would be different if the answer were wrong:
-
-| Answer | Fact |
-| --- | --- |
-| A: the other side | payments of two different amounts found opposite, under two numbers, or under one whose holder is known to be somebody else; none missing, passed on, or naming another |
-| C: the other side | the other party in the number's statement is the company the list names, or one book outside the list names two listed numbers the same way |
-| C: each its own book | the payment also stands in the other party's own statement |
-
-A row that names this book back is no proof: the holder's own second account and an agent who passes money on do so
-too. A statement with a gap in its balances is not used: the row that would refute the answer may be the one missing.
-
-Counts so far come from invented worlds written by the author of the check. Independent cases have to confirm them.
+## Version 3 is withdrawn
+It graded a whole column "proved" or "supported" from payments of the same sum on the same day. An independent
+examination found ordinary situations where that is wrong: an agent, wages that return, fees that a head account
+refills, money passed on, a joint loan. Rows are now settled one by one, and no grade settles a column:
+[import-answer-path.md](import-answer-path.md) and `app/services/decisions/column_rows.py`. The card of version 2 stays
+what the judges are shown for question A.
