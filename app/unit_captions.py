@@ -43,9 +43,17 @@ _VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?
 # 数据单位均为万元, 单位“万元”, 单位（人民币）：万元, 金额均为万元: whatever stands between, the line ends in the unit.
 _AT_THE_END = re.compile(r"(?:[单單単]位|金[额額])(?:[^\d,;元圆圓]{0,10}[^\d,;元圆圓十百千万亿萬億一二三四五六七八九两兩几幾数壹贰叁肆伍陆柒捌玖拾])?([十百千万亿萬億]+[元圆圓])[整计計]?(?:\W*(?:人民[币幣]|rmb|cny))?\W*$", re.I)
 # Words that change what a figure is worth, or name a unit.
-_CUT = r"(?:尾数|末尾|后[一二两三四五六\d]+位).{0,6}?(?:省略|略去|舍去|不列|未列|不显示|未显示)|(?:非|不是|并非)(?:人民[币幣])?[元圆圓]"
-_OF_FIGURES = re.compile(_CUT + r"|[单單単]位(?!名|代码|编号)|[乘除]以?|倍|[百千万亿萬億]+[元圆圓]|0{3}$|^'0{3}|以[^:]{1,4}计|(?<![a-z])(?:thousand|million)", re.I)
-_ONE_VALUE = re.compile(r"(?:[^:]*:)?[¥￥]?[-+]?\d[\d,]*(?:\.\d+)?[元圆圓]?")
+_LEFT_OUT = r"(?:省略|略去|舍去|隐去|去掉|不列|未列|不显示|未显示)"
+_CUT = (r"(?:尾数|末尾|[后末][一二两三四五六\d]+位|[十百千万]位以下|小数点|0{3}).{0,6}?" + _LEFT_OUT + r"|" + _LEFT_OUT + r".{0,3}?(?:尾数|末尾|[后末]?[一二两三四五六\d]+位|[十百千万]位|小数点|0{3})"
+        r"|[后末][两二2]位(?:为|是|系)(?:小数|角|分)|(?:不含|不带|无|没有)小数点|(?:非|不是|并非)(?:人民[币幣])?[元圆圓]")
+# 倍数：1000 and 量级：千 multiply every figure; 开户行：, 流水号： and 编制单位： say nothing of any.
+_SCALING = re.compile("倍|系数|比例|量级|位数")
+_FIGURES = re.compile("[单單単]位|[额額]|[币幣]|数字|数据|[本下上全]表|表[中内]|借方|贷方|收入|支出|" + _SCALING.pattern)
+_BODY = re.compile("(?:编制|编报|填报|填制|报送|制表|开户|往来|对方|收款|付款|委托|使用|所属|主管|经办|核算|会计|记账)[单單単]位$")
+_OF_A_UNIT = re.compile(r"[元圆圓角分厘十百千万亿萬億]|\d|(?<![a-z])(?:k|w|mm|mn|bn)(?![a-z])|thousand|million", re.I)
+_SCALE_ALONE = re.compile(r"[十百千万亿萬億]+|'?0{3}|k|w|mm|mn|bn", re.I)
+_OF_FIGURES = re.compile(_CUT + r"|[单單単]位(?!名|代码|编号)|[乘除]以?|倍|[百千万亿萬億]+[元圆圓]|0{3}$|^'0{3}|以[^:]{0,3}[元圆圓角分厘十百千万亿萬億][^:]{0,2}计|[为以按是][分角厘](?![行部])|(?<![a-z])(?:thousand|million)", re.I)
+_ONE_VALUE = re.compile(r"(?:[^:]*:)?[¥￥]?[-+]?\d[\d,]*(?:\.\d+)?(?:[-~至]\d[\d,]*(?:\.\d+)?)?[百千万亿萬億]*[元圆圓]?")
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
@@ -83,12 +91,24 @@ def _kind(unit, beside):
 def _qualified(rest, unit):
     """Whether what a cell writes beside its caption says more of the figures than the caption does: 单位：元，尾数三位省略,
     金额单位：分，余额单位：元, 单位：人民币元，本表金额非元. The same unit once more says nothing new, nor does a sum or a name."""
-    for part in re.split(r"[\s;。()\[\]【】|、]+|(?<!\d),|,(?!\d)", rest):
-        if _OF_FIGURES.search(part) and not _ONE_VALUE.fullmatch(part) and not _WHOSE.search(part[:part.find(":") + 1]):
+    for part in re.split(r"[\s;。()\[\]【】|、/]+|(?<!\d),|,(?!\d)", rest):
+        label, colon, value = part.partition(":")
+        if _ONE_VALUE.fullmatch(part) and not _SCALING.search(label) and not _SCALE_ALONE.fullmatch(part):
+            continue
+        if re.search(_CUT, part):
+            return True
+        if colon and (not _FIGURES.search(label) or _BODY.search(label) or _WHOSE.search(label + ":") or not _OF_A_UNIT.search(value)):
+            continue
+        if _OF_FIGURES.search(part) or _SCALE_ALONE.fullmatch(part) or _SCALING.search(label):
             said = re.fullmatch(r".*[单單単]位" + _ALL + r"[:=为為是]*(.+)", part)
             if word(said[1] if said else part, True) != unit:
                 return True
     return False
+
+
+def _twice(before, unit):
+    """Whether 单位 names another unit before this one: 单位：分（元）, 单位：万元/元."""
+    return bool(re.search("[单單単]位", before)) and _qualified(before, unit)
 
 
 def _words_spoken(text, named=False):
@@ -99,9 +119,9 @@ def _words_spoken(text, named=False):
     for match in _BRACKET.finditer(text):
         before = text[:match.start()].rstrip()
         if (unit := word(match[1])) and not before[-1:].isdigit() and not _WHOSE.search(before):
-            return _kind(unit, False), unit
+            return (ASK, text) if _twice(before, unit) else (_kind(unit, False), unit)
     if (match := _TAIL.search(text)) and (unit := word(match[1])) and unit not in {"分", "角", "厘"} and not _WHOSE.search(text[:match.start(1)].rstrip(" :,-_—、/|")):
-        return _kind(unit, False), unit
+        return (ASK, text) if _twice(text[:match.start(1)], unit) else (_kind(unit, False), unit)
     return (ASK, match[0].strip()) if (match := _VAGUE.search(text) or re.search(_CUT, text)) else None
 
 
