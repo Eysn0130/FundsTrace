@@ -81,3 +81,33 @@ Run `coverage_lab.py --wasm "$W" --n N --dense --placements 60`. On each of 60 f
 | 8000 | 510 | 5.15 / 12.00 / 15.80 | 5.95 / 13.80 / 18.40 | 1.20 / 3.60 / 6.00 |
 
 The subsequent real placement command moved 13 and 12 labels respectively. All 20 node bodies and 40 labels remained pickable in each camera, with 13 px minimum nominal text and no clipping. Text overlaps fell from four and five to zero. Sampled stroke intersections fell from ten to one at 72, and from thirteen to seven at 8000. The independent padded-route search still found two and five constrained labels. This supports using Wasm for the measured planner. It does not time a history command, G6 mutation or repaint.
+
+## Serial source drawer
+
+The browser loaded the synthetic fixture in `detail_lab.py`, then requested the pages sequentially from each live drawer. Each time includes the read, the DOM row count and the controller checking every returned row against the fixture. The checks cover the ID and evidence membership, both endpoints, the exact amount including EUR 9999999999999999.99, currency, missing balance and row summary. Event mode rechecks the live membership in an additional read. Times are **median / nearest-rank p95 / worst, ms per page**, at up to 50 per page. At 10 or 11 samples p95 is the maximum.
+
+| Source | Pages per mode | Observations | Events |
+|---|---:|---:|---:|
+| Edge, 499 | 10 | 1249.1 / 1714.7 / 1714.7 | 2481.6 / 3085.8 / 3085.8 |
+| Edge, 500 | 10 | 1099.3 / 1490.0 / 1490.0 | 2431.1 / 3826.8 / 3826.8 |
+| Edge, 501 | 11 | 1114.1 / 1743.7 / 1743.7 | 2700.9 / 3841.9 / 3841.9 |
+| Node, 501 counterparties | 11 | 1899.1 / 2935.8 / 2935.8 | 3201.8 / 4433.2 / 4433.2 |
+| All four | 42 | 1277.9 / 1975.2 / 2935.8 | 2606.4 / 3841.9 / 4433.2 |
+
+Every page passed. The last pages had 49, 50, 1 and 1 entries respectively. Separately all 501 incident actions matched on 11 pages and the last link opened the correct edge. A superseded earlier read returned false and left page 2 active. Original row, rival and unknown-bound checks passed. Fault injection produced 40 rejected responses, five aborted and five stale reads, including the case and canvas return sequences. This is a completeness and latency measurement. The native 500-row truncation cannot provide a like-for-like timing control for all pages.
+
+## Cancellation and owner lifetime
+
+`cancel_lab.py --rounds 20 --relations --retirement` held the first ASGI response body after the actual database read. The controller alternated a 50-row middle page and a one-row final page as the replacement. Each row summarizes 20 trials in **median / p95 / worst ms**. Read runs from the first request through the controller learning that the body is held. Signal and settled run from starting its replacement to delivery of the old signal and settlement of the stale promise respectively. Disconnect uses a different clock, from the server beginning its hold to ASGI disconnect. Ready includes the replacement responses and two frame callbacks. The harness also checks exact order, the visible table and active mode.
+
+| Source | Read | Signal | Settled | Disconnect | Ready |
+|---|---:|---:|---:|---:|---:|
+| Edge, events | 1216.35 / 1894.20 / 2107.60 | 0.20 / 2.50 / 5.00 | 25.00 / 54.60 / 55.80 | 0.18 / 3.43 / 3.66 | 2253.95 / 2942.30 / 3245.90 |
+| Edge, observations | 1182.40 / 1444.80 / 1936.50 | 0.20 / 1.40 / 1.70 | 25.40 / 42.60 / 91.70 | 0.13 / 2.21 / 5.69 | 1224.70 / 1638.50 / 2148.90 |
+| Node, events | 1702.75 / 2760.80 / 2815.70 | 0.20 / 1.00 / 2.50 | 41.50 / 64.40 / 84.40 | 0.08 / 1.02 / 1.68 | 3189.50 / 4976.70 / 5192.70 |
+| Node, observations | 1725.85 / 2442.70 / 3339.80 | 0.20 / 1.50 / 1.80 | 36.25 / 82.30 / 88.20 | 0.09 / 0.28 / 0.43 | 1671.95 / 2120.50 / 2330.80 |
+| Node, relationships | 1774.90 / 2222.40 / 2938.30 | 0.20 / 2.90 / 33.70 | 34.75 / 97.00 / 169.70 | 0.09 / 0.64 / 1.15 | 3433.05 / 4275.60 / 4619.70 |
+
+All 100 old fetches were aborted and all 100 older promises were stale. Each disconnect reached the held ASGI response. The new page and its exact rendered order matched in every trial. The slowest delivery of the abort signal took 33.70 ms and the earlier promise took up to 169.70 ms to settle. One node event replacement took 5192.70 ms. These limits describe the observed cases only. Disconnect after the query cannot recover the cost of the read already completed.
+
+After closing both drawers and two explicit collections, no watched old drawer, root, list, row, action or page response remained accessible. The live graph still owns relationship records, so the response-object check covers only event and observation data. Used JS heap went from 23459812 to 22961272 bytes, event listeners stayed at 874 and DOM nodes went from 6704 to 6705. Across 2837 sweeps, peak Chromium RSS was 778.5 MiB, runner 382.7 MiB and the largest simultaneous sum 1158.1 MiB. The longest sampling gap was 487.02 ms.

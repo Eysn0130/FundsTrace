@@ -66,3 +66,11 @@ The 30 alternating iterations at each of 7999, 8000, 8001 and 8002 passed all 12
 All 60 measured placement vectors at each of 72 and 8000 matched the exhaustive JS control. At 8000 the Rust search took 1.20 ms median, JS 5.95 and the shared geometry measurement 5.15. All five text overlaps cleared while seven stroke intersections remained. Verified 20 bodies and 40 text picks per size with no clipped or tiny labels in this camera.
 
 The 84-page and repeated held-body checks are underway ahead of the larger gesture pilot. Offline zone and individual-original controls are in development outside this commit. Continue with them and the serial matrix. The main browser and index runs use the unchanged V5 Wasm and do not load optional export navigation.
+
+## M31 · 2026-12-29 UTC · serial source paging and cancellation
+
+All 84 pages matched the independent synthetic records. Median / p95 / worst including validation in ms were 1277.9 / 1975.2 / 2935.8 for observations and 2606.4 / 3841.9 / 4433.2 for events. The last of the 501 incident actions opened the expected observation after checking every target. Forty invalid responses were rejected. Out-of-order, case and canvas returns, originals, rivals and unknown bounds passed.
+
+With 20 held bodies in each of five modes, 100 fetches aborted, 100 older promises were stale and all 100 disconnects reached ASGI. The replacement rows and order passed. Worst stale settlement 169.70 ms, worst replacement 5192.70 ms. No watched page references survived collection. The database had completed its read before the hold. See RESULTS.md for per-mode p95, timing boundaries and sampled memory.
+
+Rechecked the pinned guidance on yielding, efficient background processing and interaction paint measurement plus the Electron 44.7.2 target. The 8000 gesture pilot, offline reading zones and individual original-row tests lead into the large serial matrix. Seven stroke contacts remain after placement at 8000. Investigate whether bounded automatic curves can clear more while respecting manual positions and the native quality check. Optional reader and individual-row changes remain outside this checkpoint.
