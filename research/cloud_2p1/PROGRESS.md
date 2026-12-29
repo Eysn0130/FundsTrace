@@ -750,3 +750,11 @@ The public handoff at 70c64d0863926bba6b823f86d1f8d1940d39e5d6 adds an unrelated
 ### Native plan · 19:02 UTC
 
 Verified a2519c201a7f2a643ef52172a795f7ce35609c9e. Ran native_lock --prepare only. Rechecked all 57 exact file digests directly against the published Git source and compared product, resource and independent reproduction pins. Plan cd88c9beb9f7b6aebf621ad4b3784c1acf4aa02de1a2794e3f74c724ba4a33c2. Six fresh positions, two per domain, no authority to promote or perform a model write. Preserve the original 1800 seconds, all stage clocks, source commitments, declared devices and calibration. The earlier two development failures remain the historical comparator. No candidate runtime selected. No private study questions or scoring material read. Next verify the remote plan, authorize once, then exercise deterministic business controls before inference. The four current jobs remain active.
+
+### Application handoff · 19:12 UTC
+
+Verified c3512fde6ec57ec1e8527058cbb6711f88a3507b. The locked six-case enrollment matched all input commitments. No answers opened. Reserve the application import window as earlier loads clear. The two original interrupted imports remain recorded separately, with their original operations preserved. See INTEGRATION.md for the owner handoff, stale recovery, physical tail, adoption tests and production exclusions. All local document targets checked.
+
+Ran application_paths three times including one --record. Receipt 01a091a3a52ce8ed89617ae8e658fd4e79408b5e25d4b8e73555e741f613ddb6. Verified 70 named call sites plus runtime denial of model-write authority. Reparsed three original public single and six paired first responses. Direction showed three of ten rows. The issuer material included two rivals and the window included three targets. First responses contain a choice, confidence and probabilities with no separate model-authored original citation. Independent physical proof stays mandatory. No inference rerun, no shared edits.
+
+Next keep the original offline verifier and campaigns active to fourth-open readback. Run the locked business arm on disposable cases, then the registered and original blind diagnostics when import and inference can be isolated. Verify remote commitments before any later scoring.

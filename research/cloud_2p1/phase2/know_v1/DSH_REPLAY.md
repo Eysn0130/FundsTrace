@@ -297,3 +297,7 @@ python -B -m research.cloud_2p1.phase2.know_v1.alias_readback "$ALIAS" "$SIDE" "
 This comparison required no inference. Keep build identity, launcher placement and actual model invocation separate. An embedding or child placement probe has no business authority. Selection remains open for a different fully measured runtime. The original 1800-second budget and negative decision on the published pinned results stand.
 
 The [knowledge transfer publication profile](TRANSFER.md) binds the independent application exercise separately. Its catalog checks and any subsequent product writes confer no DSH credit.
+
+## Application boundary and acceptance
+
+[Application review](INTEGRATION.md) maps the real entry points, calibration and model switches, source and revision checks, stale import recovery, physical-tail counterexample and minimum integration tests. [Native acceptance](ACCEPTANCE.md) separates the six new application controls and their real inference measurements from the public development evidence. Preserve both trial locks. Keep the four reference matches, the unmatched bounded reply and all new mixed workload observations in their own attempt sets. No schema match, build, request delivery, tool response or terminal statement by itself authorizes a write.
