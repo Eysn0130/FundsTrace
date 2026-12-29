@@ -146,7 +146,7 @@ def test_any_sign_of_a_debt_makes_the_table_wait(upload):  # noqa: F811
 def test_a_loan_or_a_credit_line_without_a_word_of_it_asks(upload):  # noqa: F811
     """The balance is owed and closes as well. No figure shows it, so it never counts in silence."""
     for words in (("到账", "扣款"), ("支用", "转回"), ("划入", "划出"), ("", "")):
-        rows = [[row[0], words[Decimal(move) < 0], *row[2:]] for row, move in zip(ledger(), MOVES)]
+        rows = [[row[0], words[Decimal(move) < 0], *row[2:]] for row, move in zip(ledger(sign=words[0] == "支用"), MOVES)]  # With its signs too.
         for above in (TITLE, [["虚构银行 明细"], TITLE[1]], [["虚构银行 对账单"], TITLE[1]], [["虚构银行 账户交易明细"], TITLE[1]], [["合成甲"], [OWN]]):
             counted, _, records = upload(HEAD, *rows, above=above)
             assert not counted or len(asks(records)) == 1, (words, above)

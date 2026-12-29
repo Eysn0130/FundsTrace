@@ -1533,7 +1533,7 @@ def valid_question(value):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
                "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
-               "account": {"above", "stated"}}.get(
+               "account": {"above", "stated", "statement", "dealings"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
             and all(isinstance(cell, dict) for cell in item["cells"])):

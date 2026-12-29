@@ -409,7 +409,7 @@ def _speaks_of_debt(parser, headers, above, lines, way, sums, balance):
     texts = [*above, *(parser._text(header) for header in headers)]
     if any(map(_SPEAKS_OF_THINGS.search, above)):
         return True
-    if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above)
+    if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above) or owed_tables.names_owed(above)
             or parser.table_amount_sign.balance_kind(texts) or any(owed_tables.LENT.search(text) for text in texts)):
         return True
     if (beside := owed_tables.side_column(headers, {balance})) and any(owed_tables.side(row[beside[0]]) == "debit" for row in lines):
