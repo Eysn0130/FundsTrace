@@ -97,6 +97,9 @@ NUMBER = re.compile(r"(?:账号|帐号|賬號|卡号|account (?:no|number)\.?)\s
 # What only a debt, goods or a plan of payments has among its headings and lines.
 BORROWED = re.compile(r"贷款|貸款|借款(?:合同|余额|账户)|放款|本金|罚息|利息[费額额]?|期数|分期|额度|額度|循环|垫款|入库|出库|发出|发货|供应商|供货|对账函|loan|principal|instal|credit (?:line|limit)|supplier", re.I)
 GOODS = re.compile(r"数量|數量|单价|單價|规格|品名|quantity|unit price", re.I)
+# Two parties to a trade: the paper is one's account of the other, whatever bank is printed for paying.
+RELATION = re.compile(r"供应商|供應商|供货|供貨|购货|销货|采购|採購|购销|甲方|乙方|往来(?:单位|客户|款项?|余额|结算)?\s*(?:对账|對賬|明细|明細|账(?!号|户)|函|单(?!位))|往来单位\s*[:：]|收款(?:银行|銀行|账户|帐户|账号|帐号|单位|人)\s*[:：]"
+                      r"|(?:公司|厂|廠|集团|商行|经营部|门市部|合作社)\S{0,6}\s*(?:对账单|對賬單|对账函)|(?:欠|应收|应付|未付|未收|未结)(?:款|货款)|vendor|remit(?:tance)? to|pay(?:able)? to|invoice", re.I)
 CUSTOMER = re.compile(r"客户|客戶|customer", re.I)
 # Rows a debt rises or falls by. On an account of money each of them goes the other way.
 RAISES_DEBT = re.compile(r"消费|消費|取现|取現|放款|年费|手续费|购物|purchase|cash advance|drawdown", re.I)
@@ -396,7 +399,7 @@ def money_held(shape, rows, moved):
     if not _plain(shape, rows, stated=agree >= 2 and not against and _both_ways(shape, rows, moved)):
         return False
     words, holding = f"{above} {' '.join(shape.headings.values())}", HOLDING.search(above)
-    if against > 1 or BORROWED.search(words) or GOODS.search(words) and not holding or _like_a_debt(shape, rows, moved):
+    if against > 1 or BORROWED.search(words) or RELATION.search(above) or GOODS.search(words) and not holding or _like_a_debt(shape, rows, moved):
         return False
     name = lambda column: _UNIT.sub("", unicodedata.normalize("NFKC", shape.headings.get(column, "")).split("·")[-1])
     return bool(reading.kind == "split" and RECEIVED.fullmatch(name(reading.received)) and PAID.fullmatch(name(reading.paid))
