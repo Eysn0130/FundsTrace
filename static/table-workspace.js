@@ -335,7 +335,7 @@
     const widths = rows.length ? [...columnMinimums] : [...columnDefaults];
     const text = (value, index, selector) => displayTextWidth(value, cells[index]?.querySelector(selector) || cells[index]);
     for (const row of rows) {
-      const time = String(fmtTime(row.trade_time)).split(/\s+/);
+      const time = String(fmtTradeTime(row)).split(/\s+/);
       widths[1] = Math.max(widths[1], ...time.map(part => text(part, 1, '.flow-clock') + inset(1)));
       for (const [index, prefix] of [[2, 'payer'], [3, 'payee']]) widths[index] = Math.max(widths[index],
         text(row[prefix + '_name'], index, '.party-name') + inset(index),

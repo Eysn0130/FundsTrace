@@ -1308,13 +1308,16 @@ _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|�
                             r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号|退款单号|退款编号|退款批次号|业务单号)$")
 # Only this whole heading names a posting. A branch or request can also have a 唯一编码.
 _TRANSACTION_CODE = "交易唯一编码"
+# The clock a row writes that its time does not use, stored beside its numbers: two rows of one day that write two
+# clocks are never one payment without a question.
+WRITTEN_CLOCK = "未用作交易时间的原表时刻"
 # The role of an issued number (F47, coordinator ruling 2026-12-04): the
 # record's own number (every heading not named below), a parent number (the
 # order a refund returns, 原订单号 ...) or a related number (the record of
 # another material this row settles or answers: 业务单号, 业务凭证号, 原交易号
 # ...). Only own numbers prove two rows one payment; a related number equal
 # to another row's own number links two observations (``app.same_side_pairs``).
-OWN, PARENT, RELATED = "own", "parent", "related"
+OWN, PARENT, RELATED, CLOCK = "own", "parent", "related", "clock"
 # A merchant order number (商户订单号) is the merchant's order, shared by its
 # refunds (M2); a sub-merchant order number (子商户订单号) is the sub-merchant
 # system's own number for this one transaction (review of 3beacb1, low).
@@ -1458,7 +1461,7 @@ def _unnamed_differences(left, right):
 
 @lru_cache(maxsize=4096)
 def _issued(name):
-    if name == _TRANSACTION_CODE:
+    if name in (_TRANSACTION_CODE, WRITTEN_CLOCK):
         return True
     return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
 
@@ -1577,7 +1580,9 @@ def _same_number(name, left, right):
 
 @lru_cache(maxsize=4096)
 def number_role(name):
-    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47)."""
+    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47); ``clock`` for the clock."""
+    if name == WRITTEN_CLOCK:
+        return CLOCK
     if _PARENT_NUMBER.search(name):
         return PARENT
     if _RELATED_NUMBER.search(name):
@@ -1593,7 +1598,8 @@ def key_role(key):
 
 def _inherited(readings, reading):
     """The role a generic number takes: that of the specific columns stating it, else the record's own."""
-    roles = {number_role(name) for name, value in readings.items() if name not in _GENERIC_NUMBER and value == reading}
+    roles = {number_role(name) for name, value in readings.items()
+             if name not in _GENERIC_NUMBER and name != WRITTEN_CLOCK and value == reading}
     return roles.pop() if len(roles) == 1 else OWN
 
 
@@ -1638,7 +1644,7 @@ def trade_role(trade_no, numbers, heading=None):
         return None
     reading = _number_reading(trade_no)
     roles = {key_role(key) for key, value in numbers.items()
-             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER}
+             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER and key != WRITTEN_CLOCK}
     if len(roles) == 1:
         return roles.pop()
     if heading and heading not in _GENERIC_NUMBER and _issued(heading):
@@ -1663,6 +1669,12 @@ def _row_ordinals(cells):
     return {name: _number_reading(text) for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
 
 
+def _compared(left, right):
+    """The headings of either row; the clock only where both write one, as a table without clocks says nothing of it."""
+    names = left.keys() | right.keys()
+    return names if WRITTEN_CLOCK in left and WRITTEN_CLOCK in right else names - {WRITTEN_CLOCK}
+
+
 def vector_relation(left, right):
     """``same``, ``possible`` or ``distinct`` for two rows' issued numbers (B1, ruling 2026-12-03).
 
@@ -1678,7 +1690,7 @@ def vector_relation(left, right):
     two postings; all ``same`` make them one; anything else is ``possible``.
     """
     found = "same"
-    for name in left.keys() | right.keys():
+    for name in _compared(left, right):
         if name not in left or name not in right:
             found = "possible"
             continue
@@ -2014,10 +2026,11 @@ def _shared_relation(left, right):
     side names says nothing about the other."""
     if left is None or right is None:
         return "possible"
-    shared = left.keys() & right.keys()
+    names = _compared(left, right)
+    shared = left.keys() & right.keys() & names
     if not shared:
         # Neither states a number: the same reading, as two rows missing one heading.
-        return "same" if not left and not right else "possible"
+        return "same" if not names else "possible"
     relations = {_reading_relation(left[name], right[name]) for name in shared}
     return "distinct" if "distinct" in relations else "same" if relations == {"same"} else "possible"
 
@@ -2478,6 +2491,49 @@ def pending_kind(profile):
     return None
 
 
+_CLOCK_NOTE = re.compile(r"原表的(?:时刻)?「(.+?)」")
+
+
+def _written_clock(details):
+    """The clock a row writes that its time does not use (``structure_notes["clock"]``), as it reads and not as it is
+    written: 93005, 093005 and 09:30:05.123 are 09:30:05. One to the minute, one nobody can read, and midnight, which a
+    bank may write for a clock it does not know, say so (时刻 …); "" for none."""
+    notes = details.get(table.table_structure_reading.DETAIL_FIELD)
+    notes = json.loads(notes) if isinstance(notes, str) else notes
+    if not (match := _CLOCK_NOTE.match((notes or {}).get("clock") or "")):
+        return ""
+    if re.fullmatch(r"\d{5}\.\d*[1-9]\d*|\d{6}\.\d{4,}", match[1].strip()):
+        return f"时刻 {match[1].strip()}"  # A workbook's day number, or a clock no rule can tell from one.
+    text = table._plain_stamp(match[1])
+    figures = re.sub(r"\.0+$|[:：]|\.\d+$", "", text) if re.fullmatch(r"\d{5,6}(?:\.0+)?|\d{1,2}[:：]\d\d[:：]\d\d(?:\.\d+)?", text) else ""
+    clock = None
+    if figures and (figures := figures.zfill(6)) < "240000" and figures[2:4] < "60" and figures[4:] < "60":
+        clock = f"{figures[:2]}:{figures[2:4]}:{figures[4:]}"
+    elif "认不出" not in notes["clock"] and (found := stamp.time() if (stamp := table._time(text)) else table.table_financial.clock(text)):
+        clock = f"{found:%H:%M:%S}" if found.second or text.count(":") > 1 else None
+        text = f"{found:%H:%M}"
+    if clock and clock != "00:00:00":
+        return clock
+    return f"时刻 {clock or text}"
+
+
+def _written_clocks(plan):
+    """``{(member, row): clock}`` of ``_written_clock`` for the counted rows of this upload."""
+    return {(record["member_path"], int(record["source_row"])): clock for record in plan["records"]
+            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record["details"]))}
+
+
+def _with_clocks(clocks, found):
+    """Original rows of this upload with ``WRITTEN_CLOCK`` as one more cell where the row writes such a clock."""
+    for place in clocks.keys() & found.keys():
+        original = found[place]
+        if original and original[2] is not None and WRITTEN_CLOCK not in original[2][0]:
+            headings, literals = original[2]
+            blank = (None,) * (len(headings) - len(literals))
+            found[place] = (*original[:2], ((*headings, WRITTEN_CLOCK), (*literals, *blank, clocks[place])), *original[3:])
+    return found
+
+
 def _capture_numbers(plan, session, snapshot, decoded=None):
     """Read the number cells of every row of a folding table once (M5).
 
@@ -2487,8 +2543,11 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     (``record_number_cells``) and its package.
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
+    clocks = _written_clocks(plan)
+    dated = {path for path, _number in clocks}
     wanted_members = {path for path, d in docs.items()
                       if len(d.get("header_rows") or ()) > 1 or may_hold_unnamed(d.get("columns") or ())
+                      or path in dated
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -2509,7 +2568,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     read, counted = {}, Counter()
 
     def take(found):
-        for (path, number), original in found.items():
+        for (path, number), original in _with_clocks(clocks, found).items():
             # Named cells and the cells no heading names (H-b): a row with text
             # under a blank or repeated heading is read too, its member complete.
             named = _named_cells(original, frozenset(roles.get((path, original[0]), ())))
@@ -3392,6 +3451,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan))
+    _with_clocks(_written_clocks(plan), actual)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = {}
@@ -3508,6 +3568,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     def in_stable_order(fids):
         return sorted(fids, key=lambda fid: (fid not in stable, stable.get(fid, ()), fid))
+
+    states_clock = {}
+
+    def own_clock_first(fids, key, numbers):
+        """The flows that carry the row's own clock before those that carry none."""
+        if not (clock := (numbers or {}).get(WRITTEN_CLOCK)):
+            return list(fids)
+        by_flow, _ = registered_facts.flows(key)
+        same = {fid for fid in fids if any((found := registered_numbers(entry)) is not None
+                and (found[1] or {}).get(WRITTEN_CLOCK) == clock for entry in by_flow.get(fid, ()))}
+        return sorted(fids, key=lambda fid: fid not in same)
 
     def registered_numbers(entry):
         """``(header row, issued readings, ordinal readings, unnamed literals)`` of a registered row, None when unknown."""
@@ -4497,7 +4568,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     found_flows.append(fid)
             if not found_flows and unknown:
                 return ("unknown", unknown)
-            return in_stable_order(found_flows)
+            return own_clock_first(in_stable_order(found_flows), key, numbers)
 
         # A member of an archive is a file (review of 4720ea7, item 3): inside
         # one table region its rows meet as a standalone table's do (ruling
@@ -4613,7 +4684,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), texts,
                       scope if _declared(scope) else None].append(
                     (pos, item, member, number, original, _issued_numbers(cells), scope, _unnamed_texts(unnamed)))
-            for records in alike.values():
+            # A registered payment is taken once per file, whatever number or clock its rows write beside: {file: {flow:
+            # the group that takes it}}, first those a record is registered on already.
+            taken = defaultdict(dict)
+            for kind, records in alike.items():
+                for pos, item, member, number, *_ in records:
+                    if (at := replays.get(pos) or (written_again(item, member, number) or (0, None))[1]) is not None:
+                        taken[file_of(member)].setdefault(at, kind)
+            for kind, records in alike.items():
                 records.sort(key=lambda record: record[0])
                 # The postings of each member: occurrences of one evidence
                 # member under an issued number, or under one balance, are one
@@ -4689,7 +4767,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                 plan.setdefault(_REFERENCE_HOLDS, {})[record[0]] = True
                                 held.add(record[0])
                             continue
-                        slot = next((slot for slot in [("flow", fid) for fid in targets] + new_slots if slot not in used), None)
+                        mine_taken = taken[file_of(leader[2])]
+                        slot = next((slot for slot in [("flow", fid) for fid in targets if mine_taken.get(fid, kind) == kind] + new_slots
+                                     if slot not in used), None)
                         if slot is not None and slot[0] == "new":
                             # Another member's posting of this upload: a time written
                             # otherwise is one reading only for a copy, as beside a
@@ -4707,6 +4787,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                             slot = ("new", leader[0])
                             new_slots.append(slot)
                         used.add(slot)
+                        if slot[0] == "flow":
+                            mine_taken[slot[1]] = kind
                         for record in posting:
                             if slot[0] == "flow":
                                 archive_join[record[0]] = slot[1]
@@ -4960,6 +5042,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # Its replayed flow, else a flow it reads as row for row, is
                 # chosen below for the whole file (the multiset alignment).
                 reading[pos] = (replay, joinable, len(flows))
+                states_clock[pos] = own_numbers
                 if replay is None and not joinable and (states or standing.beyond(places, own_bytes[0], replay)):
                     basis = "possible" if "possible" in states.values() else None
                     # Pending (the dot) only beside a registered row a pending
@@ -5254,11 +5337,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         joinable = reading[leader][1]
                         # What the file has taken stays taken: the search goes on where the last one of these flows ended.
                         flows_here = joinable.flows if isinstance(joinable, _Joinable) else joinable
+                        exact = next((fid for fid in own_clock_first(flows_here, key, states_clock.get(leader))
+                                      if ("flow", fid) not in used), None)
                         while (at := looked_at[id(flows_here)]) < len(flows_here) and ("flow", flows_here[at]) in used:
                             looked_at[id(flows_here)] += 1
                         while new_from < len(new_slots) and new_slots[new_from] in used:
                             new_from += 1
-                        slot = (("flow", flows_here[at]) if at < len(flows_here) else
+                        slot = (("flow", exact) if exact is not None else
                                 new_slots[new_from] if new_from < len(new_slots) else None)
                         if slot is None:
                             slot = ("new", leader)

@@ -34,7 +34,7 @@ from types import MappingProxyType
 import weakref
 from typing import Any, NamedTuple
 
-from ... import db, foreground
+from ... import case_derivation, db, foreground
 from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
@@ -415,6 +415,8 @@ class DecisionQueue:
         # What a domain's own feed builds is never the user's, whichever way it submits it.
         feeding = self._asking_for if threading.current_thread() is self._thread else None
         front = front and feeding is None
+        if case_derivation.waits(item.case_id):
+            return False
         with self._cond:
             if self._closed or item is self._current:
                 return False
@@ -545,6 +547,8 @@ class DecisionQueue:
         """Have this case's undecided positions asked in the background, before those of a case fed earlier.
         Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
         case_id = int(case_id)
+        if case_derivation.waits(case_id):
+            return  # fed once it is derived
         if not any(map(_calibrated, tuple(_feeds))) or self._runtime() is _ABSENT:
             return
         with self._cond:
@@ -910,6 +914,8 @@ class DecisionQueue:
         """Why this answer may not be written, looked at in the transaction that would write it, or None."""
         if (cut := self._cut_reason(item)) is not None:
             return cut
+        if case_derivation.waits(item.case_id):
+            return "stale"
         if not decision.wiki.valid_for(item.case_id):
             return "stale"
         if item.evidence() != item.snapshot:

@@ -1,5 +1,5 @@
 import type { PreviewFlow } from '../../../contracts/api-v1';
-import { displayTime, formatMoney } from '../lib/format';
+import { displayTradeTime, formatMoney } from '../lib/format';
 import { ImportCellValue, ImportTable } from './ImportTable';
 
 export const previewHeadings = ['行号','交易时间','交易类型','交易对手','付款户名','付款账号','收款户名','收款账号','金额','币种','余额','摘要','流水号','付款开户行','收款开户行','交易类型/渠道','本方账号','本方户名'];
@@ -22,7 +22,7 @@ export function previewCells(row: PreviewFlow) {
   const outgoing = !!row.self_account && row.self_account === row.payer_account && row.self_account !== row.payee_account;
   const incoming = !!row.self_account && row.self_account === row.payee_account && row.self_account !== row.payer_account;
   const counterparty = outgoing ? row.payee_name || row.payee_account : incoming ? row.payer_name || row.payer_account : '';
-  return [row.source_row ?? '—', displayTime(row.trade_time), outgoing ? '转出' : incoming ? '转入' : '—', counterparty || '—',
+  return [row.source_row ?? '—', displayTradeTime(row), outgoing ? '转出' : incoming ? '转入' : '—', counterparty || '—',
     row.payer_name,row.payer_account,row.payee_name,row.payee_account,formatMoney(row.amount),row.currency,
     row.balance == null ? '—' : formatMoney(row.balance),row.summary,row.trade_no,row.payer_bank,row.payee_bank,row.channel,row.self_account,row.self_name];
 }

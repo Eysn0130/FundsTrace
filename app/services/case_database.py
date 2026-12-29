@@ -624,7 +624,10 @@ BUSY = "后台正在核对流水，现在不能查账。请稍后再问一次。
 def give_way(case_id):
     """In a read of the case: a large one leaves the memory to a write that borrowed it (analysis_snapshot.beside_writes says
     why). A loan never starts during a read, so what this lets through is through."""
+    from .. import case_derivation
     from .upgrade_reread import large_write
+    if case_derivation.waits(case_id):
+        raise SnapshotError("busy", BUSY)
     if db._active_headroom is not None and db._headroom_thread != threading.get_ident() and large_write(case_id):
         raise SnapshotError("busy", BUSY)
 

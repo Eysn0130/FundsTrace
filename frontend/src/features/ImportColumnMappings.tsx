@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { ColumnQuestionState, ColumnUseDecision, DirectionValues } from '../../../contracts/api-v1';
+import type { ColumnQuestionState, ColumnUseDecision, DirectionValues, PartyColumn } from '../../../contracts/api-v1';
 import { fieldNames, headingWithoutMoney, missingItems, openField } from './import-fields';
 import { adoptedColumn, amountUnread, namesAmount, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
@@ -13,6 +13,9 @@ const inRegion = (document: Document, scope: { member_path: string; header_row: 
 
 type OpenFlag = { value: string; rows: number; waiting: number; direction: 'in' | 'out' | null };
 type OpenFlags = { header_row: number; column: number; values: OpenFlag[] };
+type OpenParty = { header_row: number; column: number; heading: string; waiting: number; use: PartyColumn['use'] | null };
+const openParties = (document: Document) => (document.party_columns ?? []) as OpenParty[];
+const partyUses: Record<PartyColumn['use'], string> = { account: '对方账号', name: '对方户名', both: '对方账号和户名', none: '不是对方' };
 const openFlags = (document: Document) => (document.direction_values ?? []) as OpenFlags[];
 
 // A query annotation names the subject of an inquiry. It supplies a location
@@ -135,7 +138,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const chosen = mappingRows.filter(row => row.basis === 'manual_override');
   const byHand = chosen.some(row => !confirmed.some(own => own.field === row.field && String(own.column) === row.column_index
     && (!row.member_path || own.member_path === row.member_path) && (!row.header_row || String(own.header_row) === row.header_row)));
-  const worded = documents.some(document => openFlags(document).some(flags => flags.values.some(row => row.direction)));
+  const worded = documents.some(document => openFlags(document).some(flags => flags.values.some(row => row.direction))
+    || openParties(document).some(row => row.use));
   const retained = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
     && item.job?.result?.batch_id && item.job.result.source_id === item.importId
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
@@ -162,6 +166,14 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     if (direction === 'in' || direction === 'out') values[value] = direction; else delete values[value];
     flow?.edit(item.id, { directionValues: [...stated.filter(row => !same(row)),
       ...(Object.keys(values).length ? [{ ...place, values }] : [])] });
+  }
+  const explained: PartyColumn[] = item.partyColumns ?? (item.preview?.table_summary?.documents as Document[] | undefined ?? documents)
+    .flatMap(document => openParties(document).flatMap(row => row.use
+      ? [{ member_path: String(document.member_path), header_row: row.header_row, column: row.column, use: row.use }] : []));
+  function explain(document: Document, row: OpenParty, use: string) {
+    const place = { member_path: String(document.member_path), header_row: row.header_row, column: row.column };
+    flow?.edit(item.id, { partyColumns: [...explained.filter(other => !(inRegion(place, other) && other.column === place.column)),
+      ...(use ? [{ ...place, use: use as PartyColumn['use'] }] : [])] });
   }
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
@@ -242,6 +254,10 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
             ? openFlags(other).filter(row => row.header_row === document.header_row && row.column === index) : [])[0] : undefined;
         const meaning = (value: string) => stated.find(row => inRegion(document, row) && row.column === index)?.values[value] ?? '';
         const unsaid = flags?.values.some(row => row.waiting > 0 && !meaning(row.value));
+        const party = entries.length ? undefined : regions.flatMap(other =>
+          other.member_path === document.member_path && other.header_row === document.header_row
+            ? openParties(other).filter(row => row.header_row === document.header_row && row.column === index) : [])[0];
+        const use = party && (explained.find(row => inRegion(document, row) && row.column === index)?.use ?? '');
         const needsReview = !deciding && (choose || cell?.state === 'undecided');
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
@@ -256,24 +272,32 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
-          }) : <ImportCellValue>{revoked ? '—' : name || '—'}</ImportCellValue>}
+          }) : !party && <ImportCellValue>{revoked ? '—' : name || '—'}</ImportCellValue>}
             {flags?.values.map(row => <div className="ft-column-choice ft-direction-value" key={row.value}>
               <span>{row.value}<small>{row.rows} 行</small></span>
               <select aria-label={`“${row.value}”的收支含义，${location}`} disabled={disabled || item.phase !== 'ready' || !item.preview?.ready_evidence}
                 value={meaning(row.value)} onChange={event => state(document, flags, row.value, event.target.value)}>
                 <option value="">未指定</option><option value="in">收入</option><option value="out">支出</option>
               </select>
-            </div>)}</td>
+            </div>)}
+            {party && <div className="ft-column-choice ft-direction-value">
+              <select aria-label={`“${column}”写的是，${location}`} disabled={disabled || item.phase !== 'ready' || !item.preview?.ready_evidence}
+                value={use} onChange={event => explain(document, party, event.target.value)}>
+                <option value="">未指定</option>
+                {Object.entries(partyUses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              {!use && party.waiting > 0 && <small>{party.waiting} 行</small>}
+            </div>}</td>
           <td data-reason={cell?.reason ?? undefined}
-            data-tone={unsaid ? 'warning' : revoked ? 'muted' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
+            data-tone={unsaid || party && !deciding && (!use || use === party.use && party.waiting > 0) ? 'warning' : party && !deciding ? 'success' : revoked ? 'muted' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
             {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
             </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">
               {item.columnHistory ? '原建议 · 仅供查看' : row.basis === 'remembered_confirmation' ? '上次确认 · 待确认' : '建议 · 待确认'}
             </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
-              <ImportIcon name={entries.length && !revoked && !unsaid ? 'import-circle-check' : 'import-circle'} />
-              <span>{revoked ? '已撤销 · 待重新预览' : unsaid ? '收支含义待指定' : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
+              <ImportIcon name={(entries.length && !revoked && !unsaid || use && !(use === party?.use && party.waiting)) ? 'import-circle-check' : 'import-circle'} />
+              <span>{revoked ? '已撤销 · 待重新预览' : unsaid ? '收支含义待指定' : party ? !use ? '对方信息待指定' : use === party.use && party.waiting > 0 ? `已确认 · ${party.waiting} 行待核` : '已确认' : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {
                   const mapping = { ...item.mapping };

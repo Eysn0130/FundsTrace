@@ -527,7 +527,7 @@ def test_a_dot_after_the_day_is_no_part_of_it(heading, day):
     assert _stamps([heading], day) == ["2024-01-05 00:00:00"]
 
 
-@pytest.mark.parametrize("clock", ["5", "0", "24", "9:3", "25:61", "不详", "—", "无", "10203045", "20240105"])
+@pytest.mark.parametrize("clock", ["5", "0", "24", "9:3", "25:61", "不详", "—", "无", "20240105"])
 def test_a_clock_nobody_reads_leaves_the_day(clock):
     """The day counts, the clock is not guessed."""
     assert _stamps(["交易日期", "交易时间"], "2024-01-05", clock) == ["2024-01-05 00:00:00"]
@@ -543,6 +543,78 @@ def _clocks(*pairs):
                  *([day, clock, OWN, OTHER, "出", "10.00"] for day, clock in pairs))
     return [str(row["trade_time"])[:10] for row in plan["rows"]], [record["reason_code"] for record in plan["records"]
                                                                   if record["disposition"] == "unresolved"]
+
+
+@pytest.mark.parametrize("cells, clocks", [
+    (("093005000", "140240123", "000001999"), ("09:30:05", "14:02:40", "00:00:01")),
+    (("09300500", "14024012", "20121015"), ("09:30:05", "14:02:40", "20:12:10")),
+    (("0.3958912037", "0.34375", "0"), ("09:30:05", "08:15:00", "00:00:00"))])
+def test_a_column_that_writes_every_clock_in_one_packed_form_is_read(cells, clocks):
+    """To the thousandth, to the hundredth, or as a workbook's fraction of a day; what is below a second is not kept."""
+    plan = _read(["交易日期", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+                 *(["2024-01-05", cell, OWN, OTHER, "出", f"{n}0.00"] for n, cell in enumerate(cells, 1)))
+    assert [str(row["trade_time"]) for row in plan["rows"]] == [f"2024-01-05 {clock}" for clock in clocks]
+
+
+@pytest.mark.parametrize("cells", [("093005000", "250000000"), ("093005000", "5"), ("0.3958912037", "0.12345"),
+                                   ("0.3958912037", "7"), ("0.25", "0.50"), ("093005000", "09300500")])
+def test_a_column_one_of_whose_cells_is_no_such_clock_keeps_its_days_and_invents_none(cells):
+    plan = _read(["交易日期", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+                 *(["2024-01-05", cell, OWN, OTHER, "出", f"{n}0.00"] for n, cell in enumerate(cells, 1)))
+    assert {str(row["trade_time"]) for row in plan["rows"]} <= {"2024-01-05 00:00:00"}
+
+
+def _noted(*stamps):
+    """The stamps a column of day and clock in one cell gives, and what each row says of its clock."""
+    plan = _read(["交易时间", "本方账号", "对方账号", "收付标志", "交易金额"],
+                 *([stamp, OWN, OTHER, "出", f"{n}0.00"] for n, stamp in enumerate(stamps, 1)))
+    notes = [json.loads(record["details"].get("table_structure_basis") or "{}").get("clock", "") for record in plan["records"]]
+    return [str(row["trade_time"]) for row in plan["rows"]], notes
+
+
+@pytest.mark.parametrize("cells", [("2024-01-05 093005000", "2024-01-06 140240123"), ("2024-01-05 09300500", "2024-01-06 14024012"),
+                                   ("20240105 093005000", "20240106 140240000"), ("2024-01-05 0.3958912037", "2024-01-06 0.5851851852")])
+def test_a_day_and_a_packed_clock_in_one_cell_are_read(cells):
+    assert _noted(*cells) == (["2024-01-05 09:30:05", "2024-01-06 14:02:40"], ["", ""])
+
+
+@pytest.mark.parametrize("cells, unread", [(("2024-01-05 093005000", "2024-01-06 993005000"), ("093005000", "993005000")),
+                                           (("2024-01-05 093005000", "2024-01-06 14024012"), ("093005000", "14024012"))])
+def test_a_clock_its_column_does_not_prove_leaves_the_day_and_says_so(cells, unread):
+    stamps, notes = _noted(*cells)
+    assert stamps == ["2024-01-05 00:00:00", "2024-01-06 00:00:00"]
+    assert all(f"「{clock}」认不出" in note and "时刻不明" in note for clock, note in zip(unread, notes))
+
+
+@pytest.mark.parametrize("cell", ["2024-01-05 09：30：05", "2024-01-05  09:30:05", "2024-01-05 093005", "2024-01-05 93005", "20240105093005.0",
+                                  "2024-01-05\u300009:30:05", "2024-01-05 09:30: 05", "20240105 93005.000"])
+def test_a_clock_in_another_spelling_behind_its_day_is_read(cell):
+    assert _noted(cell) == (["2024-01-05 09:30:05"], [""])
+
+
+@pytest.mark.parametrize("cell", ["09：30：05", "93005.0", "093005.000", "09: 30: 05", "０９:３０:０５"])
+def test_a_clock_in_another_spelling_beside_its_day_is_read(cell):
+    assert _stamps(["交易日期", "交易时间"], "2024-01-05", cell) == ["2024-01-05 09:30:05"]
+
+
+@pytest.mark.parametrize("cell", ["12345.67", "996005.0", "2024-01-06 993005", "30.00"])
+def test_a_figure_that_is_no_clock_is_never_made_one(cell):
+    assert _stamps(["交易日期", "交易时间"], "2024-01-05", cell)[0] in ("2024-01-05 00:00:00", "invalid_time", "conflicting_time")
+
+
+@pytest.mark.parametrize("heads, cells", [(["入账日期"], ["2024-01-05 09:30:05"]), (["入账日期", "入账时间"], ["2024-01-05", "09:30:05"]),
+                                          (["记账时间"], ["2024-01-05 09:30:05"])])
+def test_a_posting_clock_is_not_the_time_of_the_payment_and_the_row_says_so(heads, cells):
+    """Maintainer ruling P1 of 2026-12-04: the day of a posting column is the day of the transaction, its clock is not."""
+    plan = _read([*heads, "本方账号", "对方账号", "收付标志", "交易金额"], [*cells, OWN, OTHER, "出", "10.00"])
+    [row], [record] = plan["rows"], plan["records"]
+    assert str(row["trade_time"]) == "2024-01-05 00:00:00"
+    assert "09:30:05" in json.loads(record["details"]["table_structure_basis"])["clock"]
+
+
+def test_two_days_in_one_cell_name_no_day_and_a_written_midnight_says_nothing():
+    assert _noted("2024-01-05 20240106", "2024-01-06 20240107") == ([], ["", ""])
+    assert _noted("2024-01-05 00:00:00", "2024-01-06") == (["2024-01-05 00:00:00", "2024-01-06 00:00:00"], ["", ""])
 
 
 def test_eight_figures_are_a_clock_to_the_hundredth_only_as_the_column_shows():

@@ -14,7 +14,7 @@ function harness(groups) {
   const modal = { style: { display: 'none' } }, opened = [], dialogs = [];
   const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, graphLoading: false,
     lastGraph: { mirror_pending: groups }, ctx: null };
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, layoutJob: null, window: {}, setTimeout, console, edgeKey: m => m.source + '=>' + m.target,
     $: selector => selector === '#ctxModal' ? modal : null,
     document: { querySelectorAll: () => dialogs },
@@ -141,7 +141,7 @@ function submitHarness({ current = true } = {}) {
   const selection = { context: { caseId: 1 }, flowId: '10', data: { analysis_revision: 'r1',
     mirror_groups: [{ group_key: 'g1', member_ids: ['10', '13'] }] } };
   state.ctx = selection;
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, console, mirrorJudgment: { decided: new Set() },
     $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
     api: async (url, options) => { calls.push(['api', url, options.body.verdict]); return { group_key: 'g1' }; },
@@ -295,7 +295,7 @@ test('a queued dot group whose dot left the display opens at a member row still 
 // The real 同笔 column markup and the real api() error reading.
 function markup(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
-  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
@@ -362,7 +362,7 @@ test('the modal keeps an unavailable "same" disabled when it re-syncs its contro
 test('a refused request shows its message, never the raw error body', async () => {
   const from = app.indexOf('async function api('), to = app.indexOf('const jsonOpts', from);
   assert.ok(from > 0 && to > from);
-  const failing = body => { const context = vm.createContext({ caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
+  const failing = body => { const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
     vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
   assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
   assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
@@ -377,7 +377,7 @@ test('a refused request shows its message, never the raw error body', async () =
 // original records, and a pair can be answered on its own.
 function markupHtml(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
-  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
@@ -403,7 +403,7 @@ test('open PR review 7: each candidate pair shows its two records and its own an
   assert.match(text(pairs[1]), /付 2026-01-02 09:30:00 · CNY 100\.00 · 设备检修收 2026-01-02 10:00:00 .* 相差 30 分钟 · 已认定两笔/);
   const buttons = [...pairs[1][2].matchAll(/<button[^>]*data-mirror-pair="(\w+)"[^>]*data-payer="(\d+)" data-payee="(\d+)"([^>]*)>/g)]
     .map(([, verdict, payer, payee, rest]) => [verdict, payer, payee, / disabled/.test(rest)]);
-  assert.deepEqual(buttons, [['same', '2', '3', false], ['separate', '2', '3', true]], 'a pair told apart can still be named the same');
+  assert.deepEqual(buttons, [['same', '2', '3', false], ['open', '2', '3', false]], 'a pair told apart can still be named the same, or be left open again');
   // Two payers for one payee: "same batch" would pick the counterpart, so it is not offered.
   const [same] = markup([voucherGroup]);
   assert.equal(same.disabled, true);
@@ -435,7 +435,7 @@ test('open PR review 7: naming a pair posts that pair only, within the request l
   const state = { caseId: 1, search: { page: 1 }, graphLoading: false, graphView: {}, lastGraph: {}, ctx: null };
   const selection = { context: { caseId: 1 }, flowId: '2', data: { analysis_revision: 'r1', mirror_groups: [voucherGroup] } };
   state.ctx = selection;
-  const context = vm.createContext({ state, console, mirrorJudgment: { decided: new Set() },
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', state, console, mirrorJudgment: { decided: new Set() },
     $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
     api: async (url, options) => { sent.push(JSON.parse(JSON.stringify([url, options.body]))); return { group_key: 'v' }; },
     contextIsCurrent: () => true, isCurrentCase: () => true, loadGraph: async () => {}, doSearch: async () => {}, loadContext: async () => {} });
@@ -500,7 +500,8 @@ test('a folded pair shows the same verdict and editable controls regardless of i
   assert.equal(same.basis, '已认定同一笔 · 两侧相差 30 秒 · CNY 100.00');
   assert.equal(separate.basis, '两侧相差 30 秒 · CNY 100.00');
   const adopted = { ...rule, facts: { ...rule.facts, rule: undefined, decided: true } };
-  assert.equal(markupHtml([adopted]), markupHtml([rule]));
+  // A given answer can be taken back; a rule's fold cannot.
+  assert.equal(markupHtml([adopted]), markupHtml([rule]).replace('已认定同一笔 · ', '已认定，再点撤回 · '));
   for (const verdict of [null, 'separate']) {
     assert.doesNotMatch(markupHtml([{ ...rule, verdict }]), /已认定同一笔/);
   }
@@ -516,6 +517,7 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
   const [ruleSame, , toldSame, toldApart] = markup([pair('r', '3', '2026-01-02 10:01:00', 60, 'same', { rule: '120s' }),
     pair('d', '2', '2026-01-02 10:00:30', 30, 'separate', { decided: true })]);
   assert.equal(ruleSame.basis, '已认定同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(toldApart.basis, '已认定，再点撤回 · 付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
   assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
   for (const [seconds, gap] of [[0, '不足 1 秒'], [8, '8 秒'], [119, '1 分钟 59 秒'],
       [120, '2 分钟'], [121, '2 分钟 1 秒'], [3661, '1 小时 1 分钟 1 秒']]) {
@@ -534,7 +536,7 @@ test('a dormant same-pair answer reads as such in the column', () => {
     oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, decided: true,
       pairs: [{ kept: '1', folded: '2', gap_seconds: 20, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', '2026-01-02 10:00:20'],
       dormant: '这项认定暂不生效：示例原因' } };
-  assert.doesNotMatch(markupHtml([dormant]), /已认定同一笔/);
+  assert.doesNotMatch(markupHtml([dormant]), /已认定/);
   for (const verdict of ['same', 'separate']) {
     const html = markupHtml([{ ...dormant, verdict }]);
     assert.equal(html.match(/aria-pressed="false"/g)?.length, 2);
@@ -551,7 +553,8 @@ test('a reopened separate group still exposes pair corrections without suggestin
     items: voucherGroup.pair_page.items.map(item => ({ ...item, judged: 'separate' })) } };
   const html = markupHtml([group]);
   assert.equal([...html.matchAll(/data-mirror-pair="same"/g)].length, 2);
-  assert.equal([...html.matchAll(/data-mirror-pair="separate"[^>]*disabled/g)].length, 2);
+  assert.equal([...html.matchAll(/data-mirror-pair="open"[^>]*>撤回认定</g)].length, 2);
+  assert.doesNotMatch(html, /data-mirror-pair="separate"/);
   assert.doesNotMatch(html, /建议配对|sg-pair suggested/);
   assert.doesNotMatch(markupHtml([{ ...group, verdict: 'same' }]), /data-mirror-pair/);
 });
@@ -561,7 +564,7 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
     const calls = [], pending = [], refreshed = [];
     const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {}, lastGraph: { nodes: [], edges: [], tracked_ids: [] } };
     const mirrorJudgment = { decided: new Set() };
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       isCurrentCase: binding => binding.canvasGeneration === state.canvasGeneration,
       contextIsCurrent: (item, binding) => state.ctx === item && binding.canvasGeneration === state.canvasGeneration,
@@ -629,7 +632,7 @@ for (const side of ['mirror', 'same-side']) {
     const lastGraph = { analysis_revision: 'r1', nodes: [], edges: [], tracked_ids: [] };
     const state = { caseId: 1, canvasGeneration: 1, search: {}, lastGraph,
       ctx: { phase: 'ready', context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } } };
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => table, $$: () => [],
       caseContext: () => ({ caseId: 1, canvasGeneration: 1 }), isCurrentCase: () => true,
       contextIsCurrent: item => !!item && state.ctx === item && !item.closed, toast: message => assert.fail(message),
@@ -668,7 +671,7 @@ for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'sepa
     const state = { caseId: 1, canvasGeneration: 1, search: {}, graphView: drawing(before, 1),
       lastGraph: { analysis_revision: 'r1', membership_digest: 'm1', tracked_ids: [] } };
     let ready = true, closed = 0;
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       edgeKey: edge => `${edge.source}>${edge.target}`, isCurrentCase: () => true,
       contextIsCurrent: item => state.ctx === item, toast: text => said.push(text), syncContextSelection() {},
@@ -733,7 +736,7 @@ test('a dot on a subtotal line opens its group at that line\'s record, even afte
 
 test('an answer taken whose redrawing fails once its card is closed is not called unfinished', async () => {
   const state = { caseId: 1 };
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
     isCurrentCase: () => true, contextIsCurrent: item => !!item && state.ctx === item, toast: text => assert.fail(text), syncContextSelection() {},
     loadGraph: async () => { state.ctx = null; throw new Error('synthetic'); }, api: async () => ({ group_key: 'g1' }) });
@@ -746,7 +749,7 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
   test(`${where}: a refused answer says so and is not kept as given`, async () => {
     const said = [], decided = new Set(), state = { caseId: 1 };
     let here = true;
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided, round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       isCurrentCase: () => here, contextIsCurrent: item => !!item && state.ctx === item && !item.closed,
       toast: (text, kind) => said.push([text, kind]), syncContextSelection() {},

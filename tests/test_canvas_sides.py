@@ -50,3 +50,10 @@ def test_a_name_cut_in_two_is_put_together(answer, money):  # noqa: F811
     ("他给王五转过钱吗？那测试周二呢？", [{"payee": "王五"}, {"payee": "测试周二"}], "5,000.00")])
 def test_two_people_stay_two(answer, question, searches, listed):  # noqa: F811
     assert listed in answer(question, *searches)
+
+
+def test_the_first_of_two_things_is_not_turned_to_the_person_of_the_second(answer):  # noqa: F811
+    question, searches = "超过三万的收款和付给测试周二的钱", [{"payee": "本方", "over": "30000"}, {"payer": "本方", "payee": "测试周二"}]
+    for order in (searches, searches[::-1]):
+        shown = answer(question, *order)
+        assert "88,000.00" in shown and "8,450.75" in shown and len(results(shown)) == 2, shown

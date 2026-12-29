@@ -108,6 +108,7 @@ def key(session, profile, overrides):
             request.get("reference_policy"),
             json.dumps(request.get("_column_decision_v1"), sort_keys=True),
             json.dumps(request.get("_direction_values_v1"), sort_keys=True),
+            json.dumps(request.get("_party_columns_v1"), sort_keys=True),
             json.dumps(request.get("_row_directions_v1"), sort_keys=True))
 
 

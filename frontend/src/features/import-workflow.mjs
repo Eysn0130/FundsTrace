@@ -112,7 +112,7 @@ export function createImportWorkflow(options) {
     if (item.replacement) item.replacement = { ...item.replacement,
       rowsChanged: item.replacement.rowsChanged || item.replacement.previousRows !== value.table_summary?.accepted };
     if (value.batch) item.batch = value.batch;
-    item.directionValues = undefined;
+    item.directionValues = item.partyColumns = undefined;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
@@ -770,6 +770,7 @@ export function createImportWorkflow(options) {
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
         ...(item.directionValues ? { direction_values: item.directionValues } : {}),
+        ...(item.partyColumns ? { party_columns: item.partyColumns } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
@@ -1039,10 +1040,16 @@ export function createImportWorkflow(options) {
       }
       // What a value means belongs to the column that is the direction now.
       if ((change.mapping ?? item.mapping).direction !== item.mapping.direction || change.mode) item.directionValues = undefined;
-      for (const key of ['mapping', 'mode', 'directionValues', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
+      // A column the mapping names is no longer one to explain.
+      if (change.mode) item.partyColumns = undefined;
+      else if (change.mapping && item.partyColumns) {
+        const named = new Set(Object.values(change.mapping));
+        item.partyColumns = item.partyColumns.filter(row => !named.has(item.preview?.columns?.[row.column - 1]));
+      }
+      for (const key of ['mapping', 'mode', 'directionValues', 'partyColumns', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'partyColumns', 'referencePolicy'].includes(key))) item.dirty = true;
       item.autoHeld = item.autoSubmit = false;
       if (item.dirty) {
         columnWatches.delete(item);
