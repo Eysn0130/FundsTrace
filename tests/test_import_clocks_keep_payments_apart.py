@@ -96,3 +96,41 @@ def test_two_impossible_clocks_written_differently_count_both_and_are_asked(clie
             zip((f"{hour}:15:07", f"{hour}:15:14", odd, f"{hour}:15:40"), PARTIES)))]
     count, total, asked, _times = booked(client, make_case, ("a.csv", file("09", "25:61:00")), ("b.csv", file("15", "26:61:00")))
     assert (count, total) == (8, "28000.00") and asked >= 1
+
+
+def zipped(lines):
+    import io
+    import zipfile
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        bundle.writestr("a.csv", "\n".join(lines) + "\n")
+    return raw.getvalue()
+
+
+@pytest.mark.parametrize("rows, want", [((1, 2), 2), ((2, 1), 2), ((6, 12), 12), ((6, 18), 18)])
+def test_a_registered_payment_is_taken_once_per_file_of_an_archive(client, make_case, rows, want):
+    """The first file writes the day alone; the second writes the same payment two or three times, at other clocks."""
+    from test_cross_source_support import register as add
+
+    kinds = min(rows)
+    day = ["账号,记账日期,交易金额,借贷标志,对方账号", *(f"{OWN},2024-03-05,{10 + n % kinds}.00,借,{PARTIES[0]}" for n in range(rows[0]))]
+    clocks = ["账号,记账日期,交易时间,交易金额,借贷标志,对方账号",
+              *(f"{OWN},2024-03-05,{9 + n // kinds:02d}:3{n % kinds}:05,{10 + n % kinds}.00,借,{PARTIES[0]}" for n in range(rows[1]))]
+    case = make_case()
+    add(client, case, ("1.zip", zipped(day)))
+    add(client, case, ("2.zip", zipped(clocks)))
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == want
+
+
+@pytest.mark.parametrize("again", ["93005", "093005", "9:30:05", "09:30:05.123"])
+def test_a_clock_is_compared_as_it_reads(client, make_case, again):
+    assert booked(client, make_case, ("a.csv", beside(("09:30:05",))), ("b.csv", beside((again,))))[:3] == (1, "1000.00", 0)
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_midnight_beside_another_clock_counts_both_and_asks(client, make_case, order):
+    files = [("a.csv", beside(("00:00:00",))), ("b.csv", beside(("14:30:05",)))][::order]
+    count, total, asked, _times = booked(client, make_case, *files)
+    assert (count, total) == (2, "2000.00") and asked
+    assert booked(client, lambda: make_case("Synthetic midnight"), ("a.csv", beside(("00:00:00",))), ("b.csv", [*beside(("00:00:00",)), f"{OWN},2024-03-06,10:00:01,7.00,借,{PARTIES[2]}"]))[0] == 2
