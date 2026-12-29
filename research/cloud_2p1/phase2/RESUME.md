@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only /workspace/FundsTrace on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `6ebc238d15338c5c6bb37d20d50baaf14a981bfb`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `d98280890a46c590ffc3a03672ba3d1f66fbd0d8`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld is not a confirmed negative. t08 and t15 were untested through CSV. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -15,12 +15,12 @@ Goal: settle all 33 prior supported gaps through real product writes with cold, 
 - issuer: 08ffd84ec4e9dc97, 1a981573a1414f79, 21459069eb3b896a, 308d3adae136e09f, 4c14811e589fbbb5, 587f0293d305b0de, 5ccc8ee9d1c3aabc, 769b06475e940b66, a0ce502b5d2ba7ab, a2862f207121b1cd, b0099f5658bb67c1, b1792c60b9c42ec7, c0902bb1ba5effaa, cf6f5c0ff487a179, d86951118f20d3a5, e6a4beff65bbfc1b
 - window: 4bf0d890d201f81f, 63ef25d4d40a8d13, 829254119139f8ae
 
-**Pending** Finish and score all 127. Preserve 33 priorities. Test real single and production-gated 2+1, distinguish dormant card-path observations. Freeze 24 before revealing synthetic truth. Final exact checks and documented replay.
+**Pending** All 127 lifecycle and final reruns, measured and gated single and two-judge comparison, blind 24, preserved legacy replay and handoff. No key or seed access until frozen. Retain all failures.
 
-**Evidence** 6ebc238d opt-in routes. 38d97088 reviewed runtime. 69e1263b 14/14 direction plus 22 withheld. first_preview.json both real first transports, distinct output SHA. linux-setup1.log revalidated. material-dev1.log registered card and window packet campaigns with all rivals. Blind evaluation key and seed remain closed.
+**Evidence** d9828089 verified native preview pair. blind-dev3.log real pinned Qwen standalone via official reviewed DSH. 229.48s terminal_matched, 1953-byte actual chat request. Receipt 2b4a06f9. No model write credit.
 
-**First failures** first-live1.log transport failure, first-live2.log passed. blind-dev1.log ancestor manifest denied. blind-dev2.log reviewed native Linux dependency was needed. Restrict loader to the registered read-only installation and block out-of-root manifests. Linux diagnostic only.
+**First failures** blind-dev1 and blind-dev2 failed prior to inference, fixed via private paths for optional dependency checks and exact installation-only add-ons. renew-before1.log rejected the stale issuer grant after withdrawal, but still exposed its authorization as active. No stale write occurred.
 
-**Active jobs** 60966 issuer-all1.log isolated-_fzdcv2k 9/16 priority apply. 19796 routes-all1.log isolated-mb_b5pee 3/3 priorities and t01 t02 t03 t11 applied. 26487 blind-dev3.log real Qwen and the pinned Linux add-on.
+**Active jobs** 60966 issuer-all1.log 11 priorities, 19796 routes-all1.log 3 priorities and 7 baseline, 52590 product-dev1.log real model pilot, 19319 compare-dev1.log independent business readback pilot.
 
-**Next** Monitor the genuine Qwen blind dev run. Verify a full native model path on synthetic development questions. Complete fresh, gated, keyed comparison across all domains, remaining original regressions and handoff.
+**Next** Fix reproduced withdrawn authority visibility, then test reimport and fail closed on expanded proof scope. Check product-dev1, complete the 127 lifecycle and lock the blind 24 only after development verification.

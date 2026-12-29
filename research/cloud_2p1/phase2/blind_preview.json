@@ -1,0 +1,49 @@
+{
+  "choice": "direction",
+  "development_seed": 501821,
+  "event": {
+    "bytes": 1459,
+    "exit": 0,
+    "payload": "b21647d2da16857d9fc4ab0f98c91d911e174f895ec2dab91d86e5769c46a451",
+    "reported_choice": "direction",
+    "stdout": "1609a2c4bc1d185d43895860b22a0ebf766b296d5e4d0f4522a20a497c7c6ec2"
+  },
+  "posts": [
+    {
+      "bytes": 1576,
+      "path": "/tokenize",
+      "sent_s": 0.622,
+      "sha256": "ec98b060b842db8cbebf897e6f4cbad916e2d407d4463fc47e3a8d6c977ab14f"
+    },
+    {
+      "bytes": 1953,
+      "path": "/v1/chat/completions",
+      "sent_s": 6.487,
+      "sha256": "26ff92d644d4f7c98aed129005cd2d36b82f9e26e6ff9b5cbd0fbf50213ceba9"
+    }
+  ],
+  "role": "qwen35-9b",
+  "roles": [
+    "user"
+  ],
+  "schema": {
+    "additionalProperties": false,
+    "properties": {
+      "choice": {
+        "enum": [
+          "direction",
+          "NEW",
+          "NONE"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "choice"
+    ],
+    "type": "object"
+  },
+  "seconds": 229.48,
+  "stage": "terminal_matched",
+  "standalone": true
+}
