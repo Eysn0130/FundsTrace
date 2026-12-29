@@ -1,5 +1,5 @@
 'use strict';
-window.auditCanvas = async (n, added) => {
+window.auditCanvas = async (n, added, fan=0) => {
   const g = state.graph, data = state.lastGraph, view = state.graphView;
   const context=caseContext();
   const full = await (await fetch('/api/graph?'+new URLSearchParams({
@@ -22,7 +22,7 @@ window.auditCanvas = async (n, added) => {
   const by = (xs,key) => Object.fromEntries(xs.map(x=>[key(x),x]));
   const group = x => ({...x, nodes:by(x.nodes,v=>v.account),edges:by(x.edges,edgeKey),
     tracked_ids:x.tracked_ids.slice().sort((a,b)=>a-b)});
-  assert(full.nodes.length===n && full.edges.length===n,'full size');
+  assert(full.nodes.length===n && full.edges.length===n+fan,'full size');
   compare(group(data),group(full),'graph');
   const idx = view.fullIndex;
   const ref = lab.reference(data);
@@ -33,16 +33,18 @@ window.auditCanvas = async (n, added) => {
       compare([...idx[kind].get(id)],[...ref[kind].get(id)],id+kind);
     assert(idx.nodeById.get(id)===ref.nodeById.get(id),'stale account');
   }
-  const count = n+Number(added);
-  const cents=BigInt(n-1)*1001n+(added?3n:0n);
+  const count = n+Number(added)+fan;
+  const cents=BigInt(n-1)*1001n+(added?3n:0n)+BigInt(fan)*7n;
   const cny=String(cents/100n)+'.'+String(cents%100n).padStart(2,'0');
   compare(data.funds.totals,[
     {currency:'CNY',lower:'0.00',upper:cny,amount:null},
     {currency:'EUR',lower:'0.00',upper:'9999999999999999.99',amount:null}
   ],'whole graph bounded totals');
   assert(data.funds.observation_count===count,'whole graph observation count');
-  compare(group(data).tracked_ids, Array.from({length:count},(_,i)=>i+1),'membership');
-  assert(data.nodes.length===n && data.edges.length===n && g.getNodes().length===n && g.getEdges().length===n,'scene size');
+  const expected=Array.from({length:n+Number(added)},(_,i)=>i+1);
+  for (let i=2;i<fan+2;i++) expected.push(n+i);
+  compare(group(data).tracked_ids,expected,'membership');
+  assert(data.nodes.length===n && data.edges.length===n+fan && g.getNodes().length===n && g.getEdges().length===n+fan,'scene size');
   for (let i=0;i<n;i++) {
     const source='A'+i, target='A'+((i+1)%n), key=edgeKey({source,target});
     const e=idx.edgeByKey.get(key), extra=i===0 && added;
@@ -57,6 +59,22 @@ window.auditCanvas = async (n, added) => {
     compare(edge.data,e,'edge model '+key);
     assert(Number.isFinite(node.x)&&Number.isFinite(node.y),'geometry');
     assert(edge.fundsLabel===edgeLabel(e),'edge label '+key);
+  }
+  if (fan) {
+    const outgoing=idx.outgoing.get('A0');
+    assert(outgoing.size===fan+1 && outgoing.has('A1'),'fan count');
+    assert(idx.incidentEdges.get('A0').size===fan+2 && idx.incidentEdges.maxDegree===fan+2,'hub degree');
+    assert(g.findById('A0').getEdges().length===fan+2,'G6 hub degree');
+    for (let j=2;j<fan+2;j++) {
+      const target='A'+j,key=edgeKey({source:'A0',target});
+      const e=idx.edgeByKey.get(key),model=view.edgeItems.get(key)?.getModel();
+      assert(outgoing.has(target) && e===ref.edgeByKey.get(key) && model?.target===target,'fan '+key);
+      compare(e.ids,[n+j],key);
+      compare(e.amount_totals,[{currency:'CNY',amount:'0.07'}],key);
+      compare(e.funds.totals,[{currency:'CNY',lower:'0.00',upper:'0.07',amount:null}],key);
+      assert(e.cnt===1 && e.funds.observation_count===1 && model.fundsLabel===edgeLabel(e),'fan facts');
+      compare(model.data,e,'fan model '+key);
+    }
   }
   return {checked:n};
 };

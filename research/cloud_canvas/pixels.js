@@ -1,6 +1,6 @@
 // Capture the actual G6 canvas separately from UI chrome. Verify all readable
 // targets in this camera, including caption alignment, never just item counts.
-() => {
+(distinct) => {
   const g=state.graph, canvas=g.get('canvas'), bitmap=canvas.get('el');
   const labels=[], bodies=[], paths=[];
   const identify=shape=>{
@@ -48,7 +48,20 @@
       prev=next;
     }
   }
-  const crossings=[];
+  // Verification only. One getShape per exact binary coordinate per
+  // synchronous snapshot. No rounding, no cache across frames or inputs.
+  // The 'audit' control additionally calls G6 for every repeated hit.
+  const crossings=[],points=new Map();
+  let checked=0;
+  const at=(x,y)=>{
+    const pick=()=>identify(canvas.getShape(x,y,{type:'mousemove',buttons:0}));
+    if (!distinct) return pick();
+    let ys=points.get(x);
+    if (!ys) points.set(x,ys=new Map());
+    if (!ys.has(y)) {ys.set(y,pick());checked++;}
+    else if (distinct==='audit' && ys.get(y)!==pick()) throw Error('unstable repeated G6 hit');
+    return ys.get(y);
+  };
   for (let i=0;i<segmentList.length;i++) {
     const a=segmentList[i];
     for (let j=0;j<i;j++) {
@@ -61,8 +74,9 @@
       if (t<0 || t>=1 || u<0 || u>=1) continue;
       const x=a.p.x+t*a.dx,y=a.p.y+t*a.dy;
       if (x<0 || x>=g.getWidth() || y<0 || y>=g.getHeight()) continue;
-      const hit=identify(canvas.getShape(x,y,{type:'mousemove',buttons:0}));
-      crossings.push({id:[a.id,b.id].sort().join(' / '),x:+x.toFixed(3),y:+y.toFixed(3),hit});
+      const hit=at(x,y);
+      crossings.push({id:[a.id,b.id].sort().join(' / '),
+        x:distinct?x:+x.toFixed(3),y:distinct?y:+y.toFixed(3),hit});
     }
   }
   const visibleIds=new Set(paths.map(r=>r.id));
@@ -71,6 +85,8 @@
     const id=model && edgeKey(model);
     return visibleIds.has(id)?[id]:[];
   });
-  return {order,crossings:ordered(crossings),labels:ordered(labels),bodies:ordered(bodies),paths:ordered(paths),
+  const records=ordered(crossings);
+  const report=distinct?{pairs:records.length,checked,text:JSON.stringify(records)}:records;
+  return {order,crossings:report,labels:ordered(labels),bodies:ordered(bodies),paths:ordered(paths),
     ratio:bitmap.width/g.getWidth(),png:bitmap.toDataURL()};
 }

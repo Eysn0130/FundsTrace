@@ -58,8 +58,13 @@ class Permutations:
         return value
 
 
-def snapshot(page, surface=False):
-    visual = page.evaluate((HERE / 'pixels.js').read_text())
+def snapshot(page, surface=False, hits=None):
+    visual = page.evaluate((HERE / 'pixels.js').read_text(), hits)
+    if hits:
+        report = visual['crossings']
+        # Compare complete ordered data, compressing only for storage.
+        report['records'] = zlib.compress(report.pop('text').encode(), level=1)
+        print('crossings', report['pairs'], 'distinct', report['checked'], flush=True)
     image = Image.open(io.BytesIO(base64.b64decode(visual.pop('png').split(',', 1)[1]))).convert('RGBA')
     model = page.evaluate('sceneDigest()')
     order = page.evaluate("""()=>({
@@ -82,6 +87,8 @@ def run_arm(browser, args, url, controller, candidate):
     page.on('pageerror', lambda error: errors.append(str(error)))
     for file in ['probe.js', 'check.js', 'gesture.js']:
         page.add_init_script(path=HERE / file)
+    if args.hits:
+        print('candidate' if candidate else 'reference', args.n, 'opening', flush=True)
     controller.arm('opening', candidate)
     page.goto(url + ('/lab/' if candidate else '/'))
     page.wait_for_function(
@@ -94,8 +101,8 @@ def run_arm(browser, args, url, controller, candidate):
     assert controller.selected is None
     page.evaluate('()=>{gestures.layout(false);lab.camera();}')
     page.wait_for_timeout(350)
-    page.evaluate('n=>auditCanvas(n,false)', args.n)
-    samples = {'opening': snapshot(page, args.surface)}
+    page.evaluate('([n,f])=>auditCanvas(n,false,f)', [args.n, args.fan])
+    samples = {'opening': snapshot(page, args.surface, args.hits)}
     for phase, added in [('add', True), ('remove', False)]:
         controller.arm(phase, candidate)
         if args.move:
@@ -120,16 +127,33 @@ def run_arm(browser, args, url, controller, candidate):
         page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
         if args.move:
             assert page.evaluate(
-                """({id,x,y})=>{
+                """({id,x,y,degree})=>{
               const item=state.graph.findById(id),m=item.getModel();
-              return m.x===x && m.y===y && item.getEdges().length===2;
+              return m.x===x && m.y===y && item.getEdges().length===degree;
             }""",
-                target,
+                dict(target, degree=2 + int(2 <= int(target['id'][1:]) <= args.fan + 1)),
             ), target
+        if args.fan and candidate:
+            changed = page.evaluate('canvasDelta')
+            print(
+                phase,
+                'fan',
+                args.fan + 1,
+                'dirty edges',
+                changed['dirtyEdges'],
+                'rebuilt',
+                changed['rebuilt'],
+                flush=True,
+            )
+            assert (
+                changed['dirtyNodes'] == 2
+                and changed['dirtyEdges'] == args.fan + 3
+                and not changed['rebuilt']
+            ), changed
         if args.reuse and candidate:
             print(phase, 'refresh', page.evaluate('canvasDelta.reuse'), flush=True)
-        samples[phase] = snapshot(page, args.surface)
-        page.evaluate('([n,a])=>auditCanvas(n,a)', [args.n, added])
+        samples[phase] = snapshot(page, args.surface, args.hits)
+        page.evaluate('([n,a,f])=>auditCanvas(n,a,f)', [args.n, added, args.fan])
     if args.roam:
         for i in [4, args.n // 2, args.n - 1, 0]:
             account = 'A' + str(i)
@@ -146,7 +170,7 @@ def run_arm(browser, args, url, controller, candidate):
                 '()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))'
             )
             assert page.evaluate('id=>gestures.pickNode(id)', account), account
-            samples['focus ' + account] = snapshot(page)
+            samples['focus ' + account] = snapshot(page, hits=args.hits)
     if candidate:
         stats = page.evaluate('canvasDelta')
         assert stats['patches'] == 2 and not stats['fallbacks'], stats
@@ -155,6 +179,16 @@ def run_arm(browser, args, url, controller, candidate):
     assert not errors, errors
     page.close()
     return samples
+
+
+def crossing_summary(data):
+    if isinstance(data, list):
+        return data
+    return dict(
+        pairs=data['pairs'],
+        checked=data['checked'],
+        sha256=sha256(zlib.decompress(data['records'])).hexdigest(),
+    )
 
 
 def compare(phase, base, candidate):
@@ -211,8 +245,8 @@ def compare(phase, base, candidate):
                 modelFields=models,
                 reordered=permutations,
                 differentDrawables=len(drawn) if raw_before else None,
-                crossings=a['crossings'],
-                candidateCrossings=b['crossings'],
+                crossings=crossing_summary(a['crossings']),
+                candidateCrossings=crossing_summary(b['crossings']),
             )
         ),
         flush=True,
@@ -225,6 +259,23 @@ def run(args):
 
     mount(main.app, reuse=args.reuse)
     server, thread, url, _ = serve(args.n, args.wasm)
+    if args.fan:
+        # Additional outgoing edges on the *same* accounts. Keep n+1 as
+        # the separate unchecked edit on A0 -> A1 in both arms.
+        from app import db
+
+        db.x(
+            """insert into flows(id,case_id,trade_no,trade_time,payer_account,
+            payee_account,self_account,amount,currency,summary)
+            select ?+j,1,'FAN-'||j,timestamp '2026-01-05'+j*interval 1 second,
+            'A0','A'||j,'A0',0.07,'CNY','Extra directed relationship '||j
+            from range(2,?) f(j)""",
+            [args.n, args.fan + 2],
+        )
+        db.x(
+            "insert into tracked_flows(case_id,flow_id,canvas_id) select 1,?+j,0 from range(2,?) f(j)",
+            [args.n, args.fan + 2],
+        )
     original = main._graph
     controller = Permutations(original, args.reverse)
     main._graph = controller
@@ -246,6 +297,12 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--n', type=int, default=7999)
     cli.add_argument('--dpr', type=int, default=1, choices=[1, 2])
+    cli.add_argument('--fan', type=int, default=0, help='add this many extra outgoing relationships at A0')
+    cli.add_argument(
+        '--hits',
+        choices=['distinct', 'audit'],
+        help='reuse only exact same-frame crossing queries or check each repeat as well',
+    )
     cli.add_argument('--reverse', action='store_true')
     cli.add_argument('--move', action='store_true', help='change an unrelated endpoint at publication')
     cli.add_argument(
@@ -258,6 +315,8 @@ if __name__ == '__main__':
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
+    if not 0 <= args.fan <= args.n - 2:
+        cli.error('Additional counterparties must be existing accounts other than A0 and A1.')
     if not 104 <= args.n <= 8001:
         cli.error('This full-projection control requires 104 to 8001 accounts.')
     with tempfile.TemporaryDirectory(prefix='canvas-replay-') as tmp:
