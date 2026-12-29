@@ -1,6 +1,7 @@
 """Select source checks and enforce their aggregate GitHub Actions result."""
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -27,7 +28,7 @@ INTO_TRAIN = (
 )
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 40
-SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
+SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+(?:,[0-9]+)*) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
     ".webp", ".mp4", ".mov", ".webm", ".eot", ".otf", ".ttf", ".woff",
@@ -104,6 +105,42 @@ def changed_paths(base, head, root):
     return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
 
 
+def nearest_base(base, head, root):
+    """The commit an own check compares with: the last reviewed state the PR was cut from.
+
+    Work for a release starts from its train branches (origin/train/...), while the PR may name main, which can
+    be hundreds of commits behind: compared with main, everything the trains hold counts as changed, nearly every
+    test is selected and the machines are stopped at their time limit. Only for the choice of the own tests:
+    the plan and the gate always compare with the PR's own base.
+    """
+    def git(*command, check=True):
+        return subprocess.run(["git", *command], cwd=root, check=check, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE)
+
+    def merge_base(one):
+        found = git("merge-base", one, head, check=False)
+        return found.stdout.decode().strip() if found.returncode == 0 else ""
+
+    start = merge_base(base)
+    if not start:
+        return base
+    best = (len(changed_paths(start, head, root)), start)
+    trains = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin/train/").stdout.decode().split()
+    for train in dict.fromkeys(trains):
+        # A train begun on this commit, or moved to it, has only the PR's own commits before it: nothing to compare with.
+        if head in git("rev-list", "--first-parent", train).stdout.decode().split():
+            continue
+        # A train that took this commit in already would leave nothing to test: look at the train before it did.
+        while train and git("merge-base", "--is-ancestor", head, train, check=False).returncode == 0:
+            parent = git("rev-parse", "--verify", "--quiet", f"{train}^1", check=False)
+            train = parent.stdout.decode().strip()
+        common = merge_base(train) if train else ""
+        # Only a state between the PR's own base and its head can narrow the comparison.
+        if common and git("merge-base", "--is-ancestor", start, common, check=False).returncode == 0:
+            best = min(best, (len(changed_paths(common, head, root)), common))
+    return best[1]
+
+
 def affected_tests(paths, root):
     """Changed test files, then the tests that mention each changed source file most.
 
@@ -116,19 +153,28 @@ def affected_tests(paths, root):
     # The plan job already ran this file, and a deleted test has nothing to run.
     tests.pop("tests/test_ci.py", None)
     selected = [path for path in dict.fromkeys(paths) if path in tests]
+    words = {test: Counter(re.findall(r"[\w-]+", text)) for test, text in tests.items()}
     ranked = []
     for path in dict.fromkeys(paths):
         source = PurePosixPath(path)
         if path in PACKAGED_DOCUMENTS:
             ranked.append([PACKAGED_TEST] if PACKAGED_TEST in tests else [])
             continue
+        if path in tests:
+            # Other test files may take their helpers from this one.
+            imports = re.compile(rf"^\s*(?:from|import)\s+(?:tests\.)?{re.escape(source.stem)}\b", re.MULTILINE)
+            ranked.append([test for test, text in tests.items() if test != path and imports.search(text)])
+            continue
         # The runner's own name, "test", is a word in every file; only test_ci.py covers it.
-        if path in tests or path == "scripts/test.py" or source.suffix.lower() == ".md":
+        if path == "scripts/test.py" or source.suffix.lower() == ".md":
             continue
         name = source.name if source.suffix != ".py" else (
             source.parent.name if source.stem == "__init__" else source.stem)
-        mention = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
-        counts = {test: len(mention.findall(text)) for test, text in tests.items()}
+        if re.fullmatch(r"[\w-]+", name):
+            counts = {test: found[name] for test, found in words.items()}
+        else:
+            mention = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+            counts = {test: len(mention.findall(text)) if name in text else 0 for test, text in tests.items()}
         # A test file named after the source comes first, then the most mentions.
         key = "test_" + source.stem.replace("-", "_")
         ranked.append(sorted((test for test in tests if counts[test]),
@@ -177,16 +223,19 @@ def check_python_shards(outputs):
     reports = {name: SHARD_REPORT.fullmatch(value) if isinstance(value, str) else None
                for name, value in outputs.items()}
     if not all(reports.values()):
-        raise ValueError("each Python shard report must be a digest, its shard and two test counts")
-    if len({(report[1], report[4]) for report in reports.values()}) != 1:
-        raise ValueError("Python shards collected different tests")
-    total = int(reports["shard_1"][4])
+        raise ValueError("each Python shard report must be a digest, its shard, its test count, all counts and the total")
+    # The digest covers the collection and which shard runs which test.
+    if len({(report[1], report[4], report[5]) for report in reports.values()}) != 1:
+        raise ValueError("Python shards collected or dealt different tests")
+    total = int(reports["shard_1"][5])
     if total == 0:
         raise ValueError("Python shards collected no tests")
+    counts = [int(count) for count in reports["shard_1"][4].split(",")]
+    if len(counts) != PYTHON_SHARDS or sum(counts) != total:
+        raise ValueError("the shards were not dealt every collected test")
     for name, report in reports.items():
         shard = int(name.removeprefix("shard_"))
-        # Tests are dealt in turn, so shard k runs positions k-1, k-1+N, ...
-        if int(report[2]) != shard or int(report[3]) != len(range(shard - 1, total, PYTHON_SHARDS)):
+        if int(report[2]) != shard or int(report[3]) != counts[shard - 1]:
             raise ValueError(f"{name} did not run its own share of the collected tests")
 
 
@@ -248,7 +297,9 @@ def main(argv=None):
     try:
         root = Path(__file__).resolve().parents[1]
         if args.command == "affected":
-            print("\n".join(affected_tests(changed_paths(args.base, args.head, root), root)))
+            base = nearest_base(args.base, args.head, root)
+            print(f"Compared with {base}", file=sys.stderr)
+            print("\n".join(affected_tests(changed_paths(base, args.head, root), root)))
         elif args.command == "plan":
             links = outside_links(args.head, root)
             if links:
