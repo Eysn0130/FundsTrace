@@ -5428,30 +5428,44 @@ _SAYS_ITSELF = re.compile(r"第?\s*[\d一二三四五六七八九十]+\s*[/页�
 _PLAIN_MONEY = re.compile(r"-?\d+(?:\.\d+)?")
 
 
+# Headings that name another item of the same payment, and words that any known heading may hold.
+_OF_THE_SAME_PAYMENT = re.compile(r"清算|结算|原|开户|注册|授信|手续费|起息|入[账帐]|记[账帐]|到期|登记|settle|original|posting|value ?date", re.I)
+_KNOWN_WORDS = re.compile(r"[日时期号费行码额款元币]|date|time|no\b|code|fee|id\b", re.I)
+
+
 def _beside(lines, headers, mapped):
     """The first and last column of a block that no field reads and that writes payments of its own beside the table's:
-    a time, an amount, a whole account number and one cell more in most rows, the time never the table's. Else None.
-    ``lines``: (cells, the row's own time)."""
-    width, block = max((len(row) for row, _ in lines), default=0), []
+    a time, a sum other than the row's, a whole account number or a flag of money in and out, and one cell more, in most
+    rows that write something there. The time isn't the table's, or no heading there says anything. Else None.
+    ``lines``: (cells, the row's own time, its amount)."""
+    width, block = max((len(row) for row, _, _ in lines), default=0), []
     for column in range(width + 1):
         if column < width and column not in mapped:
             block.append(column)
             continue
-        kinds = Counter()
-        for place in block if len(block) >= 4 else ():
-            cells = [(cell, moment) for row, moment in lines if place < len(row) and (cell := _text(row[place]))]
-            if len(cells) * 2 < len(lines):
+        kinds, same_day = Counter(), False
+        names = [_text(headers[place]) for place in block if place < len(headers)]
+        there = [line for line in lines if sum(place < len(line[0]) and bool(_text(line[0][place])) for place in block) >= 4]
+        for place in block if len(there) >= 2 and not any(map(_OF_THE_SAME_PAYMENT.search, names)) else ():
+            cells = [(cell, moment, amount) for row, moment, amount in there if place < len(row) and (cell := _text(row[place]))]
+            if len(cells) * 2 < len(there):
                 continue
-            most = lambda says: sum(bool(says(pair)) for pair in cells) * 5 >= len(cells) * 4
-            if most(lambda pair: whole_party_number(pair[0])):
+            most = lambda says: sum(bool(says(cell)) for cell in cells) * 5 >= len(cells) * 4
+            named = place < len(headers) and _KNOWN_WORDS.search(_text(headers[place]))
+            if most(lambda cell: whole_party_number(cell[0])):
                 kinds["account"] += 1
-            elif most(lambda pair: sum(map(str.isdigit, pair[0])) >= 6 and (read := _time(pair[0])) is not None and read != pair[1]):
+            elif most(lambda cell: sum(map(str.isdigit, cell[0])) >= 6 and _time(cell[0]) is not None):
                 kinds["time"] += 1
-            elif most(lambda pair: re.fullmatch(r"[-+]?[\d,]+\.\d{1,2}", pair[0])):
-                kinds["money"] += 1
+                same_day = same_day or not most(lambda cell: _time(cell[0]) != cell[1])
+            elif most(lambda cell: re.fullmatch(r"[-+]?(?:[1-9][\d,]{0,11}|0)" + (r"\.\d{1,2}" if named else r"(?:\.\d{1,2})?"), cell[0])):
+                # The row's own sum written again, as settled or as posted, is no other payment.
+                kinds["more" if most(lambda cell: abs(Decimal(cell[0].replace(",", ""))) == cell[2]) else "money"] += 1
+            elif most(lambda cell: _enum(cell[0]) in _IN | _OUT):
+                kinds["flag"] += 1
             else:
                 kinds["more"] += 1
-        if kinds["time"] and kinds["money"] and kinds["account"] and sum(kinds.values()) >= 4:
+        if (kinds["time"] and kinds["money"] and (kinds["account"] or kinds["flag"]) and sum(kinds.values()) >= 4
+                and not (same_day and any(map(_KNOWN_WORDS.search, names)))):
             return block[0], block[-1]
         block = []
     return None
@@ -5486,7 +5500,13 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         return "number" if digits >= 8 and digits * 2 > len(text) else "text" if digits < 8 and any(
             unicodedata.category(char) == "Lo" for char in text) else ""
 
-    def may_head(texts):
+    def thin(texts, index):
+        """Whether a column that the next payment fills stays empty in this line."""
+        below = next((row for row in rows[index:index + 9] if row and any(_time(_value(row, item)) is not None for item in times)), None)
+        return below is not None and any(place < len(below) and bool(_text(below[place])) and not (place < len(texts) and texts[place])
+                                         for place in mapped)
+
+    def may_head(texts, index):
         """Text or names over the time, the amount and most columns, no time and no amount; or figures that number the
         columns. A page foot, a sum, a signature or a line of dashes says what it is, or leaves those columns out."""
         written = [text for text in texts if text]
@@ -5495,12 +5515,13 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             return False
         if any(re.search(r"\d{4}", _text(_value(texts, item))) for item in (*times, *owns)):
             return False
-        if not any(map(str.isalnum, "".join(written))) or any(_SAYS_ITSELF.match(text) or table_structure_reading.footer_word(text)
+        if len(set(written)) == 1 and len(written[0]) < 5 and re.fullmatch(r"[无空同上略续（）()]+", written[0]) or not any(map(str.isalnum, "".join(written))) or any(_SAYS_ITSELF.match(text) or table_structure_reading.footer_word(text)
                 or table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text) for text in written):
             return False
         if all(re.fullmatch(r"\d{1,3}", text) for text in written):
-            return table_second_part.NUMBERED
-        return not any(_money_cell(_value(texts, item)) for item in (*moneys, *balances)) and table_second_part.HEADING
+            return table_second_part.WEAK
+        return not any(_money_cell(_value(texts, item)) for item in (*moneys, *balances)) and (
+            table_second_part.WEAK if thin(texts, index) else table_second_part.HEADING)
 
     def printed_again(texts):
         """Whether a line prints the heading again: "same" with some of its cells left out, "altered" where a cell it
@@ -5515,7 +5536,14 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         found = {item["index"] for columns in _candidates(texts, profile).values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
         return "altered" if mapped.intersection(changed) and not found.intersection(changed) else None
 
-    entries, again, paid = [], set(), []
+    split = [items("income_amt"), items("expense_amt")]
+
+    def signed(row):
+        """The amount with its sign where money in and money out are two columns and one of them writes a plain sum."""
+        into, out = ([value for item in columns if (value := money(row, item))] for columns in split)
+        return None if len(into) + len(out) != 1 or (into or out)[0] < 0 else into[0] if into else -out[0]
+
+    entries, again, paid = [], set(), {}
     for index in range(header_row + 1, len(rows) + 1):
         row = grouped.get(index, {}).get("row") or rows[index - 1]
         if index in skipped or included is not None and index not in included:
@@ -5525,12 +5553,16 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         amounts = [abs(value) for item in moneys if (value := money(row, item))]
         if amounts and any(_time(_value(row, item)) is not None for item in times):
-            paid.append(index)
+            paid[index] = amounts[0]
             entries.append(table_second_part.Row(
                 index, number(row, owns), key if whole_party_number(key := number(row, others)) else "",
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
-                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances))))
+                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None))
+            continue
+        if any(money(row, item) is not None for item in moneys) and any(_time(_value(row, item)) is not None for item in times):
+            entries.append(table_second_part.Zero(index, number(row, owns), next((value for item in balances if (value := money(row, item)) is not None), None),
+                                                  any(kind(_text(_value(row, item))) == "figure" for item in parties)))
             continue
         texts = [_text(cell) for cell in row]
         if (reprint := printed_again(texts)) and index not in stated:
@@ -5540,16 +5572,16 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         if index in stated or known(row):
             break
-        if head := may_head(texts):
+        if head := may_head(texts, index):
             entries.append((head, index, False))
         elif index in segments or table_structure_reading.states_own_number(texts, _text):
-            after_head = entries and entries[-1][0] in (table_second_part.HEADING, table_second_part.NUMBERED)
+            after_head = entries and entries[-1][0] in (table_second_part.HEADING, table_second_part.WEAK)
             entries.append((entries[-1][0], index, True) if after_head else (table_second_part.GAP, index))
         elif len([text for text in texts if text]) < 3 and not _writes_entry(texts, candidates):
             entries.append((table_second_part.GAP, index))
     waits = table_second_part.apart(entries)
-    seen = [(rows[index - 1], next((read for item in times if (read := _time(_value(rows[index - 1], item))) is not None), None))
-            for index in dict.fromkeys([*paid[:100], *paid[-100:]])]
+    seen = [(rows[index - 1], next((read for item in times if (read := _time(_value(rows[index - 1], item))) is not None), None), paid[index])
+            for index in dict.fromkeys([*list(paid)[:100], *list(paid)[-100:]])]
     if len(seen) >= 2 and (block := _beside(seen, headers, mapped)):
         for index in paid:
             if any(_time(cell) is not None and sum(map(str.isdigit, _text(cell))) >= 6 for cell in rows[index - 1][block[0]:block[1] + 1]):

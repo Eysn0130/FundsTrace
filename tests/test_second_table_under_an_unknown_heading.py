@@ -153,3 +153,106 @@ def test_a_table_beside_the_first_one_is_never_left_out_in_silence(client, make_
 def test_further_columns_of_one_payment_are_no_table_beside_it():
     more = [row + ["", f"2024-04-{n + 1:02d}", "备注", "7001"] for n, row in enumerate(ledger(OWN))]
     assert read(HEAD + ["", "甲", "乙", "丙"], *more)[0] == worth(OWN)
+
+
+# --- money in and money out in two columns -------------------------------------------------------------------
+
+TWO = ["账号", "交易时间", "收入金额", "支出金额", "对方账号", "对方户名", "账户余额"]
+
+
+def two_sided(own, *, turned=False, debt=False, start="5000", year=2024):
+    """``turned``: money out is written before money in; ``debt``: the balance is money owed."""
+    rows, left = ledger(own, year=year), Decimal(start)
+    for row, (amount, way) in zip(rows, MOVES):
+        row[2], row[3] = (amount, "") if (way == "进") != turned else ("", amount)
+        left += Decimal(amount) * (1 if (way == "进") != debt else -1)
+        row[6] = f"{left:.2f}"
+    return rows
+
+
+@pytest.mark.parametrize("own, start", [(LATER, "5000"), (OWN, "5000"), (OWN, "8448.58")])
+@pytest.mark.parametrize("between", [[UNKNOWN["words"]], [[""] * 7], [["另一份", *[""] * 6]], []], ids=["heading", "blank", "title", "nothing"])
+def test_money_in_and_out_that_changed_places_wait(between, own, start):
+    low = two_sided(own, turned=True, start=start, year=2025)
+    assert read(TWO, *two_sided(OWN), *between, *low)[0] == worth(OWN)
+
+
+@pytest.mark.parametrize("debt", [False, True])
+@pytest.mark.parametrize("down", [False, True])
+@pytest.mark.parametrize("between", [[UNKNOWN["words"]], [[""] * 7], []], ids=["heading", "blank", "nothing"])
+def test_money_in_and_out_that_kept_their_places_count(between, debt, down):
+    """Also where the balance is a debt throughout, and where the newest payment stands first."""
+    above, below = two_sided(OWN, debt=debt), two_sided(LATER, debt=debt, year=2025)
+    if down:
+        above, below = above[::-1], below[::-1]
+    assert len(read(TWO, *above, *between, *below)[0]) == 2 * len(MOVES)
+
+
+def test_the_other_partys_own_book_printed_the_other_way_round_waits():
+    book = ledger(LATER, year=2025)
+    for row in book:
+        row[0], row[4] = OWN, LATER
+    assert read(HEAD, *ledger(OWN), UNKNOWN["words"], *book)[0] == worth(OWN)
+    # The balance runs on: it is this account's.
+    kept = ledger(OWN, start="8448.58", year=2025)
+    for row in kept:
+        row[4] = LATER
+    assert read(HEAD, *ledger(OWN), UNKNOWN["words"], *kept)[0] == worth(OWN) * 2
+
+
+@pytest.mark.parametrize("place", [5, 6], ids=["under the name", "under the balance"])
+def test_payments_under_another_column_than_a_zero_wait(client, make_case, place):
+    low = ledger(OWN, year=2025)
+    for row in low:
+        row[place], row[2] = row[2], "0.00"
+    raw = "\n".join(",".join(line) for line in (HEAD, *ledger(OWN), UNKNOWN["words"], *low)).encode()
+    summary = preview(client, make_case(), raw, filename="a.csv")["table_summary"]
+    assert (summary["accepted"], summary["reason_counts"]["ambiguous_region_header"]) == (len(MOVES), len(MOVES) + 1)
+
+
+def test_amounts_of_nothing_below_a_page_line_stay_nothing():
+    low = ledger(OWN, year=2025)
+    for row in low:
+        row[2], row[6] = "0.00", "8448.58"
+    rows, said = read(HEAD, *ledger(OWN), UNKNOWN["words"], *low)
+    assert rows == worth(OWN) and "ambiguous_region_header" not in said.values()
+
+
+# --- the table beside --------------------------------------------------------------------------------------
+
+def _pair(left, right, head=None):
+    empty = [""] * 7
+    return [HEAD + [""] + (head or UNKNOWN["words"]), *((left[n] if n < len(left) else empty) + [""] + (right[n] if n < len(right) else [""] * len(right[0]))
+                                             for n in range(max(len(left), len(right))))]
+
+
+def test_a_table_beside_in_other_forms_is_not_left_out():
+    own, other = ledger(OWN), ledger(LATER, year=2025, swap="money")
+    whole = [[*row[:2], str(1000 + 37 * n), *row[3:]] for n, row in enumerate(ledger(LATER, year=2025, balance=False))]
+    days = [[[*row[:1], row[1][:10], *row[2:]] for row in table] for table in (own, ledger(LATER, swap="money"))]
+    no_account = [["", row[1], row[6], row[3], "", row[5], ""] for row in ledger(LATER, year=2025, moves=MOVES[::-1], swap="money")]
+    for left, right in ((own, whole), days, (own, no_account)):
+        rows, said = read(*_pair(left, right))
+        assert not rows and len(said) == len(MOVES)
+    rows, said = read(*_pair(own, other[:3]))
+    assert rows == worth(OWN)[3:] and len(said) == 3
+
+
+@pytest.mark.parametrize("names", [["清算时间", "清算金额", "清算账号", "清算流水号"], ["原交易时间", "原交易金额", "原交易账号", "原交易流水号"],
+                                   ["开户时间", "注册资金", "结算账号", "客户编号"], ["甲", "乙", "丙", "丁"]])
+def test_more_about_the_same_payment_is_no_table_beside_it(names):
+    more = [row + [f"2024-04-{n + 1:02d} 10:00:00", row[2] if names[0] == "甲" else "5.00", f"62009900000000{n:05d}", f"SN{n}"]
+            for n, row in enumerate(ledger(OWN))]
+    assert read(HEAD + names, *more)[0] == worth(OWN)
+
+
+@pytest.mark.parametrize("line", ["某某银行,对账单,客户联,,", "以上,数据,核对无误,,", "本页,交易,正常,,", "1,2,3,4,5", "无,无,无,无,无", "（续）,（续）,（续）,（续）,（续）"])
+def test_page_lines_of_a_table_without_balance_or_own_account_part_nothing(line):
+    cut = lambda table: [row[1:6] for row in table]
+    rows, said = read(["账号", OWN, "", "", ""], HEAD[1:6], *cut(ledger(OWN)), line.split(","), *cut(ledger(OWN, year=2025)))
+    assert len(rows) == 2 * len(MOVES)
+
+
+@pytest.mark.parametrize("line", ["以上数据,仅供,参考,请妥善,保管,,", "温馨提示,本单据,不作为,收款凭证,,,", "操作员,李四,机构,总行,,,"])
+def test_a_remark_over_some_columns_of_a_table_without_balances_parts_nothing(line):
+    assert read(HEAD, *ledger(OWN, balance=False), line.split(","), *ledger(OWN, year=2025, balance=False))[0] == worth(OWN) * 2
