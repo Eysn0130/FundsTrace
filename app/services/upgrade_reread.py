@@ -375,7 +375,8 @@ from .cases import ServiceError
 #  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
 #      A payment sheet that names no unit beside one of its workbook that names 万元 counts as written and is asked about once.
-# 95: a row wider than its heading waits where the cells beyond it carry something, and the rest of PR 907 (silent import faults).
+#  95  Four silent import faults (907): a row wider than its heading, one that only names a balance, and own accounts
+#      stated above the table.
 REREAD_GENERATION = 95
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
