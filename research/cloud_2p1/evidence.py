@@ -223,7 +223,30 @@ def combined(cases):
                     and any(entry["unsettled"] for entry in item["identity"]), "unverified holder")
 
 
+# Generated before the full run from the repository CSV constructors.
+# test_source_inventory rebuilds both inputs without any measured result.
+# Other source digests are recomputed directly in metrics and open_scores.
+def source_inventory(result):
+    """Bind each represented original, including carrier order and control variants."""
+    inputs = {
+        "routes": {k: v["sha256"] for k, v in result["routes"].items() if "sha256" in v},
+        "variant": result["declared_balance"]["variant"],
+        "books": {k: v["inputs"] for k, v in result["cross_books"].items()},
+        "live": {k: v["original"] for k, v in result["live_trace"].items()},
+        "context": {k: [v["intact"]["source"], v["changed"]["source"]] for k, v in result["context"].items()},
+    }
+    require(verify.digest(encoded(inputs)) == "6b44c54eaa507f2798b4c6c892ba36fefb09ec8d8b7cb9ce73615580112d8f75",
+            "primary source inventory")
+
+
+def window_inventory(rows):
+    inputs = {k: v["sha256"] for k, v in rows.items() if "sha256" in v}
+    require(verify.digest(encoded(inputs)) == "b4894074ce27eaf7c22850d5620200c959ea23c17f707e1bcc1a79028db81d26",
+            "three-debit source inventory")
+
+
 def primary(result):
+    source_inventory(result)
     linked(result)
     combined(result["cross_books"])
     negative = result["declared_balance"]
@@ -250,6 +273,7 @@ def primary(result):
 def score(result):
     scores = primary(result)
     require(result["open_readers"].keys() == open_scores.STUDIES.keys(), "additional reader groups")
+    window_inventory(result["open_readers"]["window"])
     extra = scores["additional_controls"] = {}
     for group, records in result["open_readers"].items():
         measured = extra[group] = open_scores.evaluate(group, records)
