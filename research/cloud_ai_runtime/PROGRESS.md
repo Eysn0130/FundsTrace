@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M73 Retain first Lite refusal and bind the native title follow-up
+Verified parent d77c75b66b115dfcf7879836f5e57104b7be5469.
+Linux Lite original M72 run stopped after 20 denials and zero
+delivered embeddings. No approval. Preserve unknown document error,
+build1 disk guard and fetch1 missing metadata. See ft25/KNOWLEDGE.md.
+Title-aware v2 unrun. Fourteen guards pass. V7 M64 normalized pair
+33bfaac845fa12709e4882b89a93a2589555d43dcc4b394d0e018d45da11013a.
+Seven Rust tests twice and five build controls. See ft25/INTAKE.md.
+M22 mix21_resident sealed. mix21_serial active. Inspect both only
+after exit including the multi_queue comparison. Then run lite_title2
+once on build2 and read back independently. Never change earlier
+observers. Next Qwen profiles, current-binary faults, dialogue,
+pilot and public fresh freeze before blind collection, V6 and V7.
+Complete independent V7 readback. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
+Retain original timeouts, cuts and mixed denials. No hardware runs.
+
 ### M72 Approve the isolated Linux Lite build only
 Verified parent 370b1da6a969bd00cd9f46fd33a604f984ca5a9e.
 Engine build2 from shipping lock, receipt

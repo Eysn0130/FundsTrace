@@ -613,3 +613,54 @@ PYTHONPATH=. "$R/ft25/venv/bin/python" -B "$P/ft25/lite_readback.py" "$R" lite_f
 Skip the build command on the retained store. Recheck the private
 engine directory against the committed receipt before launch.
 A verified executable confers no retrieval or publication authority.
+
+## Linux Lite · first import refusal and native title follow-up
+
+The original `lite_first` observation at
+`d77c75b66b115dfcf7879836f5e57104b7be5469` used the approved build.
+It stopped at the first document after 20 denied boundary calls in
+one index grant. The application classified the document failure as
+`unknown`. The original observer recorded no verified inference or
+delivered rows. Wall 46.321 s, CPU 4.147 s, sampled process tree
+342,988 KiB. Both exits were 1. No surviving process, OOM kill or
+change to the executable or runtime tree. Keep the private failure.
+It lacks the input representation and does not identify which
+predicate rejected the first call. No import or lookup credit.
+
+The pinned upstream [file importer](https://github.com/Tencent/WeKnora/blob/71c32af9273482e0dad013d0e3bea2f4d719516c/internal/application/service/knowledge_create.go#L185)
+sets the title to the validated filename. Its
+[index constructor](https://github.com/Tencent/WeKnora/blob/71c32af9273482e0dad013d0e3bea2f4d719516c/internal/application/service/knowledge_index_content.go#L12-L21)
+prepends a nonempty title and one line feed to the
+[chunk input](https://github.com/Tencent/WeKnora/blob/71c32af9273482e0dad013d0e3bea2f4d719516c/internal/types/chunk.go#L225-L234).
+The [application carrier](../../../app/services/knowledge/materials.py#L229)
+leaves the three small plain-text originals and filenames intact.
+Test this specific representation in a new `ft25-lite-read/2` position.
+
+The [new guard](title_guard.py) expects exactly the three ordered
+filename, line feed and full text sequences of 85, 79 and 80 UTF-8
+bytes. Their list has SHA-256
+`2c15bfd234af99065832016178cd14704d60e12fdb1d710ee2c91a5341fc9134`.
+No trimming, extra prompt, new clause, grant extension or fallback.
+The original grant covers the same filenames and unmodified documents.
+An unexpected carrier is refused. Only counts and sizes are recorded
+for shape diagnostics. No foreign text is saved.
+
+Keep the original [trial body](lite_trial.py), [separate launch](lite_title_box.py),
+[versioned runner](lite_title_trial.py), [reader](lite_title_readback.py)
+and [checks](test_lite_title.py) bound separately. Fourteen synthetic
+checks passed. They include a verbatim comparison of the two application
+sequences and the original reader's refusal of a titled model request.
+The title check applies to the index only. Every query still passes
+through the original reader. Original source, chunk, authority, tool,
+deadline, cold reopen and no-publication checks remain in effect.
+
+```sh
+set -eC
+export PYTHONPATH=.
+py="$R/ft25/venv/bin/python"
+"$py" -B -m unittest discover -s "$P/ft25" -p 'test_lite*.py'
+"$py" -B -m unittest discover -s "$P/ft25" -p 'test_kb_guard.py'
+approval=0cab0ee1871072a8968a0b4ad1c3e79aaea9c69b12095791578d98b0e78a1fb5
+python3 -B "$P/ft25/lite_title_box.py" "$R" build2 "$approval" lite_title2
+"$py" -B "$P/ft25/lite_title_readback.py" "$R" lite_title2 > "$R/ft25/lite_title2.json"
+```

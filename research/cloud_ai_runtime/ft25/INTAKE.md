@@ -202,3 +202,26 @@ python3 -B "$build" build "$revision" "$R" first
 receipt="$R/ft25/clean_intake_first/verified"
 python3 -B "$build" verify "$revision" "$receipt" "$expected" "$R" first
 ```
+
+## Intake executable identity
+
+Both M71 clean targets and the staged binary match at 1,044,480
+bytes, SHA-256 `33bfaac845fa12709e4882b89a93a2589555d43dcc4b394d0e018d45da11013a`.
+Build steps took 41.086 and 33.427 s. Both targets passed formatting,
+seven Rust tests and Clippy. The private reader checked the toolchain,
+sources, registry, two target roots and three copies. Use this
+[build receipt](../evidence/ft25_intake_build.json) for the four
+positions. The earlier host remains unchanged.
+
+```sh
+revision=d1da9c4c51f65902b0e00567db9ec4c484190e49
+expected=e03814f9cdff80501bdb2407352813b6c26a57b2841eea8fe8e2bbca41b7b017
+approved=33bfaac845fa12709e4882b89a93a2589555d43dcc4b394d0e018d45da11013a
+receipt="$P/evidence/ft25_intake_build.json"
+python3 -B "$P/ft25/intake_build.py" verify "$revision" "$receipt" "$expected"
+python3 -B "$P/ft25/intake_build.py" verify "$revision" "$receipt" "$expected" "$R" first
+```
+
+The second verification needs both private builds. This check has
+no model or queue results. Wait for the independent reader before
+running the complete comparison.
