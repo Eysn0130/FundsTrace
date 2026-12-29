@@ -25,18 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M90 Register the separate V9 first-pair throughput test
-Verified parent e324ee04543c39572c623eec947997aa1e16cf74.
-M22 pilot only active. Four positions pinned and no early inspection
-or failures. Wait for all eight, check aggregate publication in RUN.md
-then commit and verify the fresh commitment BEFORE collecting all 80.
-Preserve every arm without replacement. Peer now
-9f3ad48ae65a81f425938b2ab6112d88acd7131f with unchanged replay.
-Four new controls passed. See ft25/LANES.md for V9, plan b0adb5d5,
-M22 45d5ddae4 remains immutable. Develop the Rust dispatcher separately.
-Run V6, V7, V8 then V9 after the M22 series. No concurrent benchmarks.
-Retain earlier Git 401, memory pressure, timeouts, mixed denials,
-bounded cuts and blind misses. No hardware acceptance or adoption.
+### M91 Close the eight-position M22 pilot
+Verified parent da9c3c3f8cad6bc072705a32d36a412c27328fbf.
+M22 45d5ddae4 unchanged. No jobs live. All 48 offers pinned. Original
+reveal failed before seed access at line 170, retained. Follow the new
+RUN.md M91 sequence using panel_reveal_v2.py and panel_tree.py. Fourteen
+controls passed. Public pilot 5401b270, 8/12 jointly correct each, all
+four mandatory abstentions missed per mode. Outer CPU cost invalid.
+Peer 33d7c96e30e504655d13b05681f22133dc5c9e7c, replay unchanged.
+Next create and review fresh SHA commitment only. Publish, verify,
+then start M22 on all 80 positions. No inspection until closed.
+Use the v2 reader after closure, no partial replacements. Develop V9
+separately. Measure V6, V7, V8 then V9 after the panel. Preserve prior
+Git 401, pressure, mixed replies, caps, timeouts and blind misses.
 
 ## Permanent priority · ordinary Windows laptops
 

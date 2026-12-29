@@ -388,3 +388,38 @@ Other arms recorded zero. No OOMs, survivors or timeouts.
   readback took 0.578 to 1.227 ms. Both serial positions also passed
   the unmodified earlier reader. Four observer controls and exact
   reproduction of the six-arm projection passed.
+
+## M91 · M22 development pilot
+
+All eight positions closed before reveal. See [the complete public
+projection](evidence/ft25_panel_pilot.json) and [the reader correction](RUN.md#m91--versioned-m22-post-run-readback).
+Each mode offered 12 pairs from the same three originals, both
+choice orders and two visits. Each started both judges twice.
+The 13 original records reconcile at scale two. EUR has 3 records
+and 14940 minor units, GBP has 8 and 10515711, JPY has 2 and
+2628928. Original input and reversal counts remain separate.
+
+| Mode | Both correct/min including verification | Child CPU s per correct pair | Host P50 / max s | Cold P50 / warm P50 s | Peak sampled tree KiB |
+|---|---:|---:|---:|---:|---:|
+| Direct control | 2.2198 | 91.1174 | 17.129 / 25.445 | 21.032 / 17.036 | 4744532 |
+| Rust serial | 2.0970 | 98.5416 | 17.698 / 25.176 | 21.695 / 17.502 | 4783344 |
+| Rust 1+3 | 2.1741 | 86.5088 | 18.548 / 21.562 | 20.792 / 18.425 | 4782276 |
+| Rust 2+2 | 2.0613 | 77.5723 | 19.044 / 24.652 | 20.627 / 18.640 | 4783820 |
+
+Direct was fastest on this small pilot. Both Rust pairs overlapped
+all 12 calls. The 2+2 split used the least measured child CPU per
+correct pair but took longest overall. The launcher-level 0.005 to
+0.006 CPU seconds for 216 to 233 wall seconds exclude most work.
+The table uses only the independently captured in-namespace child
+CPU counter. Two cold and ten warm timings cannot support a reliable
+tail comparison. The stored nearest-rank P95 here is the maximum.
+
+The 4808 D1 and 8368 D3 input tokens per mode produced zero output
+tokens. All responses matched control bytes, probabilities, choices,
+confidence and both threshold comparisons. No option flip, timeout,
+reclaim or survivor. Every mode returned both answers correctly on
+8 of 12 pairs. All four mandatory abstention offers were missed by
+both judges and remained weak. The two proposals per mode agreed
+with source truth. Zero wrong proposals and zero formal adoptions.
+The misses remain in the denominator. Settlement cost is undefined.
+No change to defaults, calibration or adoption authority.

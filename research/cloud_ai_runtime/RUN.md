@@ -613,3 +613,59 @@ The source has no unique exact match. A consistent reply is a
 diagnostic outcome and remains unresolved. A disagreement with the
 source stays in the denominator. Keep every failed arm separately
 and never repeat a partial capture. Report individual times only.
+
+## M91 · Versioned M22 post-run readback
+
+Keep the original freeze, pilot, run, pins, budgets and scorer.
+The original reveal command above fails on the very first stamp at
+[holdout.py line 170](holdout.py#L170). A later assignment to
+`verified` makes it a local proposal counter throughout the function.
+The pilot's first attempt raised UnboundLocalError with zero output
+bytes before accessing the seed. Keep that attempt. No inference retry.
+
+After all eight or all 80 pins, use [reader v2](ft25/panel_reveal_v2.py)
+for the reveal step only. It requires the original file at SHA-256
+`d3feff6db31c6d9b70abc5f2ca0af2bc6a0097290744b9d44d9109230c7bab56`.
+Its function must be byte-identical except for qualifying the one
+verifier call as `holdout.verified`. All imported functions must be
+the originals. The reader first checks the exact published schedule
+and the complete chain independently. Use fresh private output files.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_panel_reveal_v2.py"
+python3 -B "$P/ft25/test_panel_public.py"
+python3 -B "$P/ft25/test_panel_tree.py"
+# For the development pilot
+d="$R/panel-dev"
+spec="$R/panel-dev.spec"
+report="$R/panel-dev.v2.json"
+# For the separate committed fresh panel use these assignments instead
+# d="$R/fresh"
+# spec="$P/evidence/frozen.json"
+# report="$R/revealed.v2.json"
+python3 -B "$P/ft25/panel_reveal_v2.py" "$R" "$d" "$spec" > "$report"
+python3 -B "$P/paired_summary.py" holdout "$report" > "$d.estimate"
+python3 -B "$P/ft25/panel_public.py" publish "$R" "$d" "$spec" "$report" > "$d.public"
+```
+
+Keep the report and estimate private. The [pilot projection](evidence/ft25_panel_pilot.json)
+is sufficient for the separate [worker cost reader](ft25/panel_tree.py).
+Verify the committed pilot with
+
+```sh
+python3 -B "$P/ft25/panel_tree.py" "$P/evidence/ft25_panel_pilot.json" \
+  5401b270cfba27a6d006e19041c76408b804f6f8342f7f0faeb0dbcbb145cf58
+```
+
+The pilot cost output with newline hashes to
+`b75edec04a5822a423c5f6c329f807d54282faf954a786c1095104c473af04ce`.
+The scorer's top-level CPU totals, unit costs and CPU intervals use
+the outer launcher counter. They are preserved but cannot represent
+worker cost on this host. The receipt meter inside the namespace
+waits for the worker tree and records a separate child CPU total.
+The supplement adds those readings over the registered order,
+including both visits. The denominator of correct pairs stays
+unchanged. For ten blocks use the original paired bootstrap scheme
+on these child CPU differences. No interval for the one-block pilot.
+The counter still excludes guardian sampling and external readback.
