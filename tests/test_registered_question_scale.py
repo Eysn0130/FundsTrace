@@ -3,7 +3,7 @@ import os
 import time
 from contextlib import contextmanager
 
-from app import account_identity, analysis_snapshot, db
+from app import account_identity, analysis_snapshot, db, mirror_pairs
 from app.services.decisions import evidence_pair, pair_assessed
 from benchmarks.large_ledger import with_supports
 from benchmarks.runner import rss_high_water_bytes
@@ -28,12 +28,22 @@ def _read(case, payer, payee):
             reported = evidence_pair.same_amount_rivals(case, group, 1, "10days")
         with _timing("verification"):
             checked = pair_assessed.prove(case, payer, payee)
+        with _timing("assessed_verification"):
+            target = mirror_pairs._GroupPairs(case, {payer: "payer", payee: "payee"})
+            assessed = pair_assessed.verify(case, target, (payer, payee), group.records, originals)
     assert [r.id for r in group.records] == [str(payer), str(payee)]
     assert originals and len(originals) == 2
     assert reported.numbers == {"rows": 1, "own_ledger": 0, "counter_ledger": 1,
                                 "other_ledgers": 0, "in_question": 1, "listed": 1}
     assert len(reported.cited) == 2 and not reported.truncated
-    return group, originals, reported, checked
+    # The payer has a later balancing entry. The payee ends at this
+    # receipt. A two-closed-book proof must fail, while the separate
+    # one-book verification can support only the payer's path. Neither
+    # of these checks alone authorizes writing a model decision.
+    assert checked.status == "insufficient" and checked.reason == "pair_ledger_open"
+    assert assessed.supported and assessed.path == pair_assessed.PAYER_PATH
+    assert assessed.scope_digest and assessed.facts and assessed.exclusions
+    return group, originals, reported, checked, assessed
 
 
 def test_closed_question_and_its_entire_competition_survive_a_large_unrelated_journal(client, database, make_case):

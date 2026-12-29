@@ -216,6 +216,21 @@ def compare(role, base, other):
             "mean_log_odds_drift": sum(moved) / len(moved) if moved else 0}
 
 
+def _child_cpu():
+    times = os.times()
+    return times.children_user + times.children_system
+
+
+def _child_peak():
+    # The largest child reaped so far, NOT a difference between runs or
+    # the sum of model sizes. Use one --run per process to isolate it.
+    if sys.platform in ("linux", "darwin"):
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        return peak if sys.platform == "darwin" else peak * 1024
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True)
@@ -253,6 +268,7 @@ def main():
             if args.minutes and time.monotonic() - began > args.minutes * 60:
                 print(f"{args.role} {run.name}: not run, out of time", flush=True)
                 continue
+            cpu = _child_cpu()
             launch = time.monotonic()
             process, port, loaded = _start(args, run, scratch)
             if process is None:
@@ -285,6 +301,8 @@ def main():
             offloaded = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", log)
             report["runs"][run.name] = {"loaded": loaded, "seconds": seconds, "answers": answers,
                 "load_seconds": round(started - launch, 6), "question_seconds": timings,
+                "child_cpu_seconds": round(_child_cpu() - cpu, 6) if os.name == "posix" else None,
+                "child_rss_high_water_bytes": _child_peak(),
                 "requested_device": args.device or "none", "requested_layers": args.layers if args.device else 0,
                 "actual_layers": list(map(int, offloaded[-1])) if offloaded else None}
             base = base or answers
