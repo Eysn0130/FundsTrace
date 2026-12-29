@@ -6,7 +6,7 @@ header line alone: the region decides again with its rows.
 """
 from collections import Counter
 from decimal import Decimal
-from functools import lru_cache
+from functools import lru_cache, partial
 import re
 import unicodedata
 
@@ -382,8 +382,14 @@ _NO_NOTE = re.compile(r"[账帐卡]号|户名|余额|金额|日期|时间|币种
 _NOTE_END = re.compile(r"(?:备注|備註|附言|附注|附註|附记|说明|說明|摘要|用途|留言|批注|注释|註釋|事由|意见|remarks?|notes?|memo|comments?)[)\]]?\s*[0-9一二三]?$", re.I)
 
 
+_NAMES_A_KIND = re.compile("(?:交易|业务|类型|类别|种类|代码|码|方式|渠道|摘要|用途|事项|功能|科目)名称$")
+
+
 def _own_words(heading):
-    """The heading of a remark without the place, shop or bank's staff it names; any other heading as it is."""
+    """The heading of a remark without the place, shop or bank's staff it names, and 业务类型名称 without 名称, which
+    names nobody there; any other heading as it is."""
+    if _NAMES_A_KIND.search(heading):
+        return heading[:-2]
     return _PLACE.sub("", heading) if _NOTE_END.search(heading) else heading
 
 
@@ -552,7 +558,7 @@ class Unsaid:
             item["index"] for field in ("summary", "remarks") for item in candidates.get(field, ()) if "index" in item}
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "rows": [], "lost": (), "told": [],
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "net": set(), "rows": [], "lost": (), "told": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
@@ -570,6 +576,14 @@ class Unsaid:
                 if "index" in item and any(says(parser._text(row[item["index"]])) for row in payments):
                     found["words"].append(item["index"])
                     found["read"][item["index"]] = says, key[1][item["index"]]
+            # 冲正 under 交易状态 or 交易结果 is no outcome the status rules know: its row counted without a word.
+            states = {index for index, kind in stated.items() if kind == "state"} | {item["index"] for item in candidates.get("status", ()) if "index" in item}
+            for index in sorted(index for index in states if index not in found["read"] and index < len(headers)):
+                told = [_reversing(parser, parser._text(row[index]).strip()) for row in payments]
+                if any(told) and 5 * sum(told) < 4 * max(len(payments), 5):
+                    found["words"].append(index)
+                    found["net"].add(index)
+                    found["read"][index] = partial(_reversing, parser), key[1][index]
             if not open_columns:
                 return found
             found["lost"] = former.intersection(open_columns)
@@ -578,11 +592,15 @@ class Unsaid:
                 cells = [(text, row) for text, row in cells if text and not parser._no_entry(text)]
                 if not cells:
                     continue
-                worded = not _PLACE.search(_own_words(heading)) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells)
+                worded = not _PLACE.search(_own_words(heading)) and not _names_a_party(_own_words(heading)) and any(
+                    _taken_back(text) or _reversing(parser, text) for text, _row in cells)
                 if worded or not _HARMLESS.search(heading) and index not in stated and index not in kinds:
                     found["left"][index] = heading
                 if worded:
                     found["words"].append(index)
+                    # A reversal's own word marks its row by itself, unless nearly every row bears it.
+                    if index not in kinds and 5 * sum(_reversing(parser, text) for text, _row in cells) < 4 * max(len(payments), 5):
+                        found["net"].add(index)
                 elif index not in asked and index not in kinds and heading and not _CODE_OF_ELSE.search(heading) and self._codes(cells, payments, candidates):
                     found["codes"][index] = heading
         return found
@@ -609,11 +627,22 @@ class Unsaid:
                 {"role": "own", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": self.parser._text(self.parser._value(row, item))[:80]}
                 for side in ("payer", "payee") for item in [*candidates.get(side + "_account", ()), *candidates.get(side + "_name", ())][:1] if "index" in item])
         if region["words"]:
-            told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (_taken_back,))[0](text := self.parser._text(row[index]).strip())), None)
+            told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (self._told,))[0](text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
                                    payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
-            if told and told[0] in region["lost"]:
+            if told and (told[0] in region["lost"] or told[0] in region["net"] and _reversing(self.parser, told[1])):
                 region["told"].append((record, told))
+
+    def _told(self, text):
+        return _taken_back(text) or _reversing(self.parser, text)
+
+    def waiting(self, record, row, region):
+        """Mark a row that waits and writes a reversal in a column no rule reads as one."""
+        sign = self.parser.table_amount_sign
+        if sign.ROLE_NOTE_FIELD not in record["details"] and any(
+                index < len(row) and _reversing(self.parser, self.parser._text(row[index]).strip()) for index in region["net"]):
+            return {sign.ROLE_NOTE_FIELD: sign.UNMATCHED_NOTE}
+        return None
 
     def damaged(self, path, row, candidates):
         """The cells of this row whose account number a spreadsheet cut (6.20099E+18), each number once a table."""
@@ -647,8 +676,9 @@ class Unsaid:
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
                         word=record["source_row"], other=beside["source_row"]), field="status"))
             for record, (index, text) in region["told"]:
-                cell = {"role": "status", "column": index + 1, "heading": region["left"].get(index, "")[:40], "raw": text[:80]}
-                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON, field="status"))
+                heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
+                cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
+                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.UNREAD_REVERSAL_REASON, field="status"))
 
 
 def _taken_back(text):
@@ -662,6 +692,12 @@ _CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|
 
 def _called_off(text):
     return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
+
+
+def _reversing(parser, text):
+    """Whether a cell writes that its row is a reversal: 冲正, 冲账, 抹账, 红冲, 撤销, 反交易; not 反冲正, 可撤销, 未冲正."""
+    sign = parser.table_amount_sign
+    return bool(text) and (sign.reversal(text) or sign.offset(text))
 
 
 def _names_a_party(heading):

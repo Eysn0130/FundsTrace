@@ -431,11 +431,11 @@ _PERSPECTIVE = re.compile(r"视角|口径|相反|反记|反向|对方|对手|對
 _SIGN_WORDS = re.compile(r"正负|正負|符号|符號|正数|负数|正數|負數|正值|负值|負值|负号|負號|正号|正號")
 
 # Read since table-structure-reading-v25. 冲回 says so as 冲账 does: only beside an original that is proven.
-_LATER_REVERSAL = re.compile(r"(?<!发票)(?:冲红|红字冲)(?!销?的?(?:电子)?发票)|(?<![a-z])revers(?:al|ed)(?![a-z])", re.I)
+_LATER_REVERSAL = re.compile(r"反交易(?!标)|(?<!发票)(?:冲红|红字冲)(?!销?的?(?:电子)?发票)|(?<![a-z])revers(?:al|ed)(?![a-z])", re.I)
 _LATER_OFFSET = re.compile("冲回|沖回")
-_LATER_DENIED = re.compile(r"(?:(?:未|非|不|没有|没|并未|尚未|未经|未被|不予|不得|不可|无法|不能)\s*|无|無)(?:红冲|冲红|红字冲|冲回|沖回)|"
+_LATER_DENIED = re.compile(r"(?:(?:未|非|不|没有|没|并未|尚未|未经|未被|不予|不得|不可|无法|不能)\s*|无|無)(?:反交易|红冲|冲红|红字冲|冲回|沖回)|"
                            r"(?<![a-z])(?:non|not|no|un|never|without|cannot|can't)[\s_-]*(?:be(?:en)?\s*)?revers\w*|"
-                           r"(?:红冲|冲红|冲回|沖回|revers(?:al|ed))\s*(?:交易|操作)?\s*(?:失败|未成功|不成功|未完成|处理中|待定|待确认|failed|rejected|declined|pending)|"
+                           r"(?:反交易|红冲|冲红|冲回|沖回|revers(?:al|ed))\s*(?:交易|操作)?\s*(?:失败|未成功|不成功|未完成|处理中|待定|待确认|failed|rejected|declined|pending)|"
                            r"(?:红冲|冲回|沖回|reversal)\s*(?:手续费|工本费|申请|说明|通知|fee|request)", re.I)
 # What may be revoked, or takes a reversal back, reverses nothing (可撤销存款, 反冲正; ruling of 2026-12-29).
 _NO_REVERSAL = re.compile("可(?:撤销|撤銷|冲正|沖正)|反(?:冲正|沖正|撤销|撤銷)")
