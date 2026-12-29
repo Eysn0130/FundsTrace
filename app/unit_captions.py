@@ -14,11 +14,14 @@ from contextvars import ContextVar
 from . import table_import as source
 
 YUAN, PLAIN, ASK = "yuan", "plain", "ask"
-_LABEL = re.compile(r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單単]位[:：]?|unit[:：]?", re.I)
+# 本表单位万元, 表内所有金额单位均为万元: words of the table before the label, 均 behind it.
+_TABLE = r"(?:(?:[本全该此整]?[表页頁]|以[下上]|[下上]列|上述|报表|明细|流水)(?:[中内內里裡])?(?:的|各项|各|所有|全部)?|所有|全部|各项)?"
+_ALL = r"(?:均|都|皆|全部|统一|統一|一律)?"
+_LEAD = _TABLE + r"(?:交易|记账)?(?:金额|货币|计量|数额)?(?:的)?[单單単]位" + _ALL
+_LABEL = re.compile("(?:" + _LEAD + r")[:：]?|unit[:：]?", re.I)
 _SMALL = re.compile(r"(?:人民[币幣]|rmb|cny)?([元圆圓分角厘])", re.I)
-_LEAD = r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單単]位"
 # 余额单位：万元 is the unit of one column and is read as such elsewhere.
-_IN_TEXT = re.compile(r"(?:(?<![\u4e00-\u9fff])|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=报表)|(?<=记录))" + _LEAD + r"\s*(?:[:=]|为|是)?\s*[(\[]?([^\s,;。()\[\]:=]{1,12})[)\]]?(?=$|[\s,;。)\]])")
+_IN_TEXT = re.compile(r"(?:(?<![\u4e00-\u9fff])|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=报表)|(?<=记录))" + _LEAD + r"\s*(?:[:=]|[为為]|是)?\s*[(\[]?([^\s,;。()\[\]:=]{1,12})[)\]]?(?=$|[\s,;。)\]])")
 _BRACKET = re.compile(r"[(\[【]\s*(?:in\s+)?([^()\[\]【】]{1,24}?)\s*[)\]】]", re.I)
 _TAIL = re.compile(r"(?:(?<![\d\s:,\-_—、/|])[\s:,\-_—、/|]+|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=记录)|(?<=报表))([^\s:,\-_—、/|()\[\]]{1,12}|(?:[a-z]{3})\s*'?0{3}s?)$", re.I)
 _TITLE = re.compile("明细|流水|[账帐]单|清单|记录|报表|交易|statement|transactions?", re.I)
@@ -32,10 +35,10 @@ _THOUSAND = re.compile(r"(?:in)?(?:(?:rmb|cny|yuan)(?:in)?thousands?|thousands?(
 _IN_ENGLISH = re.compile(r"(?:^|[\s,;(])unit\s*[:=]\s*([a-z0-9,' ]{1,24}?)\s*\)?$", re.I)
 _FOR_UNIT = re.compile(r"(?:^|[\s,;:(])(?:(?:交易|记账)?金额)?以\s*([^\s,;:()]{1,8}?)\s*[为為][单單単]位(?![\u4e00-\u9fff])")
 # A scale: 万元, 千, W, thousand, 10,000. 虚构万家公司 and K12 hold none.
-_SCALE = (r"(?:[十百千万亿萬億]+\s*(?:[元圆圓]|人民[币幣]|美[元金]|[港欧日韩][币元])?(?![\u4e00-\u9fff])|(?<![a-z0-9])[kw](?![a-z0-9])|thousand|million|billion"
+_SCALE = (r"(?:[十百千万亿萬億]+\s*(?:[元圆圓]|人民[币幣]|美[元金]|[港欧日韩][币元])?(?!(?!计)[\u4e00-\u9fff])|(?<![a-z0-9])[kw](?![a-z0-9])|thousand|million|billion"
           r"|(?<![\d,.])10{0,2}(?:,?0{3}){1,3}(?![\d.])|(?<![a-z])(?:mm|mn|bn)(?![a-z]))")
 # 单位 or unit beside a scale in words nobody here understands: never passed over.
-_VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?:[:=]|为|是|\s|$)|(?<![a-z])units?\s*(?:[:=]|$))[^,;。]{0,16}?" + _SCALE
+_VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?:[:=]|[为為是系暂按以用]|\s|$)|(?<![a-z])units?\s*(?:[:=]|$))[^,;。]{0,16}?" + _SCALE
                     + "|" + _SCALE[:-1] + r"|[十百千万亿萬億]+[元圆圓])\s*[为為][单單単]位|(?:expressed|stated|shown|amounts?)\s+in\s+(?:[a-z]{3}\s+)?(?:thousands|millions|billions)", re.I)
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
