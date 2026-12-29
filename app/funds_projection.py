@@ -1214,7 +1214,7 @@ def from_rows(case_id, rows):
                 "balance": None if fact["fact_status"] == "confirmed" and not fact["fact_single_posting"] else original.get("balance"),
                 "fact_time_pending": fact.get("fact_time_pending", False), "fact_pending_reference": fact.get("fact_pending_reference"),
                 "fact_pair_pending": fact.get("fact_pair_pending", False), "fact_single_posting": fact["fact_single_posting"],
-                **{key: True for key in ("fact_joined", "fact_rest") if fact.get(key)}})
+                "fact_joined": bool(fact.get("fact_joined")), "fact_rest": bool(fact.get("fact_rest"))})
         pending_counts = {}
         for row in canonical:
             reference = row.get("fact_pending_reference")
