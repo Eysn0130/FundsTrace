@@ -8127,7 +8127,7 @@ def _historical_time(value, *, compact_dated_clock=False):
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
         except ValueError:
             return None
-    if table_structure_reading.days_before_clocks():
+    if table_structure_reading.exported_codes():
         # 2024年1月1日12:05:03 is the 1st at noon, never the 11th; 2024-1-112:05 says neither and is not read.
         raw = re.sub(r"日(?=\d)", " ", raw)
         if ":" in raw and table_time_formats.day_is_open(raw):

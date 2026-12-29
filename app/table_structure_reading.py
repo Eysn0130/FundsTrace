@@ -339,12 +339,6 @@ def exported_nulls():
     return _FIXED.get() is True or _FIXED.get() >= 21
 
 
-def days_before_clocks():
-    """Whether 2026年3月2日10:00:00 is the 2nd at ten and never the 21st, and 2024-1-112:05 no time (F91): closed bank
-    layouts included; only a replay of an earlier version reads them as it did."""
-    return not _ACTIVE.get() or _since(15)
-
-
 def dashed_stamps():
     """Whether 2020-01-02-03.04.05.123456 is read (F91); a replay of an earlier version leaves it out."""
     return not _ACTIVE.get() or _since(15)

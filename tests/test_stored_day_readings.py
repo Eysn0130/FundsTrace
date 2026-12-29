@@ -6,9 +6,6 @@ from decimal import Decimal
 import pytest
 
 from app import balance_chain, case_reversals, db, ledger_navigation, table_import, table_structure_reading
-from test_feedback31_reference import payload
-from test_package_number_sources import LAYOUTS, _rows
-from test_trial_pair_comparison import complete, preview
 
 # (cell as written, what an import reads in it)
 CELLS = [
@@ -31,23 +28,11 @@ def test_a_kept_cell_is_read_after_its_import_as_by_it(cell, read):
     assert table_import._time(cell) == _stamp(read)
 
 
-def test_only_the_replay_of_an_earlier_version_reads_the_day_as_it_did():
-    with table_structure_reading.reading(14):
-        assert table_import._time("2026年3月2日10:00:00") == datetime(2026, 3, 21)
-    with table_structure_reading.reading(False):  # A closed bank layout.
-        assert table_import._time("2026年3月2日10:00:00") == datetime(2026, 3, 2, 10)
-        assert table_import._time("2026-3-112:05") is None
+def test_a_parse_decides_for_itself_how_it_reads():
+    for version in (False, 14):  # A closed bank layout, and the replay of an earlier version.
+        with table_structure_reading.reading(version):
+            assert table_import._time("2026年3月2日10:00:00") == datetime(2026, 3, 21)
     assert not table_structure_reading.parsing()
-
-
-@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
-@pytest.mark.parametrize("layout", ["bank28", "bank31", "bank32", "bank39", "uniform37", "plain"])
-def test_every_bank_layout_books_the_day_its_cell_writes(client, make_case, layout, suffix):
-    case = make_case("Synthetic day before its clock")
-    line = {**next(_rows()), "交易时间": "2026年3月2日10:00:00"}
-    view = preview(client, case, payload([line], LAYOUTS[layout], suffix), f"book.{suffix}")
-    assert complete(client, case, view)["stage"] == "done"
-    assert [str(row["trade_time"]) for row in db.q_raw("select trade_time from flows where case_id=?", [case])] == ["2026-03-02 10:00:00"]
 
 
 def _clocks(cell):

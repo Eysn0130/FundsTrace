@@ -4566,7 +4566,10 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+    # The replay of a reading before v15 pairs its times as it read them (table_import._time).
+    former = options.get("_structure_reading", False)
+    with table_structure_reading.reading(False) if former is not True and former < 15 else nullcontext():
+        return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _previous_money_equivalent(session, stored, columns, profile, manifest):

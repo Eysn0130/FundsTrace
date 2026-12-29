@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from app import case_reversals, db, source_ledger
+from app import case_reversals, db, mirror_pairs, source_ledger
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "摘要", "交易流水号"]
@@ -394,6 +394,21 @@ def test_a_restored_case_finds_the_pair_again(client, make_case):
     assert package.status_code == 200, package.text
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
     assert _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
+
+
+def test_a_finding_of_an_earlier_program_is_made_again_at_the_start_without_the_originals(client, make_case):
+    """A restored case has no original to read again: what an earlier version found or missed is found anew."""
+    cid = make_case("旧版的冲正结论")
+    _load(client, cid, a=[*BEFORE, PAID], b=[BACK, *AFTER])
+    package = client.get(f"/api/cases/{cid}/export").content
+    restored = int(client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)}).json()["case_id"])
+    found = "select flow_id,role,paired from case_reversals where case_id=? order by all"
+    whole = db.q_raw(found, [restored])
+    assert whole
+    db.x("delete from case_reversals where case_id=?", [restored])
+    db.x("update mirror_state set policy='ledger-mirror-pairs-v64' where case_id=?", [restored])
+    mirror_pairs.ensure()
+    assert db.q_raw(found, [restored]) == whole and _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
 
 
 def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):

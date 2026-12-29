@@ -350,16 +350,13 @@ from .cases import ServiceError
 #  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
 #      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
 #      (82, posting-identity-v19, was a candidate that did not join.)
-#  90  a clock right behind its day in a closed bank layout (31 or 37 columns of bank feedback, the 39-column workbook):
-#      2026年3月2日10:00:00 is the 2nd at ten, formerly the 21st at midnight; 2026-3-112:05, which says no one day, waits.
-#      Every other table is read so since table-structure-reading-v15 (generation of F91).
-REREAD_GENERATION = 90
+REREAD_GENERATION = 83
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {90: "f71305b32eaf306923ae00cc202f7362"}
+READINGS_PINNED = {83: "f71305b32eaf306923ae00cc202f7362"}
 
 
 def readings_digest():
