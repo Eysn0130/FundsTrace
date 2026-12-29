@@ -110,6 +110,8 @@ For new runs, the interval table pools animation callback gaps clipped to the gr
 
 In the current harness an additional check records projected node and relationship order and actual G6 group order. It takes place after the live bitmap and outside each timing window. Text compares the identity and content of every visible in-camera caption. Positions compares measured rectangles and font sizes without rounding. Hits compares the actual owners at in-bounds centres of labels and node bodies. WrongText and WrongOwner count discrepancies from the owning model and intended item. DiffSameOrder and DiffChangedOrder split live bitmap failures by G6 order. This diagnoses association. It cannot establish what caused the pixels to differ.
 
+With two or more complete blocks, SameArm compares the same implementation at the same size and edit position in disjoint adjacent block pairs. This tests repeatability when the order of the arms reverses. If the number of blocks is odd, the final unpaired block is used only in the main comparisons. The refresh table separates partial work and compact scenes. Anchor counts measure the nodes that required realignment.
+
 For a separate control, add `--scene-control` to the served matrix. Its `full` arm builds the original graph-view index and scans it for changed endpoints and relationships in JavaScript. It uses the same retained renderer, input, exact ID handling and guards as the Wasm arm. The optional label planner loads in both, but the ordinary edit never invokes it. The `full` record must show a complete index rebuild, zero index Wasm bytes, the proper dirty set and the same number of scene patches. The default comparison still uses the original application. Run `node "$R/adapter_test.mjs" "$W" --full-control` for the separate JavaScript control checks.
 
 The workbench's optional `--reuse` flag applies only to supported, noncompact, unchanged topology. The original renderer still owns uncertain, selected, filtered or modal transitions. It performs a complete viewport rebuild and paint. Inspect `canvasDelta.reuse` after each edit for the actual decision, invalidations and the number of accounts delegated to G6. See [diagnostic evidence and limitations](DIAGNOSTICS.md). Keep activation separate from the production baseline.
@@ -151,6 +153,21 @@ For the explicit endpoint-free crossing, append `--through` to the coverage swee
 For the cancellation test an ASGI wrapper pauses one real response body after its headers. Each replacement must abort the old fetch, reach a server disconnect and present the correct middle or final page. The reported server wait includes orchestration. The database query has already completed when the hold starts.
 
 For the separate hover diagnostic, run `matrix.py --served --motion --capture --stable-wire --settle-hover --sizes 144 --rounds 1 --wasm "$W"`. Compare the printed directory's two prefixes `base-144-capture-` and `rust-144-capture-` with `visual_diff.py`. It retains live, outside, matched and full-repaint failures. With the correction active, native regional pixels can differ from the candidate even when both arms agree after a full draw. Keep that distinction in the report.
+
+## Individual trusted gestures
+
+Use isolated logs for the two arms. Run these commands serially. Use the same size and cycle count, reversing arm order on the next size.
+
+```bash
+GESTURES=$(mktemp -d)
+python -B "$R/journey_lab.py" --wasm "$W" --n 8000 --cycles 20 --base > "$GESTURES/base.log"
+python -B "$R/journey_lab.py" --wasm "$W" --n 8000 --cycles 20 > "$GESTURES/rust.log"
+python -B "$R/journey_lab.py" --compare "$GESTURES/base.log" "$GESTURES/rust.log" --cycles 20
+```
+
+After a real membership addition, each cycle uses a trusted selection, node drag, Space-pan and two wheel notches of opposite signs. Each action starts from a settled camera. An empty-space click clears the selection before each new selection. The driver measures event queue delay and two subsequent animation callbacks. Ready includes input delivery from the first press or wheel timestamp, motion, release, observed change, two stable callbacks, retirement of pan and zoom surfaces and a fresh G6 pick on A102. Release95 starts at the last observed input timestamp. Both include controller overhead. Gap95 and MaxGap cover frame callbacks in this gesture window. AnchorPx is the largest displacement of the world point under a wheel event. These isolated actions complement the continuous endurance and in-flight pointer runs.
+
+The check requires the selected item, drag and pan displacement, anchored zoom direction, unaffected coordinates and manual bends and ratios. It records every final pose and compares actual text, placements, pick owners, camera, models and bitmap after each cycle and the two bookending edits. This diagnostic fixes wire order. Use the separate checkbox matrix for real-order query timings.
 
 ## Read and render boundaries
 

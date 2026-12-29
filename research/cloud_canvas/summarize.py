@@ -159,10 +159,37 @@ def matched_arms(blocks, n, rounds):
     return arms
 
 
+def repeatability(n, arm, rows, rounds):
+    """Disjoint adjacent block pairs, matching edit, warm-up position and implementation."""
+    width = 2 * rounds
+    pairs = [
+        (rows[i + j], rows[i + width + j])
+        for i in range(0, len(rows) - width, 2 * width)
+        for j in range(width)
+    ]
+    assert pairs and all(a['add'] == b['add'] for a, b in pairs)
+
+    def same(a, b, key):
+        return a['frame'][key] == b['frame'][key]
+
+    return [
+        n,
+        arm,
+        len(pairs),
+        *[sum(same(a, b, key) for a, b in pairs) for key in ('wire', 'order', 'labels', 'positions', 'hits')],
+        sum(a['nodeHash'] == b['nodeHash'] and a['edgeHash'] == b['edgeHash'] for a, b in pairs),
+        sum(a['camera'] == b['camera'] for a, b in pairs),
+        sum(a['bitmap'] == b['bitmap'] for a, b in pairs),
+        sum(a['bitmap'] != b['bitmap'] and same(a, b, 'order') for a, b in pairs),
+    ]
+
+
 def summarize(folder, sizes, rounds):
     blocks = workload(folder, sizes, rounds)
     latency, stages, tail, visual, motion = [], [], [], [], []
     frame_checks = FrameChecks()
+    repeats = []
+    refresh = []
     contrasts = []
     memory = []
     intervals = []
@@ -176,6 +203,26 @@ def summarize(folder, sizes, rounds):
             def values(key):
                 return [v[key] for v in rows]
 
+            if len(blocks) > 1 and 'frame' in rows[0]:
+                repeats.append(repeatability(n, arm, rows, rounds))
+            if arm != 'base' and any('reuse' in v[arm] for v in rows):
+                reports = [v[arm].get('reuse', {}) for v in rows]
+                used = [r for r in reports if r.get('partial')]
+                assert all(r['reusedNodes'] + r['refreshedNodes'] == n for r in used)
+                refresh.append(
+                    [
+                        n,
+                        arm,
+                        len(rows),
+                        len(used),
+                        sum('compact' in r.get('denied', []) for r in reports),
+                        *[
+                            stat([r[k] for r in used]) if used else '—'
+                            for k in ['refreshedNodes', 'unaligned']
+                            for stat in [min, median, max]
+                        ],
+                    ]
+                )
             if 'combinedRss' in rows[0]:
                 for row in rows:
                     chrome, runner, combined = (row[k] for k in ['peakRss', 'runnerRss', 'combinedRss'])
@@ -384,6 +431,13 @@ def summarize(folder, sizes, rounds):
         table('Accounts Arm Target Moves Queue Queue95 Worst TwoFrames TwoFrames95 Worst'.split(), inputs)
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(), visual)
     frame_checks.report()
+    if repeats:
+        table(
+            'N SameArm Pairs WireOrder DrawOrder Text Positions Hits Models Camera Bitmap DiffSameOrder'.split(),
+            repeats,
+        )
+    if refresh:
+        table('N Arm Edits Partial Compact RefreshMin Median Max AnchorMin Median Max'.split(), refresh)
     if neutral:
         table('Accounts Pairs SameLiveHover NeutralModels Camera Bitmap Clarity'.split(), neutral)
     if matched:

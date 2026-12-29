@@ -41,3 +41,5 @@ With the V5 Wasm, stable wire order, retained refresh and guarded hover, a separ
 ## Failure handling
 
 With multiple active browser workloads, the unchanged production suite logged three subprocess timeouts at 90, 90 and 30 seconds for the canvas editor, graph interaction and table workspace. The other 111 passed. A 144-account hub replay also once aborted with status 134 during shutdown after seven matching observations. That run failed. The harness now waits for service shutdown and calls the application's database close before its synthetic directory is removed, as in the repository preview. The same replay then passed twice through clean exit. This does not prove the cause of the abort.
+
+The isolated production rerun completed 113 of 114 tests. Only graph interaction timed out. Running the underlying `node --test tests/graph_interaction_harness.mjs` directly passed all 494 tests in 83.753 seconds with zero skipped. Running the unchanged Python wrapper by itself again exceeded the 90-second subprocess deadline. The earlier 114-pass run and both later timeout results remain distinct.
