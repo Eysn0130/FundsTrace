@@ -375,3 +375,16 @@ In four disposable public cases, one cancelled permission and one contradiction 
 Across the two placements and two orders the peer reports eight investigations and 50 result deliveries. Four issuer replies were rejected. Two window streams reached the cap. Two window terminals matched. There is no demonstrated settlement. Final packed BA reports a 991,879 ns parser refusal for issuer request `67582fb9b6425f21068431af1211de3b60f16ddab32228cd4f0f1fa764f08c4d`. Window request `6abb9691125ab3be7d87e126f85e9cbbf42aebd896021eae5526eb82226f559b` was bounded upstream with 1,204.857 s remaining.
 
 No change of placement qualifies on this evidence. This review used the public report only. It neither reran the peer's investigation nor attributed a new cause to the original two deadlines. Do not pool these attempts with the registered review, the four historical alias joins or a financial adoption.
+
+## Byte-for-byte historical replay
+
+At business source `8755e2e152d35dcb75d79411c78e241449f4a3c7`, the full `python -B -m research.cloud_2p1.verify --check` run exited zero. The new cloud-local receipt, published evidence and [prior preserved evidence](../../evidence.json) at `53e757aacd565097c9736a8427621f932a6ffa74` match across all 223,562 bytes. File SHA-256 `61d53e53377479a7edbba3ed8b763f6b5f98273f1c5d7df5f0dfad528a6b8977`, sealed body digest `0597711031a61658e5908ceb2291157b24c8a211877e395ec6a9677570d4d645`.
+
+| Domain | Initial | Additional | Frozen application completions | Additional supported by proof | [Candidate completions](CENSUS.md) |
+|---|---:|---:|---:|---:|---:|
+| Import | 12 | 24 | 0 | 2 + 12 | 14 |
+| Same payment | 12 | 32 | 2 | 0 + 16 | 18 |
+| Tracing | 15 | 32 | 18 | 0 + 3 | 21 |
+| Total | 39 | 88 | 20 | 33 | 53 |
+
+For each initial population take the set difference of `proof_only.candidate` and `application_rules.ids`. For the additional population use `proof_only` minus `application_complete`. Keep all 74 unresolved positions. A proof is counted as a new completion only through the separate verified application campaign. Keep the [explicit-unit discrepancies](UNIT_SCOPE.md) and 18 separate trace inventory checks visible. The historical replay supplies no live model credit.
