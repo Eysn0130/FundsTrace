@@ -116,8 +116,8 @@ class _Task:
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
                 if self.short:
-                    (before, hours, cut, wrong), self.short = self.short, None
-                    if hours and not canvas_hours.replaced(self.facts, cut) or canvas_hours.short(self.facts)[0] or not canvas_limits.replaced(self.facts, wrong):
+                    (before, cut, wrong), self.short = self.short, None
+                    if not (canvas_limits.replaced(self.facts, [*cut, *wrong]) if canvas_limits.whole(self.facts) else canvas_hours.replaced(self.facts, cut)):
                         # Sent back, it still did not search them whole. What it had first stands, and the hours are named.
                         self.facts.back(before)
                         said = canvas_answer.uncited(said)
@@ -141,7 +141,7 @@ class _Task:
                 missing, wrong = ([], []) if late or self.retried else canvas_limits.short(self.facts)
                 missing = [one for one in missing if not (hours and one.kind == "hours")]
                 if hours or missing:
-                    self.short = self.facts.kept(), hours, canvas_limits.righted(self.facts, cut), wrong
+                    self.short = self.facts.kept(), cut, wrong
                     self.facts.anew([one for one in self.facts.searches if one in cut or one in wrong])
                     again += canvas_hours.ask(hours, missing) + "已经做过的其他事不要再做。" * other
                 if again:
