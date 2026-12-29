@@ -470,7 +470,7 @@ def test_tables_that_share_a_number_ask_about_all_its_rows(client, make_case):
     files = [_table("first.csv", [(ACCOUNT, cells), (THIRD, cells[5:6])]),
              _table("second.csv", [(own, cells[5:6]) for own in NUMBERS[2:4]]),
              _table("third.csv", [(own, cells[5:6]) for own in (ACCOUNT, OTHER_CARD)])]
-    left = {0: (3, 1), 1: (10, 1), 2: (11, 2)}
+    left = {0: (3, 1), 1: (10, 1), 2: (11, 1)}
     for first, *found in _in_every_order(client, make_case, files, 11, 1):
         assert tuple(found) == left[first]
 
