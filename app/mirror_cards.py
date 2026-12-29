@@ -21,9 +21,9 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
-from functools import cached_property
 
 from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs, mirror_relations
+from .lazy_value import lazy_value
 
 RULE = "card"
 # Rows this near a card's row are read with it: the farthest a lone record speaks (mirror_pairs.WHOLE_REACH), and a day
@@ -844,7 +844,7 @@ class _Step:
                 and not any(_apart(name, called - {name}) or holders and not _agrees(name, holders) for name in called)
                 and bool(ours or said and holders or not counterparty.given(written, name=True)))
 
-    @cached_property
+    @lazy_value
     def _prints(self):
         """{record: the cards printed beside its account on any of its prints}: a table may print one payment once with each
         number of its account, and one of them is kept."""

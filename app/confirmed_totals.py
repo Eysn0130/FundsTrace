@@ -27,10 +27,10 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal, localcontext
-from functools import cached_property
 from itertools import accumulate
 
 from . import db
+from .lazy_value import lazy_value
 
 # Questions about a counted row that change the sum of any selection holding it; the others change an account's only.
 _OF_THE_MONEY = {"status", "currency"}
@@ -290,11 +290,11 @@ class Reading:
     def __init__(self, case_id):
         self.case_id = int(case_id)
 
-    @cached_property
+    @lazy_value
     def state(self):
         return state(self.case_id)
 
-    @cached_property
+    @lazy_value
     def questions(self):
         return questions(self.case_id)
 
