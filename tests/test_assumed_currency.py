@@ -6,7 +6,7 @@ from itertools import permutations
 
 import pytest
 
-from app import account_identity, analysis_snapshot, db, same_side_pairs, source_ledger
+from app import account_identity, analysis_snapshot, db, mirror_pairs, same_side_pairs, source_ledger
 from test_near_times import DAY, account, zipped
 from test_unread_files import bring_in
 
@@ -37,6 +37,9 @@ def brought(client, case, *files):
     jobs = [bring_in(client, case, f"{turn}.zip", zipped(**{f"{own}-{turn}.csv": text for own, text in texts.items()}))
             for turn, texts in enumerate(files)]
     settle()
+    # An answer about any pair runs the two-book rules again on the same rows: nothing may change by it.
+    with db.case_transaction(case):
+        assert not mirror_pairs.rebuild(case)
     return jobs
 
 
@@ -421,3 +424,28 @@ def test_the_next_start_keeps_the_question_and_the_currency_lent(client, make_ca
     same_side_pairs.ensure()
     settle()
     assert state() == before
+
+
+def test_the_two_book_rules_run_again_find_the_same(client, make_case):
+    """The silent file's rows to others ask for their currency, and its balances prove those the other party's book lists."""
+    case, says = int(make_case("again")), ("balance",)
+    payer, payee, found = account(0), account(1), rows(9)
+    paid = [{**row, "peer": payee} if turn in (3, 5, 7) else row for turn, row in enumerate(found)]
+    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
+            {payee: mirrored(payee, payer, [found[turn] for turn in (3, 5, 7)], "USD", says, seconds=3)})
+    assert two_books(case) == ({"USD": 4, "CNY": 5}, 0)
+    assert len(source_ledger.open_questions(case)) == 5
+
+
+@pytest.mark.parametrize("says", [("number", "balance"), ("balance",), ()], ids=" ".join)
+def test_a_silent_copy_of_the_payers_file_leaves_the_payees_book_its_currency(client, make_case, says):
+    """The copy repeats rows printed in USD: it states no CNY for the other party's silent book."""
+    payer, payee, found, results = account(0), account(1), rows(5), []
+    paid = [{**row, "peer": payee} for row in found]
+    for copy in (False, True):
+        case = int(make_case(f"copy {copy}"))
+        brought(client, case, {payer: written(payer, paid, "USD", says)}, *([{payer: written(payer, paid, NONE, says)}] if copy else []),
+                {payee: mirrored(payee, payer, found, NONE, says, seconds=3)})
+        results.append(db.q_raw(f"select currency,count(*) n from {db.case_flows(case)} where case_id=? and self_account=? group by 1", [case, payee]))
+        assert two_books(case)[0].keys() == {"USD"}
+    assert results == [[{"currency": "USD", "n": 5}]] * 2
