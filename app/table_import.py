@@ -5595,6 +5595,10 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         named = lambda text: {unit.lower().rstrip("元圆") for unit in _NAMED_UNIT.findall(text)}
         stated = [named(_text(headers[place])) for place in sorted(sums) if place < len(headers)]
         kept = {item["index"] for item in items("currency")}
+        if not may_head(texts):
+            # A line that names a currency and heads no columns is a block of its own (_block_currencies), or the rows are asked.
+            texts = ["" if at not in sums and _NAMED_UNIT.search(text) and not re.search("[十百千万亿萬億]", text) else text
+                     for at, text in enumerate(texts)]
         return any(place not in kept and len(text) <= 20 and not any(map(str.isdigit, text)) and (match := re.search(_NAMED_UNIT.pattern + "$", text, re.I))
                    and (match.start() == 0 or text[match.start() - 1] in "(（[【/：: " or place in sums) and named(text) not in stated
                    for place, text in enumerate(texts) if text)
