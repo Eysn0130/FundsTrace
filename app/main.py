@@ -3434,7 +3434,8 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         for side in (("self", "source_counter") if info["direction"] == "unknown" else ("payer", "payee")):
             account = row["source_counter_id"] if side == "source_counter" else row[side + "_account"]
             if account and account not in ledgers:
-                item = located.setdefault(account, {"names": set(), "records": []})
+                item = located.setdefault(account, {"names": set(), "records": [], "pending": False})
+                item["pending"] |= info["economic_effect"] == "unknown"
                 item["names"].add(row[side + "_name"] or "")
                 role = {"source_counter": "来源对手", "payer": "来源标注付款方", "payee": "来源标注收款方", "self": "本方"}[side]
                 book = row.get("raw_self_account") or row.get("self_account") or "未标明本方账号"
@@ -3460,7 +3461,8 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         seen = located.get(n["account"])  # one row per currency: each of them says so
         if seen:
             noted.add(n["account"])
-            note += ("；" if note else "") + f"另见来源记账 {len(seen['records'])} 条，资金效果待核，未计入本行合计"
+            effect = "资金效果待核" if seen["pending"] else "资金影响为零"
+            note += ("；" if note else "") + f"另见来源记账 {len(seen['records'])} 条，{effect}，未计入本行合计"
         out.append({
             "序号": i,
             "户名": n.get("name") or "",
@@ -3480,6 +3482,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         if account in noted:
             continue
         name, names = evidence_resolution.reported_names(seen["names"])
+        effect = "资金效果待核" if seen["pending"] else "资金影响为零"
         shown = "；".join(seen["records"][:3]) + (f" 等{len(seen['records'])}条" if len(seen["records"]) > 3 else "")
         out.append({
             # No effective transaction and so no currency: the amounts are
@@ -3487,7 +3490,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
             "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
             "首次交易": None, "末次交易": None,
-            "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
+            "备注": f"仅见来源记账，{effect}（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
         })
     for (source_id, member, said), _entry in sorted(files.items()):

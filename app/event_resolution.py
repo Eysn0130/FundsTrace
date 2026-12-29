@@ -255,9 +255,29 @@ class FirstLedgerFailed(Exception):
     """Roll back the joint upgrade and retry with the independent background reader."""
 
 
-@financial_membership.during_rebuild
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False,
             independent=None, first_ledger=False):
+    """A cross-file reversal can retire or reinstate a row of an older source."""
+    from . import listed_books, statement_offsets
+    writing = not ledgers_read and pair_decision is None
+    if writing and statement_offsets.refresh(case_id):
+        financial_membership.changed(case_id)
+        force_full, independent, changed_sources = True, None, None
+    result = _project(case_id, changed_sources=changed_sources, force_full=force_full,
+                      pair_decision=pair_decision, ledgers_read=ledgers_read,
+                      independent=independent, first_ledger=first_ledger)
+    if writing and statement_offsets.moved(case_id):
+        if statement_offsets.refresh(case_id):
+            financial_membership.changed(case_id)
+            result = _project(case_id, changed_sources=None, force_full=True, pair_decision=None,
+                              ledgers_read=False, independent=None, first_ledger=first_ledger)
+        if statement_offsets.moved(case_id):
+            raise listed_books.SupportChanged("Statement support changed before publication")
+    return result
+
+
+@financial_membership.during_rebuild
+def _project(case_id, *, changed_sources, force_full, pair_decision, ledgers_read, independent, first_ledger):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on final event membership. Both folds can stand only

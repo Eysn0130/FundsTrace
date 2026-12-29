@@ -146,3 +146,10 @@ out=$(mktemp -d)
 第 52 代的单元格 v8 保留年月日、小时与微秒。常见定长数字继续走 `statement_clock`。带“日”、位数不齐或有小数的日历时间可由 `statement_calendar` 按原文的分隔符读取。两条路径均由同一公历构造函数校验范围。未声明小时分界的连续数字、非 ASCII 数字、长小数或罕见写法留给版本化的单元格读法。两种有效切分不会按第一种入账。单元格 v7 不调用新入口。不能用新格式重新解释旧登记的实际读法。
 
 运行 `tests/test_statement_calendar.py` 检查两个银行版式、可恢复的旧日、更改旧预览的拒绝与逐笔金额与原行核对。合成对照跨四个月份逐一检查全部三位日时组合。用 `FUNDS_TRACE_NATIVE=1` 检查实际导入对原生函数的调用，另以 `FUNDS_TRACE_NATIVE=0` 核独立读法。
+
+
+### 异文件原行的余额复原
+
+交易按本方、币种和原记账时刻排序。`app/statement_offsets.py` 在原生分支把账本序号、微秒时刻、收付分值、余额分值和冲正标记交给 `returning_movements`。每页至多 8192 行，另带上页最后五行。检查四笔及首尾同刻竞争，跨页的最后两个候选等到下一页。空余额、同刻并列或加法越界均不能成立。Rust 返回候选位置，Python 按原件和现有认定核查，统一使用当前的有效流水投影。独立分支用 Python 整数差复算。
+
+将 `FUNDS_TRACE_NATIVE` 分别设为 `1` 和 `0`，运行 `.venv/bin/python scripts/test.py tests/test_statement_offsets.py tests/test_upgrade_receipt_time.py`。前者还要验证产品导入确实调用原生窗口。详见[金额契约](money-contract.md)。升级测量把余额窗口、登记、合格对数和慢锁等候分列，只记录固定操作名和数值。

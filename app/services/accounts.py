@@ -17,7 +17,7 @@ with flow_names as materialized (
                        {account: case when (l.flow_id is not null or f.own_transfer='unknown') and f.self_account<>'' then trim(f.self_account) end,
                         name: trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))},
                        {account: nullif(f.source_counter_id, ''), name: f.source_counter_name}]) as party
-        from effective_visible_flows f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        from effective_visible_flows f left join visible_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
         where f.case_id=?)
     where party.account is not null
 ), own_card_names as (

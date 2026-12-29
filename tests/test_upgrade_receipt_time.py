@@ -26,3 +26,13 @@ def test_last_poll_is_timed_when_the_receipt_arrives(monkeypatch, completed, lat
     result = upgrade_open._register(transport, 1, ("SYN.csv", b""), recorder)
     assert result == ("late" if late else None)
     assert results == [("receipt", {"observed": completed, "late": late})]
+
+
+def test_wait_attribution_only_emits_a_known_label(monkeypatch):
+    assert upgrade_open._operation() == "other"
+    monkeypatch.setattr(upgrade_open, "_LOCK_SITES", {(__name__, "from_receipt"): "receipt_poll"})
+
+    def from_receipt(synthetic_identifier):
+        return upgrade_open._operation()
+
+    assert from_receipt("SYN-case-ignored") == "receipt_poll"

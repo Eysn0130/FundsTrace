@@ -124,7 +124,7 @@ _CASE_ACCOUNTS_SQL = """
         from ledger where payee_account is not null
         union all
         select trim(f.self_account), trim(coalesce(nullif(f.self_name,''), case when f.own_transfer='unknown' then f.payer_name end, ''))
-        from ledger f left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+        from ledger f left join visible_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
         where coalesce(f.self_account,'')<>'' and (l.flow_id is not null or f.own_transfer='unknown')
     ), accounts as (
         select account, max(name) as name from account_rows where account<>'' group by account

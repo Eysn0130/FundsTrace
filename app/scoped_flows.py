@@ -227,7 +227,7 @@ def install(connection, projection_sql, source_effective_sql):
     macro("account_flow_ids(cid,accounts)", f"with {_ACCOUNT_IDS} select id from wanted")
     picked = _picked_sql(source_effective_sql)
     visible = f"""picked_ledger as materialized (
-          select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""
+          select l.* from visible_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""
     for view, rows, projection in (
             ("effective_flows", picked, _scoped(projection_sql, _WANTED_FLOWS.format("picked_effective"))),
             ("effective_visible_flows", f"{picked}, {visible}", source_ledger.with_counter_sql(_scoped(

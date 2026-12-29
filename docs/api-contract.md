@@ -57,6 +57,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 ## 来源、下载与清理
 
+流水来源的 `record_details` 在跨文件冲正生效时增列 `statement_reversal_policy` 与 `statement_reversal_peer`。后者为同案另一行的十进制字符串 ID，按当前分析修订回查。两行各有自己的流水来源，均保留原值，`source_ledger.economic_effect` 为 `paired_cancellation`，`economic_amount` 为 `0.00`。这两个派生字段不写入原行和历史回执。证据失效后重新查询，不沿用旧配对。
+
 来源响应包括文件名、SHA-256、字节数、模式／映射、工作表、解析器版本、导入时间、`source_row` 与 `disposition`。`csv_record` 按逻辑记录计数，包括表头与空记录；带引号多行字段仍是一条记录。`worksheet_row` 是工作表实际行号；`unknown` 不提供已标定行号保证。同一流水可关联多条首次／重复来源。历史无来源流水返回空列表，不补造文件或源行。
 
 画布追踪核对读取原行时，逐行登记之前导入的 `csv_record` 来源没有成员和逐行索引，改用已登记的 `source_row` 定位，并在原件摘要核验通过后提供下载。只有按上述逻辑记录读到的表头与登记列名逐一相同、且无空名或重名时才显示该记录的原格；否则只给行位和原件。历史 `worksheet_row` 来源未做同样回退。这类原行的 `member_path` 为 `null`，与流水来源响应一致；读完原件后与其他原行一样重新核对核对窗口的修订，已变化时返回 409。

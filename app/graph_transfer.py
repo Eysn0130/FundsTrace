@@ -87,7 +87,7 @@ def changes(case_id, canvas_id, token):
                             and (m.status='confirmed' or m.reason='time_basis_incomparable'))
             and not exists (select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id)
             and not exists (select 1 from mirror_pairs p where p.case_id=f.case_id and p.flow_id=f.id)
-            and not exists (select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id)
+            and not exists (select 1 from visible_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id)
             """, [changed, case_id])
         if len(rows) != len(changed):
             return None
@@ -163,7 +163,7 @@ def encode(graph, case_id, canvas_id, token, *, delta=None, dependencies=False):
     members = decorations = None
     if dependencies and len(graph["tracked_ids"]) <= _MAX_ROWS:
         if delta or (len(edge_rows) > 1
-                     and not db.q_raw("select 1 from source_ledger_index where case_id=? limit 1", [case_id])
+                     and not db.q_raw("select 1 from visible_ledger_index where case_id=? limit 1", [case_id])
                      and not any(n.get("name_leaf") for n in graph["nodes"])
                      and not any(e.get("kind") == "source_ledger" or e.get("source_observation_notice")
                                  for e in graph["edges"])

@@ -187,7 +187,8 @@ def fixed(case_id):
         # No cancellation CTE can start without a cancelled record.
         rows = db.q_raw(f"""select f.id from flows f join source_ledger_index i on i.case_id=f.case_id and i.flow_id=f.id
             where f.case_id=? and (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')
-            limit {_MAX_EXCLUDED + 1}""", [case_id])
+            union all select flow_id from statement_reversal_links where case_id=?
+            limit {_MAX_EXCLUDED + 1}""", [case_id, case_id])
     if len(rows) > _MAX_EXCLUDED:
         yield
         return
@@ -202,6 +203,13 @@ def fixed(case_id):
         selection.active = False
         selection.cache.clear()
         _SCOPE.reset(token)
+
+
+def changed(case_id):
+    """Stop using a frozen set after the writer changes financial membership."""
+    if snapshot := _binding(case_id):
+        snapshot.active = False
+        snapshot.cache.clear()
 
 
 def during_rebuild(operation):

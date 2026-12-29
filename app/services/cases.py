@@ -119,7 +119,7 @@ def account_count(case_id):
                                case when l.flow_id is not null then f.payee_account end,
                                case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
                                f.source_counter_id]) account
-                from effective_visible_flows f left join source_ledger_index l
+                from effective_visible_flows f left join visible_ledger_index l
                   on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
             where coalesce(account,'')<>''""", [case_id]))
         return len(accounts)
@@ -316,6 +316,8 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                             where f.case_id=? and f.flow_id in (select flow_id from observed_ids)
                             order by s.imported_at,s.source_id,f.source_row,f.flow_id limit ? offset ?""",
                          [*scope, page_size, (page - 1) * page_size])
+        from .. import statement_offsets
+        partners = statement_offsets.partners(cid, [v["flow_id"] for v in rows])
         items = []
         for row in rows:
             proof = json.loads(row["current_event_proof"]) if row["current_event_proof"] else None
@@ -324,6 +326,9 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
             from .. import bank_single_postings
             if proof and proof.get("policy") == bank_single_postings.POLICY:
                 pair_proof[bank_single_postings.PROOF_FIELD] = row["current_event_proof"]
+            if row["flow_id"] in partners:
+                pair_proof.update(statement_reversal_policy=statement_offsets.POLICY,
+                                  statement_reversal_peer=str(partners[row["flow_id"]]))
             if row["current_pending_group"] and row["current_event_state"] == "unknown":
                 field = bank_single_postings.PENDING_FIELD if (row["current_event_reason"] or '').startswith('single_posting_') else bank_posting_pairs.PENDING_FIELD
                 pair_proof[field] = row["current_event_reason"]

@@ -87,13 +87,80 @@ impl PostingOrder {
     }
 }
 
+// Consecutive movements that return a balance to its starting point.
+// Rows are already in book and clock order. Neither a tie nor an
+// unobserved balance can establish a unique transition. The calling
+// reader still has to check the actual journals and all rival claims.
+type Movement = (i64, Option<i64>, Option<i64>, Option<i64>, bool);
+
+fn returning(rows: &[Movement], i: usize) -> bool {
+    let [(book, Some(t0), _, Some(b0), _), (a, Some(t1), Some(x), Some(b1), _), (b, Some(t2), Some(y), Some(b2), true), (c, Some(t3), Some(z), Some(b3), _)] =
+        rows[i - 2..=i + 1]
+    else {
+        return false;
+    };
+    book == a
+        && book == b
+        && book == c
+        && t0 < t1
+        && t1 < t2
+        && t2 < t3
+        && (i < 3 || rows[i - 3].0 != book || rows[i - 3].1 != Some(t0))
+        && !rows
+            .get(i + 2)
+            .is_some_and(|r| r.0 == book && r.1 == Some(t3))
+        && x != 0
+        && x.checked_neg() == Some(y)
+        && z != 0
+        && b0 == b2
+        && b0.checked_add(x) == Some(b1)
+        && b2.checked_add(z) == Some(b3)
+}
+
+#[pyfunction]
+fn returning_movements(py: Python<'_>, rows: Vec<Movement>) -> PyResult<Vec<usize>> {
+    py.detach(move || {
+        let mut indices = Vec::new();
+        indices
+            .try_reserve(rows.len())
+            .map_err(|_| PyMemoryError::new_err("balance window"))?;
+        indices.extend(
+            (2..rows.len().saturating_sub(1)).filter(|&i| rows[i].4 && returning(&rows, i)),
+        );
+        Ok(indices)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(returning_movements, m)?)?;
     m.add_class::<PostingOrder>()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return_needs_four_ordered_closing_rows() {
+        let point = |t, delta, balance| (1, Some(t), Some(delta), Some(balance), t == 3);
+        let mut rows = [
+            point(0, 2, 11),
+            point(1, 5, 16),
+            point(2, -10, 6),
+            point(3, 10, 16),
+            point(4, -1, 15),
+            point(5, 7, 22),
+        ];
+        assert!(returning(&rows, 3));
+        for i in 0..5 {
+            rows[i].1 = rows[i + 1].1;
+            assert!(!returning(&rows, 3));
+            rows[i].1 = Some(i as i64);
+        }
+        rows[1].3 = Some(i64::MIN);
+        rows[3].3 = rows[1].3;
+        assert!(!returning(&rows, 3));
+    }
 
     #[test]
     fn neither_side_of_a_balance_witness_may_be_tied() {

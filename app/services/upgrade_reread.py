@@ -2123,6 +2123,8 @@ def revert(case_id, *, expected_revision):
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
         # The restored tables hold what was read of the case's ledgers when the snapshot was taken, or
         # nothing where that reading still waited: read them again under this program.
+        from .. import statement_offsets
+        statement_offsets.restore(case_id)
         account_identity.read_later(case_id)
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])

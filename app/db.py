@@ -977,6 +977,21 @@ create table if not exists evidence_sources (
 create table if not exists analysis_state (
     case_id integer primary key, revision varchar not null
 );
+-- Derived only from active immutable registrations. Excluded rows keep
+-- their IDs and their original source links, including on withdrawal.
+create table if not exists statement_reversal_sources (
+    case_id integer not null, source_id varchar not null, policy varchar not null,
+    retained boolean, primary key(case_id,source_id)
+);
+create table if not exists statement_reversal_marks (
+    case_id integer not null, source_id varchar not null, record_no bigint not null,
+    primary key(case_id,source_id,record_no)
+);
+create table if not exists statement_reversal_links (
+    case_id integer not null, flow_id bigint not null, other_id bigint not null,
+    primary key(case_id,flow_id)
+);
+
 create table if not exists event_state (
     case_id integer primary key, revision varchar not null, summary_json varchar not null
 );
@@ -1528,13 +1543,14 @@ def con():
                     ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
 
                     Without ``cancellations``, those of a case holding no import record of the disposition
-                    'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
-                    and feedback_proofs all start there): such a case has none, and need not look."""
+                    'cancelled'. The three older cancellation CTEs all start from such a record.
+                    Cross-statement returns are checked in both projections."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
                     nonfinancial = f"""nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
+                      union all select x.case_id,x.flow_id from statement_reversal_links x where true {scope('x')}
                     )
                     select f.* from {rows} f
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
@@ -1792,7 +1808,7 @@ def con():
                     raise RuntimeError("case_visible_flows: the case projection no longer reads its records once")
                 candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
                     candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
-                source_ledger.install_visible_view(candidate, effective_projection)
+                source_ledger.install_visible_view(candidate, effective_projection, ledger="visible_ledger_index")
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
@@ -1871,7 +1887,8 @@ def con():
                 # Views and the connection must exist before replay uses the
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
-                from . import evidence_resolution, event_resolution
+                from . import evidence_resolution, event_resolution, statement_offsets
+                statement_offsets.ensure()
                 evidence_resolution.ensure_card_projection()
                 event_resolution.ensure_bank_projection()
                 from . import mirror_pairs, same_side_pairs

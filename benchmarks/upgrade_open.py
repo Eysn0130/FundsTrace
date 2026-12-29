@@ -52,6 +52,39 @@ def _role():
     return "other"
 
 
+_LOCK_SITES = {
+    ("app.services.imports", "_progress"): "receipt_poll",
+    ("app.services.imports", "_report_committed"): "receipt_publish",
+    ("app.services.imports", "recover_interrupted"): "P6",
+    ("app.services.imports", "_run"): "import",
+    ("app.services.imports", "_withdraw_batch"): "withdraw",
+    ("app.services.upgrade_reread", "_mark_due"): "P5_due",
+    ("app.services.upgrade_reread", "run_pending"): "P5",
+    ("app.services.cases", "stats"): "stats",
+    ("app.services.cases", "flows"): "page",
+    ("app.account_identity", "_take_up"): "ledger_publish",
+    ("app.account_identity", "_compared"): "ledger",
+    ("app.db", "read_snapshot"): "snapshot",
+    ("app.db", "loop"): "checkpoint",
+}
+
+
+def _operation():
+    """Attribute slow waits to a fixed label. Never record stack, paths,
+    thread names, source IDs, arguments or any value of the case.
+    """
+    frame = sys._getframe(1)
+    try:
+        while frame:
+            key = frame.f_globals.get("__name__"), frame.f_code.co_name
+            if key in _LOCK_SITES:
+                return _LOCK_SITES[key]
+            frame = frame.f_back
+        return "other"
+    finally:
+        del frame
+
+
 class Recorder:
     def __init__(self, path, interrupt):
         self.file = path.open("x", encoding="utf-8")
@@ -153,7 +186,8 @@ class Recorder:
                 summary[1] += elapsed
                 summary[2] = max(summary[2], elapsed)
                 if elapsed >= .05:
-                    self.write("lock", stage=label, role=role, elapsed=round(elapsed, 6), acquired=bool(result))
+                    self.write("lock", stage=label, role=role, operation=_operation(),
+                               elapsed=round(elapsed, 6), acquired=bool(result))
             return result
 
         lock.acquire = acquire
@@ -249,6 +283,13 @@ class Recorder:
                 self.observe(listed_books, "fingerprint", "reference_stamps")
             self.observe(ledger, "_sources", "ledger_sources")
         self.observe(ledger, "_print", "ledger_digest")
+        if find_spec("app.statement_offsets"):
+            from app import statement_offsets
+            self.observe(statement_offsets, "ensure", "return_upgrade")
+            self.observe(statement_offsets, "refresh", "return_check", shape=bool)
+            self.observe(statement_offsets, "_register", "return_register", shape=bool)
+            self.observe(statement_offsets, "_candidates", "return_windows", shape=lambda ids: len(ids)//4)
+            self.observe(statement_offsets, "_pairs", "return_pairs", shape=len)
         if find_spec("app.booking_clocks"):
             from app import booking_clocks
             self.observe(booking_clocks, "compare", "booking_clocks", shape=sizes)

@@ -226,6 +226,12 @@ def install_source_views(connection):
         case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
     for column in ("counter_account", "counter_name", "counter_bank"):
         connection.execute(f"alter table source_ledger_index add column if not exists {column} varchar")
+    # A derived pair can leave the counted view without losing either
+    # original observation. Keep this separate from the raw index and its mark.
+    connection.execute("""create or replace view visible_ledger_index as
+        select case_id,flow_id,counter_account,counter_name,counter_bank from source_ledger_index
+        union all select x.case_id,x.flow_id,null,null,null from statement_reversal_links x
+        anti join source_ledger_index i on i.case_id=x.case_id and i.flow_id=x.flow_id""")
     # Financial deduplication can link opposing own ledgers to one flow. Keep
     # each source role/account and every card, rather than max(card) per flow.
     columns = {row[0] for row in connection.execute("""select column_name from information_schema.columns
@@ -443,6 +449,9 @@ def _refresh_stale(connection):
     marks, facts = _index_marks(connection), _index_facts(connection)
     for case in sorted(marks.keys() | facts.keys()):
         if not _is_marked(marks.get(case), facts.get(case, ("", ""))):
+            # A catalog built by another reader may also have added
+            # competition outside the set of statement registrations.
+            connection.execute("update statement_reversal_sources set policy='' where case_id=?", [case])
             refresh_index(connection, case)
 
 
@@ -584,17 +593,17 @@ def refresh_withdrawn(connection, case_id, affected):
     _mark_index(connection, case_id)
 
 
-def install_visible_view(connection, projection_sql):
+def install_visible_view(connection, projection_sql, ledger="source_ledger_index"):
     # Both branches used the same row from flows. Test membership by
     # case and ID instead of materializing every wide row in both books.
     # The ledger index is unique on (case_id, flow_id), so an observation
     # present in both sets still appears exactly once.
-    connection.execute("create or replace view source_visible_flows as" + source_visible_sql())
+    connection.execute("create or replace view source_visible_flows as" + source_visible_sql(ledger=ledger))
     connection.execute("create or replace view effective_visible_flows as " + with_counter_sql(
         projection_sql.replace("from source_effective_flows f", "from source_visible_flows f")))
 
 
-def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows"):
+def source_visible_sql(flows="flows", ledger="visible_ledger_index", effective="source_effective_flows"):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
     return f"""
@@ -1057,12 +1066,17 @@ def _balance_change(target, group, *, unlocated=False, order=None):
             "basis": "unique_preceding_source_time", "previous_source_row": previous["source_row"]}
 
 
+def _returns(case_id, ids):
+    from . import statement_offsets
+    return statement_offsets.partners(case_id, ids)
+
+
 def information(case_id, ids):
     wanted = {str(value) for value in ids}
     if not wanted:
         return {}
     indexed = {str(row["flow_id"]) for row in db.q_raw(
-        "select flow_id from source_ledger_index where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        "select flow_id from visible_ledger_index where case_id=? and flow_id in (select unnest(?::bigint[]))",
         [case_id, list(map(int, wanted))])}
     if not indexed:
         return {}
@@ -1072,6 +1086,7 @@ def information(case_id, ids):
     visible = indexed - financial
     if not visible:
         return {}
+    returns = _returns(case_id, visible)
     records = _records(case_id, sorted(map(int, visible)))
     groups = defaultdict(list)
     for record in records:
@@ -1094,7 +1109,7 @@ def information(case_id, ids):
         if fid not in wanted or fid not in visible or fid in result:
             continue
         e = record["evidence"]
-        cancelled = _current_pair(case_id, record, records)
+        cancelled = record["flow_id"] in returns or _current_pair(case_id, record, records)
         effect = "paired_cancellation" if cancelled else "no_movement" if money_decimal(e["signed_amount"]) == 0 else "unknown"
         result[fid] = {"policy": e["policy"], "signed_amount": e["signed_amount"],
             "source_direction": e["source_direction"], "direction": e["direction"],
@@ -1205,7 +1220,7 @@ def label(info):
 
 
 def selected_rows(case_id, *, canvas_id=None, account=None):
-    selection = "select l.flow_id from source_ledger_index l where l.case_id=?"
+    selection = "select l.flow_id from visible_ledger_index l where l.case_id=?"
     selected_params = [case_id]
     if canvas_id is not None:
         selection += " and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)"
@@ -1258,8 +1273,9 @@ def _summary_counts(case_id, ids):
     named = {flow_id: _pair_original(record, original_records[original]) if original is not None else None
              for flow_id, (_, _, original, record) in first.items()}
     counted = _effective_ids(case_id, [item["flow_id"] for item in named.values() if item is not None])
+    returns = _returns(case_id, first)
     for flow_id, (_, zero, _, _) in first.items():
-        paired = named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
+        paired = flow_id in returns or named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
         result["paired_count" if paired else "zero_count" if zero else "unknown_effect_count"] += 1
     result["count"] = len(first)
     return result, set(first)
@@ -1271,7 +1287,7 @@ def summary(case_id, *, account=None, include_rows=False):
     # in one lock or the caller's existing committed private snapshot.
     with db.read_lock():
         indexed = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from source_ledger_index where case_id=?", [case_id])]
+            "select flow_id from visible_ledger_index where case_id=?", [case_id])]
         query = "select f.id from visible_flow_rows(?,?::bigint[]) f where true"
         params = [case_id, indexed]
         if account is not None:
@@ -1428,7 +1444,9 @@ def reversal_suspects(case_id, flow_ids):
         join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
           and (contains(r.details_json,'"{SUSPECT_FIELD}"') or contains(r.details_json,'"{BESIDE_FIELD}"'))
-          and {active_support_sql('p')}""", [case_id, ids])}
+          and {active_support_sql('p')}
+          and not exists(select 1 from statement_reversal_links x
+              where x.case_id=fs.case_id and x.flow_id=fs.flow_id)""", [case_id, ids])}
 
 
 def attach_reversal_suspects(case_id, result):
@@ -1459,7 +1477,9 @@ def question_counts(case_id):
     from .table_amount_sign import SUSPECT_FIELD
     counts["possible_reversal"] = db.q_raw(f"""
         select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}
+          and not exists(select 1 from flow_sources fs join statement_reversal_links x using(case_id,flow_id)
+              where fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no)""",
         [case_id])[0]["n"]
     counts["own_transfer"] = db.q_raw(
         "select count(*) n from effective_flows where case_id=? and own_transfer='unknown'", [case_id])[0]["n"]
@@ -1531,6 +1551,10 @@ def reversal_suspect_note(case_id, flow_id):
     """Name both issues if two registrations mark the same counted row."""
     from .table_structure_reading import BESIDE_FIELD, BESIDE_NOTE
     from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
+    from . import statement_offsets
+    if peer := statement_offsets.partners(case_id, [flow_id]):
+        return (f"与另一份明细的流水 {peer[int(flow_id)]} 配对。原件写明冲正，流水号一致，"
+                "收付相反且余额复原。两行保留原值和来源，均未计入资金统计。")
     from .table_cancellation_links import active_support_sql
     rows = db.q_raw(f"""
         select r.source_row,r.details_json from flow_sources fs
