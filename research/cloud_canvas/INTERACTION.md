@@ -79,3 +79,14 @@ The same 72-account candidate produced HTML, PNG, PDF and XLSX and retained ever
 With the reader enabled, all 144 captions and all 72 node bodies appeared whole somewhere across both the four-region wide and 28-region narrow sweeps. All 54 sampled owners matched. Nine overlapping pairs persisted in each view sequence. The first whole-graph narrow fit still had 144 tiny labels. The 144-entry print view and cancel checks passed, and the stale export returned 409 with no unexpected download. Trusted Space key to idle measured 29.2 / 63.3 / 63.3 ms across three wide transitions and 26.7 / 34.0 / 34.8 ms across 27 narrow transitions. These in-page intervals include the busy state and rendering turns. The controller wall time includes Playwright overhead.
 
 Each individual native original visit now records its four durations, independent physical CSV position, synthetic observation ID and page. A two-counterparty trial observed four distinct source rows and completed history. Each click and verification remains on the served browser path. A harness command initially concatenated a Git option and a syntax check and exited before any browser test. The corrected command passed, and both stable Chromium comparisons were independently rerun with the strict CLI returning zero.
+
+## Confirmed pairs at the 500-event boundary
+
+The V6 repeat used each new temporary case's own generated UTF-8 source archive. The original importer, production graph projection and source review own the observations and events. The tests compare the expected pairs to the real served edge or node drawer in 50-entry pages. They verify the complete membership, exact string amounts, currency, direction, event references, row counts and menu actions. Removing the final event must remove both its source observations together and nothing else. Undo, redo and a final undo each check the expected membership and displayed data. These controls did not modify the application's decision or review limits.
+
+| Events | Observations | Event pages | Observation pages | CNY | EUR | Aggregate member IDs | Removal page |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 499 | 998 | 10 | 20 | 417.50 | 830.00 | 998 | 10 |
+| 500 | 1000 | 10 | 20 | 417.50 | 835.00 | 1000 | 10 |
+
+The two edge runs each checked the last source on the first and last observation pages using the native context and original article. ID 50 corresponded to physical row 51. IDs 998 and 1000 corresponded to rows 999 and 1001 in their respective archives. All aggregate and page memberships and four article checks passed. Both page-10 menu and history sequences completed.
