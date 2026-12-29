@@ -338,3 +338,60 @@ python3 -B "$P/ft25/summary.py" "$R" registered_ba > "$R/ft25/registered_ba.json
 python3 -B "$P/ft25/crosscheck.py" "$R" registered_ab registered_ba
 python3 -B "$P/ft25/metrics.py" "$P/evidence/ft25_registered_ab.json" "$P/evidence/ft25_registered_ba.json"
 ```
+
+## Controller build identity for independent verification
+
+[Cloud 2's public build record](https://github.com/Eysn0130/FundsTrace/blob/ad0f24517340172dd4f3e3fc3231b7e9fe116fb2/research/cloud_2p1/phase2/know_v1/peer_build.json)
+was checked byte-for-byte at `ad0f24517340172dd4f3e3fc3231b7e9fe116fb2`.
+All 17 controller inputs at M27 and both host files at M29 match this
+checkout by Git object ID, length and SHA-256. There are **two different
+toolchains**. All Cloud 5 trials use the unchanged 1,155,160-byte binary.
+Neither executable is distributed here.
+
+| Build | rustc | Cargo | SHA-256 |
+|---|---|---|---|
+| Cloud 5 measured | 1.91.1 ed61e7d7e | 1.91.1 ea2d97820 | `2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81` |
+| Cloud 2 reported | 1.97.0 2d8144b78 | 1.97.0 c980f4866 | `47f7347597a0af008ffb6533d6f8b7f2316af820aa142578033293a7bb9acbe2` |
+
+[Build inputs](evidence/ft25_build_input.json) include compiler, linker,
+C runtime object and 24 exact crate archive digests. The measured ELF
+names Rust 1.91.1, LLD 21.1.2 and GCC 14.2.0-19 on Debian 13 x86-64
+with glibc 2.41. It embeds absolute dependency and registry source paths.
+No single cause can be assigned from these two builds. Keep separate
+identities until independently reproduced. Use the
+[official Linux toolchain](https://static.rust-lang.org/dist/2025-11-10/channel-rust-1.91.1.toml)
+in a private installation. The local rustup manifest gives these xz
+SHA-256 digests for `x86_64-unknown-linux-gnu`.
+
+| Component | Archive SHA-256 |
+|---|---|
+| rustc | `4b4c596fc5268435c310a79c2e231a5a3567572c930ac0740ef9e147e83baf4e` |
+| cargo | `8d17d5a4734e684228adee4ea4a75da94eb7f71993804adf29f344709e65fe09` |
+| rust-std | `2023ed689529516d7bd5533738ca6d205b2561f8d51947dabeeb39dd51a024c9` |
+
+The [standalone reproduction driver](ft25/rebuild.py) needs Python 3.11+,
+Bubblewrap and the public sparse registry cache populated from the engine
+lockfile. The 17 sources may be staged independently without a repository.
+Set `SOURCE` to the directory containing the outer Cargo.toml and
+`ADAPTER` to the directory containing bridge_v2.py and clock_v1.py.
+Here they are `$P` and `$P/ft25`. `SYSROOT` is the private 1.91.1 Linux
+toolchain directory, containing bin/rustc. Keep output in new scratch
+outside the checkout. No pre-existing target or executable enters the
+offline builder. All paths in the manifest are virtual mount locations.
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/Eysn0130/FundsTrace/contents/research/cloud_2p1/phase2/know_v1/peer_build.json?ref=ad0f24517340172dd4f3e3fc3231b7e9fe116fb2' > "$R/ft25/public-peer-build.json"
+set -- --source "$SOURCE" --adapter "$ADAPTER" --receipt "$R/ft25/public-peer-build.json" \
+  --toolchain "$SYSROOT" --cargo-home "$CARGO_HOME"
+python3 -B "$P/ft25/rebuild.py" "$@" | cmp - "$P/evidence/ft25_build_input.json"
+python3 -B "$P/ft25/rebuild.py" "$@" --output "$R/ft25/rebuild_a"
+```
+
+Without `--output` the command only checks inputs. With it, the driver
+assembles just the listed source objects and crate archives, invokes
+Cargo offline and hashes the result without launching it. Use a second
+empty destination for a repeat. Use `--mode move-source` and
+`--mode move-registry` in two more empty destinations to vary one path
+at a time. Preserve every receipt. Do not replace an active executable
+or infer acceptance from source equality.
