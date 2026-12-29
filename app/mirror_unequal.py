@@ -9,8 +9,8 @@ may be written otherwise in the two books, and would then count twice in silence
 ``payroll``   one row paid to nobody named, for a printed number of payments, and receipts that name its account;
 ``order``     a payment company stands between: neither row names the other book, both print one order number;
 ``remark``    neither row fills its party, and each remark names the other's holder or the end of the other's number;
-``short``     each row names the other's account in full, a little less came in than went out within a day, no row says
-              why, and neither has another such partner.
+``short``     each row names the other's account in full, a little less came in than went out within a day, and no
+              row says why.
 
 Each is a question to the user, and says so in its facts (``lead``). Both sides count until it is answered. A lead is
 what the rows print, checked by exact arithmetic: two rows of one amount that no number ties are not asked about. It runs last, over records no rule folded and no other question holds, so it takes
@@ -31,6 +31,7 @@ UNLIKE = frozenset(("fee", "exchange", "parts", "payroll", "short"))  # Both sid
 ONE_TO_ONE = frozenset(("fee", "exchange", "short"))  # One row stands against one, never against several.
 REACH_DAYS = 3
 SHORT_AMOUNT, SHORT_SHARE = Decimal(50), Decimal("0.01")  # Less came in by no more than the greater of the two.
+CLEARLY_APART = timedelta(minutes=10)  # The next possible partner stands further away than this.
 BEFORE = timedelta(seconds=120)  # How far a receipt's clock may stand before its payment's.
 PAYROLL_REACH = timedelta(days=1)
 # Where a day holds more receipts than one payroll row explains, those nearest to it are read.
@@ -300,15 +301,15 @@ def _named_leads(named, leads):
 
 
 def _short_leads(named, leads):
-    """A receipt a little under the one payment it can be, between two books that name each other in full. Only rows no
-    figure explains: a printed fee, rate or batch number says more than a likeness."""
+    """A receipt a little under a payment, between two books that name each other in full. Only rows no figure explains:
+    a printed fee, rate or batch number says more than a likeness. The clock pairs what stands beside each other and far
+    from any other; the rest is asked with all it can be, so that a fee nobody prints makes no series count twice."""
     told = {flow_id for pair in leads.links for flow_id in pair}
-    receipts, near = defaultdict(list), {}
+    receipts, near, back = defaultdict(list), {}, defaultdict(list)
     rows = [row for row in named.values() if row.in_full and row.id not in told]
     for row in rows:
         if not row.paying:
             receipts[row.payer, row.payee, row.currency, row.day].append(row)
-    back = defaultdict(list)
     for payer in rows:
         if payer.paying:
             most = max(SHORT_AMOUNT, payer.amount * SHORT_SHARE)
@@ -316,9 +317,18 @@ def _short_leads(named, leads):
                            if 0 < payer.amount - payee.amount <= most and _follows(payer, payee, 1)]
             for payee in near[payer]:
                 back[payee].append(payer)
+
+    def beside(row, others, gap):
+        found = [gap(row, other) for other in others]
+        close = [other for other, apart in zip(others, found) if apart is not None and apart <= BEFORE]
+        return close[0] if len(close) == 1 and None not in found and sum(apart <= CLEARLY_APART for apart in found) == 1 else None
+
+    paired = {payer: payee for payer, payees in near.items() if (payee := beside(payer, payees, _gap)) is not None
+              and beside(payee, back[payee], lambda payee, payer: _gap(payer, payee)) is payer}
+    taken = set(paired.values())
     for payer, payees in near.items():
-        if len(payees) == 1 and len(back[payees[0]]) == 1:
-            leads.add(payer, payees[0], "short", _plain(payer.amount - payees[0].amount))
+        for payee in [paired[payer]] if payer in paired else [payee for payee in payees if payee not in taken]:
+            leads.add(payer, payee, "short", _plain(payer.amount - payee.amount))
 
 
 def _parts(payers, payees, leads):

@@ -139,6 +139,8 @@ ASKED = {
                                                      book(PAYEE, got("640.00", peer="", summary="收合成甲木款"))]),
     # No row says why less came in.
     "short, three hours later": ("short", [book(PAYER, paid("6431.83")), book(PAYEE, got("6426.83", DAY + timedelta(hours=3)))]),
+    "short, two receipts could be it": ("short", [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00"), got("998.00", DAY + 9 * MINUTE))]),
+    "short, two payments could be it": ("short", [book(PAYER, paid("1005.00"), paid("1002.00", DAY - 9 * MINUTE)), book(PAYEE, got("1000.00"))]),
     "short by a hundredth": ("short", [book(PAYER, paid("6500.00")), book(PAYEE, got("6435.00"))]),
     "short, another fee is printed": ("short", [book(PAYER, paid("1005.00", **{FEE: "4.00"}), extra=(FEE,)), book(PAYEE, got("1000.00"))]),
     "short, a fee rate is no fee": ("short", [book(PAYER, paid("1005.00", 手续费率="5.00"), extra=("手续费率",)), book(PAYEE, got("1000.00"))]),
@@ -166,8 +168,6 @@ SILENT = {
     "short by more than a hundredth": [book(PAYER, paid("6500.00")), book(PAYEE, got("6434.99"))],
     "more came in than went out": [book(PAYER, paid("1000.00")), book(PAYEE, got("1005.00"))],
     "short, a day and more later": [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00", DAY + timedelta(days=1, minutes=1)))],
-    "short, two receipts could be it": [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00"), got("998.00", DAY + 9 * MINUTE))],
-    "short, two payments could be it": [book(PAYER, paid("1005.00"), paid("1002.00", DAY - 9 * MINUTE)), book(PAYEE, got("1000.00"))],
     "short, in another currency": [book(PAYER, paid("1005.00"), currency="USD"), book(PAYEE, got("1000.00"))],
     "fee, received before it was paid": [book(PAYER, paid("1005.00", **{FEE: "5"}), extra=(FEE,)), book(PAYEE, got("1000.00", DAY - timedelta(hours=3)))],
     "fee, a week later": [book(PAYER, paid("1005.00", **{FEE: "5"}), extra=(FEE,)), book(PAYEE, got("1000.00", DAY + timedelta(days=7)))],
@@ -232,6 +232,23 @@ def test_a_receipt_with_a_payment_of_its_own_amount_is_left_to_it(client, make_c
     case, found = questions(client, make_case, book(PAYER, paid("1005.00", DAY - 30 * MINUTE, **{FEE: "5.00"}), paid("1000.00"), extra=(FEE,)),
                             book(PAYEE, got("1000.00")))
     assert found == [] and joined(case) == 2
+
+
+@pytest.mark.parametrize("series, asked", [
+    # The clock says which belong together: a question for each.
+    ([(DAY + hour * timedelta(hours=1), "1005.00", "1000.00") for hour in range(3)], [(1, 1)] * 3),
+    ([(DAY + hour * timedelta(hours=1), f"{1005 + hour}.00", f"{1000 + hour}.00") for hour in range(3)], [(1, 1)] * 3),
+    # Days alone, or a few minutes between them, do not: one question for all.
+    ([(DAY + timedelta(days=day), "1005.00", "1000.00") for day in range(5)], [(5, 5)]),
+    ([(DAY + step * 3 * MINUTE, "1005.00", "1000.00") for step in range(3)], [(3, 3)]),
+], ids=["hours", "hours, other amounts", "days alone", "minutes"])
+def test_a_fee_nobody_prints_is_asked_however_often_it_was_taken(client, make_case, series, asked):
+    days = {"day_only": True} if len(series) == 5 else {}
+    case, found = questions(client, make_case, book(PAYER, *(paid(amount, at, **days) for at, amount, _ in series)),
+                            book(PAYEE, *(got(amount, at + 2 * SECOND, **days) for at, _, amount in series)))
+    assert sorted((len(item["payer"]), len(item["payee"])) for item in found) == asked and joined(case) == 0
+    state, part = confirmed_totals.open_among(case, [flow_id for item in found for flow_id in item["ids"]])
+    assert part == {"CNY": (len(series), sum(D(amount) for _, _, amount in series))}
 
 
 def test_two_payments_with_a_fee_and_one_receipt_make_one_question(client, make_case):
