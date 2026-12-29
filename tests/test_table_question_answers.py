@@ -201,10 +201,10 @@ def test_whose_account_stands_above_a_ledger_is_answered_and_taken_back(client, 
     say(None, whose)
     assert asking("account") and _state(database, case).keys() == told.keys()
 
-def _debt(own, month, start, owed=True):
+def _debt(own, month, start, owed=True, moves=PLAIN):
     """Signed rows of one account; ``owed``: a balance that falls by what comes in."""
     left, rows = Decimal(start), []
-    for day, (word, money) in enumerate(PLAIN, 1):
+    for day, (word, money) in enumerate(moves, 1):
         money = -Decimal(money) if owed else Decimal(money)
         left += money
         rows.append([own, f"2026-{month:02d}-{day:02d} 10:00:00", word, f"{money:.2f}", f"{left:.2f}"])
@@ -220,6 +220,8 @@ def test_an_answer_about_one_account_turns_no_other_account_of_its_table(client,
     other = "6222000000000034"
     *_, case = _read(client, make_case, [], ["账号", "交易时间", "摘要", "金额", "余额"], [*_debt(OWN, 3, "90000"), *_debt(other, 4, "9000", owed=False)])
     before, truth = _ways(database, case), _truth(PLAIN)
+    asks = [row for row, item in sorted(_state(database, case).items()) if item[2]]
+    assert len(asks) == 2 and asks[0] <= len(PLAIN) + 1 < asks[1]  # Each account asks once, for its own rows.
     settle(client, database, int(case), truth[f"{abs(Decimal(PLAIN[0][1])):.2f}"], row=2)
     after = _ways(database, case)
     assert all(way == truth[amount] for (own, amount), way in after.items())
@@ -235,3 +237,13 @@ def test_an_answered_row_of_a_loan_asks_nothing_again(client, database, make_cas
     asks = next(row for row, item in before.items() if item[2])
     settle(client, database, int(case), before[asks][0], row=asks)
     assert _state(database, case)[asks][2] is None
+
+
+def test_what_one_account_shows_proves_nothing_of_another(client, database, make_case):
+    """Wages show that the first account holds money; the second one's balance could as well be a debt, and asks."""
+    other = "6222000000000034"
+    paid = [("工资", "8000.10"), ("转账", "-120.40"), ("工资", "8000.35"), ("转账", "-45.00"), ("工资", "8000.70")]
+    *_, case = _read(client, make_case, [], ["账号", "交易时间", "摘要", "金额", "余额"],
+                     [*_debt(OWN, 3, "90000", owed=False, moves=paid), *_debt(other, 4, "9000")])
+    asks = [row for row, item in sorted(_state(database, case).items()) if item[2]]
+    assert len(asks) == 1 and asks[0] > len(paid) + 1

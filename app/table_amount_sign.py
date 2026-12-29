@@ -5480,7 +5480,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 speaks_for[key] = first["row"]
     apart = {(fact["path"], fact["header"]) for _, rows, _ in waits for fact in rows} | cards_read | {
         (fact["path"], fact["header"]) for fact in facts if fact.get("card_ledger")}
-    for table, moved in owed_tables.unshown(
+    for table, books_without, moved in owed_tables.unshown(
             as_written, lambda fact: (fallback if watched(fact) else final).get((fact["path"], fact["row"])) or (
                 ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else None),
             {RUNNING_BASIS, SIGN_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
@@ -5488,8 +5488,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         told = owed_tables.COUNTED[reason]
         if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, TABLE_REASONS) for fact in table):
             continue  # One question stands for the table already.
-        # An answer says what the balance of its own account is; the other accounts of the table go on asking, once.
-        for rows in owed_tables.answered_books(table, answers or {}):
+        # An answer says what the balance of its own account is, so each account without proof asks once.
+        for rows in books_without:
             ways, _ = owed_tables.follow(rows, moved, answers or {})
             for fact in sorted(rows, key=lambda fact: fact["row"]):
                 key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final

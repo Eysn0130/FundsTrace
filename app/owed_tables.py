@@ -249,8 +249,9 @@ def exported(rows):
 
 
 def unshown(facts, outcomes, bases, apart, movements):
-    """[(rows, {row: how its balance moved})] of the tables whose directions rest on the balance or a sign alone, and
-    that show nowhere that the balance is money held. ``apart``: the tables something else is asked or known of."""
+    """[(rows, those of each own account without proof, {row: how its balance moved})] of the tables whose directions
+    rest on the balance or a sign alone, and that show nowhere that an account's balance is money held: what one account
+    shows proves nothing of another. ``apart``: the tables something else is asked or known of."""
     found, regions = [], defaultdict(list)
     for fact in facts:
         if fact["status"] != "other" and _region(fact) not in apart:
@@ -262,11 +263,15 @@ def unshown(facts, outcomes, bases, apart, movements):
         if not read:
             continue
         moved = _moved(rows, movements(rows))
-        signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
+        resting, both = {fact["row"] for fact in read}, any(fact["sign"] == "-" for fact in rows)
+        signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if both else {}
         # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        if not held(rows, moved) and not agreed(rows, {**signs, **moved}) and not (signs and exported(rows) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(rows, {**signs, **moved})):
-            found.append((rows, moved))
+        books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book)
+                 and not held(book, moved) and not agreed(book, {**signs, **moved})
+                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved}))]
+        if books:
+            found.append((rows, books, moved))
     return found
 
 
@@ -392,11 +397,12 @@ def _books(facts):
     return found
 
 
-def answered_books(rows, answers):
-    """The rows of a table by what an answer reaches: each own account with an answered row, and all the others together."""
-    books = [book for book in _books(rows).values() if any((fact["path"], fact["row"]) in answers for fact in book)]
-    there = {fact["row"] for book in books for fact in book}
-    return [*books, *filter(None, [[fact for fact in rows if fact["row"] not in there]])]
+def _accounts(rows):
+    """The rows of a table by the own account whose balance they move."""
+    found = defaultdict(list)
+    for fact in rows:
+        found[fact["own"], fact["card"]].append(fact)
+    return list(found.values())
 
 
 def _sides(rows):
