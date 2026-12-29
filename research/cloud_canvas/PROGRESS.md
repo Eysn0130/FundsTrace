@@ -65,3 +65,9 @@ The new out-of-process sampler is being checked separately, including 16000 hub 
 [Observer tests](RESULTS.md#independent-rss-observer) passed during a deliberate 1250 ms runner lock hold and exception shutdown. Repeated both fixed and rotating 8000-hub workloads on V5 and V6. The exact capacity and snapshot counts repeated. The worst sampling interval across the four sequences was 265.9 ms. V6 reached 3.25 MiB of index Wasm at 16000 rotations and 1.25 MiB over 20000 changes at 512 accounts. No missed outputs. The finite traces retain the distinction between process RSS and linear-memory capacity.
 
 Next verify the equal-order checkbox replay and existing direct editor replay, the reader at both widths, real-worker results and source-menu interaction. Keep subsequent performance controls serialized and separate from these correctness trials.
+
+## M40 · 2026-12-29 UTC · text in every region
+
+The optional offline reader now opens a populated region and provides a separate dialog for every touching caption and its export fields. Verified both widths, all 144 labels and bodies of all 72 nodes, ID ordering, 50-row navigation, keyboard focus, resize and exact camera return. One caption accounted for four sampled wrong owners across the original wide and narrow sweeps and remained accessible. Explicit placement reduced 13 overlapping pairs to nine with no sampled misses. All 15 ratios survived. [Full measurements](RESULTS.md#regional-text-and-explicit-label-placement) retain clipping, tiny original fit text and the remaining overlaps.
+
+Pending large reader sweep and large precision control. The optional worker pilot declined the 8000-account scene and failed its expected held-result test. A 72-account cold comparison detected automatic route coordinate rounding by the existing snapshot collector at static/app.js line 11022. Diagnose and verify both before including any worker change. Source menu and repeated row-order replay checks are in progress.

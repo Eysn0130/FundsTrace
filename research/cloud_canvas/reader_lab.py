@@ -10,7 +10,7 @@ from statistics import median
 
 from playwright.sync_api import sync_playwright
 
-from interaction_lab import check_html, open_page, report
+from interaction_lab import check_html, idle, open_page, report
 from lab import HERE, serve, stop_service
 from summarize import p95
 from workbench import mount
@@ -129,7 +129,7 @@ def check_zones(page, n, width, shots):
             """index=>{
           const bar=document.querySelector('#atlasBar');
           return !!document.getElementById('atlasError').textContent ||
-            (!bar.hidden && bar.getAttribute('aria-busy')==='false' && bar.querySelector('input').valueAsNumber===index);
+            (!bar.hidden && bar.getAttribute('aria-busy')==='false' && (!index || bar.querySelector('input').valueAsNumber===index));
         }""",
             arg=index,
         )
@@ -140,21 +140,38 @@ def check_zones(page, n, width, shots):
           document.querySelector('#atlasStart').click();
           const bar=document.querySelector('#atlasBar');
           if(bar.getAttribute('aria-busy')!=='true')throw Error('expected pending');
-          bar.querySelectorAll('button')[3].click();
+          document.getElementById('atlasExit').click();
         }""")
         idle_frames(page)
         assert bar.is_hidden() and page.evaluate('atlasAudit.restored()') < 1e-8
     start = time.monotonic()
     trigger.press('Enter')
-    wait(1)
+    wait(0)
     opened = 1000 * (time.monotonic() - start)
-    details = page.evaluate('atlasAudit.measure(1)')
-    total = details['of']
-    assert total > 1 and details['page'] == 1, details
-    assert page.evaluate("document.activeElement===document.querySelectorAll('#atlasBar button')[1]")
-    report(zones=total, width=width, openingMs=opened, first=details)
+    first = int(number.input_value())
+    total = int(number.get_attribute('max'))
+    assert 1 <= first <= total and total > 1
+    assert page.evaluate("['下一区','本区文字'].includes(document.activeElement.textContent)")
     if shots:
         page.screenshot(path=shots / f'{width}-first-zone.png')
+    read = page.locator('#atlasText')
+    read.press('Enter')
+    rows = page.locator('#atlasRows')
+    rows.locator('li').first.wait_for()
+    if shots:
+        page.screenshot(path=shots / f'{width}-zone-text.png')
+    assert rows.evaluate('d=>d.open&&d.contains(document.activeElement)')
+    page.keyboard.press('Escape')
+    rows.wait_for(state='hidden')
+    assert not bar.is_hidden() and int(number.input_value()) == first
+    assert read.evaluate('b=>document.activeElement===b')
+    if first != 1:
+        number.fill('1')
+        number.press('Enter')
+        wait(1)
+    details = page.evaluate('atlasAudit.measure(1)')
+    assert details['of'] == total and details['page'] == 1, details
+    report(zones=total, width=width, openingMs=opened, initialZone=first, first=details)
     sweep = width == 1600 or n < 1000
     travel = []
     if sweep:
@@ -194,7 +211,7 @@ def check_zones(page, n, width, shots):
     if width == 640 and n < 1000:
         # A real wheel action takes over without a stale automatic restore.
         trigger.press('Enter')
-        wait(1)
+        wait(0)
         prior = page.evaluate('__g.getZoom()')
         page.mouse.move(310, 435)
         page.mouse.wheel(0, -100)
@@ -209,7 +226,7 @@ def check_zones(page, n, width, shots):
         page.set_viewport_size({'width': 640, 'height': 780})
         idle_frames(page)
         trigger.press('Enter')
-        wait(1)
+        wait(0)
         page.set_viewport_size({'width': 641, 'height': 780})
         idle_frames(page)
         assert bar.is_hidden() and not note.text_content()
@@ -222,7 +239,7 @@ def idle_frames(page):
     page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))")
 
 
-def visit(browser, file, n, errors, shots=None, check_print=False, zones=False):
+def visit(browser, file, n, errors, shots=None, check_print=False, zones=False, placements=None):
     context = browser.new_context(offline=True, viewport={'width': 1600, 'height': 1000})
     try:
         page = context.new_page()
@@ -235,6 +252,10 @@ def visit(browser, file, n, errors, shots=None, check_print=False, zones=False):
         page.set_content(file.read_text(), wait_until='load')
         page.wait_for_function('!!window.__g && !!document.querySelector("#readGraph")')
         page.wait_for_timeout(400)
+        if placements:
+            restored = page.evaluate("""()=>Object.fromEntries(DATA.edges.filter(e=>Number.isFinite(e.labelRatio))
+              .map(e=>[e.source+'=>'+e.target,e.labelRatio]))""")
+            assert restored == placements, (restored, placements)
         page.locator('#readGraph').click()
         stats = page.evaluate((HERE / 'reader_check.js').read_text(), n)
         report(verification=stats)
@@ -331,6 +352,14 @@ def run(args):
             browser = pw.chromium.launch(executable_path=args.browser)
             errors = []
             page = open_page(browser, url + '/lab/', args, errors)
+            placements = {}
+            if args.placed:
+                summary = page.evaluate("arrangeCanvasLabels()")
+                assert summary.get("accepted") and summary.get("moved"), summary
+                idle(page)
+                page.evaluate('ids=>gestures.verifyPlacement(ids)', summary['moved'])
+                placements = page.evaluate("({ ...state.edgeLabelPos })")
+                report(moved=len(summary['moved']), ratios=len(placements))
             downloads = []
             page.on('download', lambda item: downloads.append(item.suggested_filename))
             if args.n < 1000:
@@ -341,7 +370,7 @@ def run(args):
             shots = Path(tempfile.mkdtemp(prefix='canvas-reader-images-')) if args.capture else None
             if shots:
                 report(screens=str(shots))
-            visit(browser, file, args.n, errors, shots, args.appendix, args.zones)
+            visit(browser, file, args.n, errors, shots, args.appendix, args.zones, placements)
             if args.n < 1000:
                 stale(page, downloads)
                 page.evaluate('n=>auditCanvas(n,false)', args.n)
@@ -355,6 +384,9 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--capture', action='store_true')
+    cli.add_argument(
+        '--placed', action='store_true', help='Apply and check the explicit label command before export'
+    )
     cli.add_argument(
         '--zones', action='store_true', help='Inspect readable G6 views across the exported drawing'
     )

@@ -110,8 +110,8 @@
       restore.disabled=true;
     });
     const limit=50;
-    let all, edgeItems, rows, offset=0, camera=null;
-    installAtlas({graph,make,button,topbar,reader:toggle,panel,closeReader:close});
+    let all, edgeItems, rows, zoneRows, offset=0, camera=null;
+    installAtlas({graph,make,button,topbar,reader:toggle,panel,closeReader:close,showZoneRow});
     if (header.offsetHeight!==before) window.dispatchEvent(new Event('resize'));
     function build() {
       const names=new Map(data.nodes.map(n=>[n.id,String(n.label || n.name || '未标注账户')]));
@@ -166,6 +166,47 @@
         make('div',kind+'资金范围 '+text(row.currency)+' '+text(row.lower)+' 至 '+text(row.upper),parent);
       }
     }
+    function showZoneRow(root,item) {
+      if (!all) build();
+      if (!zoneRows) {
+        zoneRows=new Map();
+        for (const row of all) {
+          const m=row.m,original=row.node?graph.findById(m.id):edgeItems.get(m.source)?.get(m.target);
+          if (original) zoneRows.set(original,row);
+        }
+      }
+      const row=zoneRows.get(item);
+      if (!row) throw Error('unbound export item');
+      drawRow(root,row,true);
+    }
+    function drawRow(root,row,zone) {
+      const item=make('li',null,root),facts=row.m.data || {};
+      item.dataset.kind=row.node?'node':'edge';
+      item.dataset.index=row.i;
+      if (zone) {
+        make('strong',row.node?'账户 '+row.m.id:row.m.source+' → '+row.m.target,item);
+      } else {
+        make('div',row.title,item);
+        const locate=button(item,'定位到图谱',()=>focus(row,item));
+        locate.setAttribute('aria-label','定位到图谱 '+row.title+' '+row.label);
+      }
+      const caption=make('div',row.label,item);
+      caption.dataset.label='';
+      if (row.node) {
+        amounts(item,'转入',facts.in_totals,facts.in_funds?.totals);
+        amounts(item,'转出',facts.out_totals,facts.out_funds?.totals);
+      } else {
+        amounts(item,'',facts.amount_totals,facts.funds?.totals);
+        if (facts.counted_on_text) make('div',facts.counted_on_text,item);
+        if (facts.ids) make('div','流水编号 '+facts.ids.map(String).join('、'),item);
+      }
+      const details=make('details',null,item);
+      make('summary','查看导出字段',details);
+      details.addEventListener('toggle',()=>{
+        if (details.open && details.childElementCount===1)
+          make('pre',JSON.stringify(facts,null,2),details);
+      });
+    }
     function show(start) {
       offset=Math.max(0,Math.min(start,Math.max(0,rows.length-1)));
       const end=Math.min(offset+limit,rows.length);
@@ -176,28 +217,7 @@
       list.start=offset+1;
       note.value='';
       for (const row of rows.slice(offset,end)) {
-        const item=make('li',null,list),facts=row.m.data || {};
-        item.dataset.kind=row.node?'node':'edge';
-        item.dataset.index=row.i;
-        make('div',row.title,item);
-        const locate=button(item,'定位到图谱',()=>focus(row,item));
-        locate.setAttribute('aria-label','定位到图谱 '+row.title+' '+row.label);
-        const caption=make('div',row.label,item);
-        caption.dataset.label='';
-        if (row.node) {
-          amounts(item,'转入',facts.in_totals,facts.in_funds?.totals);
-          amounts(item,'转出',facts.out_totals,facts.out_funds?.totals);
-        } else {
-          amounts(item,'',facts.amount_totals,facts.funds?.totals);
-          if (facts.counted_on_text) make('div',facts.counted_on_text,item);
-          if (facts.ids) make('div','流水编号 '+facts.ids.map(String).join('、'),item);
-        }
-        const details=make('details',null,item);
-        make('summary','查看导出字段',details);
-        details.addEventListener('toggle',()=>{
-          if (details.open && details.childElementCount===1)
-            make('pre',JSON.stringify(facts,null,2),details);
-        });
+        drawRow(list,row,false);
       }
       list.scrollTop=0;
     }

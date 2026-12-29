@@ -2,7 +2,7 @@
 // Included only in the optional offline HTML. Work entirely in the existing
 // G6 graph. A zone is a camera translation at the measured reading scale.
 // Every node group and every visible caption must fit inside the overlap.
-window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,panel,closeReader}) {
+window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,panel,closeReader,showZoneRow}) {
   const style=make('style',null,document.head);
   style.textContent=[
     '#atlasStart,#atlasBar button,#atlasBar input{box-sizing:border-box;border:1px solid #647792;background:#273242;color:#eff5fe;border-radius:6px;padding:5px 10px;min-height:34px;font:inherit}',
@@ -15,6 +15,19 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
     '#atlasBar output{font-variant-numeric:tabular-nums;display:grid;align-items:center;min-height:3em;text-align:center;width:13em;max-width:100%}',
     '#atlasBar input{width:7em;background:#101720}',
     '#atlasError{max-height:50dvh;overflow:auto}',
+    '#atlasRows{background:#161f2e;color:#eff5fe;border:1px solid #586d8b;border-radius:12px;box-sizing:border-box;width:min(42rem,calc(100% - 24px));max-height:90dvh;overflow:auto;padding:0;font:15px/1.55 system-ui,sans-serif;color-scheme:dark}',
+    '#atlasRows[open]{display:flex;flex-direction:column}',
+    '#atlasRows::backdrop{background:#070b14b8}',
+    '#atlasRows header,#atlasRows footer{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;gap:8px;flex-wrap:wrap}',
+    '#atlasRows button{font:inherit;color:inherit;border:1px solid #657c9c;border-radius:6px;background:#263a54;padding:6px 12px;cursor:pointer}',
+    '#atlasRows button:disabled{color:#98aaba;cursor:default}',
+    '#atlasRows :focus-visible{outline:2px solid #9bceff;outline-offset:2px}',
+    '#atlasRows ol{overflow:auto;margin:0 8px;padding:0 16px 0 44px;background:#0f1724;overscroll-behavior:contain;min-height:6em;border-radius:6px}',
+    '#atlasRows li{padding:12px 0;overflow-wrap:anywhere;white-space:pre-wrap;border-bottom:1px solid #3d4f66;font-variant-numeric:tabular-nums}',
+    '#atlasRows li strong{color:#acd5ff}',
+    '#atlasRows pre{white-space:pre-wrap;font:14px/1.5 monospace}',
+    '#atlasRows summary{padding-top:6px;color:#b2d7ff;cursor:pointer}',
+    '@media(max-width:780px){#atlasBar:not([hidden]){display:grid;grid-template-columns:repeat(4,auto)}#atlasBar output{grid-column:span 2;width:100%;min-height:2em}}',
     '#atlasError:empty{display:none}'
   ].join('\n');
   const trigger=button(topbar,'分区看图',()=>session?leave(true,true):start());
@@ -33,7 +46,81 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
   number.type='number';number.min='1';number.required=true;number.step='1';
   number.setAttribute('aria-label','分区序号');
   const go=button(bar,'转到',jump);
+  // Resolve overlaps by listing every intersecting original caption. The
+  // G6 owner at a point is intentionally irrelevant to this membership.
+  const detail=button(bar,'本区文字',readHere);
+  detail.id='atlasText';
+  detail.setAttribute('aria-haspopup','dialog');
+  const dialog=make('dialog',null,document.body);
+  dialog.id='atlasRows';
+  dialog.setAttribute('aria-labelledby','atlasRowTitle');
+  const top=make('header',null,dialog);
+  const title=make('strong','本区文字',top);
+  title.id='atlasRowTitle';
+  const dismiss=button(top,'返回图谱',()=>dialog.close());
+  dismiss.autofocus=true;
+  const scroll=make('ol',null,dialog);
+  scroll.tabIndex=0;
+  const foot=make('footer',null,dialog);
+  const earlier=button(foot,'上一页',()=>readPage(offset-50));
+  const status=make('output',null,foot);
+  const later=button(foot,'下一页',()=>readPage(offset+50));
+  let task=null,offset=0;
+  dialog.addEventListener('close',()=>{
+    if (dialog.open) return;
+    task=null;
+    scroll.replaceChildren();
+  });
+  function readPage(n) {
+    if (!task?.rows || !dialog.open) return;
+    const {rows}=task;
+    offset=Math.max(0,n);
+    const end=Math.min(offset+50,rows.length);
+    earlier.disabled=offset===0;
+    later.disabled=end>=rows.length;
+    status.value=rows.length?(offset+1)+'–'+end+' / '+rows.length:'本区没有文字';
+    scroll.replaceChildren();
+    scroll.start=offset+1;
+    for (const item of rows.slice(offset,end)) showZoneRow(scroll,item);
+    scroll.scrollTop=0;
+  }
+  async function readHere() {
+    const s=session;
+    if (!s?.ready || dialog.open) return;
+    const current=task={};
+    title.textContent='第 '+(s.page+1)+' 区 · 本区文字';
+    earlier.disabled=later.disabled=true;
+    scroll.replaceChildren();
+    status.value='正在读取…';
+    dialog.showModal();
+    try {
+      const r=element.getBoundingClientRect();
+      const a=bar.getBoundingClientRect().bottom-r.top;
+      const z=Math.min(r.bottom,document.getElementById('legend').getBoundingClientRect().top,
+        document.querySelector('.wm').getBoundingClientRect().top)-r.top;
+      let last=performance.now();
+      const found=[];
+      for (let i=0;i<s.captions.length;i++) {
+        if (i%128===0 && performance.now()-last>10) {
+          await yieldToMain();
+          if (task!==current || session!==s || !dialog.open) return;
+          last=performance.now();
+        }
+        const {shape,item}=s.captions[i],b=shape.getCanvasBBox();
+        if (b.maxX>0 && b.minX<r.width && b.minY<z && b.maxY>a) found.push(item);
+      }
+      current.rows=found;
+      readPage(0);
+    } catch (_) {
+      if (task!==current) return;
+      task=null;
+      scroll.replaceChildren();
+      earlier.disabled=later.disabled=true;
+      status.value='无法核对原图，请使用逐条阅读';
+    }
+  }
   const exit=button(bar,'退出并还原',()=>leave(true,true));
+  exit.id='atlasExit';
   const note=make('div',null,document.body);
   note.id='atlasError';
   note.setAttribute('role','status');
@@ -49,6 +136,8 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
   function leave(restore,focus) {
     const old=session;
     session=null;
+    task=null;
+    if (dialog.open) dialog.close();
     trigger.setAttribute('aria-expanded','false');
     bar.hidden=true;
     bar.removeAttribute('aria-busy');
@@ -70,7 +159,7 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
   window.addEventListener('resize',manual);
   reader.addEventListener('click',()=>leave(true,false),true);
   window.addEventListener('keydown',event=>{
-    if (!session || event.isComposing || event.defaultPrevented) return;
+    if (!session || dialog.open || event.isComposing || event.defaultPrevented) return;
     if (event.key==='Escape') {
       event.preventDefault();leave(true,true);
     } else if (bar.contains(event.target) && event.target!==number &&
@@ -91,7 +180,7 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
   function enabled(control,yes) {control.setAttribute('aria-disabled',String(!yes));}
   function pending(s) {
     s.ready=false;bar.setAttribute('aria-busy','true');
-    for (const c of [back,next,go]) enabled(c,false);
+    for (const c of [back,next,go,detail]) enabled(c,false);
   }
   function unable(s) {
     if (s!==session) return;
@@ -120,7 +209,7 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
     return {count:n+1,at:i=>first+(i/n)*distance};
   }
   async function prepare(s) {
-    const items=[...graph.getNodes(),...graph.getEdges()];
+    const items=[...graph.getNodes(),...graph.getEdges()],captions=[];
     const nodes=graph.getNodes().length;
     let min=Infinity, visible=0, x1=Infinity, y1=Infinity, x2=-Infinity, y2=-Infinity;
     let widest=0,tallest=0;
@@ -159,6 +248,7 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
           if (label) {
             if (Number(label.attr('fontSize'))*graph.getZoom()<12) throw Error('scale clamped');
             include(label,true);
+            captions.push({shape:label,item,b:label.getCanvasBBox()});
           }
         }
       }
@@ -173,9 +263,32 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
     const x=spans(x1,x2,widest,space.width),y=spans(y1,y2,tallest,space.height);
     const count=x.count*y.count;
     if (!Number.isSafeInteger(count) || count<=0) throw Error('invalid span count');
-    Object.assign(s,{space,x,y,count,start});
+    // Open at the first tile with a complete caption. Retain the physical
+    // row / column numbering and every intervening path-only tile.
+    function first(span,room,lo,hi) {
+      let a=0,b=span.count-1;
+      while (a<b) {
+        const m=a+Math.floor((b-a)/2);
+        if (span.at(m)+room<hi) a=m+1; else b=m;
+      }
+      if (span.at(a)>lo || span.at(a)+room<hi) throw Error('uncovered text');
+      return a;
+    }
+    let page=count,last=performance.now();
+    for (let i=0;i<captions.length;i++) {
+      if (i%512===0 && performance.now()-last>10) {
+        await yieldToMain();
+        if (s!==session) return;
+        last=performance.now();
+      }
+      const {b}=captions[i];
+      const col=first(x,space.width,b.minX,b.maxX),row=first(y,space.height,b.minY,b.maxY);
+      page=Math.min(page,row*x.count+col);
+    }
+    if (page===count) throw Error('no complete captions');
+    Object.assign(s,{space,x,y,count,start,captions});
     number.max=String(count);
-    await show(s,0,true);
+    await show(s,page,true);
   }
   async function show(s,index,initial=false) {
     if (s!==session || !Number.isSafeInteger(index) || index<0 || index>=s.count) return;
@@ -192,9 +305,9 @@ window.createCanvasAtlas=function installAtlas({graph,make,button,topbar,reader,
         start[7]-m[7]+space.top-y.at(row)));
       await tick();await tick();
       if (s!==session) return;
-      enabled(back,index>0);enabled(next,index+1<count);enabled(go,true);
+      enabled(back,index>0);enabled(next,index+1<count);enabled(go,true);enabled(detail,true);
       s.ready=true;bar.setAttribute('aria-busy','false');
-      if (initial && document.activeElement===exit) (count>1?next:exit).focus();
+      if (initial && document.activeElement===exit) (index+1<count?next:detail).focus();
     } catch (_) {unable(s);}
   }
   function start() {

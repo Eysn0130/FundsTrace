@@ -190,3 +190,18 @@ Repeating the same four hub controls with this observer yielded the following re
 | V6 | Rotating | 2.00 / 2.75 / 2.75 / 2.75 / 2.75 | 320032003 | 0.8 / 2.2 / 45.1 | 9446.3 | 962.7 | 1353.8 | 197.8 |
 
 With V6, `--n 8000 --steps 16000` passed all 640040003 checked words, including a complete second rotation. Capacity was 2.75 MiB at 8000 changes and 3.25 MiB at both 12000 and 16000. Kernel median / p95 / worst was 0.7 / 1.6 / 29.9 ms. Combined sampled RSS reached 1295.4 MiB. The longest gap was 232.9 ms. With `--n 512 --steps 20000` the test passed 51221539 words in over 39 rotations. Capacity rose from 1.125 MiB after opening to 1.25 MiB at 10000 steps and stayed there at 15000 and 20000. These finite checks do not bound future fragmentation.
+
+## Regional text and explicit label placement
+
+The earlier 72-account trial found a blank opening at 640 px and incorrect G6 ownership at overlapping labels. The revised reader opens the first region with a complete label. It keeps all regions available in spatial order. Its keyboard-operated 本区文字 dialog enumerates every touching caption in the usable rectangle, including boundary fragments. It uses item identity independently of the owner at any pixel, groups 50 entries per page and provides the original export fields. Escape returns focus to the launch button. Another Escape restores the prior camera. This gives access to overlapping content while keeping the source geometry.
+
+Two new V6 downloads were checked in offline Chromium. The second used the explicit placement command before export. It moved 13 automatic labels. All 15 saved ratios survived. In both downloads each complete sweep contained all 72 node bodies and 144 captions. Each list identity, caption and observation ID matched. The last record on every populated page also matched the complete raw field display. Each label appeared in full at 13 px or more somewhere in the grid. The number of list entries includes repeat appearances. Contacts count distinct pairs of overlapping whole caption boxes. Misses are incorrect owners at sampled centers. Travel is the measured key command to region readiness, in median / p95 / worst ms. The wide control has only three transitions.
+
+| Placement | Width | First / regions | Listed entries | Contacts | Max clipped | Misses / tested | Travel |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original | 1600 | 1 / 4 | 250 | 13 | 9 | 1 / 8 | 47.2 / 58.9 / 58.9 |
+| Original | 640 | 2 / 28 | 385 | 13 | 6 | 3 / 47 | 44.3 / 80.2 / 93.4 |
+| Placed | 1600 | 1 / 4 | 251 | 9 | 10 | 0 / 8 | 77.2 / 84.5 / 84.5 |
+| Placed | 640 | 2 / 28 | 390 | 9 | 7 | 0 / 46 | 55.1 / 134.2 / 143.1 |
+
+The three narrow and one wide misses in the original all involved ordinal 83 and the correct record was in the local text list. The remaining nine collisions after placement still matter. The original fit view still had all 144 texts below 10 px. No original objects were hidden. The separate 11-page printed list contained every record with a minimum measured 9.997 pt. The no-extension control matched the original server response. Stale export returned 409 and neither retired workflow produced a stray download. Separate wide-ID verification also passed, including the adjacent negative lookup.
