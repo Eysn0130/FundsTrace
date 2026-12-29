@@ -135,3 +135,46 @@ private check requires separate source, registry and build directories
 and equality of all three ELF copies. Release tests must pass for
 each target on each build. The fixed virtual mount names are inputs
 to the remapped toolchain. No host-specific path belongs in a receipt.
+
+## Paired CPU host
+
+Use the [launcher](deadline_box.py) and [private host](deadline_live.py)
+from the repository root after verifying the release and completing V7.
+Only four Python dependencies and the host itself enter the isolated
+cell along with the two binaries, pinned runtime, manifest, two
+verified weights and one scheduled input. The release readback checks
+both clean roots and the staged byte copy before each arm. Run only
+the four original positions with no checkout or code change in between.
+Use the observed build SHA-256 as `approved` and the reviewed release
+receipt SHA-256 as `receipt_sha256`. A partial position blocks the
+remaining chain and cannot be overwritten.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_deadline_host.py"
+for position in observe_a signal_a signal_b observe_b
+do
+  python3 -B "$P/ft25/deadline_box.py" "$R" "$position" "$approved" "$receipt_sha256"
+done
+```
+
+The operator starts an isolated M22 process in each cycle. A successful
+cold request establishes the actual pair. Before each of the two warm
+offers, the observer rechecks the live process tree and binary digests.
+The host starts both offer clocks before the M22 submit. It sends the
+same unmodified millisecond limits. Two readers time the independent
+pipes. On a short failure the host checks both processes per role are
+absent, then checks the supervisor again. Callback absence after an
+independent expiry is expected. A late callback or closed pipe cannot
+produce a second terminal. Time allowed for draining does not extend
+the offer. On the control path only the native receipt determines the
+first failure time. Every time is relative to a single host dispatch or
+a clearly identified process phase. The actual setup cost and observer
+exit are charged to wall time.
+
+Seven [host checks](test_deadline_host.py) passed, covering input
+pinning, ordered comparisons, withdrawal and distinct errors, framing,
+retirement and equality at the cutoff. The release input template
+at source `316fc84f224d33fc8edf84c03d3f2379a5d0fad9` has SHA-256
+`32d9a8a4387b29a6d0be8dbdd91b0988c0d3a79d9029c4de27f4d7c82b9b23df`.
+No credit for inference from these checks.

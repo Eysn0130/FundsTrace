@@ -1061,3 +1061,15 @@ The [peer report](https://github.com/Eysn0130/FundsTrace/blob/8755e2e152d35dcb75
 also identifies the M67 placement handoff, verified here at SHA-256
 `7f3eaddcf998278744cf42788875029b79444014219573f41a56a8298072c8f1`.
 That check relied on the public report only.
+
+### Separate peer transport incident
+
+The [public transport note](https://github.com/Eysn0130/FundsTrace/blob/b85e11fb14fa91341572a7657f2d4d024f2fbe01/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md#original-transport-guard-interruption)
+at `b85e11fb14fa91341572a7657f2d4d024f2fbe01` preserves six original
+denials involving an exception subclass. The observations report two
+first sends and no recorded chat send. The peer's original guard and
+all six failures remain binding. The partial transport does not identify
+a root cause, delivered review or disposition. Keep it separate from
+both 1,800-second histories, issuer mixed replies and bounded stream
+prefixes. No replay, subclass normalization, scoring or financial
+action in this runtime study.

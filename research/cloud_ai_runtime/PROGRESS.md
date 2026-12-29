@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M86 Isolate host notification from native failure and cleanup
+Verified parent 316fc84f224d33fc8edf84c03d3f2379a5d0fad9.
+V8 source 316fc84f224d33fc8edf84c03d3f2379a5d0fad9. Seven new
+host tests and seven build and schedule tests passed. See ft25/DEADLINE.md.
+M81 direct_a, serial_a, paired_a sealed. Original serial readback matched both
+answers, unresolved. Only paired_b active with two positions to follow.
+Peer b85e11fb14fa91341572a7657f2d4d024f2fbe01 reports six separate
+denials. Keep them separate, no retries. Preserve the original Git 401
+and all prior failures. Finish M81, pilot and blind commitment before
+collection. Build V8 in an idle interval and verify it before V8 runs.
+Continue V6 then V7 then V8. CPU only, no financial authority.
+
 ### M85 Bind V8 clock and ordered live pair under a single grant
 Verified parent f3b7c3280c6649660f580c38a4ebf4127d35e40a.
 M22 45d5ddae4 workers and comparisons unchanged. V8 crate, 12 Rust
