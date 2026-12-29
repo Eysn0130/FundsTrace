@@ -1397,6 +1397,7 @@ class _Waiting(NamedTuple):
     own: str = ""           # the own number it writes
     balance: str | None = None  # and the balance beside it
     place: tuple = ()           # (source, member) it stands in
+    line: int | None = None     # and its line there
 
 
 # What the import notes of a row whose counterparty's account is blank.
@@ -1419,7 +1420,7 @@ def waiting_rows(case_id, *, batch_id=None):
                         flatten(list(coalesce(json_extract_string(i.others_json,'$[*].value'),[])))) written
                 from import_identity_cells i join waiting w on w.source_id=i.source_id and w.record_no=i.record_no
                 where i.case_id=? group by all)
-            select r.source_id,r.member_path,r.reason_code,c.told,c.written,c.own,
+            select r.source_id,r.member_path,r.source_row,r.reason_code,c.told,c.written,c.own,
                 json_extract_string(r.details_json,'$.source_ledger_evidence') e,
                 json_extract_string(r.details_json,'$.balance_chain_row') facts,
                 json_extract_string(r.details_json,'$.canonical_currency') canonical,
@@ -1463,7 +1464,7 @@ def waiting_rows(case_id, *, batch_id=None):
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
                               units, owner if kept else None, table, single,
                               account_keys.spelling_key(raw.get("self_account") or row["own"]) or "", facts.get("balance"),
-                              (row["source_id"], row["member_path"])))
+                              (row["source_id"], row["member_path"]), row["source_row"]))
     return found
 
 
@@ -1772,22 +1773,33 @@ def unposted_of(case_id, account, currency, rows, start, end, others=None):
     return reasons, beside, 0 if reasons else closed
 
 
-@held_if_unread(True)
 def _tables_of_all(case_id, account, currency, first, last):
-    """The tables that each print every record of the ledger between two times, with a time of day. Their clocks are of one
-    column: a row of such a table that prints a later one moved its money later, and needs none of the slack for clocks
-    of different tables."""
+    """{table: (whether it prints the oldest first, its first and last line of them)} for the tables that each print every
+    record of the ledger between two times, with a time of day, and all their records of the ledger in the order of time.
+    Their clocks are of one column: a row such a table prints past those records, with a later clock, moved its money later."""
     clocks, own = _once(("own", case_id, account, currency), lambda: _own_ledger(case_id, account, currency))
     rows = own[bisect_left(clocks, first):bisect_right(clocks, last)]
     if not rows or any(row["_clock"].time() == time.min for row in rows) or _dated(case_id, rows):
-        return set()
-    ids = [row["id"] for row in rows]
-    return {(row["source_id"], row["member_path"]) for row in db.q_raw("""select r.source_id,r.member_path from flow_sources s
-        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) group by all having count(distinct s.flow_id)=?""",
-        [case_id, ids, len(ids)])}
+        return {}
+    asked, stamp, tables, found = {row["id"] for row in rows}, {row["id"]: row["_clock"] for row in own}, defaultdict(list), {}
+    for row in db.q_raw("""with asked as (select distinct r.source_id,r.member_path from flow_sources s
+                join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where s.case_id=? and s.flow_id in (select unnest(?::bigint[])))
+            select r.source_id,r.member_path,r.source_row,s.flow_id from import_records r join asked using(source_id,member_path)
+            join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+            where r.case_id=? order by r.source_id,r.member_path,r.source_row,r.record_no""", [case_id, sorted(asked), case_id]):
+        if row["flow_id"] in stamp:
+            tables[row["source_id"], row["member_path"]].append((row["source_row"], row["flow_id"]))
+    for table, printed in tables.items():
+        times, lines = [stamp[flow] for _, flow in printed], [line for line, flow in printed if flow in asked]
+        if {flow for _, flow in printed} >= asked and times[0] != times[-1]:
+            oldest_first = times[0] < times[-1]
+            if times == sorted(times, reverse=not oldest_first):
+                found[table] = oldest_first, min(lines), max(lines)
+    return found
 
 
+@held_if_unread(True)
 def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
@@ -1800,10 +1812,13 @@ def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     low, high = _shift(first, -WAITING_SLACK), _shift(last, WAITING_SLACK)
     rows = [row for row in _of_case("waiting", case_id, lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
-    if later := [row for row in rows if row.balance is not None and row.clock is not None and row.clock.replace(second=0) > last
+    # A row that both its clock and its line place after them all moved its money after them.
+    if later := [row for row in rows if row.line is not None and row.clock is not None and row.clock.replace(second=0) > last
                  and row.clock.time() != time.min]:
         written = _once(("written in", case_id, account, currency, first, last), lambda: _tables_of_all(case_id, account, currency, first, last))
-        rows = [row for row in rows if row not in later or row.place not in written]
+        past = {row for row in later if row.place in written and (
+            row.line > written[row.place][2] if written[row.place][0] else row.line < written[row.place][1])}
+        rows = [row for row in rows if row not in past]
     # One that does not name its account may be of any: this one's numbers are read only where they decide.
     if any(row.units is None and not (row.owner or row.table or row.single)
            and not principal_ledger.another_currency(row.currency, currency) for row in rows):

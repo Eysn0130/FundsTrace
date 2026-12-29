@@ -32,8 +32,10 @@ def test_bulk_respects_explicit_order_independently_of_file_rows(client, make_ca
 @pytest.mark.parametrize("direction", ["source", "target"])
 def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, direction):
     cid = make_case("Synthetic ordered neighbor")
-    rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"),
-            book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT")]
+    # Nothing was in the account before the 100.00: no older money can have paid the equal amount (2026-12-29).
+    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 0, 2, "EARLY-OUT"),
+            book_row("B", "EXT", "B", "100.00", "100.00", 1, 3, "IN"),
+            book_row("B", "B", "C", "100.00", "0.00", 1, 4, "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
     incoming, outgoing = imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200

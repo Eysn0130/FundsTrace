@@ -149,9 +149,10 @@ def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(cl
     imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
                                   ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
              "a.csv", mark_own=True)
-    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
-                                  ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
-             "b.csv", mark_own=True)
+    # Nothing was left in 乙's account before the 100.00, so all of the equal payment is proved to be it, and drawn, at first.
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-16 09:00:00", E, "出", "5.00"),
+                                  ("2026-06-17 08:30:30", A, "进", "100.00"), ("2026-06-17 10:00:00", C, "出", "100.00"),
+                                  ("2026-06-18 08:00:00", E, "进", "5.00")), "b.csv", mark_own=True)
     imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
     ids = rows_by(client, cid)
     paid = ids[B, C, "100.00"]
