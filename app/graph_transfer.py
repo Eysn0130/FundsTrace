@@ -87,6 +87,7 @@ def changes(case_id, canvas_id, token):
                             and (m.status='confirmed' or m.reason='time_basis_incomparable'))
             and not exists (select 1 from same_side_folds s where s.case_id=f.case_id and s.flow_id=f.id)
             and not exists (select 1 from mirror_pairs p where p.case_id=f.case_id and p.flow_id=f.id)
+            and not exists (select 1 from covered_payments c where c.case_id=f.case_id and c.flow_id=f.id)
             and not exists (select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id)
             """, [changed, case_id])
         if len(rows) != len(changed):

@@ -17,12 +17,16 @@ const nullableString = (value: unknown) => value === null || typeof value === 's
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const money = (value: unknown): value is string => typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value);
 const totals = (value: unknown): value is CurrencyTotal[] => Array.isArray(value) && value.every(item => record(item) && typeof item.currency === 'string' && (item.amount === null || money(item.amount)));
+const part = (value: unknown) => value === null || record(value) && count(value.cnt) && totals(value.amount_totals);
+const certainty = (value: unknown) => record(value) && (value.state === 'settled' ? value.confirmed !== null && value.open !== null : value.state === 'pending' || value.state === 'failed') && part(value.confirmed) && part(value.open);
 function accountRow(value: unknown): value is AccountRow & Record<string, unknown> {
   return record(value) && identifier(value.account) && typeof value.name === 'string'
     && (value.display_account === undefined || typeof value.display_account === 'string')
     && ['account_number', 'bank', 'kind', 'status'].every(key => value[key] === undefined || typeof value[key] === 'string')
     && ['cnt', 'in_cnt', 'out_cnt'].every(key => value[key] === undefined || value[key] === null || count(value[key]))
     && ['in_totals', 'out_totals'].every(key => value[key] === undefined || totals(value[key]))
+    && ['certainty', 'in_certainty', 'out_certainty'].every(key => value[key] === undefined || certainty(value[key]))
+    && (value.questions_elsewhere === undefined || count(value.questions_elsewhere))
     && ['tmin', 'tmax'].every(key => value[key] === undefined || nullableString(value[key]))
     && ['cards', 'names', 'banks'].every(key => value[key] === undefined || Array.isArray(value[key]) && value[key].every((item: unknown) => typeof item === 'string'))
     && nullableString(value.id_no) && nullableString(value.identity_updated_at) && nullableString(value.photo_at)
@@ -43,7 +47,8 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
     && (value.funds === undefined || record(value.funds) && count(value.funds.observation_count))
     && Array.isArray(value.top_counterparties) && value.top_counterparties.every(item => record(item) && identifier(item.acct) && typeof item.name === 'string'
       && (item.display_account === undefined || typeof item.display_account === 'string')
-      && (item.in_cnt === null || count(item.in_cnt)) && (item.out_cnt === null || count(item.out_cnt)) && totals(item.in_totals) && totals(item.out_totals));
+      && (item.in_cnt === null || count(item.in_cnt)) && (item.out_cnt === null || count(item.out_cnt)) && totals(item.in_totals) && totals(item.out_totals)
+      && [item.in_certainty, item.out_certainty].every(value => value === undefined || certainty(value)));
 }
 
 export function isAccountSuggestions(value: unknown): value is AccountSuggestions {

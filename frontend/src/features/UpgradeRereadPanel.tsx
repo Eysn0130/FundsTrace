@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ImportSession, RereadFact, RereadStatus } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
+import { displayTimeBound } from '../lib/format';
 import { linkAbortSignal } from '../panel/cancellation';
 
 const changes = { added: '新增', removed: '移除', changed: '内容变化', display: '显示信息变化', other: '其他变化' } as const;
@@ -26,7 +27,7 @@ const restored = (state: string) => ['current', 'none', 'pending', 'waiting'].in
 
 // Exact decimal strings as the service gives them; never converted to numbers.
 const fact = (value: RereadFact | null) => value
-  ? `${value.amount} ${value.currency ?? ''} ${value.payer_account ?? '—'}→${value.payee_account ?? '—'}${value.trade_time ? ` ${value.trade_time}` : ''}`
+  ? `${value.amount} ${value.currency ?? ''} ${value.payer_account ?? '—'}→${value.payee_account ?? '—'}${value.trade_time ? ` ${displayTimeBound(value.trade_time)}` : ''}`
   : '不计入';
 
 /** The revision an upgrade re-read wrote for this case (decision P5): what changed, and one-click revert. */

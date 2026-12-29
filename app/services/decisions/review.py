@@ -181,8 +181,10 @@ def reasoning_cut(receipt):
 
 
 def with_review(provider, decision, asked_text, question, options, *, threshold, abstain, measured=False,
-                agree=False, active=None):
+                agree=False, active=None, always=False):
     """The decision with the first round of review added where it applies.
+
+    `always`: also where both first answers are sure that they can't tell (`gates.reviewable`).
 
     `measured` is retained for import callers. Even a measured investigation
     cannot confer its threshold on a blind answer. Keep the matching category
@@ -202,7 +204,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         except (_Unserved, Unavailable):
             return decision
         return replace(decision, review=named, counts={**decision.counts, "review_asked": 1})
-    if not gates.reviewable(decision.first, decision.gate, threshold=threshold, abstain=abstain):
+    if not gates.reviewable(decision.first, decision.gate, threshold=threshold, abstain=abstain, always=always):
         return decision
     # The binding expected a review: a host that cannot serve now leaves the
     # item open (failed), never settled on the first answers alone.

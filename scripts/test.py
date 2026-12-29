@@ -43,6 +43,9 @@ PASSES = ("together", "alone")
 DURATIONS = Path(__file__).resolve().parents[1] / "tests" / "durations.json"
 UNKNOWN_SECONDS = 5.0
 WORKERS = 3
+# The longest test took 1,001 s on a CI machine. One that runs longer than this prints where all its threads stand.
+# Beside other tests its process then ends: the test fails, a new process takes the rest, and the machine isn't lost.
+HANGS_AFTER_SECONDS = 1500
 _finished = 0
 
 
@@ -202,7 +205,9 @@ def run_passes(run, workers, directory):
     """Run both passes even when the first fails, so one CI run shows every failure."""
     codes = []
     for name in PASSES:
-        parallel = ["-n", str(workers), "--dist", "worksteal"] if name == "together" else []
+        parallel = ["-o", f"faulthandler_timeout={HANGS_AFTER_SECONDS}"]
+        if name == "together":  # Alone there is no other process that could take the rest.
+            parallel += ["-o", "faulthandler_exit_on_timeout=true", "-n", str(workers), "--dist", "worksteal"]
         code = run([*parallel, f"--ci-pass={name}", f"--ci-pass-dir={directory}"])
         # pytest exits 5 for an empty selection; check_passes still accounts for every test.
         codes.append(0 if code == 5 else code)

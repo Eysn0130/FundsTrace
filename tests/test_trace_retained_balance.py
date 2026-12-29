@@ -158,6 +158,7 @@ NEAR = "2026-05-19 10:30:00"
     ([(NEAR, "3.00", "CNY"), (NEAR, "4.00", "CNY"), (NEAR, "8.00", "CNY")], A, False),
     ([(NEAR, "3.00", "CNY"), (NEAR, "", "CNY")], A, True),                    # an amount nobody can read
     ([(NEAR, "3.00", "CNY"), ("2026-07-01 10:30:00", "3.00", "CNY")], A, False),
+    ([("2026年5月2日00:30:00", "3.00", "CNY")] * 2, A, False),                # the 2nd, never the 20th inside the window
     ([(NEAR, "3.00", "CNY"), (NEAR, "3.00", "USD")], A, False),
     ([(NEAR, "3.00", "CNY"), (NEAR, "3.00", "CNY")], D, False),               # whichever way they went, they stand in the book of D
 ])
