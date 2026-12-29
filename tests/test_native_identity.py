@@ -66,6 +66,66 @@ def test_rust_candidate_pairs_match_exact_sql_with_partial_identity_and_missing_
     assert account_identity._coinciding(cid) == expected
 
 
+def test_two_claims_distinguish_counterparty_serial_and_missing_balances(database, make_case, monkeypatch):
+    from itertools import product
+    cid = make_case("SYN two claims with mixed evidence")
+    rows, counts, faint, bare = [], {}, set(), set()
+    start = datetime(2042, 1, 1)
+    serials = [("R", "R"), ("", "S"), ("R", "S")]
+    peers = [("SYN-P", "SYN-P"), ("0000", "SYN-P"), ("SYN-Q", "SYN-P")]
+    for i, (s, p, absent) in enumerate(product(serials, peers, range(4))):
+        pair = (f"A-{i}", f"B-{i}")
+        for j in range(3):
+            for side in (1, 0):
+                at = start + timedelta(seconds=i * 3 + j)
+                rows.append((pair[side], j + 5, None if absent & (1 << side) else 100 + j,
+                             s[side], p[side], at, at if j else None, "CNY", True))
+        if p[0] == "SYN-Q" or absent and s == ("R", "S"):
+            continue
+        counts[pair] = 3
+        if absent or s == ("R", "S"):
+            faint.add(pair)
+        if absent == 3:
+            bare.add(pair)
+    _store(database, cid, rows)
+    original = native.core.Coincidences
+    pages = []
+
+    class Reader:
+        def __init__(self, *args):
+            self.book = original(*args)
+
+        def extend(self, page):
+            pages.append(len(page))
+            self.book.extend(page)
+
+        def __getattr__(self, name):
+            return getattr(self.book, name)
+
+    monkeypatch.setattr(native.core, "Coincidences", Reader)
+    expected = (counts, faint, bare)
+    assert account_identity._reference_coinciding(cid) == expected
+    assert account_identity._coinciding(cid) == expected
+    assert sum(pages) == len(rows)
+
+
+def test_invalid_ledger_page_cannot_publish_a_partial_witness():
+    first = (1, None, 200, "CNY", -1, 300, "SYN-A", "serial", "SYN-对方")
+    second = (*first[:6], "SYN-B", *first[7:])
+    book = native.core.Coincidences(2, 3)
+    with pytest.raises(TypeError):
+        book.extend([first, (*second[:-1], 123)])
+    with pytest.raises(ValueError, match="invalid ledger comparison"):
+        book.extend([first, (*second[:2], 0, *second[3:])])
+    book.extend((second,))
+    assert book.seal() == 0 and book.compare([]) == []
+    with pytest.raises(ValueError, match="invalid ledger comparison"):
+        book.extend([first])
+    limited = native.core.Coincidences(1, 3)
+    limited.extend([first, second])
+    assert limited.seal() == 1 and limited.compare([]) == []
+
+
 def test_temporary_key_reading_expires_on_write_and_never_outlives_the_comparison(database, make_case, monkeypatch):
     from app import analysis_snapshot, comparison_keys
     cid = make_case("SYN projection lease")

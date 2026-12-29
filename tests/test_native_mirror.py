@@ -82,7 +82,9 @@ def test_a_name_is_only_a_link_and_two_masked_alternatives_both_remain(database,
     _insert(database, rows)
     database.executemany("insert into account_partial_matches values (?,?,?,?)",
                          [(cid, 9, "B**", "B"), (cid, 9, "B**", "C")])
+    monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
     scope = _equal(cid, database, {})
+    assert scope.may_meet()
     world, rules, pending, repeated = scope.selection
     assert not world and not rules
     assert set(repeated) == {9, 10, 11, 13, 14}
@@ -157,6 +159,29 @@ def test_only_an_empty_opposite_domain_can_avoid_the_full_roster(database, make_
         # endpoint keys, even when the exact reciprocal key never occurs.
         _insert(database, [entry(cid, 14, "A", "65.02", payee="masked")])
         assert mirror_candidates.Roster(cid, {}).may_meet()
+
+
+def test_both_directions_need_two_resolved_owners_for_the_same_amount_and_unit(database, make_case, monkeypatch):
+    monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
+    case = make_case("SYN two directions on one book")
+    now = "2042-01-01 11:11:11"
+    rows = [(case, i, p, q, own, "甲", "甲", "甲", "65.01", None, unit, now, None, "SYN-REFERENCE-1")
+            for i, p, q, own, unit in (
+                (40, "A", "B", "A", "CNY"),
+                (41, "B", "CARD", "CARD", "CNY"),
+                (42, "A", "B", "B", "USD"))]
+    _insert(database, rows)
+    with database.transaction():
+        assert mirror_candidates.Roster(case, {}).may_meet()
+        database.x("insert into account_spellings values (?,'CARD','A')", [case])
+        scope = _equal(case, database, {})
+        assert scope.selection[:3] == ([], [], [])
+        assert not scope.may_meet()
+        # A distinct, late owner restores complete competition.
+        _insert(database, [(case, 43, "A", "B", "B", "甲", "乙", "乙", "65.01", None,
+                            "CNY", now, None, "SYN-REFERENCE-1")])
+        fresh = _equal(case, database, {})
+        assert fresh.may_meet() and set(fresh.selection[0]) == {40, 43}
 
 
 def test_last_opposite_withdrawal_republishes_empty_comparison(database, make_case, monkeypatch):

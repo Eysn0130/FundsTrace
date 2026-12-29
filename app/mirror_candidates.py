@@ -71,8 +71,10 @@ class Roster(dict):
         """Negative proof for an unjudged case, before building the roster.
 
         Even a name link or an ambiguous partial number must meet a real
-        opposite posting for the same amount and unit. Read both sides
-        *after* account interpretation, including every clock and conflict.
+        opposite posting from a different ledger for the same amount and
+        unit. Even a masked counterparty must link to a real opposite row
+        with distinct endpoints. A debit and credit on the same resolved
+        ledger cannot supply both sides. Keep every clock and conflict.
         Reused serials can change the proof of a pair, never create one.
         """
         cid = self.case_id
@@ -83,6 +85,7 @@ class Roster(dict):
             where f.case_id=? and f.amount>0
             group by f.amount,f.currency
             having bool_or(f.self_account=f.payer_account) and bool_or(f.self_account=f.payee_account)
+               and min(f.self_account)<>max(f.self_account)
             limit 1""", [*params, cid]))
 
     def retained(self, case_id):

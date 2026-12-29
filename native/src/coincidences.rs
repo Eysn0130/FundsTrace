@@ -8,16 +8,16 @@ use std::collections::{HashMap, HashSet};
 
 type Key = u32;
 type Pair = (Key, Key);
-type Input = (
+type Input<'a> = (
     i64,
     Option<i64>,
     i64,
-    Option<String>,
+    Option<&'a str>,
     i8,
     Option<i64>,
-    String,
-    String,
-    String,
+    &'a str,
+    &'a str,
+    &'a str,
 );
 type Answer = (String, String, u64, bool, bool);
 const NONE: i64 = i64::MIN;
@@ -102,6 +102,20 @@ fn witness(proof: &mut Vec<i64>, value: i64, required: usize) {
     }
 }
 
+impl Observation {
+    fn missing_balance(&mut self, amount: i64, one_sided: bool, required: usize) {
+        self.missing += 1;
+        self.one_sided |= one_sided;
+        witness(&mut self.without_balance, amount, required);
+    }
+
+    fn different_serial(&mut self, amount: i64, balance: i64, required: usize) {
+        self.renumbered += 1;
+        witness(&mut self.balances, balance, required);
+        witness(&mut self.amounts, amount, required);
+    }
+}
+
 #[pyclass(module = "app._native")]
 struct Coincidences {
     words: Texts,
@@ -120,6 +134,39 @@ impl Coincidences {
         unknown: &HashSet<Key>,
         result: &mut HashMap<Pair, Observation>,
     ) -> PyResult<()> {
+        let amount = group[0].movement.cents;
+        // Only an entire two-line group has one claim per owner. In
+        // larger groups every original, including a missing field beside
+        // several different stated values, participates in compatibility.
+        if let [left, right] = group {
+            let (a, b) = (left.owner, right.owner);
+            if a == b || self.fan < 2 {
+                return Ok(());
+            }
+            let agrees = |x: Key, y: Key| x == 0 || y == 0 || x == y;
+            if !agrees(left.counter, right.counter)
+                && !unknown.contains(&left.counter)
+                && !unknown.contains(&right.counter)
+            {
+                return Ok(());
+            }
+            let serial = agrees(left.serial, right.serial);
+            if bare && !serial {
+                return Ok(());
+            }
+            result.try_reserve(1).map_err(|_| full())?;
+            let r = result.entry((a.min(b), a.max(b))).or_default();
+            if bare {
+                // The movement starts at NONE. Either or both lack a
+                // balance. A renumbered witness always needs a balance.
+                r.missing_balance(amount, left.balance != right.balance, self.required);
+            } else if serial {
+                r.exact += 1;
+            } else {
+                r.different_serial(amount, left.balance, self.required);
+            }
+            return Ok(());
+        }
         let mut readings: HashMap<Key, [Claims; 2]> = HashMap::new();
         for row in group {
             let counter = if unknown.contains(&row.counter) {
@@ -135,7 +182,6 @@ impl Coincidences {
         }
         let mut keys: Vec<_> = readings.keys().copied().collect();
         keys.sort_unstable();
-        let amount = group[0].movement.cents;
         for (i, &a) in keys.iter().enumerate() {
             let [left, blank] = &readings[&a];
             for &b in &keys[i + 1..] {
@@ -145,17 +191,13 @@ impl Coincidences {
                     let one = left.compatible(empty, false) || blank.compatible(right, false);
                     if one || blank.compatible(empty, false) {
                         let r = result.entry((a, b)).or_default();
-                        r.missing += 1;
-                        r.one_sided |= one;
-                        witness(&mut r.without_balance, amount, self.required);
+                        r.missing_balance(amount, one, self.required);
                     }
                 } else if left.compatible(right, false) {
                     result.entry((a, b)).or_default().exact += 1;
                 } else if left.compatible(right, true) {
                     let r = result.entry((a, b)).or_default();
-                    r.renumbered += 1;
-                    witness(&mut r.balances, group[0].balance, self.required);
-                    witness(&mut r.amounts, amount, self.required);
+                    r.different_serial(amount, group[0].balance, self.required);
                 }
             }
         }
@@ -182,13 +224,16 @@ impl Coincidences {
         })
     }
 
-    fn extend(&mut self, py: Python<'_>, rows: Vec<Input>) -> PyResult<()> {
+    fn extend(&mut self, py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<()> {
+        // Validate the entire fetched page before interning anything. The
+        // pinned tuples keep each borrowed string alive across detach.
+        let page = crate::page::pin(rows)?;
+        let rows = crate::page::read::<Input<'_>>(&page)?;
         if self.sealed {
             return Err(invalid());
         }
         py.detach(move || {
-            self.rows.try_reserve(rows.len()).map_err(|_| full())?;
-            for (wall, utc, cents, unit, direction, balance, owner, serial, counter) in rows {
+            for &(_, utc, cents, _, direction, balance, owner, _, _) in &rows {
                 if !matches!(direction, -1 | 1)
                     || cents <= 0
                     || owner.is_empty()
@@ -197,8 +242,10 @@ impl Coincidences {
                 {
                     return Err(invalid());
                 }
+            }
+            self.rows.try_reserve(rows.len()).map_err(|_| full())?;
+            for (wall, utc, cents, unit, direction, balance, owner, serial, counter) in rows {
                 let currency = unit
-                    .as_deref()
                     .map(|s| self.words.intern(s))
                     .transpose()?
                     .unwrap_or(Key::MAX);
@@ -212,9 +259,9 @@ impl Coincidences {
                 self.rows.push(Line {
                     movement,
                     balance: balance.unwrap_or(NONE),
-                    owner: self.words.intern(&owner)?,
-                    serial: self.words.intern(&serial)?,
-                    counter: self.words.intern(&counter)?,
+                    owner: self.words.intern(owner)?,
+                    serial: self.words.intern(serial)?,
+                    counter: self.words.intern(counter)?,
                 });
             }
             Ok(())
