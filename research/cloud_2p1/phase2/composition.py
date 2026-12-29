@@ -53,13 +53,16 @@ def application(folder, *, policy="columns"):
     from . import columns
 
     require(Path(db.DATA_DIR).resolve() == folder / "data", "store boundary")
-    require(policy in ("columns", "issuer"), "unknown private policy")
+    require(policy in ("columns", "issuer", "routes"), "unknown private policy")
     with ExitStack() as stack:
         if policy == "columns":
             stack.enter_context(columns.install())
         if policy == "issuer":
             from . import issuer
             stack.enter_context(issuer.install())
+        if policy == "routes":
+            from . import routes
+            stack.enter_context(routes.install())
         client = stack.enter_context(TestClient(app))
         require(upgrade_reread.wait_idle(120) is not False, "startup not idle")
         if policy != "columns":

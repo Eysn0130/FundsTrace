@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only /workspace/FundsTrace on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `69e1263bdd2b9a8ef3fbc334dd5ff01f563c08c3`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `38d97088fd2477ae29e82a415d6d8e3f5d2acf24`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld is not a confirmed negative. t08 and t15 were untested through CSV. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -15,12 +15,12 @@ Goal: settle all 33 prior supported gaps through real product writes with cold, 
 - issuer: 08ffd84ec4e9dc97, 1a981573a1414f79, 21459069eb3b896a, 308d3adae136e09f, 4c14811e589fbbb5, 587f0293d305b0de, 5ccc8ee9d1c3aabc, 769b06475e940b66, a0ce502b5d2ba7ab, a2862f207121b1cd, b0099f5658bb67c1, b1792c60b9c42ec7, c0902bb1ba5effaa, cf6f5c0ff487a179, d86951118f20d3a5, e6a4beff65bbfc1b
 - window: 4bf0d890d201f81f, 63ef25d4d40a8d13, 829254119139f8ae
 
-**Pending** Complete 16 issuer and 3 trace priorities and all other regressions. Repeat final code. Real single and 2+1 diagnostics, locked blind 24, original frozen replay, provenance and handoff. Never read blind key or seed before observations freeze.
+**Pending** Finish all 44 issuer and 47 trace regressions, repeat final column code, real single and conditional 2+1 observations on committed 24, full original replay, limitations and handoff. Do not open key or seed until all blind outputs have been frozen.
 
-**Evidence** 69e1263b columns f70cf0bd 14/14 supported plus 22 withheld. Linux pins JSON 8f397eac including all three manifest GGUF, b12548, Node and 42423-file DSH inventory. Window pilot real apply and rollback passed.
+**Evidence** Linux pins 38d97088. 69e1263b columns 14/14 plus 22 withheld. First-live2.log native first-judge diagnostic passed both /v1/systemone identical 1529 bytes in 124.73s. 3/3 range writes with exact visible shares, rollback and stale rejection await cold scoring.
 
-**First failures** Initial column case naming corrected. Initial .bin DSH issue corrected. first-live1.log wide packet reached first-judge transport limit under load and gets zero credit. Linux diagnostic only.
+**First failures** Initial case naming and .bin issues resolved. first-live1.log wide packet transport error at 180s. No inference or autonomous credit for failure or read-only probe. Linux diagnostic only.
 
-**Active jobs** 60966 issuer-all1.log isolated-_fzdcv2k 5 writes. 19796 routes-all1.log isolated-mb_b5pee 1 write. 19342 first-live2.log timed real first judges. No other active procedures.
+**Active jobs** 60966 issuer-all1.log isolated-_fzdcv2k 7/16 priority apply. 19796 routes-all1.log isolated-mb_b5pee all 3/3 priority apply. 32036 blind-dev1.log standalone blind same development packet, 43477 cli-options1.log.
 
-**Next** Finish trace campaign, check actual first-live2 delivery. Exercise real product blind DSH with enforced loopback, score separate locked 24 only after all outputs frozen. Keep all earlier logs.
+**Next** Check routes-all1 t01 and later original ledger regressions. Verify native blind Qwen and CLI, compare pairs with exact JSON receipts, implement locked comparison before opening key. Save results after fresh processes.

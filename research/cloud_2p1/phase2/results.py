@@ -5,7 +5,7 @@ import sys
 from .engine import require
 from .freeze import HERE, checked
 
-PARTS = {"columns": ("import", "direction"), "issuer": ("pair", "issuer")}
+PARTS = {"columns": ("import", "direction"), "issuer": ("pair", "issuer"), "routes": ("trace", "window")}
 
 
 def validate(module, results):
@@ -30,6 +30,25 @@ def validate(module, results):
                             and set(observed["checks"]) == {"rollback", "case", "source", "region", "stale",
                                 "commit", "repeat", "cold", "cold_repeat", "stale_withdraw", "withdraw", "cold_empty"},
                             "column readback")
+            if module == "routes":
+                require(observed["sources"] == ref["sources"], "window sources")
+                if not proof:
+                    require(observed["reason"] == ("unrepresentable_manifest" if ref["reason"] == "manifest"
+                            else ref["reason"]), "incorrect reason for withholding")
+                    continue
+                require(observed["currency"] == proof["currency"] and observed["kind"] == proof["kind"]
+                        and observed["joint"] == proof["joint"] and observed["rows"] == 1+len(proof["targets"])
+                        and observed["targets"] == [{k: item[k] for k in ("id", "bounds", "amount")}
+                                                    for item in proof["targets"]], "wrong allocation")
+                expected_draw = [t["id"] for t in proof["targets"]] if proof["kind"] == "destination" else []
+                require(observed["selected"] == expected_draw, "unsupported drawing")
+                expected = {"whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+                            "cold_empty"}
+                if observed["extended"]:
+                    require(proof["kind"] == "range", "new unverified destination")
+                    expected.update({"rollback", "stale"})
+                require(key not in group["priority"] or observed["extended"], "missing priority adoption")
+                require(set(observed["checks"]) == expected, "trace lifecycle")
             if module == "issuer":
                 require(observed["sources"] == ref["sources"] and
                         observed["extension"] == (key in group["priority"]), "changed book")

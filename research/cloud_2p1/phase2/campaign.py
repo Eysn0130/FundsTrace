@@ -9,7 +9,7 @@ from .composition import RUNS, application, check, create
 from .engine import require
 
 STAGES = ("apply", "cold", "revoked")
-MODULES = {"columns": ("import", "direction"), "issuer": ("pair", "issuer")}
+MODULES = {"columns": ("import", "direction"), "issuer": ("pair", "issuer"), "routes": ("trace", "window")}
 
 
 def write(path, result):

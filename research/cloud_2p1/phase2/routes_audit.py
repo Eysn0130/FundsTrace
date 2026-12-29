@@ -1,0 +1,168 @@
+"""Ledger, route receipt, review drawer, principal witnesses and withdrawal checks."""
+from dataclasses import asdict, replace
+from decimal import Decimal
+
+from app import db
+from app.services import tracing
+from app.services.decisions import trace_route
+from .. import conditional, windows
+from ..lifecycle import snapshot
+from . import intake, routes, scopes
+from .engine import evaluate, require
+from .inventory import Incomplete, check_flows, inventory
+
+
+class Abort(Exception):
+    pass
+
+
+def refuse(case, permit):
+    try:
+        routes.adopt(case, permit)
+    except Incomplete as error:
+        require(str(error) == "stale window grant", "unexpected refusal")
+    else:
+        raise ValueError("stale window accepted")
+
+
+def scope(f, source):
+    return dict(sources=[o.digest for o in f.originals()], case=source.case, source=asdict(source))
+
+
+def movements(f, source):
+    current = inventory(source.case, [source])
+    table = check_flows(source.case, current, "window")
+    links = {str(current.id([0, row])): ident for row, ident in enumerate(f.ids, 3)}
+    require(len(links) == len(table)-1 and tuple(links.values()) == f.manifest, "coverage")
+    return current, links
+
+
+def terms(f, current):
+    opening = conditional.units(current.cells[0, 2][8])
+    rows = []
+    for i, ident in enumerate(f.ids, 3):
+        raw = current.cells[0, i]
+        rows.append(windows.Line(ident, raw[0], conditional.units(raw[6]), conditional.units(raw[8]), raw[3], raw[7]))
+    return windows.Window(opening, tuple(rows), f.manifest, rows[0].currency)
+
+
+def inspect(client, source, f, proof):
+    case = source.case
+    current, links = movements(f, source)
+    anchor, *targets = links
+    ledger = terms(f, current)
+    physical = {n: {"flow_id": key} for n, key in enumerate(links, 3)}
+    request = conditional.request(case, current.cells[0, 3][1], ledger.currency, physical, day=ledger.rows[0].clock[:10])
+    principal = conditional.read(client, request)
+    detail = conditional.inspect(principal, request, ledger, links)
+    require(detail["status"] == "ok" and detail["opening"] == proof["opening"], "opening or principal")
+    actual = [(r["id"], r["amount"], [r["min"], r["max"]]) for r in detail["targets"]]
+    expected = [(r["id"], r["amount"], r["bounds"]) for r in proof["targets"]]
+    require(actual == expected, "not the whole ledger")
+    visible = intake.checked(client.get(f"/api/context/{anchor}", params=dict(case_id=case, canvas_id=0,
+                             x=len(targets), review="true")))["review"]
+    step, = [v for v in visible["trace_steps"] if v["direction"] == "target"]
+    shown = visible["principal"]["target"]
+    require(shown["status"] == "ok" and sorted((links[t["id"]], t["amount"], [t["min"], t["max"]])
+            for t in shown["targets"]) == sorted(expected), "incomplete visible shares")
+    canvas = intake.checked(client.get("/api/graph", params={"case_id": case}))
+    tracked = set(map(str, canvas["tracked_ids"]))
+    require(not canvas["trace_pending"] and not db.q_raw("select 1 from trace_judgments where case_id=?", [case]),
+            "pending or answered by user")
+    receipt = tracing.route_receipt(case, 0, int(anchor), reread=True)
+    if receipt:
+        require(receipt["actor"] == step["route_actor"] == "rule" and step["route_result"] == receipt["result"]
+                and step["proof"] == receipt["proof"] and step["row_ids"] == receipt["row_ids"] == targets,
+                "unverified stored rule")
+    if proof["kind"] == "range":
+        require(tracked == {anchor} and step["status"] == "pending" and trace_route.settled_range(receipt),
+                "range drawn or unresolved")
+        routes._match(receipt, proof, [dict(id=int(i), amount=Decimal(row.amount) / 100) for i, row in
+                                     zip(links, ledger.rows, strict=True)])
+    else:
+        require(tracked == set(links) and step["status"] == "proven", "missing destination")
+        if receipt:
+            require(receipt["result"] == "destination", "wrong destination")
+    records = db.q_raw("select anchor_id,direction,origin from trace_requests where case_id=?", [case])
+    require(records == [dict(anchor_id=int(anchor), direction="target", origin="user")], "duplicate trace")
+    return (dict(kind=proof["kind"], rows=len(links), targets=[dict(id=t["id"], bounds=[t["min"], t["max"]],
+                 amount=t["amount"]) for t in detail["targets"]], joint=proof["joint"], currency=ledger.currency,
+                 rule=step["rule"], selected=[links[t] for t in targets if t in tracked]),
+            {**request, "expected_revision": principal["revision"]})
+
+
+def track(client, case, anchor, count):
+    out = intake.checked(client.post("/api/track/bulk", json=dict(case_id=case, direction="target",
+                                                                  flow_ids=[int(anchor)], x=count)))
+    detail, = out["detail"]
+    require(out["ok"] and detail["is_main"], "unreadable trace")
+    return detail
+
+
+def apply(client, f):
+    verdict = evaluate("window", f.originals(), ids=f.ids, manifest=f.manifest)
+    if f.ids != f.manifest or len(set(f.ids)) != len(f.ids):
+        require(verdict.get("reason") == "manifest", "inconsistent invalid ledger")
+        return dict(status="withheld", reason="unrepresentable_manifest", sources=[v.digest for v in f.originals()])
+    case = intake.new_case(client)
+    source = intake.register(client, case, f.bodies[0], "matching.csv")
+    own = f.bodies[0].decode().splitlines()[1].split(",")[1]
+    intake.checked(client.post("/api/main-accounts", json={"case_id": case, "account": own}))
+    permit = routes.offer(case, source, f.ids, f.manifest)
+    if verdict["status"] != "supported":
+        require(permit is None and not db.q_raw("select 1 from trace_requests where case_id=?", [case]),
+                "trace without full ledger")
+        return dict(status="withheld", reason=verdict["reason"], **scope(f, source))
+    proof = verdict["proof"]
+    _, links = movements(f, source)
+    anchor = next(iter(links))
+    if permit:
+        refuse(case, replace(permit, revision=""))
+        refuse(case, replace(permit, scope=replace(permit.scope, manifest=permit.scope.manifest[:-1])))
+        try:
+            with db.transaction():
+                routes.adopt(case, permit)
+                raise Abort
+        except Abort:
+            pass
+        require(scopes.get(case, routes.POLICY) is None and all(not db.q_raw(
+            f"select 1 from {table} where case_id=?", [case]) for table in
+            ("trace_requests", "tracked_flows", "trace_pending")), "residual trace")
+        routes.adopt(case, permit)
+        refuse(case, permit)
+    else:
+        track(client, case, anchor, len(links)-1)
+    observed, bound = inspect(client, source, f, proof)
+    return dict(status="supported", extended=bool(permit), answer=observed, bound=bound, **scope(f, source))
+
+
+def cold(client, f, prior):
+    if "source" not in prior:
+        return dict(status="withheld")
+    source = intake.Source(**prior["source"])
+    if prior["status"] == "supported":
+        proof = evaluate("window", f.originals(), ids=f.ids, manifest=f.manifest)["proof"]
+        expected = prior["answer"], prior["bound"]
+        require(inspect(client, source, f, proof) == expected, "cold ledger drift")
+        track(client, source.case, prior["bound"]["source_flow_id"], len(f.ids)-1)
+        require(inspect(client, source, f, proof) == expected, "trace retry drift")
+    require(source.withdraw(client, batch=str(int(source.batch)+1)).status_code == 409, "stale withdrawal")
+    intake.checked(source.withdraw(client))
+    if "bound" in prior:
+        conditional.retired(client, prior["bound"])
+    return dict(status=prior["status"])
+
+
+def revoked(client, f, prior):
+    if "source" in prior:
+        case = prior["case"]
+        require(not intake.checked(client.get("/api/graph", params={"case_id": case}))["tracked_ids"]
+                and snapshot(client, case)["count"] == 0
+                and not db.q_raw("select 1 from trace_requests where case_id=?", [case]), "surviving route")
+        if "bound" in prior:
+            conditional.retired(client, prior["bound"])
+    if prior["status"] == "withheld":
+        return dict(status="withheld", sources=prior["sources"], reason=prior["reason"])
+    return dict(status="supported", sources=prior["sources"], extended=prior["extended"],
+                checks=["whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+                        "cold_empty"] + (["rollback", "stale"] if prior["extended"] else []), **prior["answer"])
