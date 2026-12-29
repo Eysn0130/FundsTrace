@@ -40,14 +40,13 @@ def says(use, column=5, member="table.csv", header_row=1):
 
 def booked(client, case, count):
     """(the other party's number, its name, whether the row still asks) of every payment, in the order of the table."""
-    rows = sorted(client.get(f"/api/v1/cases/{case}/flows?granularity=observations&limit={max(count, 50)}").json()["items"],
-                  key=lambda row: row["trade_time"])
+    rows = db.q_raw("select payer_account,payer_name,payee_account,payee_name,amount from flows where case_id=? order by trade_time", [case])
     marked = {row["source_row"] for row in db.q_raw(
         f"select source_row from import_records where case_id=? and contains(details_json,'\"{MARK}\"')", [case])}
     found = []
     for n, row in enumerate(rows):
         own, other = ("payee", "payer") if n % 2 == 0 else ("payer", "payee")
-        assert (row[own + "_account"], row["amount"]) == (OWN, f"{100 + n}.25")
+        assert (row[own + "_account"], f"{row['amount']:.2f}") == (OWN, f"{100 + n}.25")
         found.append((row[other + "_account"] or "", row[other + "_name"] or "", n + 2 in marked))
     assert len(found) == count
     return found
@@ -103,8 +102,8 @@ def test_the_answer_fills_and_never_replaces_what_a_rule_reads(client, make_case
     # Another number beside the one read, and words among the accounts, go on asking.
     assert booked(client, case, 5) == [(A, "", False), (B, "", False), (A, "", True), (C, "", True), (C, "", False)]
     assert asked(second)[0]["waiting"] == 2
-    reason = json.loads(db.q_raw("select details_json from import_records where case_id=? and source_row=4", [case])[0]["details_json"])[MARK]
-    assert "不同的号码" in json.loads(reason)["reason"]
+    [row] = db.q_raw("select details_json from import_records where case_id=? and source_row=4", [case])
+    assert "不同的号码" in json.loads(json.loads(row["details_json"])[MARK])["reason"]
     case = make_case("SYN-2")
     _first, second = answered(client, case, "table.csv", as_csv(rows), "none", column=6)
     assert booked(client, case, 5) == [(A, "", False), ("", "", False), (A, "", False), (C, "", False), ("无", "", False)]
@@ -168,3 +167,30 @@ def test_a_workbook_of_two_sheets_waits_and_each_sheet_has_its_own_question(clie
     rows = db.q_raw("select payer_account,payer_name,payee_account,payee_name from flows where case_id=? order by trade_time", [case])
     assert [tuple(row.values())[:2] if n % 2 == 0 else tuple(row.values())[2:] for n, row in enumerate(rows)] == [
         (A, ""), ("", "虚构乙"), ("", ""), ("", "")]
+
+
+@pytest.mark.parametrize("carrier", ["csv", "xlsx"])
+@pytest.mark.parametrize("heading", ["对方单位账号", "往来方信息"])
+def test_a_column_no_rule_reads_takes_the_same_answer(client, make_case, carrier, heading):
+    cells = [[A], ["虚构乙"], [""], [B + " 虚构丙"]]
+    name, content = ("table.csv", as_csv(table([heading], cells))) if carrier == "csv" else ("table.xlsx", as_xlsx(table([heading], cells))[1])
+    case = make_case()
+    view = preview(client, case, content, name)
+    [column] = asked(view)
+    assert (column["heading"], column["waiting"], column["use"]) == (heading, 3, None)
+    member = view["table_summary"]["documents"][0]["member_path"]
+    second = reread(client, case, view, party_columns=says("both", member=member)).raise_for_status().json()
+    assert asked(second)[0]["waiting"] == 0
+    complete(client, case, second, ready=True)
+    assert booked(client, case, 4) == [(A, "", False), ("", "虚构乙", False), ("", "", False), (B, "虚构丙", False)]
+
+
+def test_each_of_two_open_columns_has_its_own_question(client, make_case):
+    rows = table(["对方单位账号", "往来方信息", "对方"], [[A, "虚构甲", "虚构甲"], [B, "虚构乙", B], ["", C, "虚构丙"]])
+    case = make_case()
+    view = preview(client, case, as_csv(rows))
+    assert [(column["heading"], column["waiting"]) for column in asked(view)] == [("对方单位账号", 2), ("往来方信息", 3), ("对方", 3)]
+    second = reread(client, case, view, party_columns=[*says("account"), *says("none", column=6), *says("name", column=7)]).raise_for_status().json()
+    assert [(column["use"], column["waiting"]) for column in asked(second)] == [("account", 0), ("none", 0), ("name", 0)]
+    complete(client, case, second, ready=True)
+    assert booked(client, case, 3) == [(A, "虚构甲", False), (B, B, False), ("", "虚构丙", False)]

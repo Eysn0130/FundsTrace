@@ -19699,7 +19699,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _identity_balance_alert(plan, identity_rows)
     if seen_flags:
         _open_flags(seen_flags, plan)
-    for (path, header_row, column, heading), found in seen_parties.items():
+    for (path, header_row, column, heading), found in sorted(seen_parties.items()):
         document = next((item for item in plan["documents"] if item["member_path"] == path), None)
         if document is not None and (found["waiting"] or found["use"]):
             document.setdefault(OPEN_PARTIES, []).append({"header_row": header_row, "column": column, "heading": heading, **found})
