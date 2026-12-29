@@ -554,6 +554,7 @@ def test_a_later_region_cannot_change_an_existing_name_during_upgrade(client, da
     later = ["2041-01-02 10:03:04", *ROW[1:3], "贷", "13.50", "合成丙", ROW[6]]
     raw = lines(HEAD, ROW, [*HEAD[:5], "本端户名", HEAD[6]], later)
     with monkeypatch.context() as old:
+        old.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))  # v3 read on below a heading it did not know.
         old.setattr(table_structure_reading, "holder_names", lambda: False)
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v3")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 11)
