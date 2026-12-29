@@ -3828,6 +3828,25 @@ def counts_rows(rows, first, index, times=(), postings=None):
     return least <= 1 or least == start <= first and _page_above(rows, first, index) == start - 1
 
 
+def line_counter(rows, first, index, times=()):
+    """``(lowest, highest)`` of a column whose plain numbers rise by exactly one from printed row to printed row through
+    the whole table, else None: a gap, a repeat or an empty cell, and it may be a number of the payment (ruling of
+    2026-12-29). A line without a cell of ``times`` (a total, a note) is no row of the table."""
+    least = last = None
+    for row, words in _region_rows(rows, first):
+        if words and last is not None:
+            break  # Below the postings another table begins.
+        if not row or not any(_text(cell) for cell in row) or times and not any(
+                at < len(row) and sum(map(str.isdigit, _text(row[at]))) > 3 for at in times):
+            continue
+        text = _bare_number(row[index]) if index < len(row) else None
+        if not text or not re.fullmatch(r"[0-9]{1,18}", text) or last is not None and int(text) != last + 1:
+            return None
+        last = int(text)
+        least = last if least is None else least
+    return None if last == least else (least, last)
+
+
 def _page_above(rows, first, index):
     """The last number of this column on the page above, under the same headings, within the lines between two pages."""
     heading, last = [_text(cell) for cell in rows[first - 1]], None
