@@ -6101,10 +6101,12 @@ def _lost_states(former, headers, states, candidates, lost):
     if not (states or lost) or len(former) != len(headers):
         return {}
     changed = {index for index, (old, new) in enumerate(zip(former, headers)) if _norm(_text(old)) != _norm(_text(new))}
+    # A heading that names a remark says what the column is now: a payer may write any word there.
+    remarks = {index for index in changed if re.search("[附备]注|摘要|附言|用途|留言", _simplified(_text(headers[index])))}
     if len(changed) * 2 >= len([name for name in headers if _text(name)]):
         return {}
     read = {item["index"] for columns in candidates.values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
-    return {index: heading for index, heading in {**lost, **states}.items() if (index in changed or index in lost) and index not in read and index not in _state_places(headers, candidates)}
+    return {index: heading for index, heading in {**lost, **states}.items() if (index in changed or index in lost) and index not in read and index not in remarks and index not in _state_places(headers, candidates)}
 
 
 # What an account's own block writes beside its number, name and currency.
