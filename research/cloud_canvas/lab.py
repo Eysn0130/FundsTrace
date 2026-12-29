@@ -34,6 +34,26 @@ def seed(n):
     db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n + 1])
 
 
+def seed_fan(n, fan):
+    if fan:
+        # Additional outgoing edges on the *same* accounts. Keep n+1 as
+        # the separate unchecked edit on A0 -> A1 in both arms.
+        from app import db
+
+        db.x(
+            """insert into flows(id,case_id,trade_no,trade_time,payer_account,
+            payee_account,self_account,amount,currency,summary)
+            select ?+j,1,'FAN-'||j,timestamp '2026-01-05'+j*interval 1 second,
+            'A0','A'||j,'A0',0.07,'CNY','Extra directed relationship '||j
+            from range(2,?) f(j)""",
+            [n, fan + 2],
+        )
+        db.x(
+            "insert into tracked_flows(case_id,flow_id,canvas_id) select 1,?+j,0 from range(2,?) f(j)",
+            [n, fan + 2],
+        )
+
+
 def serve(n, wasm, ordered=False, stable_wire=False):
     from app import main, graph_transfer
 

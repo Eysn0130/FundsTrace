@@ -23,6 +23,8 @@ window.detailFailures = async function () {
     observation:v=>v.rows[0].observation_ids=['1'],
     granularity:v=>v.rows[0].granularity='confirmed_event',
     wrongPage:v=>v.page=2,
+    arrayCase:v=>v.case_id=[1],
+    arrayCanvas:v=>v.canvas_id=[0],
     arrayId:v=>v.rows[0].id=[v.rows[0].id],
     arrayEvidence:v=>v.rows[0].observation_ids=[v.rows[0].observation_ids],
     arrayMoney:v=>v.rows[1].amount=[v.rows[1].amount],
@@ -53,6 +55,8 @@ window.detailFailures = async function () {
   const eventFaults={
     priorPage:v=>v.rows[0]=first,
     wrongKind:v=>v.rows[0].granularity='observation',
+    arrayEventCase:v=>v.case_id=[1],
+    arrayEventCanvas:v=>v.canvas_id=[0],
     arrayRepresentative:v=>v.rows[0].id=[v.rows[0].id],
     nestedGroup:v=>v.rows[0].observation_ids=[v.rows[0].observation_ids],
     wrongCardinality:v=>v.rows[0].observation_count++,
@@ -196,6 +200,6 @@ window.detailFailures = async function () {
       failures.push([mode,performance.now()-t]);
     } finally {release();window.fetch=real;}
   }
-  assert(ledgerLab.stats.denied===36,'unexpected denial count '+ledgerLab.stats.denied);
+  assert(ledgerLab.stats.denied===40,'unexpected denial count '+ledgerLab.stats.denied);
   return {failures,stats:ledgerLab.stats};
 };

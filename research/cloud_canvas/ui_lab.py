@@ -113,6 +113,145 @@ def drawer(page, edge, shots, tag):
     page.wait_for_function("!ledgerLab.current && !document.querySelector('#labLedger')")
 
 
+def hub_drawer(page, n, added):
+    """Reach an offscreen caption through actual incident rows after publication."""
+    from interaction_lab import idle
+
+    expected = {f'A{n - 1}=>A0': [str(n)], 'A0=>A1': ['1'] + ([str(n + 1)] if added else [])}
+    expected.update({f'A0=>A{i}': [str(n + i)] for i in range(2, 502)})
+    idle(page)
+    page.evaluate('lab.camera()')
+    idle(page)
+    point = page.evaluate("""()=>{
+      const g=state.graph,m=g.findById('A0').getModel(), p=g.getClientByPoint(m.x,m.y);
+      if(!gestures.pickNode('A0')) throw Error('hub is not pickable');
+      const item=state.graphView.edgeItems.get('A0=>A99');
+      const text=labelShapes(item).find(s=>s.get('name')==='text-shape');
+      const box=text?.getCanvasBBox();
+      if(box && text.get('visible')!==false && box.minX<g.getWidth() && box.maxX>0 &&
+          box.minY<g.getHeight() && box.maxY>0) throw Error('caption unexpectedly in view');
+      return [p.x,p.y];
+    }""")
+    page.mouse.click(*point)
+    page.wait_for_function("document.activeElement===document.getElementById('graphContainer')")
+    page.keyboard.press('Enter')
+    page.wait_for_function("ledgerLab.current?.rows.length===50")
+    assert page.evaluate("nodeWorkspace?.account==='A0' && ledgerLab.current.members.length") == 502 + int(
+        added
+    )
+    page.locator('#labLedger [data-kind=relations]').press('Space')
+    seen = set()
+    target = None
+    copies = 0
+    for number in range(1, 12):
+        if number > 1:
+            page.locator('#labLedger [data-next]').press('Enter')
+        page.wait_for_function(
+            """p=>ledgerLab.current.page===p && document.querySelector(
+          '#labLedger [data-kind=relations][aria-pressed=true]') &&
+          document.querySelectorAll('#labLedger tr[data-relation]').length===(p===11?2:50)""",
+            arg=number,
+        )
+        entries = page.evaluate("""()=>Array.from(document.querySelectorAll('#labLedger tr[data-relation]'),(tr,i)=>{
+          const row=ledgerLab.current.rows[i], key=tr.dataset.relation, item=state.graphView.edgeItems.get(key);
+          const button=tr.querySelector('button:enabled');
+          const canonical=v=>JSON.stringify(v,(_,x)=>x && typeof x==='object' && !Array.isArray(x)
+            ? Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])) : x);
+          const model=item?.getModel();
+          if (canonical(model?.data)!==canonical(row)) throw Error('different contents '+key);
+          return [key,row.ids.map(String),tr.cells[1].textContent,tr.cells[2].textContent,
+            tr.cells[3].textContent,edgeLabel(row),tr.cells[4].textContent,!!button,
+            item?.getModel().data===row,parseFloat(getComputedStyle(tr.cells[3]).fontSize)];
+        })""")
+        for entry in entries:
+            key, ids, source, destination, caption, truth, count, active, same, size = entry
+            assert key in expected and key not in seen and key == f'{source}=>{destination}', entry
+            assert sorted(ids) == sorted(expected[key]) and count == str(len(ids)), entry
+            copies += int(not same)
+            assert active and size >= 10 and caption == truth and caption, entry
+            if key == 'A0=>A99':
+                target = number
+            seen.add(key)
+    assert seen == set(expected) and target
+    assert page.evaluate("p=>ledgerLab.current.read(p,'relations')", target)
+    denied = page.evaluate("""()=>{
+      const key='A0=>A99',item=state.graphView.edgeItems.get(key),read=item.getModel;
+      const trigger=document.querySelector('#labLedger tr[data-relation="A0=>A99"] button');
+      const descriptor=Object.getOwnPropertyDescriptor(item,'getModel'),open=window.showEdgeDrawer;
+      const model=read.call(item),data=model.data;
+      let calls=0,denials=0;
+      try{
+        window.showEdgeDrawer=()=>{calls++;};
+        for(const patch of [
+          {data:{...data,ids:[0]}},{data:{...data,amount_totals:[]}},
+          {data:{...data,funds:{...data.funds,totals:[]}}},
+          {data:{...data,extra:'stale'}},{ids:[]},{source:model.target,target:model.source}
+        ]){
+          item.getModel=()=>({...model,...patch});
+          trigger.click();
+          if(calls) throw Error('accepted a stale relation');
+          denials++;
+        }
+        item.getModel=()=>({...model,data:structuredClone(data)});
+        trigger.click();
+        if(calls!==1) throw Error('rejected an exact copy');
+      } finally{
+        window.showEdgeDrawer=open;
+        if(descriptor) Object.defineProperty(item,'getModel',descriptor);
+        else delete item.getModel;
+      }
+      return denials;
+    }""")
+    print('matching copied records', copies, 'denied conflicting models', denied, flush=True)
+    page.locator('#labLedger tr[data-relation="A0=>A99"] button').press('Enter')
+    page.wait_for_function("edgeWorkspace?.key==='A0=>A99' && ledgerLab.current?.rows.length===1")
+    assert page.locator('#edgeTbody tr').get_attribute('data-flow-id') == str(n + 99)
+    assert page.evaluate("ledgerLab.current.rows[0].amount") == '0.07'
+    page.click('#btnCloseDrawer')
+    page.wait_for_function('!ledgerLab.current')
+    print('hub', n, added, 'all directed actions', len(seen), 'offscreen result', n + 99, flush=True)
+
+
+def exercise_hub(args):
+    from app import main
+    from lab import seed_fan
+    from interaction_lab import idle
+
+    mount(main.app, reuse=True)
+    server, thread, url, _ = serve(args.hub, args.wasm, True)
+    try:
+        seed_fan(args.hub, 500)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.browser)
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+            page.set_default_timeout(180000)
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            for file in ['probe.js', 'check.js', 'gesture.js']:
+                page.add_init_script(path=HERE / file)
+            page.goto(url + '/lab/')
+            page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+            page.evaluate('()=>{gestures.layout(false);lab.camera();}')
+            idle(page)
+            for step, added in enumerate([True, False], 1):
+                receipt = page.evaluate(
+                    '([id,add])=>FundsCanvasEditor.membership.set([id],add)', [args.hub + 1, added]
+                )
+                assert receipt['ok'], receipt
+                idle(page)
+                page.evaluate('([n,add])=>auditCanvas(n,add,500)', [args.hub, added])
+                result = page.evaluate('canvasDelta')
+                assert (
+                    result['patches'] == step and result['dirtyEdges'] == 503 and not result['fallbacks']
+                ), result
+                hub_drawer(page, args.hub, added)
+            assert not errors, errors
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
 def run(args):
     from app import main, db
 
@@ -180,6 +319,13 @@ if __name__ == '__main__':
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--capture', action='store_true')
+    cli.add_argument('--hub', type=int, help='test all 502 incident actions after each edit at this size')
     with tempfile.TemporaryDirectory(prefix='canvas-ui-') as tmp:
         os.environ['FUND_DATA_DIR'] = tmp
-        run(cli.parse_args())
+        args = cli.parse_args()
+        if args.hub is not None:
+            if not 502 <= args.hub <= 8001:
+                cli.error('Use 502 to 8001 accounts for the full projection control.')
+            exercise_hub(args)
+        else:
+            run(args)

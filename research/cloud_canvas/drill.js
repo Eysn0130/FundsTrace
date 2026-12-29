@@ -25,6 +25,18 @@
     if (row.currency!==null && typeof row.currency!=='string') throw Error('缺少币种信息');
     return id;
   }
+  const bindingId=(v,id)=>(typeof v==='string' || Number.isSafeInteger(v)) && String(v)===String(id);
+  // A rendered item can own a copy of an immutable transfer row. Keep the
+  // item and publication guards, and check every JSON field before handing
+  // a copy to a native action. Preserve array order and scalar types.
+  function sameFact(a,b) {
+    if (Object.is(a,b)) return true;
+    if (!a || !b || typeof a!=='object' || typeof b!=='object' ||
+        Array.isArray(a)!==Array.isArray(b) || (Array.isArray(a) && a.length!==b.length)) return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length &&
+      keys.every(k=>Object.hasOwn(b,k) && sameFact(a[k],b[k]));
+  }
   let current;
   function retire() {
     if (!current) return;
@@ -146,8 +158,8 @@
     }
     const verify=(result,bound)=>{
       if (result.analysis_revision!==revision || (result.resolution?.revision??null)!==resolution ||
-        ((bound || 'case_id' in result) && String(result.case_id)!==String(context.caseId)) ||
-        ((bound || 'canvas_id' in result) && String(result.canvas_id)!==String(context.canvasId||0)) ||
+        ((bound || 'case_id' in result) && !bindingId(result.case_id,context.caseId)) ||
+        ((bound || 'canvas_id' in result) && !bindingId(result.canvas_id,context.canvasId||0)) ||
         ((bound || 'membership_digest' in result) && result.membership_digest!==digest))
         throw Error('画布或账本已更新，请重新打开');
     };
@@ -224,25 +236,33 @@
             // Keep the native action bound to the exact current G6 item.
             const key=edgeKey(row), item=view.edgeItems.get(key);
             tr.dataset.relation=key;
-            const live=()=>view.fullIndex===index && index.edgeByKey.get(key)===row &&
-              item && !item.destroyed && view.edgeItems.get(key)===item &&
-              item.getModel().data===row && edgeKey(item.getModel())===key;
+            const live=()=>{
+              if (view.fullIndex!==index || index.edgeByKey.get(key)!==row ||
+                  !item || item.destroyed || view.edgeItems.get(key)!==item) return null;
+              const model=item.getModel();
+              if (!model || model.source!==row.source || model.target!==row.target ||
+                  !sameFact(model.data,row) || (model.ids!=null && !sameFact(model.ids,row.ids))) return null;
+              return model;
+            };
             const action=tr.insertCell();
             let caption;
-            if (live()) {
+            const model=live();
+            if (model) {
               const open=document.createElement('button');
               open.type='button';
               open.textContent='查看流向';
               open.className='btn small';
               open.setAttribute('aria-label','查看流向 '+row.source+' → '+row.target);
               open.onclick=()=>{
-                if (!valid(token) || rows!==result || !live()) return;
-                return showEdgeDrawer(item.getModel(),item);
+                if (!valid(token) || rows!==result) return;
+                const selected=live();
+                if (selected) return showEdgeDrawer(selected,item);
+                status.textContent='流向已变更，请重新打开';
               };
               action.append(open);
-              caption=item.getModel().fundsLabel;
+              caption=model.fundsLabel;
             } else {
-              action.textContent='当前视图外';
+              action.textContent=item?'流向已变更':'当前视图外';
             }
             for (const text of [row.source,row.target,caption||'—',row.ids.length]) {
               const cell=tr.insertCell();

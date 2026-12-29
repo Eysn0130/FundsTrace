@@ -13,7 +13,7 @@ import zlib
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
-from lab import HERE, serve
+from lab import HERE, seed_fan, serve
 from workbench import mount
 
 
@@ -259,23 +259,7 @@ def run(args):
 
     mount(main.app, reuse=args.reuse)
     server, thread, url, _ = serve(args.n, args.wasm)
-    if args.fan:
-        # Additional outgoing edges on the *same* accounts. Keep n+1 as
-        # the separate unchecked edit on A0 -> A1 in both arms.
-        from app import db
-
-        db.x(
-            """insert into flows(id,case_id,trade_no,trade_time,payer_account,
-            payee_account,self_account,amount,currency,summary)
-            select ?+j,1,'FAN-'||j,timestamp '2026-01-05'+j*interval 1 second,
-            'A0','A'||j,'A0',0.07,'CNY','Extra directed relationship '||j
-            from range(2,?) f(j)""",
-            [args.n, args.fan + 2],
-        )
-        db.x(
-            "insert into tracked_flows(case_id,flow_id,canvas_id) select 1,?+j,0 from range(2,?) f(j)",
-            [args.n, args.fan + 2],
-        )
+    seed_fan(args.n, args.fan)
     original = main._graph
     controller = Permutations(original, args.reverse)
     main._graph = controller

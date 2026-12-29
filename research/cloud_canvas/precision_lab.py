@@ -70,6 +70,18 @@ def run(args):
                 for row in rows:
                     assert row['observation_ids'] == [row['id']]
                     assert row['summary'] == 'Unchanged text ["x",' + row['id'] + ']'
+            status = page.evaluate(
+                """async ids=>{
+                const previous=ledgerLab.current;
+                const response=await fetch('/api/flows/by-ids',{method:'POST',
+                  ...jsonOpts({case_id:1,canvas_id:0,flow_ids:ids,page:1,size:50})});
+                if(ledgerLab.current!==previous || previous.rows.length!==3) throw Error('lost source selection');
+                return response.status;
+            }""",
+                [WIDE[1], str(2**53 + 2)],
+            )
+            assert status == 404, status
+            print('mixed request with adjacent nonmember rejected by service', flush=True)
             page.locator(f'#labLedger tr[data-flow="{WIDE[1]}"] button').click()
             page.wait_for_function("state.ctx?.phase==='ready' || state.ctx?.phase==='error'")
             ctx = page.evaluate("""()=>[state.ctx.phase,state.ctx.flowId,state.ctx.data?.rows.map(r=>String(r.id)),
