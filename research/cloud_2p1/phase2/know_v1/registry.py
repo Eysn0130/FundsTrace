@@ -48,11 +48,14 @@ def _ledger(connection):
     """Replay review transitions. An old grant cannot replay across a same-content rollback."""
     chain, retired, issued, versions = START, set(), 0, {}
     head = None
-    for seq, body, token in connection.execute("select seq,event,seal from history order by seq"):
+    entries = connection.execute("select seq,event,seal from history order by seq")
+    for ordinal, (seq, body, token) in enumerate(entries, 1):
+        allow(type(seq) is int and seq == ordinal and type(body) is str and len(body) <= 512, "invalid sequence")
         item = json.loads(body)
         allow(binary(item).decode() == body and digest(binary([chain, seq, item])) == token and
               type(item) is dict and set(item) == {"policy","at","op","version","until"} and
-              type(item["at"]) is int and item["at"] >= issued and item["version"] in proposal.VERSIONS
+              type(item["at"]) is int and item["at"] >= issued and type(item["version"]) is str
+              and item["version"] in proposal.VERSIONS and type(item["policy"]) is str
               and type(item["until"]) is int and re.fullmatch("[a-f0-9]{64}",item["policy"]), "corrupt history")
         issued, version, chain = item["at"], item["version"], token
         if item["op"] == "activate":
@@ -61,7 +64,8 @@ def _ledger(connection):
             versions[version] = item
             head = version
         elif item["op"] == "revoke":
-            allow(version in versions and version not in retired and item["until"] == 0, "invalid revocation")
+            allow(version in versions and version not in retired and item["until"] == 0
+                  and item["policy"] == versions[version]["policy"], "invalid revocation")
             retired.add(version)
             if head == version:
                 head = None
@@ -86,7 +90,7 @@ class Catalog:
                 and not base.stat().st_mode & 0o077, "catalog root")
         result = cls(Path(tempfile.mkdtemp(dir=base, prefix="catalog-")))
         with result.path.open("xb"):
-            pass
+            result.path.chmod(0o600)
         with result.transaction() as con:
             con.execute("create table history(seq integer primary key, event text not null, seal text unique not null)")
             for op in ("delete","update"):
@@ -105,7 +109,8 @@ class Catalog:
         allow(self.folder.parent == data.ROOT/"registries" and self.path == self.folder/"review.sqlite"
               and self.path.resolve(strict=True) == self.path and self.path.is_file()
               and self.folder.stat().st_uid == self.path.stat().st_uid == os.getuid()
-              and not self.folder.stat().st_mode & 0o077 and self.path.stat().st_nlink == 1,
+              and not self.folder.stat().st_mode & 0o077 and self.path.stat().st_nlink == 1
+              and not self.path.stat().st_mode & 0o077,
               "untrusted catalog")
 
     @contextmanager
@@ -160,12 +165,16 @@ class Catalog:
             chain, issued, head, versions, retired = _ledger(con)
             allow(head in versions and head not in retired and kind in proposal.VERSIONS[head], "no eligible policy")
             version = versions[head]
+            same_file = self.path.stat()
             allow(version["policy"] == review(), "unreviewed release")
             closed = False
 
             def current():
                 allow(not closed and issued <= int(time.time()) < version["until"], "expired or closed")
                 self.check()
+                allow(self.path.stat().st_dev == same_file.st_dev and
+                      self.path.stat().st_ino == same_file.st_ino and _ledger(con)[0] == chain,
+                      "different catalog identity")
                 allow(version["policy"] == review(), "different code or edition")
                 return digest(binary([self.folder.name, chain, kind, head, version]))
 
@@ -200,20 +209,32 @@ class Catalog:
                     allow(edition == lookup.bind(number), "changed edition")
                     return token
 
-                revision = analysis_snapshot.revision(number)
-                binding = dict(case_id=number, analysis_revision=revision)
-                reader = knowledge_review.ReviewLibrary()
-                tools, _ = reader.offer(binding, lambda: edition == lookup.bind(number) and
-                                        analysis_snapshot.revision(number) == revision, {}, {})
-                allow(reader.valid_for(number) and set(tools) == knowledge_review.NAMES, "missing review grant")
-                hits = tools["knowledge_search"].run(binding, {"query":title})
-                page = tools["wiki_page"].run(binding, {"ref":title})
-                allow(all(note in f.text and f.numbers["hits"] == 1 and not f.cited and not f.truncated
-                          for f in (hits, page)), "unbound rule hint")
+                def consult():
+                    revision = analysis_snapshot.revision(number)
+                    binding = dict(case_id=number, analysis_revision=revision)
+                    reader = knowledge_review.ReviewLibrary()
+                    tools, _ = reader.offer(binding, lambda: edition == lookup.bind(number) and
+                                            analysis_snapshot.revision(number) == revision, {}, {})
+                    allow(reader.valid_for(number) and set(tools) == knowledge_review.NAMES, "missing review grant")
+                    hits = tools["knowledge_search"].run(binding, {"query":title})
+                    page = tools["wiki_page"].run(binding, {"ref":title})
+                    allow(all(note in f.text and f.numbers["hits"] == 1 and not f.cited and not f.truncated
+                              for f in (hits, page)), "unbound rule hint")
+                    allow(reader.valid_for(number) and analysis_snapshot.revision(number) == revision, "stale")
+                    reader.active = None
+                    return revision
+
+                consulted = consult()
                 scoped = [number, edition.created_at, edition.head, edition.sequence, material]
 
                 def same():
-                    return digest(binary([active(), scoped]))
+                    nonlocal consulted
+                    token = active()
+                    allow(local_library.verify(number, kind, edition) == material, "replaced material")
+                    if analysis_snapshot.revision(number) != consulted:
+                        consulted = consult()
+                    allow(token == active(), "replaced authorization")
+                    return digest(binary([token, scoped]))
 
                 try:
                     yield same
