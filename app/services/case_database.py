@@ -843,6 +843,22 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+def bare_days(snap):
+    """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
+    whose original proves no instant (`utc_time`). A midnight no record stands at (an hour of a grouping) is none."""
+    if "bare days" not in snap.kept:
+        snap.kept["bare days"] = frozenset(row[0] for row in snap.connection.execute(
+            """select distinct "time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+    return snap.kept["bare days"]
+
+
+def _day_alone(columns, row, days):
+    """The row with an unknown clock left out: the day alone, never 00:00:00. A row that shows its proved instant keeps it."""
+    if "utc_time" in columns and row[columns.index("utc_time")] is not None:
+        return row
+    return tuple(value.date() if isinstance(value, dt.datetime) and value in days else value for value in row)
+
+
 _FIGURES = (bool, int, float, decimal.Decimal, dt.date, dt.time, dt.timedelta)
 
 
@@ -957,11 +973,12 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None):
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None, days_alone=False):
     """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
     With `guard_totals`, a total mixing currencies or counting a payment twice is refused. `shown(column,
     text)` turns each text value into what the reader may see of it (a background review:
-    `case_database_review._seen`)."""
+    `case_database_review._seen`). With `days_alone`, for a text that goes to a person, an unknown time of day is
+    left out (`bare_days`); `rows` keeps the registered values."""
     with checked_read(snap, sql, timeout, tables) as checked:
         if guard_totals:
             currencies, folded = snap.connection.execute(
@@ -983,8 +1000,9 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         more = total > COUNT_LIMIT
         # Only the case's own tables hold registered records a row can name.
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
+        days = bare_days(snap) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
     clue = leads_only or known is None
-    text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
+    text, listed, truncated = _render(columns, [_day_alone(columns, row, days) for row in kept] if days else kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
