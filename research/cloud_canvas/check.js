@@ -134,6 +134,16 @@ window.auditVisibleFrame = async () => {
   const g=state.graph, graph=state.lastGraph, canvas=g.get('canvas');
   const width=g.getWidth(), height=g.getHeight(), zoom=g.getZoom();
   const texts=[], boxes=[], picks=[];
+  // G6 cannot see a DOM sibling over its target, and a pointer-transparent
+  // legend can mask glyphs even when the browser still returns the canvas.
+  const el=canvas.get('el'),rect=el.getBoundingClientRect();
+  const controls=[],overlays=[],blocked=[];
+  for (const host of document.querySelectorAll('#legend,#graphMinimapPanel,.graph-status-stack > :not(:empty),#drawer.open')) {
+    const item=host.dataset.expanded==='false'?host.querySelector('.minimap-capsule'):host;
+    if (!item?.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
+    const r=item.getBoundingClientRect();
+    if (r.width>0 && r.height>0) controls.push({id:host.id,r});
+  }
   let mismatched=0, wrongOwner=0, minimum=Infinity;
   const idOf=item=>{
     const m=item?.getModel();
@@ -151,7 +161,11 @@ window.auditVisibleFrame = async () => {
       texts.push([kind,id,text]);
       boxes.push([kind,id,size,b.minX,b.minY,b.maxX,b.maxY]);
     }
+    for (const c of controls) if (b.maxX+rect.left>c.r.left && b.minX+rect.left<c.r.right &&
+        b.maxY+rect.top>c.r.top && b.minY+rect.top<c.r.bottom) overlays.push([kind,id,c.id]);
     if (x<0 || y<0 || x>=width || y>=height) return;
+    const top=document.elementFromPoint(rect.left+x,rect.top+y);
+    if (top!==el) blocked.push([kind,id,top?.id || top?.tagName || 'outside']);
     const owner=canvas.getShape(x,y,{type:'mousemove',buttons:0})?.get('parent')?.get('item');
     if (owner!==item) wrongOwner++;
     picks.push([kind,id,idOf(owner)]);
@@ -181,5 +195,5 @@ window.auditVisibleFrame = async () => {
   ]);
   if (graph!==state.lastGraph || g!==state.graph) throw Error('retired frame');
   return {wire,order,labels,positions,hits,visible:texts.length,minimum,targets:picks.length,
-    mismatched,wrongOwner};
+    mismatched,wrongOwner,overlays:overlays.sort(compare),blocked:blocked.sort(compare)};
 };

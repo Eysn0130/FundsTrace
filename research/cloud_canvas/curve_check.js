@@ -6,6 +6,47 @@ window.curveAudit=(()=>{
   const frame=()=>new Promise(ok=>requestAnimationFrame(ok));
   let required,captured,control,interrupted,stage,mode='',started=0,ended=0;
   const refine=window.refineCanvasCurves,native=window.Worker;
+  let delivery=null;
+  // Exercise retirements at the instant an authentic worker message is
+  // delivered. All overrides are local to this synthetic page. Never edit
+  // a row or the backend. The ABA cases use an older captured generation
+  // with the same current identifiers. Separate binding tests switch views.
+  async function deliverRetired(args,shape,camera) {
+    const [binding,g,v,labels]=args,ctx={...binding},history=[];
+    const publication=state.lastGraph;
+    const trials=[
+      ['case',ctx,'caseId',-1],['canvas',ctx,'canvasId',-1],
+      ['case-aba',ctx,'generation',ctx.generation-2],
+      ['canvas-aba',ctx,'canvasGeneration',ctx.canvasGeneration-2],
+      ['view',v,'revision',v.revision+1],['index',v,'index',{}],
+      ['graph',state,'lastGraph',{...publication}],
+      ['membership',state,'tracked',new Set(state.tracked)],
+      ['conflict',state,'screenRefreshRequired',true],
+      ['camera',v,'surfacePan',true],['export',v,'exportDepth',1],
+      ['pending-layout',v,'movingArcs',true]
+    ];
+    // A frozen publication is tested by replacement above. Where the
+    // ordinary parsed header is mutable test its revision fields too.
+    for (const key of ['analysis_revision','membership_digest','resolution_revision']) {
+      if (Object.getOwnPropertyDescriptor(publication,key)?.writable)
+        trials.push([key,publication,key,'retired']);
+    }
+    for (const [name,obj,key,substitute] of trials) {
+      const previous=obj[key],own=Object.hasOwn(obj,key);
+      let tested=false;
+      delivery=notify=>{
+        try {obj[key]=substitute;tested=true;notify();}
+        finally {if (own) obj[key]=previous;else delete obj[key];}
+      };
+      let reply;
+      try {reply=await refine(ctx,g,v,labels);}
+      finally {delivery=null;}
+      check(tested && reply.declined==='stale' && started===ended && shape===pose() &&
+        JSON.stringify(camera)===JSON.stringify(gestures.matrix()),'retirement '+name);
+      history.push(name);
+    }
+    return history;
+  }
   function verifyPayload(scene) {
     // Every string is a path opcode or a dense numerical ordinal.
     const inspect=value=>{
@@ -22,7 +63,11 @@ window.curveAudit=(()=>{
       if (!String(url).endsWith('/curve_plan.js')) return;
       started++;
       this.addEventListener('message',e=>{
-        if (mode==='hold') {
+        if (delivery) {
+          e.stopImmediatePropagation();
+          check(e.data.answer.proposals.length>0,'need a positive proposal for invalidation');
+          delivery(()=>this.onmessage(e));
+        } else if (mode==='hold' || mode==='timeout') {
           e.stopImmediatePropagation();
           interrupted={port:this,reply:e.data};
         } else if (mode==='invalid') {
@@ -64,7 +109,9 @@ window.curveAudit=(()=>{
     check(!evidence.unmeasured && !evidence.missing.length && !evidence.outOfIndex.length,
       'unable to validate complete local obstacles');
     const shape=pose(),camera=gestures.matrix(),text=gestures.clearance();
+    const retired=mode==='retire'?await deliverRetired(args,shape,camera):null;
     const result=await refine(...args);
+    if (retired) result.retired=retired;
     stage={hits:text.hits,unchanged:shape===pose(),text:JSON.stringify(text.texts)===
       JSON.stringify(gestures.clearance().texts),camera:JSON.stringify(camera)===JSON.stringify(gestures.matrix())};
     return result;

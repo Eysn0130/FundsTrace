@@ -44,6 +44,38 @@ def legend_state(page):
     }""")
 
 
+def check_sibling(page, before):
+    """Independent check for a visible sibling which still permits a G6 hit."""
+    control = page.evaluate("""async()=>{
+      const g=state.graph,el=g.get('canvas').get('el'),surface=el.getBoundingClientRect();
+      const key=g.findById('A0').getKeyShape().getCanvasBBox();
+      const left=surface.left+(key.minX+key.maxX)/2-5,top=surface.top+(key.minY+key.maxY)/2-5;
+      const prior=await auditVisibleFrame();
+      const host=document.createElement('div'),cover=document.createElement('span');
+      host.className='graph-status-stack';
+      host.style.display='contents';
+      cover.id='testStatus';cover.textContent='X';
+      cover.style.cssText='position:fixed;z-index:10000;width:10px;height:10px;padding:0;pointer-events:none;';
+      cover.style.left=left+'px';cover.style.top=top+'px';
+      host.append(cover);document.body.append(host);
+      try {
+        const visual=await auditVisibleFrame();
+        cover.style.pointerEvents='auto';
+        const pointer=await auditVisibleFrame();
+        return {prior:prior.overlays,visual:visual.overlays,blocked:pointer.blocked,
+          nativeSame:prior.hits===visual.hits && prior.hits===pointer.hits,
+          through:JSON.stringify(prior.blocked)===JSON.stringify(visual.blocked)};
+      }finally{host.remove();}
+    }""")
+    assert control['nativeSame'] and control['through'], control
+    wanted = ['body', 'A0', 'testStatus']
+    assert wanted in control['visual'] and wanted in control['blocked'], control
+    assert sorted(row[1:] for row in control['prior'] if row[2] in ('legend', 'graphMinimapPanel')) == sorted(
+        before['overlayBodies'] + before['overlayText']
+    )
+    report(overlayControl=control)
+
+
 def require_legend(page, previous, view, phase):
     current = legend_state(page)
     report(legend=phase, state=current)
@@ -72,6 +104,8 @@ def require_legend(page, previous, view, phase):
         return
     assert not any(view[k] for k in ('overlayText', 'overlayBodies', 'blockedCenters')), view
     assert not view['overlayPaths'], view
+    frame = page.evaluate('auditVisibleFrame()')
+    assert not frame['overlays'] and not frame['blocked'], frame
     assert current['size'] + 0.05 >= previous['size'], current
     if current['moved']:
         assert current['size'] >= 11.9, current
@@ -130,6 +164,8 @@ def sweep(page, args):
         idle(page)
         before = observe(page, 'dense')
         prior = legend_state(page) if args.require_clear else None
+        if args.require_clear:
+            check_sibling(page, before)
         ink = page.evaluate('gestures.clearance()')
         report(beforeStrokes=ink['hits'])
         lines = raster(page, args, 'dense')

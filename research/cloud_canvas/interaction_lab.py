@@ -37,6 +37,8 @@ def open_page(browser, url, args, errors, initial=True):
     page.wait_for_function(f"state.lastGraph?.nodes.length==={args.n} && !state.firstScreen && !layoutJob")
     if not args.base:
         page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+    if getattr(args, 'all_tools', False):
+        assert page.evaluate("auditWorkbenchTools()")
     if not initial:
         page.wait_for_timeout(450)
     idle(page)
@@ -428,11 +430,13 @@ def endurance(page, cycles, account):
 
 
 def run(args):
+    if args.base and args.all_tools:
+        raise ValueError('Use --all-tools only on the candidate')
     if not args.base:
         from app import main
         from workbench import mount
 
-        mount(main.app, reuse=args.reuse)
+        mount(main.app, reuse=args.reuse, all_tools=args.all_tools)
     server, thread, url, _ = serve(args.n, args.wasm, True)
     if not args.base:
         url += '/lab/'
@@ -493,6 +497,9 @@ if __name__ == '__main__':
     cli.add_argument('--offline', action='store_true', help='also open the full HTML in an offline context')
     cli.add_argument('--restore', action='store_true')
     cli.add_argument('--cycles', type=int, default=0)
+    cli.add_argument(
+        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+    )
     cli.add_argument('--base', action='store_true')
     cli.add_argument('--browser', default='/usr/bin/chromium')
     with tempfile.TemporaryDirectory(prefix='canvas-input-') as folder:

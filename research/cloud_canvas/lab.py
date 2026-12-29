@@ -169,7 +169,12 @@ def run(args):
         from app.main import app
         from workbench import mount
 
-        mount(app, reuse=args.reuse, settle_hover=args.settle_hover)
+        mount(
+            app,
+            reuse=args.reuse,
+            settle_hover=args.settle_hover,
+            all_tools=args.all_tools,
+        )
     server, thread, url, spans = serve(args.n, args.wasm, args.ordered, args.stable_wire)
     if args.served:
         url += '/lab/'
@@ -197,6 +202,8 @@ def run(args):
             if args.served:
                 page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
                 assert page.evaluate("!!lab.reference && !!ledgerLab && !!canvasCamera && !!canvasExact")
+                if args.all_tools:
+                    assert page.evaluate('auditWorkbenchTools()')
             if args.grid:
                 prepare_grid(page)
             page.evaluate("lab.camera()")
@@ -312,7 +319,12 @@ if __name__ == '__main__':
         help='order every server projection for a separate visual control',
     )
     parser.add_argument('--served', action='store_true', help='exercise the complete loopback candidate')
+    parser.add_argument(
+        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
+    )
     args = parser.parse_args()
+    if args.all_tools:
+        args.settle_hover = args.reuse = True
     if args.full_control and not args.served:
         parser.error('--full-control requires --served')
     if args.settle_hover and not args.served:

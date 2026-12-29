@@ -23,6 +23,11 @@ def differences(left, right):
         'Text': a['labels'] != b['labels'] or any(v['mismatched'] for v in (a, b)),
         'Boxes': a['positions'] != b['positions'],
         'Hits': a['hits'] != b['hits'] or any(v['wrongOwner'] for v in (a, b)),
+        **(
+            {'Overlay': a['overlays'] != b['overlays'], 'Blocked': bool(a['blocked'] or b['blocked'])}
+            if 'overlays' in a
+            else {}
+        ),
         'Bitmap': diff('bitmap'),
     }
 

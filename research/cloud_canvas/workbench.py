@@ -8,10 +8,24 @@ import tempfile
 from lab import HERE, serve, stop_service
 
 
-def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_hover=False, curves=False):
+def mount(
+    app,
+    *,
+    probes=False,
+    base=False,
+    reuse=False,
+    reader=False,
+    settle_hover=False,
+    curves=False,
+    all_tools=False,
+):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
 
+    if all_tools:
+        if base:
+            raise ValueError('Use --all-tools only on the candidate')
+        reuse = reader = settle_hover = curves = True
     scripts = (
         'exact.js',
         'camera.js',
@@ -61,9 +75,13 @@ def smoke(url, args):
         page.set_default_timeout(90000)
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
+        if args.all_tools:
+            page.add_init_script(path=HERE / 'probe.js')
         page.goto(url)
         page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
         assert page.evaluate("G6.version==='4.8.19' && canvasDelta.updates===1")
+        if args.all_tools:
+            assert page.evaluate('auditWorkbenchTools()')
         for add in (True, False):
             result = page.evaluate(
                 '([id,add])=>FundsCanvasEditor.membership.set([id],add)', [args.n + 1, add]
@@ -87,7 +105,14 @@ def main(args):
         os.environ['FUND_DATA_DIR'] = tmp
         from app.main import app
 
-        mount(app, reuse=args.reuse, reader=args.reader, settle_hover=args.settle_hover, curves=args.curves)
+        mount(
+            app,
+            reuse=args.reuse,
+            reader=args.reader,
+            settle_hover=args.settle_hover,
+            curves=args.curves,
+            all_tools=args.all_tools,
+        )
         server, thread, url, _ = serve(args.n, args.wasm)
         try:
             url += '/lab/'
@@ -107,6 +132,9 @@ def main(args):
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
+    cli.add_argument(
+        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+    )
     cli.add_argument('--settle-hover', action='store_true', help='redraw once after leaving a graph target')
     cli.add_argument(
         '--curves', action='store_true', help='Check automatic curves in a worker after explicit placement'

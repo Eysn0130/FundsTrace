@@ -11,7 +11,7 @@ from statistics import median
 from playwright.sync_api import sync_playwright
 
 from interaction_lab import check_html, idle, open_page, report
-from lab import HERE, serve, stop_service
+from lab import HERE, Peak, serve, stop_service
 from summarize import p95
 from workbench import mount
 
@@ -115,7 +115,7 @@ def stale(page, downloads):
     report(stale=bad.value.status, retired=status['retired'], unexpectedDownloads=len(downloads) - count)
 
 
-def check_zones(page, n, width, shots):
+def check_zones(page, n, width, shots, complete=False):
     """Follow the actual offline controls, then measure shape coverage without any plan data."""
     page.add_script_tag(path=HERE / 'atlas_check.js')
     trigger = page.locator('#atlasStart')
@@ -172,10 +172,11 @@ def check_zones(page, n, width, shots):
     details = page.evaluate('atlasAudit.measure(1)')
     assert details['of'] == total and details['page'] == 1, details
     report(zones=total, width=width, openingMs=opened, initialZone=first, first=details)
-    sweep = width == 1600 or n < 1000
+    sweep = width == 1600 or n < 1000 or complete
     travel = []
     if sweep:
         for i in range(2, total + 1):
+            page.evaluate("atlasAudit.arm()")
             start = time.monotonic()
             more.press('Space')
             wait(i)
@@ -185,6 +186,21 @@ def check_zones(page, n, width, shots):
                 report(zoneProgress=details)
             if shots and i == total // 2:
                 page.screenshot(path=shots / f'{width}-middle-zone.png')
+        samples = page.evaluate('atlasAudit.timings()')
+        assert len(samples) == len(travel) == total - 1
+
+        def timing(key):
+            values = [r[key] for r in samples]
+            return [median(values), p95(values), max(values)]
+
+        report(
+            zoneKeys=len(samples),
+            width=width,
+            queue=timing('queue'),
+            ready=timing('ready'),
+            longestGap=timing('gap'),
+            ticks=sum(r['ticks'] for r in samples),
+        )
         stats = page.evaluate('atlasAudit.coverage()')
         assert stats['pages'] == total and stats['labels'] == 2 * n and stats['nodes'] == n, stats
         report(zoneCoverage=stats, width=width, wallMs=[median(travel), p95(travel), max(travel)])
@@ -239,7 +255,9 @@ def idle_frames(page):
     page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))")
 
 
-def visit(browser, file, n, errors, shots=None, check_print=False, zones=False, placements=None):
+def visit(
+    browser, file, n, errors, shots=None, check_print=False, zones=False, placements=None, complete=False
+):
     context = browser.new_context(offline=True, viewport={'width': 1600, 'height': 1000})
     try:
         page = context.new_page()
@@ -332,7 +350,9 @@ def visit(browser, file, n, errors, shots=None, check_print=False, zones=False, 
             assert error < 1e-8, (before, after)
             report(restored=width, cameraError=error)
             if zones:
-                check_zones(page, n, width, shots)
+                with Peak() as peak:
+                    check_zones(page, n, width, shots, complete)
+                report(zoneMemory=peak.results(), width=width)
         metrics = page.evaluate((HERE / 'offline.js').read_text(), n)
         assert metrics['hidden'] == 0 and metrics['edges'] == metrics['nodes'] == n
         report(original=metrics)
@@ -343,7 +363,7 @@ def visit(browser, file, n, errors, shots=None, check_print=False, zones=False, 
 def run(args):
     from app import main
 
-    mount(main.app, reader=True)
+    mount(main.app, reader=True, all_tools=args.all_tools)
     origin = bytearray()
     main.app.add_middleware(OriginCopy, body=origin)
     server, thread, url, _ = serve(args.n, args.wasm, True)
@@ -370,7 +390,17 @@ def run(args):
             shots = Path(tempfile.mkdtemp(prefix='canvas-reader-images-')) if args.capture else None
             if shots:
                 report(screens=str(shots))
-            visit(browser, file, args.n, errors, shots, args.appendix, args.zones, placements)
+            visit(
+                browser,
+                file,
+                args.n,
+                errors,
+                shots,
+                args.appendix,
+                args.zones or args.all_zones,
+                placements,
+                args.all_zones,
+            )
             if args.n < 1000:
                 stale(page, downloads)
                 page.evaluate('n=>auditCanvas(n,false)', args.n)
@@ -390,7 +420,15 @@ if __name__ == '__main__':
     cli.add_argument(
         '--zones', action='store_true', help='Inspect readable G6 views across the exported drawing'
     )
+    cli.add_argument(
+        '--all-zones',
+        action='store_true',
+        help='Sweep the complete regional grid at both widths even for the largest graphs',
+    )
     cli.add_argument('--appendix', action='store_true', help='print and verify the full text companion')
+    cli.add_argument(
+        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+    )
     cli.add_argument('--n', type=int, default=72)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.set_defaults(base=False)

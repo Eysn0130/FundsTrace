@@ -79,11 +79,13 @@ class FrameChecks:
     def __init__(self):
         self.pairs = []
         self.detail = []
+        self.occlusion = []
 
     def add(self, n, paired, reference):
         if not any('frame' in row for pair in paired for row in pair):
             return  # Older pilot reports have only clarity counts.
         frames = [(a['frame'], b['frame']) for a, b in paired]
+        measured = any('overlays' in row or 'blocked' in row for pair in frames for row in pair)
         for i, arm in enumerate((reference, 'rust')):
             data = [pair[i] for pair in frames]
             for pair, row in zip(paired, data, strict=True):
@@ -92,6 +94,29 @@ class FrameChecks:
                 assert row['minimum'] > 0 and (row['minimum'] < 10) == (counts['small'] > 0)
                 for name in ['labels', 'positions', 'hits', 'wire', 'order']:
                     assert len(row[name]) == 64 and len(bytes.fromhex(row[name])) == 32
+            if measured:
+                for r in data:
+                    for field in ['overlays', 'blocked']:
+                        if not isinstance(r.get(field), list) or not all(
+                            isinstance(v, list)
+                            and len(v) == 3
+                            and v[0] in ('body', 'edge', 'node')
+                            and all(isinstance(k, str) and k for k in v)
+                            for v in r[field]
+                        ):
+                            raise ValueError('Incomplete frame overlay observation')
+                    assert len(r['blocked']) <= r['targets']
+                self.occlusion.append(
+                    [
+                        n,
+                        arm,
+                        len(data),
+                        sum(bool(r['overlays']) for r in data),
+                        sum(v[0] != 'body' for r in data for v in r['overlays']),
+                        sum(v[0] == 'body' for r in data for v in r['overlays']),
+                        sum(len(r['blocked']) for r in data),
+                    ]
+                )
             self.detail.append(
                 [
                     n,
@@ -134,6 +159,11 @@ class FrameChecks:
                 self.pairs,
             )
             table('N Arm Labels MinPx WrongText Picks WrongOwner'.split(), self.detail)
+            if self.occlusion:
+                table(
+                    'N Arm Views OverlaidViews LabelIntersections BodyIntersections BlockedCenters'.split(),
+                    self.occlusion,
+                )
 
 
 def workload(folder, sizes, rounds):

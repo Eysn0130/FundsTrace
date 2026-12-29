@@ -228,7 +228,12 @@ def pages(page, expected, kind, count, fan, visit=None):
             # The native aggregate authority is intentionally bounded. Open
             # the current observation through the visible drawer each time.
             for row in rows:
-                visit.rows.append(check_record(page, str(row['id']), expected))
+                key = str(row['id'])
+                times = check_record(page, key, expected)
+                visit.rows.append(times)
+                # Preserve each completed observation if a later press fails.
+                # ID and CSV position are independent synthetic identities.
+                print(json.dumps(dict(visitMs=times, obs=key, csv=expected[key][0], page=n)), flush=True)
                 assert page.evaluate(
                     'p=>ledgerLab.current?.page===p && state.ctx?.closed && state.ctx?.phase==="closed"', n
                 )

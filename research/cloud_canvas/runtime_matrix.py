@@ -107,11 +107,14 @@ def run(args):
             ]
             if arm == 'base':
                 command.append('--base')
+            elif args.all_tools:
+                command.append('--all-tools')
             elif args.reuse:
                 command.append('--reuse')
             with (folder / f'{arm}-{n}.log').open('x') as out, (folder / f'{arm}-{n}.err').open('x') as err:
                 subprocess.run(command, stdout=out, stderr=err, check=True)
             validated = read(folder / f'{arm}-{n}.log', arm, n, args.rounds)
+            assert bool(validated.get('allTools')) == (args.all_tools and arm == 'rust')
             if args.reuse and arm == 'rust' and n < 8000:
                 details = [r['wasm'].get('reuse', {}) for r in validated['results']]
                 print('refresh', details, flush=True)
@@ -126,7 +129,12 @@ if __name__ == '__main__':
     cli.add_argument('--sizes', type=int, nargs='+', default=[7999, 8000, 8001])
     cli.add_argument('--report', type=Path)
     cli.add_argument('--reuse', action='store_true')
+    cli.add_argument(
+        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
+    )
     args = cli.parse_args()
+    if args.all_tools:
+        args.reuse = True
     if args.report:
         report(args.report, args.sizes, args.rounds)
     elif not args.electron or not args.wasm or args.rounds < 1 or min(args.sizes) < 5:

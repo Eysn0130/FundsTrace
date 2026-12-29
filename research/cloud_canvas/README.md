@@ -1,6 +1,6 @@
 # Cloud canvas research candidate
 
-This is an isolated experiment against baseline `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. See [current results and limitations](RESULTS.md) and [the checkpoint](PROGRESS.md) for scope and evidence. Use only synthetic data in a disposable Cloud workspace. No production build step, deployment or migration is involved.
+This is an isolated experiment against baseline `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. See [results and limitations](RESULTS.md), [matched edits](MATRIX.md), [browser interaction checks](INTERACTION.md) and [the checkpoint](PROGRESS.md) for scope and evidence. Use only synthetic data in a disposable Cloud workspace. No production build step, deployment or migration is involved.
 
 ## Build and open
 
@@ -29,6 +29,18 @@ The additional 分区看图 button moves the original G6 camera through the same
 From the offline panel, choose 打印清单 to preview the exported accounts and directed relationships as selectable text. The report follows export order. N and E numbers are references within the same file. The report keeps each endpoint label, supplied transaction amount, funding amount and range by currency and supplied flow IDs. It copies the original scope note. For more than 250 records it opens the first numbered section. Choose 全部 for the whole file. A search never limits this report. Select 打印 / 保存 PDF only after verifying the selected range and page count. Returning to the graph cancels unfinished work. This is an additional print view of the supplied graph, separate from the original HTML canvas and ordinary bitmap exports.
 
 Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. These presentation options operate alongside the Rust index.
+
+Add `--all-tools` to enable every optional workbench integration together. This enables the retained refresh, hover completion paint, precise snapshot with automatic curve checks, and optional HTML reader. Curve placement stays an explicit edit. The extra reader still requires choosing it in the export dialog.
+
+```bash
+python -B "$R/workbench.py" --wasm "$W" --n 72 --all-tools --smoke
+python -B "$R/interaction_lab.py" --wasm "$W" --n 72 --all-tools --cycles 3 --exports --offline --restore
+python -B "$R/reader_lab.py" --wasm "$W" --n 72 --all-tools --placed --appendix --capture --all-zones
+python -B "$R/curve_lab.py" --wasm "$W" --n 8000 --retire --require-change --require-clear --faults --iterations 2 --fractional --cold
+python -B "$R/test_frame.py"
+```
+
+The served matrix and the pinned Linux renderer also support `--all-tools`. For example, use `matrix.py --wasm "$W" --served --all-tools --sizes 144 --rounds 1 --stable-wire`. These options leave the base arm in the application. When using `--scene-control`, both the full-index reference and the Rust arm use the requested scene options. `--all-zones` sweeps the regional grid at both widths even on the largest graph. This can take much longer than `--zones`, which samples the narrow endpoints at large sizes.
 
 ### Optional curve and control checks
 

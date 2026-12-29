@@ -106,10 +106,12 @@ def observe(page, args):
 
 
 def run(args):
+    if args.base and args.all_tools:
+        raise ValueError('Use --all-tools only on the candidate')
     if not args.base:
         from app import main
 
-        mount(main.app, reuse=args.reuse)
+        mount(main.app, reuse=args.reuse, all_tools=args.all_tools)
     server, thread, url, _ = serve(args.n, args.wasm, True)
     try:
         with sync_playwright() as pw:
@@ -128,6 +130,9 @@ if __name__ == '__main__':
     cli.add_argument('--n', type=int, default=8000)
     cli.add_argument('--cycles', type=int, default=5)
     cli.add_argument('--interval', type=int, default=1)
+    cli.add_argument(
+        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+    )
     cli.add_argument('--base', action='store_true')
     cli.add_argument('--reuse', action='store_true')
     cli.add_argument('--strict', action='store_true')

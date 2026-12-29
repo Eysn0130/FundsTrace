@@ -152,7 +152,12 @@ def exercise(page, browser, url, args, errors):
     prior = legend_state(page) if args.require_clear else None
     words = raster(page, args, 'start')
     if args.faults:
-        for mode, reason in [('hold', 'input'), ('invalid', 'slot'), ('rollback', 'rendered-quality')]:
+        for mode, reason in [
+            ('hold', 'input'),
+            ('timeout', 'timeout'),
+            ('invalid', 'slot'),
+            ('rollback', 'rendered-quality'),
+        ]:
             event, stage = perform(page, mode)
             assert event.get('curves', {}).get('declined') == reason, event
             assert stage['unchanged']
@@ -162,7 +167,11 @@ def exercise(page, browser, url, args, errors):
             idle(page)
             same_geometry(original, inspect(page))
             check(page, args, [])
-    event, stage = perform(page, 'native')
+    event, stage = perform(page, 'retire' if args.retire else 'native')
+    if args.retire:
+        retired = event.get('curves', {}).get('retired', [])
+        assert len(set(retired)) >= 12 and 'case-aba' in retired and 'canvas-aba' in retired, retired
+        report(staleProposals=retired)
     moved = event['moved']
     curves = event.get('curves') or {}
     changed = curves.get('changed', [])
@@ -255,6 +264,11 @@ if __name__ == '__main__':
     cli.add_argument('--require-change', action='store_true')
     cli.add_argument('--require-clear', action='store_true', help='Fail on a label or node behind controls')
     cli.add_argument('--faults', action='store_true')
+    cli.add_argument(
+        '--retire',
+        action='store_true',
+        help='Reject positive worker proposals under obsolete synthetic bindings',
+    )
     cli.add_argument('--capture', action='store_true')
     args = cli.parse_args()
     if args.n < 42 or args.iterations < 0:

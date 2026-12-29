@@ -15,7 +15,7 @@ def run(cli):
         from app import main
         from workbench import mount
 
-        mount(main.app, probes=True, base=cli.base, reuse=cli.reuse)
+        mount(main.app, probes=True, base=cli.base, reuse=cli.reuse, all_tools=cli.all_tools)
         server, thread, url, _ = serve(cli.n, cli.wasm, True)
         try:
             env = dict(
@@ -27,6 +27,7 @@ def run(cli):
                 XDG_CACHE_HOME=tmp + '/cache',
                 CANVAS_LAB_URL=url,
                 CANVAS_LAB_COUNT=str(cli.n),
+                CANVAS_LAB_TOOLS=str(int(cli.all_tools)),
                 CANVAS_LAB_ROUNDS=str(cli.rounds),
                 CANVAS_LAB_ARM='base' if cli.base else 'rust',
             )
@@ -59,4 +60,7 @@ if __name__ == '__main__':
     parser.add_argument('--base', action='store_true')
     parser.add_argument('--reuse', action='store_true')
     parser.add_argument('--rounds', type=int, default=1)
+    parser.add_argument(
+        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
+    )
     run(parser.parse_args())

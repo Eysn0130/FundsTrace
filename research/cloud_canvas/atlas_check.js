@@ -173,5 +173,45 @@ window.atlasAudit=(()=>{
     check(error<1e-8,'camera changed '+error);
     return error;
   }
-  return {measure,coverage,restored};
+  // Separate browser input delay and in-page travel from Playwright wall time.
+  // Each observed key must lead to one busy transition and two rendered turns.
+  const samples=[];
+  let pending=null;
+  function arm() {
+    check(!pending && !bar.hidden && bar.getAttribute('aria-busy')==='false','invalid timing start');
+    const record=pending={busy:false};
+    next.addEventListener('keydown',event=>{
+      check(event.isTrusted && event.code==='Space','expected a real next-region command');
+      const start=performance.now();
+      let last=start,gap=0,ticks=0;
+      const interval=t=>{
+        gap=Math.max(gap,t-last);
+        last=t;
+      };
+      function tick() {
+        if (pending!==record) return;
+        interval(performance.now());
+        ticks++;
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+      const changed=new MutationObserver(()=>{
+        if (bar.getAttribute('aria-busy')==='true') record.busy=true;
+        else if (record.busy && bar.getAttribute('aria-busy')==='false') {
+          const end=performance.now();
+          interval(end);
+          changed.disconnect();
+          pending=null;
+          samples.push({queue:start-event.timeStamp,ready:end-event.timeStamp,gap,ticks});
+        }
+      });
+      changed.observe(bar,{attributes:true,attributeFilter:['aria-busy']});
+    },{once:true,capture:true});
+  }
+  function timings() {
+    check(!pending && samples.every(r=>r.ticks>=2 && r.queue>=0 && r.ready>=r.queue &&
+      r.gap>=0 && r.gap<=r.ready+.01),'missing key or presentation');
+    return samples;
+  }
+  return {measure,coverage,restored,arm,timings};
 })();

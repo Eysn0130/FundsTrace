@@ -23,6 +23,7 @@ def run(
     settle_hover,
     block=0,
     scene_control=False,
+    all_tools=False,
 ):
     reference = 'full' if scene_control else 'base'
     for i, n in enumerate(sizes):
@@ -54,6 +55,8 @@ def run(
                 command.extend(['--wasm', str(module)])
                 if served:
                     command.append('--served')
+                    if all_tools:
+                        command.append('--all-tools')
                     if settle_hover:
                         command.append('--settle-hover')
                     if reuse:
@@ -84,7 +87,12 @@ if __name__ == '__main__':
     )
     cli.add_argument('--settle-hover', action='store_true')
     cli.add_argument('--reuse', action='store_true')
+    cli.add_argument(
+        '--all-tools', action='store_true', help='enable reuse, settled hover, curves and offline reader'
+    )
     args = cli.parse_args()
+    if args.all_tools:
+        args.settle_hover = args.reuse = True
     if args.scene_control and not args.served:
         cli.error('--scene-control requires --served')
     if args.settle_hover and not args.served:
@@ -119,6 +127,7 @@ if __name__ == '__main__':
             args.settle_hover,
             block,
             args.scene_control,
+            args.all_tools,
         )
         metadata['completed'] = block + 1
         manifest.write_text(json.dumps(metadata))

@@ -1,5 +1,12 @@
 'use strict';
 // Injected only in the isolated browser. Timers are inclusive and may nest.
+window.auditWorkbenchTools=()=>{
+  const keys=['prepareCanvasReuse','refineCanvasCurves','createCanvasAtlas','arrangeCanvasLabels'];
+  const flags=['canvasHover','canvasLegend','canvasExact','canvasCamera','ledgerLab'];
+  if (keys.some(k=>typeof window[k]!=='function') || flags.some(k=>!window[k]) ||
+      !document.querySelector('#labReaderChoice')) throw Error('missing workbench tool');
+  return true;
+};
 window.lab = (() => {
   const now = () => performance.now();
   let events=[], times, gaps, start, last, active, down, initial, query, frame, protocol, hitMs;

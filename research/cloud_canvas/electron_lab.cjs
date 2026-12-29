@@ -6,6 +6,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('only an ephemeral loo
 const count=Number(process.env.CANVAS_LAB_COUNT);
 const rounds=Number(process.env.CANVAS_LAB_ROUNDS);
 const candidate=process.env.CANVAS_LAB_ARM==='rust';
+const allTools=process.env.CANVAS_LAB_TOOLS==='1';
 if (!Number.isSafeInteger(count) || count<5 || !Number.isSafeInteger(rounds) || rounds<1) throw Error('invalid workload');
 if (process.versions.electron!=='44.7.2' || process.versions.chrome!=='152.0.7977.149') throw Error('runtime changed');
 const deadline=setTimeout(()=>app.exit(2),150000+rounds*90000);
@@ -55,6 +56,7 @@ app.whenReady().then(async()=>{
   console.error('waiting for graph');
   await until(`state.lastGraph?.nodes.length===${count} && !state.firstScreen && !layoutJob`);
   if (candidate) await until("document.documentElement.dataset.canvasLab==='ready'");
+  if (allTools) await js('auditWorkbenchTools()');
   console.error('opening settled');
   win.focus();
   contents.focus();
@@ -89,9 +91,12 @@ app.whenReady().then(async()=>{
     await until(`lab.settled(${count+1},${included})`);
     const result=await js(`(async()=>{
       const sample=await lab.end();
+      // Match the Chromium control. Record the live frame before
+      // additional complete model and membership checks.
+      const scene=await sceneDigest(),metrics=clarity(),frame=await auditVisibleFrame();
       await auditCanvas(${count},${included});
       return {...sample,included:${included},renderer:G6.version,viewport:[innerWidth,innerHeight],
-        wasm:window.canvasDelta||null,clarity:clarity(),scene:await sceneDigest(),frame:await auditVisibleFrame()};
+        wasm:window.canvasDelta||null,clarity:metrics,scene,frame};
     })()`);
     if (result.viewport[0]!==1600 || result.viewport[1]!==1000) throw Error('invalid viewport');
     if (candidate && (result.wasm.patches!==i+1 || result.wasm.fallbacks)) throw Error('missing delta');
@@ -99,7 +104,7 @@ app.whenReady().then(async()=>{
   }
   clearInterval(monitor);
   console.log(JSON.stringify({electron:process.versions.electron,chrome:process.versions.chrome,
-    n:count,arm:candidate?'rust':'base',peakKiB,results}));
+    n:count,arm:candidate?'rust':'base',allTools,peakKiB,results}));
   clearTimeout(deadline);
   win.destroy();
   app.exit(0);

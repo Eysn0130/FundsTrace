@@ -139,10 +139,12 @@ def drive(page, args, errors):
 
 
 def run(args):
+    if args.base and args.all_tools:
+        raise ValueError('Use --all-tools only on the candidate')
     if not args.base:
         from app import main
 
-        mount(main.app, reuse=True)
+        mount(main.app, reuse=True, all_tools=args.all_tools)
     server, thread, url, _ = serve(args.n, args.wasm, True, True)
     try:
         errors = []
@@ -224,6 +226,9 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--n', type=int, default=8000)
     cli.add_argument('--cycles', type=int, default=20)
+    cli.add_argument(
+        '--all-tools', action='store_true', help='Enable reuse, settled hover, curves and the export reader'
+    )
     cli.add_argument('--base', action='store_true')
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--wasm', type=Path)
