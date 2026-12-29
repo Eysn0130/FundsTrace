@@ -99,6 +99,18 @@ def _derive(case_id, gives_way=None):
         _deriving.case = None
 
 
+def _sizes(cases):
+    """{case: its records, or its transactions where those are more}, of the cases that have any."""
+    return {row["case_id"]: row["n"] for row in db.q_raw("""select case_id,max(n) n from (
+            select case_id,count(*) n from import_records group by all union all select case_id,count(*) from flows group by all)
+        where case_id in (select unnest(?::integer[])) group by case_id""", [cases])}
+
+
+def records(case_id):
+    """How large the case is: up to ``OPENING_ROWS`` it is derived in seconds."""
+    return _sizes([int(case_id)]).get(int(case_id), 0)
+
+
 def at_opening():
     """While the database opens (``db.con``): derive the small cases, and note the others as waiting."""
     from . import diagnostics, same_side_pairs
@@ -113,9 +125,7 @@ def at_opening():
         return
     # Of an earlier version in nothing else: no other step lists it.
     usable = {case_id for case_id in same_side_pairs.unread() if found.count(case_id) == 1}
-    sizes = {row["case_id"]: row["n"] for row in db.q_raw("""select case_id,max(n) n from (
-            select case_id,count(*) n from import_records group by all union all select case_id,count(*) from flows group by all)
-        where case_id in (select unnest(?::integer[])) group by case_id""", [cases])}
+    sizes = _sizes(cases)
     for case_id in sorted(cases, key=lambda case_id: (sizes.get(case_id, 0), case_id)):
         if sizes.get(case_id, 0) <= OPENING_ROWS and time.monotonic() - began < OPENING_SECONDS:
             try:

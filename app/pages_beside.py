@@ -10,6 +10,7 @@ a page used to wait for the work, half an hour on a case of 108 files. Now no re
   dropped with the commit of the derivation, however the work ends, and once anything else has written to the case.
 - Any other guarded read of such a case says at once that the case is being recalculated (``foreground.KeptWaiting``).
 - So does, after a moment, a read of any case that finds the writers' lock taken by the work (``db._WritersLock``).
+  Work on a small case, one the opening would derive, is over in seconds: whoever finds the lock taken by it waits.
 
 A canvas is saved beside the derivation. Anything else a user writes makes it give way, or, once it does not any more,
 is refused in the same words before any of it is written, and the page keeps what was entered. Imports and restores wait.
@@ -139,6 +140,7 @@ def prepared(case_id, *, whole, gives_way=False):
     ``whole``: the work is one transaction, as the derivation is, and reads and writes all the while. No canvas of a
     large case is read beside it either. Otherwise the canvas is read as it stands. With ``gives_way`` it
     ends for a write of the user's; without, the write is refused (``foreground.waited``)."""
+    from . import case_derivation
     from .services import upgrade_reread
     if db._headroom_thread == threading.get_ident():
         yield  # Within a write that borrowed for more than this: an import.
@@ -148,7 +150,8 @@ def prepared(case_id, *, whole, gives_way=False):
             "select distinct case_id from import_records where case_id<>? order by case_id", [case_id])] if whole else []
         if cases := [case for case in (case_id, *others) if upgrade_reread.large_write(case)]:
             _keep(cases, whole)
-        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole, gives_way)
+        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole, gives_way,
+                                          brief=case_derivation.records(case_id) <= case_derivation.OPENING_ROWS)
         try:
             yield
         finally:

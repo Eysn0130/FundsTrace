@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from app import duckdb_engine
+from app import account_identity, duckdb_engine
 from app.services import imports, upgrade_reread
 from scripts import upgrade_baseline
 from test_cases import exported, import_package
@@ -281,6 +281,8 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
     database.x("""update import_records set details_json=json_merge_patch(details_json, '{"evidence_family":null}')
                   where case_id=?""", [cid])
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    # The books are compared in the background after a re-read; until then the case says that they wait.
+    assert account_identity.wait_idle(60)
     current = flows(client, cid)
     assert {row["id"] for row in current}.isdisjoint(row["id"] for row in rows)
     assert {row["batch_id"] for row in current}.isdisjoint(row["batch_id"] for row in rows)
