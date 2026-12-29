@@ -307,3 +307,95 @@ original negative test selected an unrelated array position in the
 case-grouped parser records. Selecting by case and sequence now
 tests the intended mutation. All 24 focused checks passed. No
 capture, original reader, limit or classification was changed.
+
+## Packed BA · fourth position
+
+[Failure-only receipt](../evidence/ft25_topo_packed_ba_cut.json)
+SHA-256 `52b3604b23d1cdd849d31b23530669d1af82184b8adb9f2bd89ab8b1df59096a`.
+Capture checkout `5a69cf65167307d1fe8c9af0cae1be94eaae2daf`.
+After the third position's reader failed, only the outstanding
+fourth position ran. All six worker launches used the original M27
+controller, M43 launcher and packed mask 0, 1, 2, 3. Six first
+responses matched, twelve tool results were forwarded. There was
+no local close, complete investigation, verified review or write.
+
+| Case | Case s | Paired s | Chats | Delivered reads | Final observed HTTP s | Budget left s | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Issuer | 504.640 | 479.90 | 7 | 5 | 61.673 | 1,320.517 | Mixed reply with a non-submission tool |
+| Window | 609.267 | 595.63 | 9 | 7 | 203.356 | 1,204.857 | Incomplete bounded prefix |
+
+Issuer's worker reused 6,030 tokens and processed 442 in 20.713 s.
+First text took 20.740 s. Decode took 40.940 s for 128 tokens.
+The complete 22,604-byte reply contained 81 text and six tool deltas.
+The last parser raised `TerminalFailure` at line 721 in 991,879 ns.
+Combined parse time was 4.651 ms. Paired tail 0.449 s and post-lease
+readback 0.031 s.
+
+Window's eight complete calls used 5,482 new tokens, 23,827 reused
+and 362 generated. Prefill took 232.199 s and decode took 120.629 s.
+Eight parsers returned in 2.893 ms combined. First text in call nine
+took 13.881 s. The 539 text deltas observed before the fixed guard
+do not establish the number of generated tokens. No terminator, final
+worker timings or ninth parser were observed. The 131,073-byte prefix
+at the 131,072-byte cap has SHA-256
+`48b32dcb4dccef843f8c207a8fd51ab32e509cd43ec909fcd3915fd24cd5c96e`.
+Keep stage `native_response_over_budget` and reason `input_over_budget`.
+Paired tail 0.506 s and post-lease readback 0.025 s.
+
+Launcher wall 1,138.571 s, CPU 4,119.284 s, peak sampled tree RSS
+10,707,788 KiB, worker load 42.609 s. No survivors, OOM kills or
+memory maximum events. Lightweight development and synthetic checks
+overlapped collection. The original observer exited with
+`incomplete stream` and no successful report. Use the separate reader
+below. Do not repeat or substitute either attempt.
+
+## Placement decision
+
+| Both orders, four offers per layout | Packed | Spread |
+| --- | ---: | ---: |
+| Complete investigations | 1 | 1 |
+| Issuer parse exceptions / window cuts | 2 / 1 | 2 / 1 |
+| Native HTTP timeouts / first drifts | 0 / 0 | 0 / 0 |
+| First single D1 P50 ms | 4,762.160 | 4,824.052 |
+| First paired D1 / D3 P50 ms | 4,627.301 / 12,076.147 | 4,303.450 / 11,397.435 |
+| Paired elapsed P50 / max s, all attempts | 479.90 / 595.63 | 500.69 / 601.50 |
+| Wall / namespace CPU s | 2,271.587 / 8,167.866 | 2,289.205 / 8,225.323 |
+| Worker launches / load s | 12 / 85.786 | 12 / 80.769 |
+| Peak sampled review tree KiB | 10,739,848 | 10,848,552 |
+| Successful reads / delivered results | 25 / 25 | 25 / 25 |
+| Completed investigations per wall minute | 0.02641 | 0.02621 |
+
+Nearest-rank P50 includes failures. P95 and cost per correct settlement
+remain unavailable. Neither layout has a recorded adoption. Financial
+writes were unmeasured. The two AB window terminals have different
+dispositions. In BA both bounded prefixes are incomplete. In all four
+layout comparisons, the first seven POSTs including two chat requests
+match, yet response digests already differ on the first chat. The first
+tool result matches by name, arguments and result without its local
+call ID. Do not pair later work by input label alone.
+
+BA common chat requests used no cached tokens. Packed and spread
+prefill took 200.161 and 198.694 s on issuer (4,764 new tokens),
+109.072 and 115.190 s on window (2,782 new tokens). Each pair generated
+35 tokens per layout. Decode took 10.092 and 9.761 s on issuer,
+9.615 and 9.715 s on window. These small changes and different
+later workloads do not justify a placement default. Keep the original
+control and reject interrupted responses.
+
+```sh
+name=topo_packed_ba
+python3 -B "$P/ft25/cut_trial.py" "$R" "$name" | cmp - "$P/evidence/ft25_${name}_cut.json"
+python3 -B "$P/ft25/cut_trial.py" verify "$R/ft25/v1/transport.json" "$P/evidence/ft25_${name}_cut.json"
+python3 -B "$P/ft25/reader_cost.py" "$R/ft25/v1/transport.json" "$P/evidence" "$name" | sha256sum
+python3 -B "$P/ft25/paired_trials.py" "$R/ft25/v1/transport.json" "$P/evidence" topology | sha256sum
+python3 -B "$P/ft25/test_closed_placement.py"
+```
+
+Final position cost SHA-256
+`440ad142c6327981712ddefae7472365e592baa590a33569bb5beb4ffe5cc48a`.
+The four-position comparison including newline has SHA-256
+`ce084dbf6e2bf869d6e254405783001949a93ae8076554580e71bcc917045449`.
+The earlier mixed comparison digest is unchanged. All 28 focused
+controls passed. [Four new checks](test_closed_placement.py) include
+an explicit comparison of four equal-sized window prefixes with four
+different requests and four different prefix digests.

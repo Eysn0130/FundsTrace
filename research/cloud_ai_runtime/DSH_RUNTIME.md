@@ -984,3 +984,23 @@ adds the semantic owner's public typed controls at
 partial rejection still reproduce the original receipt. A malformed
 historical value keeps its producer's code. A refused comparison
 cannot be reactivated. None of these checks permits a financial write.
+
+### V4 complete · no placement change
+
+[Both orders and final position](ft25/TOPOLOGY.md#placement-decision)
+use [packed BA](evidence/ft25_topo_packed_ba_cut.json) as the fourth
+archive. The last issuer request
+`67582fb9b6425f21068431af1211de3b60f16ddab32228cd4f0f1fa764f08c4d`
+produced a complete mixed reply rejected at line 721 in 991,879 ns.
+The last window request
+`6abb9691125ab3be7d87e126f85e9cbbf42aebd896021eae5526eb82226f559b`
+reached the fixed stream cap before parsing, with 1,204.857 s left.
+Keep both original timeout records unchanged.
+
+Across eight investigations, 50 results were delivered, four issuer
+mixed replies failed, two window streams were bounded and two window
+terminals matched. No settlement is established. The original paired
+reader plus the final archive pin reproduces the comparison. The peer
+handoff at `58725bf31394aabba552bc112a8415a52c972c62` supplied no new
+authority for these attempts. Keep all published observations separate
+from the owner's independent application checks.
