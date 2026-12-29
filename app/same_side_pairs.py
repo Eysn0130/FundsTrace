@@ -1275,12 +1275,16 @@ def backfill(case_id):
                                                               if counted[path] == len(numbers))})
     db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,'',?)
             on conflict(case_id) do update set numbers_version=excluded.numbers_version""", [case_id, NUMBERS_VERSION])
+    # No candidate means the version mark was the only write. Even if a
+    # candidate could not be read, retain the conservative full rebuild.
+    return bool(candidates)
 
 
 def ensure():
     """Startup: read missing number cells once and compute groups for cases written before this policy."""
     from . import analysis_snapshot, mirror_pairs
-    stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
+    stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill,
+            coalesce(s.policy,'') policy from cases c
         left join same_side_state s on s.case_id=c.id
         where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
           and exists(select 1 from flows f where f.case_id=c.id)""", [NUMBERS_VERSION, POLICY, NUMBERS_VERSION])
@@ -1288,8 +1292,8 @@ def ensure():
         # One case per transaction: a startup stopped midway keeps the cases done.
         for row in stale:
             with db.case_headroom("same_side_policy", row["case_id"]), db.transaction():
-                if row["backfill"]:
-                    backfill(row["case_id"])
+                if row["backfill"] and not backfill(row["case_id"]) and row["policy"] == POLICY:
+                    continue
                 if rebuild(row["case_id"]):
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)

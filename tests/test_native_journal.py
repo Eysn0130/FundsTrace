@@ -484,3 +484,31 @@ def test_an_internal_business_number_link_still_gets_the_whole_fold_read(
     assert withdraw(client, cid, posted) == 200
     assert account_identity.wait_idle(60)
     assert _published(database, cid) == baseline
+
+
+def test_number_backfill_only_skips_a_current_policy_without_competitors(database, make_case, monkeypatch):
+    from app import same_side_pairs as pairs
+    case = make_case("SYN number marker only")
+    with database.transaction():
+        database.x("""insert into flows(case_id,payer_account,payee_account,self_account,
+            amount,currency,trade_time) values (?,'SYN-A','SYN-B','SYN-A',1.01,'CNY','2042-01-01')""", [case])
+        database.x("insert into same_side_state(case_id,policy,numbers_version) values (?,?,'')",
+                   [case, pairs.POLICY])
+    reads = []
+    original = pairs.rebuild
+
+    def read(cid):
+        reads.append(cid)
+        return original(cid)
+
+    monkeypatch.setattr(pairs, "rebuild", read)
+    with database._lock:
+        pairs.ensure()
+        assert case not in reads
+        assert database.q_raw("select numbers_version from same_side_state where case_id=?", [case]) == [
+            {"numbers_version": pairs.NUMBERS_VERSION}]
+        database.x("update same_side_state set policy='SYN-OLD',numbers_version='' where case_id=?", [case])
+        pairs.ensure()
+        assert reads.count(case) == 1
+        pairs.ensure()
+        assert reads.count(case) == 1
