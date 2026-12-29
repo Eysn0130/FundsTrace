@@ -370,7 +370,8 @@ from .cases import ServiceError
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
 #  93  The same reading: a line that names another account in any words makes the rows below wait, an account's own block
 #      between the payments no longer does where every row names its account, and one full 账号 under two 主账号 in two files
-#      is one account.
+#      is one account. In payroll, fee and shop lists the numbers of the persons listed are no own accounts until the user
+#      says so, and a list of days and figures below the payments waits; formerly both counted.
 REREAD_GENERATION = 93
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
