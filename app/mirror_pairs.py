@@ -137,7 +137,7 @@ from .table_import import _ISO_CURRENCIES
 # v73: a row no import posted stands at the time its cell writes, read as an import reads it (table_import._time): one that
 # writes 2026年3月2日10:00:00 stood on the 21st beside the pairs it could compete with.
 # v74: v72 and v73 of two changes joined; no rule of its own.
-POLICY = "ledger-mirror-pairs-v72"
+POLICY = "ledger-mirror-pairs-v74"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
