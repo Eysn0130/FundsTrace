@@ -319,8 +319,8 @@ def test_a_table_with_d_alone_is_judged_by_itself_beside_other_words(client, mak
                 for line in lines:
                     sheet.append(line.split(","))
             book.save(raw)
-        found = preview(client, make_case(), raw.getvalue(), "tables.zip" if placed == "archive" else "tables.xlsx")["table_summary"]
-        return found["accepted"], found["unresolved"], float(found["currency_direction_totals"].get("CNY", {}).get("out", 0))
+        found = preview(client, make_case(f"Synthetic {len(tables)}"), raw.getvalue(), "tables.zip" if placed == "archive" else "tables.xlsx")["table_summary"]
+        return found["accepted"], found["unresolved"], float(found.get("currency_direction_totals", {}).get("CNY", {}).get("out", 0))
 
     first, d_alone = flagged(ways * 2, balances=False), flagged(["D"] * 3, balances=False)
     before, both = result(first), result(first, d_alone)
