@@ -7,10 +7,10 @@ Finish the source-backed design and stop at that boundary even when ready.
 
 ## Latest checkpoint
 
-M3 · parent 664b43938921b88ca7c751b468579e1289a17e28. Resolve this commit with git rev-parse HEAD.
-Document Windows placement and resource admission in WINDOWS.md.
+M4 · parent 73fa9ee69292d529f9fa6c14597cf2d62b43f0df. Resolve this commit with git rev-parse HEAD.
+Specify backend choices, Rust scheduling and authority protocols.
 No active or queued jobs. No new transfer or runtime attempts. M2 failures retained in PROGRESS.md.
-Next finish the source-pinned backend comparison and scheduler contract.
+Next finalize the independent evaluation, rollout sequence and static source audit.
 
 # Isolated runtime research
 ## Permanent priority · ordinary Windows laptops
@@ -164,3 +164,10 @@ Python glob selected two paths and failed. Explicit Python 3.11.18 and
 verified official Node 24.22.3 replaced that invocation and the unpinned
 system Node. Harness stage incomplete. Preserve the draft crate and staging
 script as inactive. Next audit sources and document decision and evaluation.
+
+## Previous checkpoint
+
+M3 · parent 664b43938921b88ca7c751b468579e1289a17e28. Resolve this commit with git rev-parse HEAD.
+Document Windows placement and resource admission in WINDOWS.md.
+No active or queued jobs. No new transfer or runtime attempts. M2 failures retained in PROGRESS.md.
+Next finish the source-pinned backend comparison and scheduler contract.
