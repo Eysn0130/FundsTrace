@@ -534,6 +534,8 @@ def plain(text):
 PENDING_FIELD = "pending_mapping"
 OWN_ACCOUNT_BASIS = "own_account_above_header"
 SHOP_STATEMENT = "各行同一商户、不同卡号，可能是商户的收款流水，卡号是顾客的；无法证明这是谁的流水，请指定本方账号"
+LISTED_NUMBERS = "本表没有对方列，这些账号可能是本方的，也可能是对方的（如代发工资、收费名单）；请确认：是本方账号，还是对方账号"
+LISTED_ONE_BOOK = "本表没有对方列，余额跨不同账号连续变动，像是同一本账，这些账号很可能是对方的；请确认：是本方账号，还是对方账号"
 PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
 # v6: an exact own-account or own-card heading of importer.OWN_IDENTITY_SYNONYMS.
 OWN_IDENTITY_BASIS = "own_identity_heading"

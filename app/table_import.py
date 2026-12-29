@@ -3317,8 +3317,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
-    if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and _shop_statement(headers, found, region_rows):
-        found["trade_time"][0]["shop_statement"] = next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
+    if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and (
+            told := table_structure_reading.SHOP_STATEMENT if _shop_statement(headers, found, region_rows) else _listed_numbers(headers, found, region_rows)):
+        found["trade_time"][0]["others_numbers"] = told, next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
         for field in ("self_account", "self_card"):
             found.pop(field, None)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -3570,6 +3571,7 @@ def _row_counters(found, region_rows):
 
 
 _SHOP_HEADING = re.compile(r"(?:特约|收单|交易)?商[户戶](?:编号|编码|号码?|代码|id|名称?|全称|简称)?|merchant(?:id|no|name|number|code)?", re.I)
+_HOLDER_HEADINGS = frozenset(("持卡人", "持卡人姓名", "持卡人名称", "户名", "姓名", "客户名称", "客户姓名", "账户名称", "账户名"))
 _SAID_OWN = re.compile("本方|本端|我方|本行|主账号|主卡|查询|本人|own", re.I)
 
 
@@ -3589,7 +3591,7 @@ def _shop_statement(headers, found, region_rows):
     if not own or not found.get("trade_time") or any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for item in own):
         return False
     shops = [index for index, header in enumerate(headers) if _SHOP_HEADING.fullmatch(_norm(_text(header)))]
-    holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in {"持卡人", "持卡人姓名", "持卡人名称", "户名", "姓名", "客户名称", "客户姓名", "账户名称", "账户名"}]
+    holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in _HOLDER_HEADINGS]
     if not shops:
         return False
     rows, first = region_rows[:2]
@@ -3623,6 +3625,63 @@ def _shop_statement(headers, found, region_rows):
         return False
     above = {re.sub(r"\D", "", run) for row in rows[:first - 1] for cell in row or () for run in re.findall(r"\d[\d \-]{7,}\d", _text(cell))}
     return not any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers)
+
+
+# A heading that says account or card and not whose.
+_PLAIN_NUMBER_HEADING = re.compile(r"(?:银行|个人|员工|客户|学生|工资|开户|存折)?(?:[账帐]号?/?卡|卡/?[账帐]|[账帐]|卡|银行卡|存折)[号户]?(?:号码?|号)?|(?:bank)?(?:account|card|acct)(?:no|number)?", re.I)
+_OTHER_SIDE_HEADING = re.compile(r"对方|对手|对端|往来|交易方|(?:收款|付款|收付款)(?:方|人|单位)?(?:[账帐][号户]|卡号|户名|名称?|姓名|全称|单位|客户)|counter|payer|payee|beneficiary", re.I)
+_LIST_WORD = re.compile("代发|批次号|单位[账帐][号户]|缴费人|代收")
+
+
+def _listed_numbers(headers, found, region_rows):
+    """The reason why the numbers under a plain 账号 or 卡号 may be the other side's, or None (2026-12-29).
+
+    A payroll or a fee list prints the numbers of the persons paid or paying and names its own account nowhere, or above
+    the table: read as own accounts, money in and out changed places in silence. Several different numbers in a table
+    without any column of the other side are own accounts only where the rows of each form a running balance, where all
+    bear one holder's name, or where one of them is stated above. One number on every row counts as before unless the
+    headings or the lines above speak of such a list."""
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
+    if (not own or not found.get("trade_time") or not all(_PLAIN_NUMBER_HEADING.fullmatch(_norm(_text(headers[item["index"]]))) for item in own)
+            or any(found.get(field) for field in ("counter_account", "counter_card", "counter_name", "payer_account", "payee_account", "payer_name", "payee_name"))
+            or any(_OTHER_SIDE_HEADING.search(_norm(_text(header))) for header in headers)):
+        return None
+    rows, first = region_rows[:2]
+    holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in _HOLDER_HEADINGS]
+    amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
+    shops = [index for index, header in enumerate(headers) if _SHOP_HEADING.fullmatch(_norm(_text(header)))]
+    paid, names, numbers, last, alone, across = 0, set(), defaultdict(set), {}, [], []
+    before = None
+    for row, words in _region_rows(rows, first):
+        if words or not row or not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            continue
+        if any(index < len(row) and _text(row[index]) and not _no_entry(_text(row[index])) for index in shops):
+            return None  # A shop is another side; whether it is the owner says _shop_statement.
+        paid += 1
+        names.update(_norm(text) for index in holders if index < len(row) and (text := _text(row[index])) and not _no_entry(text))
+        for item in own:
+            if text := _text(_value(row, item)):
+                numbers[item["index"]].add(re.sub(r"[\s\-]", "", text))
+        held = _shop_figure(_value(row, found["balance"][0])) if found.get("balance") else None
+        if held is not None:
+            key = tuple(_text(_value(row, item)) for item in own)
+            money = {abs(value) for item in amounts if (value := _shop_figure(_value(row, item)))}
+            moves = lambda other: abs(held - other[1]) in money | other[2]
+            if key in last and last[key][1] != held:
+                alone.append(moves(last[key]))
+            if before and before[0] != key and before[1] != held:
+                across.append(moves(before))
+            before = last[key] = key, held, money
+    runs = lambda steps: bool(steps) and sum(steps) * 5 >= len(steps) * 4
+    several = bool(numbers) and all(len(found_numbers) > 1 for found_numbers in numbers.values())
+    lines = [_text(cell) for row in rows[:first - 1] for cell in row or ()]
+    if not paid or not numbers or runs(alone) or several and len(names) == 1 or not several and (
+            any(len(found_numbers) > 1 for found_numbers in numbers.values()) or not any(_LIST_WORD.search(text) for text in (*map(_text, headers), *lines))):
+        return None
+    above = {re.sub(r"\D", "", run) for text in lines for run in re.findall(r"\d[\d \-]{7,}\d", text)}
+    if any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers):
+        return None
+    return table_structure_reading.LISTED_ONE_BOOK if several and runs(across) else table_structure_reading.LISTED_NUMBERS
 
 
 def _party_account(headers, profile, found, region_rows):
@@ -18438,9 +18497,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             actual_mode = region_mode or _shape(candidates, profile)
             own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                            "cells": queried}
-        if (structure and header_no is not None and not own_account and not own_pending
-                and (card := next((item["shop_statement"] for item in candidates.get("trade_time", ()) if "shop_statement" in item), None)) is not None):
-            own_pending = {"field": "self_account", "reason": table_structure_reading.SHOP_STATEMENT, "cells": [
+        told, card = next((item["others_numbers"] for item in candidates.get("trade_time", ()) if "others_numbers" in item), (None, None))
+        if structure and header_no is not None and told and (not own_account or told != table_structure_reading.SHOP_STATEMENT) and not own_pending:
+            # A number above such a list may be the payer's own account or not: it settles nothing by itself.
+            own_account, own_segments = None, ()
+            own_pending = {"field": "self_account", "reason": told, "cells": [
                 {"row": line, "column": card + 1, "value": text} for line, row in enumerate(raw_rows[header_no + 1:header_no + 4], header_no + 2)
                 if row and len(row) > card and (text := _text(row[card]))]}
         if (inherits and identity_complement.active() and header_no is not None and not sections
