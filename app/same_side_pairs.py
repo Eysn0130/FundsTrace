@@ -95,7 +95,7 @@ from .services.import_posting_overlap import vector_relation
 # v46: check the physical instruction fields carried by posting identity v27 before joining exports.
 # v47: a printed own identifier cannot waive the physical roles of a two-ended instruction.
 # v48 rechecks v27 instruction gaps even without a direction or owner column.
-# v49: one second and one balance beside two counterparties are asked (``_numbers_apart``).
+# v49: one second or balance beside two counterparties is asked (``_two_named``).
 POLICY = "same-side-pending-v49"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
@@ -2049,15 +2049,105 @@ def _named_whole(row):
     return row if evidence_resolution._whole_number(row["account"]) else {**row, "account": ""}
 
 
+def _two_named(case_id, found, rows, files, single, asked, timed):
+    """Those of the pairs ``found`` (two files, one own account, moment, amount and side, two counterparties, nothing else against
+    one payment) that are asked (rulings of 2026-12-29). One file may name the payment company and the other the shop.
+
+    A moving balance that is one after both is asked in any case: the account can be left with it twice only where the bank prints the
+    last balance of the moment beside each, and then either file lists both. So is a second that both write. A day or a minute alone
+    is asked where the two files agree in ``ALIKE_SHARE`` of the rows of the days both cover. No pair is asked whose own amount came back
+    between the two in the order both files list them, nor is a row that has its own print in the other file, or a question beside one.
+    """
+    from .services import import_reprints
+    if not found:
+        return []
+    found = {pair: both for pair, both in found.items() if pair not in single and pair not in asked}
+    still = import_reprints.unmoved(case_id, {one["own"] for one, _ in found.values()}) if found else ()
+    met = defaultdict(set)
+    for pair in chain(single, asked):
+        for flow_id, other in (pair, pair[::-1]):
+            met[flow_id] |= files[other]
+    returned, chosen, weak = _returned_between(case_id, found, rows), [], []
+    told = {pair: 0 if one["balance"] and one["balance"] == other["balance"] and one["own"] not in still else 1 if timed.issuperset(pair) else 2
+            for pair, (one, other) in found.items()}
+    for pair in sorted(found.keys() - returned, key=lambda pair: (told[pair], sorted((_stable(rows[flow_id]), flow_id) for flow_id in pair))):
+        if all(met[flow_id].isdisjoint(files[other]) for flow_id, other in (pair, pair[::-1])):
+            (chosen if told[pair] < 2 else weak).append(pair)
+            for flow_id, other in (pair, pair[::-1]):
+                met[flow_id] |= files[other]
+    if not weak:
+        return chosen
+    places = lambda flow_id: {(row["source_id"], row["member_path"], flows[flow_id]["own"]) for row in rows[flow_id]}
+    flows = {row["id"]: row for both in found.values() for row in both}
+    couples = {pair: {frozenset((one, other)) for one in places(pair[0]) for other in places(pair[1])} for pair in (*chosen, *weak)}
+    beside, wanted = Counter(couple for those in couples.values() for couple in those), {couple for pair in weak for couple in couples[pair]}
+    agree = {couple for couple, (ours, theirs, common) in _common_rows(case_id, wanted).items()
+             if common + beside[couple] >= ALIKE_SHARE * max(ours, theirs)}
+    return [*chosen, *(pair for pair in weak if not agree.isdisjoint(couples[pair]))]
+
+
+def _common_rows(case_id, couples):
+    """``{couple: (rows of one list, rows of the other, rows both list)}`` in the days both cover. A list: ``(source, member, own account)``."""
+    lists = {place: turn for turn, place in enumerate(sorted({place for couple in couples for place in couple}))}
+    if not lists:
+        return {}
+    turns = [(couple, *sorted(lists[place] for place in couple)) for couple in couples if len(couple) == 2]
+    return {turns[row["k"]][0]: (row["ours"], row["theirs"], row["common"]) for row in db.q_raw("""
+        with l as (select unnest(?::integer[]) n,unnest(?::varchar[]) source_id,unnest(?::varchar[]) member_path,unnest(?::varchar[]) own),
+        c as (select unnest(?::integer[]) k,unnest(?::integer[]) a,unnest(?::integer[]) b),
+        listed as materialized (
+          select distinct l.n,f.id,f.trade_time::date as day from l join flow_sources fs on fs.case_id=? and fs.source_id=l.source_id
+          join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row and r.member_path=l.member_path
+          join ledger_book_flows f on f.case_id=fs.case_id and f.id=fs.flow_id and f.self_account=l.own where f.trade_time is not null
+        ), span as (select n,min(day) low,max(day) high from listed group by n),
+        both_cover as (select c.*,greatest(x.low,y.low) low,least(x.high,y.high) high from c join span x on x.n=c.a join span y on y.n=c.b),
+        sides as (select k,a n,true ours,low,high from both_cover union all select k,b,false,low,high from both_cover)
+        select s.k,count(*) filter (s.ours) ours,count(*) filter (not s.ours) theirs,count(*)-count(distinct t.id) common
+        from sides s join listed t on t.n=s.n and t.day between s.low and s.high group by s.k""",
+        [list(lists.values()), *map(list, zip(*lists)), list(range(len(turns))), [a for _, a, _ in turns], [b for _, _, b in turns], case_id])} if turns else {}
+
+
+def _returned_between(case_id, found, rows):
+    """Those of the pairs whose amount came back between them: a receipt of both files that stands after the one and before the other,
+    each in the order of its own file. A file whose first and last moment are one shows no order."""
+    if not found:
+        return set()
+    slots = [(turn, one["own"], bool(one["utc"]), one["moment"], one["amount"], one["currency"], bool(one["paid"])) for turn, (one, _) in enumerate(found.values())]
+    back = defaultdict(lambda: defaultdict(dict))
+    for row in db.q_raw(f"""
+            with w as (select unnest(?::integer[]) turn,unnest(?::varchar[]) own,unnest(?::boolean[]) utc,unnest(?::timestamp[]) moment,
+                unnest(?::decimal(38,2)[]) amount,unnest(?::varchar[]) currency,unnest(?::boolean[]) paid)
+            select w.turn,v.id,fs.source_id,r.member_path,r.source_row from w
+            join {_spelled(case_id, _book(case_id))} v on v.case_id=? and v.self_account=w.own and (v.trade_time_utc is not null)=w.utc
+              and coalesce(v.trade_time_utc,v.trade_time)=w.moment and v.amount=w.amount and v.currency=w.currency and (v.payer_account=v.self_account)<>w.paid
+            join flow_sources fs on fs.case_id=v.case_id and fs.flow_id=v.id
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row""", [*map(list, zip(*slots)), case_id]):
+        back[row["turn"]][row["id"]][row["source_id"], row["member_path"]] = int(row["source_row"])
+    if not back:
+        return set()
+    order = {(row["source_id"], row["member_path"]): (row["last"] > row["first"]) - (row["last"] < row["first"]) for row in db.q_raw("""
+        select r.source_id,r.member_path,arg_min(f.trade_time,r.source_row) as first,arg_max(f.trade_time,r.source_row) as last
+        from import_records r join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+        where r.case_id=? and f.trade_time is not null and r.source_id in (select unnest(?::varchar[])) group by 1,2""",
+        [case_id, sorted({place[0] for those in back.values() for listed in those.values() for place in listed})])}
+
+    def stands(flow_id, receipt):
+        """The sides, 1 after and -1 before, on which the receipt stands to the payment."""
+        return {order.get(place, 0) * ((receipt[place] > row["source_row"]) - (receipt[place] < row["source_row"]))
+                for row in rows[flow_id] if (place := (row["source_id"], row["member_path"])) in receipt}
+    return {pair for turn, pair in enumerate(found) for receipt in back.get(turn, {}).values()
+            if {frozenset(stands(flow_id, receipt)) for flow_id in pair} == {frozenset((1,)), frozenset((-1,))}}
+
+
 def _numbers_apart(case_id):
     """``(full, partial, rows)`` of flows of one own account, moment, amount and side that no file states both of.
 
     ``partial``: their numbers differ and prove no second payment, each a question: the balance after both is one (a
     balance proves nothing against two numbers either, ruling of 2026-12-25), or one of the two states none and the numbers
-    are of unlike kinds (``_two_of_a_kind``) or a file writes one of them beside a different payment too. So are two rows of two
-    counterparties that write one balance: an account pays the same amount twice in one moment and is left with one balance
-    only where its bank prints the last balance of the moment beside each, and then either file lists both (ruling of 2026-12-29).
-    Read from what the case holds now, whichever file came first. ``full``: a row of each writes one number and one balance; or rows of one flow name two counterparties, those
+    are of unlike kinds (``_two_of_a_kind``) or a file writes one of them beside a different payment too. So are two rows of
+    two files that differ in the counterparty alone (``_two_named``). Read from what the case holds now, whichever file came first. ``full``: a row of each writes one number and one balance; or rows of one flow name two counterparties, those
     two having told them to be one posting, and the other flow states the number or, to the second, the balance and
     names either of the two.
     """
@@ -2073,12 +2163,12 @@ def _numbers_apart(case_id):
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
               qualify count(*) over (partition by own,moment,utc,amount,currency,paid)>1
             ), filed as materialized (
-              select a.id,min(fs.source_id) one,max(fs.source_id) other,bool_or(fs.disposition='duplicate') copied from flow_sources fs
+              select a.id,list(distinct fs.source_id) sources,bool_or(fs.disposition='duplicate') copied from flow_sources fs
               join active a on a.id=fs.flow_id
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               where fs.case_id=? group by a.id
             )
-            select a.*,f.copied,dense_rank() over (order by own,moment,utc,amount,currency,paid) slot
+            select a.*,f.copied,f.sources,dense_rank() over (order by own,moment,utc,amount,currency,paid) slot
             from active a join filed f using(id)""", [case_id, case_id, case_id]):
         slots[row["slot"]].append(row)
     lacking = [row for found in slots.values() for row in found if row["copied"] and (not (row["trade_no"] or "").strip() or row["balance"] is None)]
@@ -2102,8 +2192,16 @@ def _numbers_apart(case_id):
         return (one["id"] in zeros) != (other["id"] in zeros) or bool(one["number"] and other["number"]) and (
             one["number"] != other["number"] or one["copied"] or other["copied"])
 
-    near = {}
+    def unopposed(one, other):
+        """Whether neither balance says anything against one payment: they are one, or a row writes none."""
+        return None in (one["balance"], other["balance"]) or one["balance"] == other["balance"]
+
+    near, beside = {}, []
     for slot, found in slots.items():
+        # A row that every file of the moment lists has its own print in each. A crowd is paired without those.
+        some = found if len(found) <= GROUP_LIMIT else [row for row in found if len(row["sources"]) < len({name for one in found for name in one["sources"]})]
+        if len(some) <= GROUP_LIMIT:
+            beside += [(one, other) for turn, one in enumerate(some) for other in some[turn + 1:] if unopposed(one, other) and set(one["sources"]) != set(other["sources"])]
         if len(found) <= GROUP_LIMIT:
             near[slot] = [(one, other) for turn, one in enumerate(found) for other in found[turn + 1:] if meet(one, other)]
         else:
@@ -2117,30 +2215,30 @@ def _numbers_apart(case_id):
             near[slot] = list({(one["id"], other["id"]): (one, other) for same in alike.values() if len(same) <= GROUP_LIMIT
                           for turn, one in enumerate(same) for other in same[turn + 1:]
                           if meet(one, other)}.values())
-    flows = {row["id"]: row for pairs in near.values() for pair in pairs for row in pair}
+    flows = {row["id"]: row for pairs in (*near.values(), beside) for pair in pairs for row in pair}
     if not flows:
         return set(), set(), {}
     rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
     files = {flow_id: {(*_workbook(row), row["member_path"]) if _workbook(row) else row["member_sha256"] for row in listed}
              for flow_id, listed in rows.items()}
     fit = {flow_id for flow_id, listed in rows.items() if flow_id not in confirmed and all(row["kind"] and not row["verified"] for row in listed)}
-    pairs = [(one, other) for found in near.values() for one, other in found
-             if one["id"] in fit and other["id"] in fit and files[one["id"]].isdisjoint(files[other["id"]])]
+    pairs, beside = ([(one, other) for one, other in found if one["id"] in fit and other["id"] in fit and files[one["id"]].isdisjoint(files[other["id"]])]
+                     for found in (chain.from_iterable(near.values()), beside))
     silent = {row["number"] for pair in pairs if None in (pair[0]["balance"], pair[1]["balance"]) for row in pair if row["number"]}
     repeated = import_posting_overlap.repeated_numbers(case_id, silent)
-    stating = import_reprints.stating(case_id, sorted({row["id"] for pair in pairs for row in pair}))
-    minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for pair in pairs for row in pair})
+    stating = import_reprints.stating(case_id, sorted({row["id"] for pair in chain(pairs, beside) for row in pair}))
+    minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for pair in chain(pairs, beside) for row in pair})
     # A voucher number booked for want of a transaction number is of another kind: it contradicts none and proves nothing.
-    vouched = _vouched(case_id, {row["id"] for one, other in pairs if one["number"] and other["number"] and one["number"] != other["number"]
+    vouched = _vouched(case_id, {row["id"] for one, other in chain(pairs, beside) if one["number"] and other["number"] and one["number"] != other["number"]
                                  for row in (one, other)})
     for flow_id, prints in stating.items():
         for said in prints:
             if flow_id in zeros and said["balance"] == 0:
                 said["balance"] = None
 
-    kinds = _number_kinds(case_id, {row["id"] for one, other in pairs if one["number"] and other["number"] and one["number"] != other["number"]
+    kinds = _number_kinds(case_id, {row["id"] for one, other in chain(pairs, beside) if one["number"] and other["number"] and one["number"] != other["number"]
                                     for row in (one, other)})
-    full, partial, open_pairs, two_kinds, two_named = set(), set(), {}, set(), set()
+    full, partial, open_pairs, two_kinds = set(), set(), {}, set()
     for one, other in pairs:
         pair = (min(one["id"], other["id"]), max(one["id"], other["id"]))
         here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
@@ -2174,8 +2272,6 @@ def _numbers_apart(case_id):
             # Nothing tells them apart any more: the file that did, by a counterparty say, is withdrawn.
             partial.add(pair)
             continue
-        if told == {None} and one["balance"] and one["balance"] == other["balance"]:
-            two_named.add(pair)
         if "posting" in told:
             full.add(pair)
         elif any(posting_prints.named_apart(left, right) for listed in (here, there) for turn, left in enumerate(listed) for right in listed[turn + 1:]):
@@ -2219,19 +2315,19 @@ def _numbers_apart(case_id):
         if both[0] is not both[1] and set().union(*(files[flow_id] for flow_id in both[0])).isdisjoint(
                 set().union(*(files[flow_id] for flow_id in both[1]))):
             asked.setdefault(frozenset(map(min, both)), pair)
-    # Where a balance never moves, or the amount came back within the day a row writes, it proves nothing.
-    nothing = import_reprints.told_nothing_by_balance(case_id, {flow_id for pair in two_named for flow_id in pair})
-    two_named = {pair for pair in two_named if nothing.isdisjoint(pair)}
-    # Two counterparties beside one balance: a row that has its own print in the other file, or is asked beside one, has none here.
-    met = defaultdict(set)
-    for pair in chain(single, asked.values()):
-        for flow_id, other in (pair, pair[::-1]):
-            met[flow_id] |= files[other]
-    for pair in sorted(two_named - single - set(asked.values()), key=lambda pair: sorted((_stable(rows[flow_id]), flow_id) for flow_id in pair)):
-        if all(met[flow_id].isdisjoint(files[other]) for flow_id, other in (pair, pair[::-1])):
-            asked[frozenset(pair)] = pair
-            for flow_id, other in (pair, pair[::-1]):
-                met[flow_id] |= files[other]
+    def named_two(one, other):
+        """Whether nothing but the counterparty tells the two apart: no number of one kind that differs, no other holder or book."""
+        here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
+        return (here and there and all(posting_prints.named_apart(left, right) and not import_reprints.meet_two_holders(left["own"], right["own"])
+                                       for left in here for right in there)
+                and not any(left["scope"] and right["scope"] and left["scope"] != right["scope"] for left in rows[one["id"]] for right in rows[other["id"]])
+                and not (_numbers_differ(rows[one["id"]], rows[other["id"]]) and _two_of_a_kind(
+                    kinds.get(one["id"]), kinds.get(other["id"]), issued=(one["id"] in vouched) != (other["id"] in vouched))))
+
+    timed = {flow_id for pair in chain(pairs, beside) for row in pair if (flow_id := row["id"]) not in minutes and row["trade_time"].time() != time.min}
+    found = {(min(one["id"], other["id"]), max(one["id"], other["id"])): (one, other) for one, other in chain(pairs, beside) if unopposed(one, other)}
+    for pair in _two_named(case_id, {pair: both for pair, both in found.items() if named_two(*both)}, rows, files, single, set(asked.values()), timed):
+        asked[frozenset(pair)] = pair
     partial = set(asked.values())
     shown = {flow_id for pair in single | partial for flow_id in pair}
     return single, partial, {flow_id: rows[flow_id] for flow_id in shown}
@@ -3485,9 +3581,9 @@ def _alike_listed(case_id, groups, pairs, cliques=()):
 
 def _alike_by_kind(case_id, groups, pairs, cliques=()):
     """``{couple of lists: the asked pairs one answer decides}`` for the couples ``pairs`` stand in, where two files write one
-    amount and side each under numbers of unlike kinds (``_two_of_a_kind``; coordinator ruling of 2026-12-29), or one second, amount, side
-    and balance each beside two counterparties. A list is what one table
-    writes under one own number. ``ALIKE_SHARE`` of either's rows in the days both cover stand in such a pair, each row in one alone: a
+    amount and side each under numbers of unlike kinds (``_two_of_a_kind``; coordinator ruling of 2026-12-29), or beside two
+    counterparties (``_two_named``). A list is what one table writes under one own number. ``ALIKE_SHARE`` of either's rows in the days
+    both cover are listed by both or stand in such a pair, each row in one alone: a
     row that may be either of two keeps its own question, as do the pairs of files that share fewer."""
     asked = {frozenset(pair) for group in groups if len(group["members"]) <= GROUP_LIMIT for pair in combinations(sorted(group["members"]), 2)
              if _pair_relation(group, *pair) is not None and not any(pair[0] in flows and pair[1] in flows for _, _, flows in cliques)}
@@ -3495,23 +3591,23 @@ def _alike_by_kind(case_id, groups, pairs, cliques=()):
         return {}
     stated, places = {}, defaultdict(set)
     for row in db.q_raw("""select f.id,f.self_account own,trim(coalesce(f.trade_no,'')) number,f.amount,coalesce(f.currency,'') currency,f.payer_account=f.self_account paid,
-              coalesce(f.trade_time_utc,f.trade_time) moment,f.balance,
+              coalesce(f.trade_time_utc,f.trade_time) moment,
               case when f.payer_account=f.self_account then f.payee_account else f.payer_account end other,
               case when f.payer_account=f.self_account then f.payee_name else f.payer_name end called,
               fs.source_id,r.member_path from ledger_book_flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in asked for flow_id in pair})]):
-        stated[row["id"]] = row["number"], (row["amount"], row["currency"], row["paid"]), (row["moment"], row["balance"]), {
+        stated[row["id"]] = row["number"], (row["amount"], row["currency"], row["paid"]), row["moment"], {
             "account": row["other"] if counterparty.given(row["other"]) else "", "name": row["called"] if counterparty.given(row["called"], name=True) else ""}
         places[row["id"]].add((row["source_id"], row["member_path"], row["own"]))
 
     def lists(pair):
-        """The two lists a pair of rows of one amount with two numbers, or with two counterparties and one balance, stands in, None for another pair."""
+        """The two lists a pair of rows of one amount and side with two numbers, or of one moment with two counterparties, stands in, None for another pair."""
         left, right = pair
         if (left not in stated or right not in stated or stated[left][1] != stated[right][1] or len(places[left]) != 1 or len(places[right]) != 1
                 or _number_text(stated[left][0], stated[right][0]) != "distinct" and not (
-                    stated[left][2] == stated[right][2] and stated[left][2][1] and posting_prints.named_apart(stated[left][3], stated[right][3]))):
+                    stated[left][2] == stated[right][2] and posting_prints.named_apart(stated[left][3], stated[right][3]))):
             return None
         (one,), (other,) = places[left], places[right]
         return frozenset((one, other)) if one[:2] != other[:2] else None
@@ -3522,20 +3618,13 @@ def _alike_by_kind(case_id, groups, pairs, cliques=()):
         if (couple := lists(pair)) in couples:
             found[couple].add(pair)
     kinds = _number_kinds(case_id, {flow_id for alike in found.values() for pair in alike for flow_id in pair})
-    days = defaultdict(Counter)
-    sources = sorted({place[0] for couple in found for place in couple})
-    for row in db.q_raw("""select distinct f.id,f.self_account own,f.trade_time::date as day,fs.source_id,r.member_path
-            from ledger_book_flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            where f.case_id=? and f.trade_time is not null and fs.source_id in (select unnest(?::varchar[]))""", [case_id, sources]) if sources else ():
-        days[row["source_id"], row["member_path"], row["own"]][row["day"]] += 1
-    whole = {}
+    whole, listed = {}, _common_rows(case_id, found)
     for couple, alike in found.items():
         alike = {pair for pair in alike if not _two_of_a_kind(*(kinds.get(flow_id) for flow_id in pair))}
         met = Counter(flow_id for pair in alike for flow_id in pair)
         alike = {pair for pair in alike if all(met[flow_id] == 1 for flow_id in pair)}
-        first, last = max(min(days[place]) for place in couple), min(max(days[place]) for place in couple)
-        if all(len(alike) >= ALIKE_SHARE * sum(count for day, count in days[place].items() if first <= day <= last) for place in couple):
+        ours, theirs, common = listed.get(couple, (0, 0, 0))
+        if alike and common + len(alike) >= ALIKE_SHARE * max(ours, theirs):
             whole[couple] = alike
     return whole
 
@@ -3587,7 +3676,7 @@ def _by_listing(case_id, groups, standing, cliques):
 
 
 def _covered(case_id, groups, standing, cliques, page):
-    """``{(left, right): {covers_rows, covers_accounts}}`` for the listed pairs whose answer decides other rows as well; no
+    """``{(left, right): {covers_rows, covers_accounts, covers_amounts}}`` for the listed pairs whose answer decides other rows as well; no
     accounts where it is two files that list them (``_alike_by_kind``)."""
     pairs = {frozenset((item["left_id"], item["right_id"])) for item in page}
     raw = {row["id"]: row["raw"] for row in db.q_raw("""select id,coalesce(nullif(raw_self_account,''),self_account) raw from ledger_book_flows
@@ -3595,8 +3684,11 @@ def _covered(case_id, groups, standing, cliques, page):
     found, listed = {}, [*_alike_listed(case_id, groups, pairs, cliques).values(), *_of_one_page(case_id, groups, pairs, cliques).values()]
     for alike in (*listed, *_alike_by_kind(case_id, groups, pairs, cliques).values()):
         if len(alike) > 1 and len({standing[pair][0] for pair in alike if pair in standing} & {"same", "separate"}) < 2:
+            amounts = {row["currency"]: format(row["amount"], "f") for row in db.q_raw("""select coalesce(currency,'') currency,sum(amount) amount
+                from ledger_book_flows where case_id=? and id in (select unnest(?::bigint[])) group by 1 order by 1""", [case_id, sorted(map(min, alike))])} if alike & pairs else {}
             for left, right in (sorted(pair) for pair in alike & pairs):
-                found[left, right] = {"covers_rows": len(alike), "covers_accounts": [*dict.fromkeys((raw[left], raw[right]))] if alike in listed else None}
+                found[left, right] = {"covers_rows": len(alike), "covers_accounts": [*dict.fromkeys((raw[left], raw[right]))] if alike in listed else None,
+                                      "covers_amounts": amounts}
     return found
 
 
@@ -4769,7 +4861,7 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None
             "items": [{"left": records[item["left_id"]], "right": records[item["right_id"]],
                        "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"],
                        **kept.get((item["left_id"], item["right_id"]), {"kept": None, "amount_difference": None}),
-                       **covered.get((item["left_id"], item["right_id"]), {"covers_rows": None, "covers_accounts": None})}
+                       **covered.get((item["left_id"], item["right_id"]), {"covers_rows": None, "covers_accounts": None, "covers_amounts": None})}
                       for item in page]}
 
 
