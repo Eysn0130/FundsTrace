@@ -171,7 +171,17 @@ def test_a_short_number_beside_the_main_account_joins_no_two_customers():
     assert [own for own, *_rest in ends(plan)] == [OWN, other]
     # Nor does a longer one that stands beside two main accounts.
     plan = read(["主账号", "账号", "对方账号"], [[OWN, "1000000001", A], [other, "1000000001", B]])
-    assert "1000000001" not in {own for own, *_rest in ends(plan)} or all("identity_conflict" in record["details"] for record in plan["records"])
+    assert [own for own, *_rest in ends(plan)] == [OWN, other]
+
+
+@pytest.mark.parametrize("cell", ["-", "无", ""])
+def test_a_total_line_or_a_cell_that_states_nothing_moves_no_statement_to_the_main_account(cell):
+    main = "1100990000000000077"
+    lines = [f"2024-03-01 09:30:05,100.25,贷,{OWN},{main},{A}", f"2024-03-02 09:30:05,40.00,借,{OWN},{main},{B}", f",140.25,,合计,,{cell}"]
+    plan = packed(lines, "交易时间,交易金额,借贷标志,账号,主账号,对方账号")
+    assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN]
+    plan = read(["账号", "主账号", "对方账号"], [[OWN, main, A], [cell, main, B], [OWN, main, A]])
+    assert [own for own, *_rest in ends(plan)] == [OWN, main, OWN]
 
 
 def test_a_main_account_that_differs_elsewhere_fills_no_blank_without_a_mark():
@@ -195,7 +205,14 @@ def test_what_a_bare_party_column_says_beside_another_is_asked_where_the_row_say
     plan = read(["账号", "对方户名", "对方"], [[OWN, "虚构甲", A], [OWN, "虚构乙", "虚构乙"]])
     assert [bool(question) for question in questions(plan)] == [True, False]
     plan = read(["账号", "对方账号", "对方"], [[OWN, A, A], [OWN, "", B]])
-    assert [bool(question) for question in questions(plan)] == [False, True]
+    assert [bool(question) for question in questions(plan)] == [False, True] and "空着" in questions(plan)[1]["reason"]
+    plan = read(["账号", "对方账号", "对方户名", "对方"], [[OWN, A, "虚构甲", A + ".0"], [OWN, B, "虚构乙", "虚*乙"]])
+    assert questions(plan) == [None, None]
+
+
+def test_a_name_with_a_few_figures_stays_a_name():
+    names = ["虚构甲", "虚构超市100123店", "虚构物业 2024-03"]
+    assert ends(read(["账号", "对方"], [[OWN, name] for name in names])) == [(OWN, "", name) for name in names]
 
 
 def packed(rows, headings="交易日期,交易时间,交易金额,借贷标志,账号,对方"):
@@ -211,6 +228,7 @@ def test_a_bare_party_is_judged_on_rows_with_a_packed_clock_too():
 
 @pytest.mark.parametrize("cells", [
     ["2024-01-05,05012024", "2024-01-06,06012024"], ["2024-01-05,01052024", "2024-01-06,01062024"], ["2024-01-05,05012024"],
+    ["2024-01-05,01050930", "2024-01-06,01061402"], ["2024-02-05,05093005", "2024-02-06,06140205"],
     ["2024-02-05,12345678", "2024-02-06,13000500"], ["2024-02-05,100000001", "2024-02-06,100000002"], ["2024-02-05,0.12500", "2024-02-06,0.5"]])
 def test_figures_that_may_be_no_clock_leave_the_row_its_day(cells):
     plan = packed([f"{cell},10.25,贷,{OWN},{A}" for cell in cells])
@@ -229,3 +247,10 @@ def test_a_posting_day_counts_whatever_clock_stands_with_it(headings, cells):
     plan = packed([f"{cells},10.25,贷,{OWN},{A}"], headings + ",交易金额,借贷标志,账号,对方账号")
     assert plan["stats"]["reason_counts"] == {"transaction_valid": 1}
     assert str(plan["rows"][0]["trade_time"]) == "2024-01-05 00:00:00"
+
+
+@pytest.mark.parametrize("cell", ["202401042330", "20240104 930", "0104233000", "2024.01.04 5", "2024010423", "240104233000"])
+def test_a_transaction_time_that_may_write_its_own_day_never_takes_the_posting_day(cell):
+    plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], "记账日期,交易时间,交易金额,借贷标志,账号,对方账号")
+    assert [str(row["trade_time"])[:10] for row in plan["rows"]] in ([], ["2024-01-04"])
+    assert plan["stats"]["accepted"] + plan["stats"]["unresolved"] == 1

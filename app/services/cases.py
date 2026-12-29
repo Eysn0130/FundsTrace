@@ -299,7 +299,8 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
 
 def _reading_notes(row):
     """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
-    and another own number the row writes (identity_complement)."""
+    another own number the row writes, and an own number taken from a column that
+    differs elsewhere (identity_complement)."""
     from app import identity_complement
 
     details = json.loads(row["details_json"] or "{}")
@@ -314,6 +315,8 @@ def _reading_notes(row):
     if others:
         notes.append("、".join(f"「{heading}」" for heading in others) + "写有另一个号码，本方账号取自"
                      + (f"「{taken}」" if taken and taken != "mapped_self_account" else "另一列"))
+    if any(mark.get("kind") == "unfilled" and mark.get("heading") == taken for mark in marks):
+        notes.append(f"本行本方账号一列空着，本方账号取自「{taken}」，本表其他行两者不同，请核对")
     return [f"{place}{note}。" for note in notes]
 
 
