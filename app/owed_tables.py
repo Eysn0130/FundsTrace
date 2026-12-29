@@ -149,7 +149,8 @@ def received(text):
 def held(rows, moved):
     """Whether the table itself shows that its balance is money held: a debt or another party's book closes as well with
     every way turned, and no list of their names is ever whole."""
-    return bool(rows[0].get("money") or all(fact.get("own_written") for fact in rows) and sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows)
+    return bool(rows[0].get("money") or all(fact.get("own_written") for fact in rows) and (
+                    rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows))
                 or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
 
@@ -173,6 +174,11 @@ def bank_columns(headers):
     """Whether the columns are those only a bank prints, or two that banks mostly print. A company numbers its entries too."""
     names = [_plain(name) for name in headers]
     return any(map(_BANK_ALONE.search, names)) or sum(bool(_BANK_COLUMN.search(name)) for name in names) >= 2
+
+
+def names_parties(headers):
+    """Whether a column names the other party: beside the holder's own number in each row, a bank's list of transfers."""
+    return any(re.search("对方|对手|对端|counterpart|beneficiary", _plain(name), re.I) for name in headers)
 
 
 def ledger_side(text):
@@ -398,7 +404,7 @@ def mirrored(facts, movements):
             if oppose > agree:
                 if agree * 10 <= oppose and own:
                     turned |= keys
-                elif agree * 10 <= oppose and not debt and not bank and (titled == DIARY or oppose >= 3 and held(rows, moved)):
+                elif agree * 10 <= oppose and not debt and not bank and (titled == DIARY or rows[0]["column"] and oppose >= 3 and held(rows, moved)):
                     turned |= keys
                 elif agree * 10 <= oppose and shown_debt or not rows[0]["column"]:
                     continue  # Flags have their own question (_flag_books).

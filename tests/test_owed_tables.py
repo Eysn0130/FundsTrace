@@ -375,6 +375,28 @@ def test_a_cash_book_with_one_amount_and_a_mark(client, make_case, title):
     assert waits == [] and ways == _truth(PLAIN)
 
 
+@pytest.mark.parametrize("told", ["proved", "one interest", "some steps fit"])
+def test_a_banks_mark_written_backwards_is_read_as_before(client, make_case, told):
+    """Every step and the quarterly interest against 借/贷: the balances decide, and nothing new is asked."""
+    interest = ("结息", "41.35", "3"), ("结息", "43.20", "6"), ("结息", "42.07", "9"), ("结息", "44.10", "12")
+    plain = ["9000.10", "-1200.40", "310.00", "-45.00", "-230.55", "-19.99", "640.00", "-88.80"]
+    moves = [found[:2] if (found := next((item for item in interest[:1 if told == "one interest" else 4] if item[2] == str(month)), None))
+             else ("转账", plain.pop(0) if plain else "77.70") for month in range(1, 13)]
+    rows = _rows(moves, start="50000.00")
+    marks = ["借" if Decimal(money) > 0 else "贷" for _, money in moves]
+    if told == "some steps fit":
+        marks[3:6] = ["贷", "借", "借"]
+    rows = [[f"2025-{number + 1:02d}-20", row[1], mark, *row[2:]] for number, (mark, row) in enumerate(zip(marks, rows))]
+    ways, waits, _, records, _ = _read(client, make_case, [["中国银行账户明细"], [f"账号：{OWN}"]], ["日期", "摘要", "借贷标志", "金额", "余额"], rows)
+    asked = [item for item in records.values() if table_amount_sign.QUESTION in item["details"]]
+    if told == "proved":
+        assert ways == _truth(moves) and not asked
+        assert table_amount_sign.BOOK_BASIS in {item["details"].get("direction_basis") for item in records.values()}
+        assert not any(item["details"].get("sign_convention") == owed_tables.OWN_CONVENTION for item in records.values())
+    else:
+        assert ways == _truth(moves) or asked
+
+
 FLAGS = [("出", "入"), ("付", "收"), ("支出", "收入")]
 
 

@@ -13348,7 +13348,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
         "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text),
-        "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"),
+        "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"), "parties": book.get("parties"),
         "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
                                           for item in candidates.get(field, ()) if "index" in item),
@@ -18775,7 +18775,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["bank"],
                                  "subject": owed_tables.subject_column(region_header),
                                  "money": owed_tables.names_money((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["money"],
-                                 "shop": owed_tables.shop_column(region_header), "exported": owed_tables.bank_columns(region_header),
+                                 "shop": owed_tables.shop_column(region_header), "exported": owed_tables.bank_columns(region_header), "parties": owed_tables.names_parties(region_header),
                                  "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
                                  "side": owed_tables.side_column(region_header, {
                                      item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
