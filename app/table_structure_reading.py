@@ -422,6 +422,11 @@ def _described_since(name):
     return _DESCRIBED_SINCE.get(name) or (25 if remark_heading(name) and not _read_before(name) else None)
 
 
+def newly_read_remark(name):
+    """Whether v25 is the first to read this heading, and it is a remark, not the bank's label of a kind (交易名称, 业务类型说明)."""
+    return _described_since(name) == 25 and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
+
+
 def _read_before(name):
     from .table_import import _ALIASES, _READING_FIELDS
     return name in _ALIASES["summary"] or name in _READING_FIELDS

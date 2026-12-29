@@ -192,9 +192,15 @@ def test_a_kind_without_a_direction_lends_none_to_the_rows_beside_it():
 
 
 @pytest.mark.parametrize("heading", ["摘要", "备注1", "附加信息", "资金用途", "转账附言"])
-@pytest.mark.parametrize("words", ["红冲", "冲 正", "冲　正", "红 冲", "撤 销", "已冲正", "冲正交易", "冲正-货款", "手续费冲正", "当日冲正", "冲正退款"])
+@pytest.mark.parametrize("words", ["红冲", "冲 正", "冲　正", "红 冲", "撤 销", "已冲正", "冲正交易", "冲正-货款", "手续费冲正", "当日冲正"])
 def test_a_reversal_written_out_takes_its_payment_back(heading, words):
     assert _pair(heading, words)[0] == [1]
+
+
+@pytest.mark.parametrize("heading,left", [("摘要", [1]), ("备注1", [1, 2, 3]), ("资金用途", [1, 2, 3])])
+def test_a_reversal_beside_a_refund_takes_nothing_out_in_a_remark_newly_read(heading, left):
+    """It may be the payer's word (review of 2026-12-29): both count."""
+    assert _pair(heading, "冲正退款")[0] == left
 
 
 @pytest.mark.parametrize("heading", ["摘要", "备注1", "附加信息"])

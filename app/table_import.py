@@ -3082,7 +3082,6 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
-            table_unseen_headings.read_reversing_note(sys.modules[__name__], headers, found, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
@@ -4426,8 +4425,9 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
-    if table_structure_reading.clocks_and_parties() and table_unseen_headings.carried_page(sys.modules[__name__], row, candidates,
-                                                                                              previous or bound.get("page_before")):
+    if table_structure_reading.clocks_and_parties() and (table_unseen_headings.carried_page(
+            sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
+            or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.clocks_and_parties() and table_unseen_headings.english_total(sys.modules[__name__], row):
@@ -9390,6 +9390,8 @@ def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
     cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
              if _told_by_remark(item, text := _text(_value(row, item)))]
+    if table_structure_reading.clocks_and_parties():  # 归还，冲销借款: what a payer writes takes no payment back.
+        cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell)]
     if _remarks_disagree(row, candidates):
         cells = [cell for cell in cells if not table_amount_sign.reversal(cell[1])]
     return "；".join(text for heading, cell in cells
@@ -11197,11 +11199,35 @@ _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
 _DAY_PACKED = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:[ T]+|(?<=日))(\d{8,12}|0?\.\d+)")
 
 
+# What a clock nobody can read may be written with (11时7*分, 晚上8点左右), v25; a word of anything else is none.
+_UNREAD_CLOCK = re.compile(r"[\d:：.\s*?？时時分秒点點钟上下中正午凌清早晨晚夜间半许約约左右前后apmAPMTZhH+'’\"”-]{1,20}")
+_SPOKEN_CLOCK = re.compile(r"(上午|早上|早晨|清晨|凌晨|中午|下午|傍晚|晚上|夜间|[ap]\.?m\.?)?\s*(\d{1,2})\s*(?:[:时時点點]\s*(\d{1,2})\s*(?:[:分]\s*(?:(\d{1,2})(?:\.\d+)?\s*秒?)?)?)\s*([ap]\.?m\.?)?", re.I)
+
+
+def _spoken_clock(text):
+    """The clock of 11时09分14秒, 11:14:17 PM or 下午2:05 as 11:09:14, 23:14:17 and 14:05, else "" (v25)."""
+    if (match := _SPOKEN_CLOCK.fullmatch(text)) is None or match[1] and match[5] or not (match[1] or match[5] or re.search("[时時点點]", text)):
+        return ""
+    half, hour, minute, second = (match[1] or match[5] or "").lower().replace(".", ""), int(match[2]), int(match[3]), int(match[4] or 0)
+    if half in ("pm", "下午", "傍晚", "晚上", "夜间", "中午"):
+        if half in ("晚上", "夜间") and hour in (12, *range(1, 5)) or hour == 0 and half != "中午":
+            return ""  # 晚上12点, 夜间2点: of which day?
+        hour += 12 if hour < 12 and not (half == "中午" and hour >= 11) else 0
+    elif half:
+        if hour > 12:
+            return ""
+        hour = 0 if hour == 12 and half in ("am", "凌晨") else hour
+    return f"{hour:02d}:{minute:02d}" + (f":{second:02d}" if match[4] else "") if hour < 24 and minute < 60 and second < 60 else ""
+
+
 def _plain_stamp(text):
     """A clock, or a day and its clock, in the spelling the readers know: full-width marks, several spaces, spaces about
     a colon, a clock that a workbook wrote as a number (93005.0, 093005.123), and one of five or six figures behind its
     day. Anything else comes back as it is."""
     plain = re.sub(r"\s*:\s*", ":", re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text))).strip()
+    if match := re.fullmatch(r"(?:(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) ?)?([^ ].*)", plain):
+        if spoken := _spoken_clock(match[2]):
+            return f"{match[1]} {spoken}" if match[1] else spoken
     day, clock = match.groups() if (match := re.fullmatch(
         r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) ?((?<= )\d{5,6}|(?:(?<= )\d{5}|\d{6})\.\d+|(?<= )[\d:.]*:[\d:.]*)", plain)) else ("", plain)
     if match := re.fullmatch(r"(\d{5,6})(?:\.(\d+))?", clock):
@@ -11329,6 +11355,7 @@ def _spells_this_day(text, day, near=0):
                for other in (day + dt.timedelta(days=apart) for apart in range(-near, near + 1)))
 
 
+_WHOLE_DAY = r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}"
 _FIGURES_BEHIND_DAY = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) (\d{5,6})(?:\.0+)?")
 
 
@@ -11479,7 +11506,7 @@ def _certain_times(row, candidates):
                 clock = _packed_clock(packed[2]) if item.get("packed_tail") else None
                 if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
-            elif (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None and not (
+            elif (day := _DAY_THEN.fullmatch(text) or clocks and re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) and _time(text) is None and _time(day[1]) is not None and not (
                     table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
@@ -11494,7 +11521,7 @@ def _certain_times(row, candidates):
         for field in fields:
             for item in kept[field]:
                 text = _text(_value(row, item))
-                if (item.get("time_format") or not text or _marked_clock(item, text) or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
+                if (item.get("time_format") or not text or _marked_clock(item, text) or not (_NO_CLOCK.fullmatch(text) or clocks and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
@@ -11528,7 +11555,7 @@ def _unread_clock(row, candidates):
     for field in ("time_part", "trade_time"):
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)).strip() if not item.get("time_format") else ""
-            if not re.search(r"\d", text) or _marked_clock(item, text):
+            if not re.search(r"\d", text) and not (table_structure_reading.clocks_and_parties() and re.search("[时時点點午晚晨夜*?？]", text) and _UNREAD_CLOCK.fullmatch(text)) or _marked_clock(item, text):
                 continue
             if any(map(item.get, _DAY_MARKS)) and _day_figures(row, item):
                 if not item.get("day_number") or not text.partition(".")[2].strip("0"):
@@ -11538,8 +11565,10 @@ def _unread_clock(row, candidates):
                 return text
             if table_structure_reading.clocks_and_parties() and (match := _FIGURES_BEHIND_DAY.fullmatch(_plain_spaces(text))):
                 return match[2]  # Its row counts by the day: the figures were read as no clock.
+            if _time(_plain_stamp(text)) is not None and not _date_only(_plain_stamp(text)) or table_financial.clock(_plain_stamp(text)) is not None:
+                continue
             tail = match[2] if (match := _DAY_PACKED.fullmatch(text)) else text[len(day[1]):].strip(" T.") if (
-                day := _DAY_THEN.fullmatch(text)) else text if (
+                day := _DAY_THEN.fullmatch(text) or re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) else text if (
                 field == "time_part" or _norm(item.get("source_name", "")) in _CLOCK_HEADERS) else ""
             if tail and not _writes_a_day(text) and table_financial.clock(tail) is None and _plain_clock(tail) is None and not (
                     item.get("packed_tail") and _packed_clock(tail)):
@@ -11763,7 +11792,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         stated_status = [*(_text(_value(row, item)) for item in status_candidates),
                          *(_text(row[index]) for index, _heading in amount_sign.get("status_columns", ()) if index < len(row))]
 
-        codes, coded_outcomes, bare_codes = amount_sign.get("legend") or ({}, {}, {})
+        codes, coded_outcomes, open_legend, own_codes, bare_codes, moved = amount_sign.get("legend") or ({}, {}, {}, {}, {}, False)
 
         def reported(text):
             # A status I or A that the source says nothing about is no record of the outcome.
@@ -11781,13 +11810,19 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # one code alone the others are read as ever where the heading names an outcome.
             places = [*(item["index"] for item in status_candidates), *(index for index, _ in amount_sign.get("status_columns", ()))]
             told = {index: _text(row[index]) if index < len(row) else "" for index in coded_outcomes}
-            taken = {index for index, text in told.items() if index not in places or len(codes) > 1 or codes.get(text.strip().upper())}
+            of = lambda index: own_codes.get(index, codes)
+            taken = {index for index, text in told.items() if index not in places or len(of(index)) > 1 or of(index).get(text.strip().upper())}
             cells = [cell for cell, index in zip(cells, places) if index not in taken]
-            cells += [("交易状态", table_unseen_headings.outcome(codes, text), "state") for index, text in told.items() if index in taken]
+            cells += [("交易状态", table_unseen_headings.outcome(of(index), text), "state") for index, text in told.items() if index in taken]
+            if moved and any(table_unseen_headings.fails(sys.modules[__name__], of(index), told[index]) for index in taken):
+                cells.append(("交易状态", "交易成功", "state"))  # The balance moved by the amount: the code does not take the payment out.
+        # A legend that names no column of this table may still mean this one (现转标志 0, 1): what it calls failed counts and asks.
+        if any(index < len(row) and table_unseen_headings.fails(sys.modules[__name__], codes, _text(row[index])) for index in open_legend):
+            cells.append(("交易状态", table_unseen_headings.outcome({}, next(_text(row[index]) for index in open_legend if index < len(row))), "state"))
         # A few bare codes on every payment that nothing explains (核对码 1, 2) may say that some of them failed.
-        bare_codes = {index: heading for index, heading in bare_codes.items() if index not in coded_outcomes}
+        bare_codes = {index: heading for index, heading in bare_codes.items() if index not in coded_outcomes and index not in open_legend}
         cells += [("交易状态", table_unseen_headings.outcome({}, _text(row[index]) if index < len(row) else ""), "state") for index in bare_codes]
-        status_places += [(index, heading) for index, heading in (*coded_outcomes.items(), *bare_codes.items()) if (index, heading) not in status_places]
+        status_places += [(index, heading) for index, heading in (*coded_outcomes.items(), *open_legend.items(), *bare_codes.items()) if (index, heading) not in status_places]
         for index, heading in amount_sign.get("report_columns", ()):
             if index in coded_outcomes or index in bare_codes:
                 continue
@@ -18028,8 +18063,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     status_unexplained = exported_codes and not table_status.explains_codes(
         cell for sheet in sheets for row in sheet["rows"] for cell in row or () if isinstance(cell, str)) and not any(
         _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
-    outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
-        sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
+    legend_lines = table_unseen_headings.legend_cells(
+        sys.modules[__name__], sheets) if exported_codes and table_structure_reading.clocks_and_parties() else []
+    outcome_codes, outcome_names = table_unseen_headings.legend(sys.modules[__name__], legend_lines), table_unseen_headings.legend_names(legend_lines)
+    if outcome_codes and posting_evidence is not None:
+        posting_evidence.legends = {cell: table_unseen_headings.beside_legend(cell) for cell in legend_lines}
     coded_columns, carried_days, opened_books = {}, {}, {}
     unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.clocks_and_parties() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
@@ -18901,10 +18939,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 if exported_codes and table_structure_reading.clocks_and_parties() and header_no is not None and (day := _carried(
                         carried_days, (sheet["path"], header_line := document["header_rows"][-1] if document["header_rows"] else header_no + 1),
-                        lambda: table_unseen_headings.carried_days(sys.modules[__name__], raw_rows, header_line, candidates)).get(index)):
+                        lambda: table_unseen_headings.carried_days(sys.modules[__name__], raw_rows, header_line, candidates)
+                        or table_unseen_headings.days_below(sys.modules[__name__], raw_rows, header_line, candidates)).get(index)):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
-                        {**item, "source_component": day[0]} for item in row_money_candidates["trade_time"]]}
-                    structure_notes["time"] = f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上"
+                        {**item, "source_component": day[0]} if at == 0 else item for at, item in enumerate(row_money_candidates["trade_time"])]}
+                    structure_notes["time"] = f"本行没有写日期，按第 {day[1]} 行的日期 {day[0][:10]}：原表把日期写在同一天交易的末尾" if day[1] > index else (
+                        f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上")
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
@@ -18935,11 +18975,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
-                                 "legend": (outcome_codes, _carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
-                                                                    lambda: table_unseen_headings.legend_columns(
-                                                                        sys.modules[__name__], headers, candidates, raw_rows, outcome_codes)),
+                                 "legend": (outcome_codes, *_carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
+                                                                     lambda: table_unseen_headings.legend_columns(
+                                                                         sys.modules[__name__], headers, candidates, raw_rows, outcome_codes, outcome_names)),
                                             unsaid.region(sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows)["codes"]
-                                            if unsaid else {}),
+                                            if unsaid else {},
+                                            bool(coded_columns[sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0][0]) and index - 1 in _carried(
+                                                coded_columns, (sheet["path"], "moved", document["header_rows"][-1] if document["header_rows"] else 0),
+                                                lambda: table_unseen_headings.moved_lines(sys.modules[__name__], candidates, raw_rows))[0]),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,

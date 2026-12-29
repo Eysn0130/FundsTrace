@@ -31,12 +31,15 @@ _NAMES_OWN = re.compile(r"户名|戶名|账号|帐号|賬號|卡号|账户|帐�
 _NUMBER = re.compile(r"(?<!\d)\d{10,25}(?!\d)")
 _COLON_CLOCK = re.compile(r"(?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?")
 # A clock of something else than the payment or its booking.
-_OTHER_CLOCK = re.compile(r"打印|查询|导出|下载|制表|更新|创建|申请|预约|营业|到期|截止|反馈|登[录陆]|提交|受理|处理|复核|授权|时长|耗时|时差|"
-                          r"print|quer|export|updat|creat|expir|duration|elapsed", re.I)
 _VALUE_DAY = re.compile(r"清算|交收|起息|计息|value|settle", re.I)
 _PLAIN_CLOCK = frozenset(("时间", "時間", "时刻", "時刻", "时分秒", "time", "clock"))
 _CLOCK_OF_THE_PAYMENT = re.compile(r"交易|发生|业务|转账|支付|付款|transaction|trade|txn|trx", re.I)
 _CLOCK_OF_THE_BOOKING = re.compile(r"[入记过]?[账帐]|会计|清算|结算|起息|posting|booking|value|settle", re.I)
+# What the clock a bank writes for a payment may be called. Any other clock (审批时间, 录入时间, 上传时间) is of other work.
+_OF_THE_PAYMENT = re.compile(
+    r"(?:(?:交易|发生|發生|业务|業務|转[账帐]|轉賬|汇款|匯款|支付|付款|收款|到[账帐]|成交|消费|工作|具体|当日|[入记記登过過][账帐賬帳]|会计|核算|银行|主机|系统)*"
+    r"(?:日期?)?(?:时间|時間|时刻|時刻|时分秒?|時分秒?|钟点|时钟)戳?|"
+    r"(?:transaction|trans|trade|txn|trx|tran|posting|booking|book|entry|payment|pay)?[\s_.-]*(?:date)?[\s_.-]*(?:time|clock|hms)(?:[\s_.-]*(?:hms|stamp))?)", re.I)
 _BOOKING_ROLES = {"posting", "receipt", "settlement"}
 
 
@@ -227,9 +230,13 @@ def _one_book(parser, found, lines):
     return sum(crosses for crosses, *_ in pairs) >= 2 and any(all(pair[1] == pair[at] for pair in pairs) for at in (2, 3))
 
 
+_A_CHARGE = re.compile(r"(?<!消)[费費]|佣金|税|稅|(?<![a-z])(?:fees?|charges?|commissions?|tax(?:es)?|vat|duty)(?![a-z])", re.I)
+
+
 def read_net(headers, parser, found, dated):
     """Read the column whose sums move the balance where no heading of money is known: gross less fee is net in every
-    row, and the balance runs on by the net. The figures prove it, whatever the columns are called."""
+    row, and the balance runs on by the net. The column taken off must be named as a charge: principal, interest and
+    total add up as well, and which of them was paid no figure says."""
     if any(found.get(field) for field in _TAKEN["amount"]) or len(found.get("balance", ())) != 1:
         return
     rows, [after] = dated(), found["balance"]
@@ -255,8 +262,9 @@ def read_net(headers, parser, found, dated):
         for item, net in columns.values():
             if all(net) and moves in (net[1:], net[:-1]):
                 for _gross, gross in columns.values():
-                    for _fee, fee in columns.values():
-                        if gross != net and any(fee) and all(one - two == three for one, two, three in zip(gross, fee, net)):
+                    for charge, fee in columns.values():
+                        if gross != net and any(fee) and _A_CHARGE.search(unicodedata.normalize("NFKC", parser._text(headers[charge["index"]]))) and all(
+                                one - two == three for one, two, three in zip(gross, fee, net)):
                             yield item
     proved = {item["index"]: item for item in nets()}
     if len(proved) == 1:
@@ -284,7 +292,9 @@ def carried_days(parser, rows, header, candidates):
     """{line: (day, the line that writes it)} of the payments of a book that writes each day once, on its first payment.
 
     The balances must run on over every such row, from one written balance to the next. A table that writes one day on
-    two payments in a row writes every day, and its blank cell is a gap; so is a single blank cell, which proves no habit."""
+    two payments in a row writes every day, and its blank cell is a gap; so is a single blank cell, which proves no habit.
+    Where the first payment has no day, the day may stand on the last row of its group, and where another column of days
+    (起息日) moves below one day, it does not hold for them: nothing is filled."""
     times, balances = candidates.get("trade_time", ()), candidates.get("balance", ())
     split = [candidates.get(field, ()) for field in ("income_amt", "expense_amt")]
     if (len(times) != 1 or len(balances) != 1 or "index" not in times[0] or times[0].get("time_format") or candidates.get("time_part")
@@ -298,7 +308,7 @@ def carried_days(parser, rows, header, candidates):
             balance = money(row, balances[0])
         if written:
             break
-    found, open_rows, moved, day, days, blanks = {}, [], Decimal(0), None, [], 0
+    found, open_rows, moved, day, days, blanks, beside = {}, [], Decimal(0), None, [], 0, {}
     for line, row in enumerate(rows[header:], header + 1):
         if not row or not any(parser._text(cell).strip() for cell in row):
             continue
@@ -317,15 +327,94 @@ def carried_days(parser, rows, header, candidates):
                 return {}
             day = stamp.date().isoformat(), line
             days.append(stamp.date())
+        elif day is None and not days:
+            return {}
         else:
             blanks += 1
             open_rows.append((line, day))
+        for index, cell in enumerate(row):
+            if index != times[0]["index"] and parser._date_only(cell) and (other := parser._posted_day(cell)) is not None:
+                if stamp is None and beside.get(index, other) != other:
+                    return {}
+                beside[index] = other
         moved += (into or 0) - (out or 0)
         if after is not None:
             if balance is not None and balance + moved == after:
                 found.update((at, told) for at, told in open_rows if told)
             balance, moved, open_rows = after, Decimal(0), []
     return found if blanks > 1 and len(set(days)) == len(days) else {}
+
+
+_DAY_ABOVE = re.compile(r"以上(?:各[笔行])?(?:均?[为是系])?\s*(\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?)\s*的?(?:交易|明细|流水|记录|发生额|账务)?(?:明细|记录)?\s*[。.]?")
+_CLOCK_ONLY = re.compile(r"([01]?\d|2[0-3])[:：]([0-5]\d)(?:[:：]([0-5]\d))?")
+
+
+def days_below(parser, rows, header, candidates):
+    """{line: (day and clock, the line that writes the day)} of the payments of a book that writes each day at the end
+    of its group: on the group's last payment, or on a line of its own below it (以上为 2025-02-06 交易).
+
+    On the last payment it is proved by the clocks: they never fall inside a group and fall after a day at least twice,
+    which no day on a group's first payment would leave so, while the balances run on over every row. Without that the
+    place isn't known and the rows wait."""
+    times, balances = candidates.get("trade_time", ()), candidates.get("balance", ())
+    split = [items[0] for field in ("income_amt", "expense_amt", "amount") if (items := candidates.get(field, ()))]
+    clocks = candidates.get("time_part", ())
+    if len(times) == 2 and not clocks and all("index" in item for item in times):  # 交易日期 beside 交易时间.
+        times, clocks = times[:1], times[1:]
+    clocks = clocks or times
+    if len(times) != 1 or "index" not in times[0] or times[0].get("time_format") or len(clocks) != 1 or "index" not in clocks[0] or not split:
+        return {}
+    cell = lambda row, item: parser._text(parser._value(row, item)).strip()
+    money = lambda row, item: parser._money(parser._value(row, item), item)[0] if cell(row, item) else None
+    apart = clocks[0] is not times[0]
+    groups, days, open_rows, told_by_line, before = [], [], [], False, None
+    runs = len(balances) == 1 and len(split) == 2 and not candidates.get("amount")
+    for line, row in enumerate(rows[header:], header + 1):
+        written = [text for value in row or () if (text := parser._text(value).strip())]
+        if not written:
+            continue
+        if names_the_day_above(parser, row):
+            above = _DAY_ABOVE.fullmatch(unicodedata.normalize("NFKC", written[0]))
+            stamp = parser._posted_day(re.sub(r"\s", "", above[1]))
+            if stamp is None or not open_rows or groups and not told_by_line:
+                return {}
+            told_by_line = True
+            groups, days, open_rows = [*groups, (line, open_rows)], [*days, stamp], []
+            continue
+        if len(row) <= max(item["index"] for item in (*times, *clocks, *split)):
+            continue
+        sums = [money(row, item) for item in split]
+        if not any(sums):
+            continue
+        text = cell(row, times[0])
+        clock = _CLOCK_ONLY.fullmatch(unicodedata.normalize("NFKC", cell(row, clocks[0])))
+        if clock is None:
+            return {}
+        if runs:
+            after = money(row, balances[0])
+            runs = after is not None and (before is None or before + (sums[0] or 0) - (sums[1] or 0) == after)
+            before = after
+        open_rows.append((line, tuple(int(part or 0) for part in clock.groups())))
+        if apart and text:
+            stamp = parser._posted_day(parser._value(row, times[0]))
+            if stamp is None or told_by_line:
+                return {}
+            groups, days, open_rows = [*groups, (line, open_rows)], [*days, stamp], []
+    if len(groups) < 2 or any(later <= earlier for earlier, later in zip(days, days[1:])) or any(
+            one[1] > two[1] for _line, group in groups for one, two in zip(group, group[1:])):
+        return {}
+    if not told_by_line:
+        falls = sum(group[-1][1] > following[0][1] for (_a, group), (_b, following) in zip(groups, groups[1:]))
+        if not runs or open_rows or len(groups[0][1]) < 2 or falls < 2:
+            return {}
+    return {at: (day.strftime("%Y-%m-%d") + ("" if apart else " {:02d}:{:02d}:{:02d}".format(*clock)), line)
+            for (line, group), day in zip(groups, days) for at, clock in group if at != line}
+
+
+def names_the_day_above(parser, row):
+    """Whether a line says only of which day the payments above it are (以上为 2025-02-06 交易)."""
+    written = [text for cell in row or () if (text := parser._text(cell).strip())]
+    return len(written) == 1 and bool(_DAY_ABOVE.fullmatch(unicodedata.normalize("NFKC", written[0])))
 
 
 def english_total(parser, row):
@@ -345,12 +434,15 @@ def holder_and_number(rows, text):
         return None
     [(at, [(first, name), (second, number)])] = found
     if (not re.fullmatch(r"\d{12,23}", number) or _identity_card(number) or re.search(r"[\d:]", name) or not 2 <= len(name) <= 60
-            or _NO_HOLDER.search(name)):
-        return None
+            or _NO_HOLDER.search(name) or len(number) == 12 or _A_BANK.search(name)):
+        return None  # Twelve digits are a bank's code (联行号), and what stands beside a branch is its own number.
     return ({"row": at, "column": first, "value": name, "label": "户名"}, {"row": at, "column": second, "value": number, "label": "账号"})
 
 
 _NO_HOLDER = re.compile(r"号|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
+
+
+_A_BANK = re.compile("银行|銀行|支行|分行|营业[部厅室]|營業[部廳]|网点|網點|分理处|储蓄所|信用社|信用联社|农商行|邮储|bank|branch", re.I)
 
 
 def _identity_card(number):
@@ -360,7 +452,7 @@ def _identity_card(number):
 
 
 _NAMES_CLOCK = re.compile(r"时间|時間|时刻|時刻|时分|钟|(?<![a-z])(?:time|clock|hms)(?![a-z])|time$", re.I)
-_NAMES_A_SUM = re.compile(r"存|额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
+_NAMES_A_SUM = re.compile(r"资金|資金|款|存|额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
 
 
 def _bare_clock(parser, text):
@@ -506,7 +598,9 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     rows = dated()
     clocks = _clock_columns(parser, rows, headers, found)
     names = [parser._norm(parser._text(header)) for header in headers]
-    clocks = [index for index in clocks if not _OTHER_CLOCK.search(names[index])]
+    # The clock of a day bears its name (清算时间 beside 清算日期), or one a payment's own clock bears.
+    stems = {_stem(names[item["index"]]) for item in items if item["index"] not in clocks and item["index"] < len(names)} - {""}
+    clocks = [index for index in clocks if _OF_THE_PAYMENT.fullmatch(names[index]) or _stem(names[index]) in stems]
     if len(clocks) != 1:
         return
     [clock] = clocks
@@ -545,7 +639,6 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
 
 # Columns of places, banks and shops: a word of a reversal in their names says nothing of the payment.
 _PLACE = re.compile(r"网点|網點|机构|機構|[支分银总]行|銀行|行[名号]|柜[员台面]|地$|地[区点址]|城市|省|国家|商户|商家|商店|branch|bank|teller|address|city|place|location|country|merchant|shop", re.I)
-_NO_NOTE = re.compile(r"[账帐卡]号|户名|余额|金额|日期|时间|币种|状态|标[志识记]|是否|流水|网点|柜员|机构|编号|代码", re.I)
 
 
 # 柜员备注, 网点附言, 商户说明: a remark, whoever or whatever it is about.
@@ -563,26 +656,8 @@ def _own_words(heading):
     return _PLACE.sub("", heading) if _NOTE_END.search(heading) else heading
 
 
-def read_reversing_note(parser, headers, found, dated):
-    """Read a second column of text as a remark where it writes a reversal of a payment that the rows would hide."""
-    from .sheet_statements import names_someone
-    summary = found.get("summary", ())
-    if len(summary) != 1:
-        return
-    placed = {item["index"] for items in found.values() for item in items if "index" in item}
-    named = {index for index, _heading in (*parser._status_columns(headers)[0], *((index, "") for index in (
-        *parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers))))}
-    sign = parser.table_amount_sign
-    for index, header in enumerate(headers):
-        name = _own_words(parser._norm(parser._text(header)))
-        if index in placed or index in named or not name or _NO_NOTE.search(name) or _PLACE.search(name) or _TAKEN_BACK.search(name) or names_someone(name):
-            continue
-        if any(sign.reversal(text) or sign.offset(text) for row in dated() if (text := parser._text(row[index]).strip())):
-            found["summary"] = [*found["summary"], {**summary[0], "index": index, "basis": parser.table_structure_reading.SYNONYM_BASIS}]
-
-
 # A code and its meaning as a legend writes them: A=交易成功；D=交易未成功, "E102"表示失败.
-_MEANS = r"[\"'“”‘’]?\s*(?:=|:|-{1,2}|—{1,2}|表示|代表|为|是)\s*"
+_MEANS = r"(?:[\"'“”‘’]?\s*(?:=|:|-{1,2}|—{1,2}|表示|代表|为|是)\s*|[\"'“”‘’]?\s+(?=(?:交易|处理|已|未|不)*(?:成功|失败|入账|到账|撤销|退回|成交)))"
 _LEGEND = re.compile(rf"(?<![0-9A-Za-z.])(?<!\d:)([0-9A-Za-z]{{1,8}}){_MEANS}((?:(?![;。|\n]|[,，、\s/][\"'“‘]?[0-9A-Za-z]{{1,8}}{_MEANS}).)+)")
 
 
@@ -595,6 +670,7 @@ def legend(parser, cells):
         for code, meaning in _LEGEND.findall(text):
             # What the code means stands first; what follows explains it (D=交易未成功，资金未划转) or speaks to the reader.
             code, meaning = code.upper(), re.split("[,，]", meaning.strip(" \"'“”‘’,，、()"))[0].strip(" \"'“”‘’()")
+            meaning = re.sub("^被?(?:退回|拒绝)(?=未)", "", meaning)  # 被退回未入账
             if meaning and parser.table_status.status([("交易状态", meaning, "state")]) in {"counted", "not_happened"}:
                 outcomes.add(code)
             found[code] = "" if found.get(code, meaning) != meaning else meaning
@@ -604,6 +680,11 @@ def legend(parser, cells):
 _OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤销|冲|fail|succ|reject|declin|cancel|revers|void", re.I)
 
 
+def beside_legend(cell):
+    """What a line that explains codes says besides: 0=失败，本表均未入账 still speaks of the table."""
+    return _LEGEND.sub(lambda found: "，".join(re.split("[,，]", found[2])[1:]), unicodedata.normalize("NFKC", cell))
+
+
 def legend_cells(parser, sheets):
     """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
     return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
@@ -611,22 +692,68 @@ def legend_cells(parser, sheets):
                 unicodedata.normalize("NFKC", cell)) and not any(parser._time(other) is not None for other in row if other not in (None, ""))]
 
 
-def legend_columns(parser, headers, candidates, rows, codes):
-    """The columns whose cells are codes of the legend, but for a few it leaves out: {column: heading}."""
-    if not codes:
-        return {}
+def legend_names(cells):
+    """What the legend lines say before their first code (交易状态：A=成功；D=失败): the column they stand for, if they name one."""
+    return tuple(name for cell in cells if (found := _LEGEND.search(text := unicodedata.normalize("NFKC", cell)))
+                 and (name := re.sub(r"[\s:'\"“”‘’()]", "", text[:found.start()])))
+
+
+def legend_columns(parser, headers, candidates, rows, codes, names=()):
+    """({column: heading} of the columns the legend stands for, {column: heading} of those it only may stand for,
+    {column: codes} of the headings that explain their own: 处理结果（Y为已入账，F为未入账）).
+
+    A legend belongs to a column whose own heading speaks of success or state, or that the legend names, or whose
+    failing codes stand on the very rows whose balance does not move. Where the table has no such column, another one
+    whose cells are the legend's codes (现转标志 0, 1) takes nothing out: it asks."""
+    own = {index: said for index, header in enumerate(headers) if "(" in (text := unicodedata.normalize("NFKC", parser._text(header)))
+           and (said := legend(parser, [text.partition("(")[2]])) and parser.table_status.outcome_heading(text.partition("(")[0].strip())}
+    if not codes and not own:
+        return {}, {}, {}
     placed = {item["index"] for field, items in candidates.items() if field != "status" for item in items if "index" in item}
-    found = {}
+    states = {item["index"] for item in candidates.get("status", ()) if "index" in item} | {
+        index for index, heading in enumerate(headers) if parser.table_status.outcome_heading(parser._text(heading))} | own.keys()
+    found, open_columns, lines = {}, {}, None
     for index, header in enumerate(headers):
         if index in placed:
             continue
-        cells = Counter(text.upper() for row in rows if row and index < len(row) and any(
+        said = own.get(index, codes)
+        written = [(at, text.upper()) for at, row in enumerate(rows) if row and index < len(row) and any(
             parser._posted_day(parser._value(row, item)) is not None for item in candidates.get("trade_time", ()))
-            if (text := parser._text(row[index]).strip()))
-        known = sum(count for text, count in cells.items() if text in codes)
-        if known and (2 * known >= sum(cells.values()) or len(codes) == 1 and all(re.fullmatch("[0-9A-Z]{1,8}", text) for text in cells)):
-            found[index] = parser._text(header) or f"第{index + 1}列"
-    return found
+            if (text := parser._text(row[index]).strip())]
+        cells = Counter(text for _at, text in written)
+        known = sum(count for text, count in cells.items() if text in said)
+        if known and (2 * known >= sum(cells.values()) or len(said) == 1 and all(re.fullmatch("[0-9A-Z]{1,8}", text) for text in cells)):
+            heading = parser._text(header)
+            belongs = index in states or len(name := re.sub(r"\s", "", unicodedata.normalize("NFKC", heading))) > 1 and any(name in line for line in names)
+            if not belongs and not states:
+                moved, still = lines = lines or moved_lines(parser, candidates, rows)
+                failed = {at for at, text in written if fails(parser, said, text)}
+                belongs = bool(failed) and failed <= still and len(rest := {at for at, _text in written} - failed) > 1 and not rest & still and len(rest - moved) < 2
+            (found if belongs else open_columns)[index] = heading or f"第{index + 1}列"
+    return found, {} if found or states else open_columns, own
+
+
+def moved_lines(parser, candidates, rows):
+    """(the lines whose balance moved by exactly their amount, those whose balance stands where it stood), read in the
+    one order in which more of the balances run on."""
+    balances, amounts = candidates.get("balance", ()), [item for field in ("amount", *_SIDES) for item in candidates.get(field, ())]
+    if len(balances) != 1 or not amounts or "index" not in balances[0]:
+        return frozenset(), frozenset()
+    figure = lambda row, item: parser._money(parser._value(row, item), item)[0] if parser._text(parser._value(row, item)).strip() else None
+    lines = [(at, sums[0], balance) for at, row in enumerate(rows) if row and (balance := figure(row, balances[0])) is not None
+             and len(sums := [abs(money) for item in amounts if (money := figure(row, item))]) == 1]
+    steps = list(zip(lines, lines[1:]))
+    orders = [({row[0] for row, other in pairs if abs(row[2] - other[2]) == row[1]}, {row[0] for row, other in pairs if row[2] == other[2]})
+              for pairs in ([(after, before) for before, after in steps], steps)]
+    (down, _), (up, _) = orders
+    if len(down) == len(up):
+        return frozenset(down & up), frozenset()
+    return tuple(map(frozenset, orders[len(up) > len(down)]))
+
+
+def fails(parser, codes, text):
+    """Whether the legend says that a payment with this code did not go through."""
+    return bool(meaning := codes.get(text.strip().upper())) and parser.table_status.status([("交易状态", meaning, "state")]) != "counted"
 
 
 def outcome(codes, text):
@@ -728,7 +855,7 @@ class Unsaid:
             item["index"] for field in ("summary", "remarks") for item in candidates.get(field, ()) if "index" in item}
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "net": set(), "rows": [], "lost": (), "told": [],
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "net": set(), "said": set(), "rows": [], "lost": (), "told": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
@@ -741,9 +868,16 @@ class Unsaid:
             payments = [row for row in rows if row and len(row) == len(headers) and any(
                 parser._posted_day(parser._value(row, item)) is not None for item in candidates["trade_time"])]
             # A remark that is read tells of 冲正 and 撤销 to the rules, and of 取消, 撤单 and 作废 to nobody.
+            sign = parser.table_amount_sign
             for item in candidates.get("summary", ()):
-                says = _taken_back if item.get("remark") else _called_off
-                if "index" in item and any(says(parser._text(row[item["index"]])) for row in payments):
+                if "index" in item and any(sign.customers_sentence(key[1][item["index"]], parser._text(row[item["index"]])) for row in payments):
+                    found["said"].add(item["index"])
+                says = partial(_told_of, sign, _taken_back if item.get("remark") else _called_off)
+                if "index" in item and item["index"] in found["said"]:
+                    found["words"].append(item["index"])
+                    found["net"].add(item["index"])
+                    found["read"][item["index"]] = partial(_said, sign, key[1][item["index"]]), key[1][item["index"]]
+                elif "index" in item and any(says(parser._text(row[item["index"]])) for row in payments):
                     found["words"].append(item["index"])
                     found["read"][item["index"]] = says, key[1][item["index"]]
             # 冲正 under 交易状态 or 交易结果 is no outcome the status rules know: its row counted without a word.
@@ -799,7 +933,7 @@ class Unsaid:
         if region["words"]:
             told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (self._told,))[0](text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
-                                   payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
+                                   payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", str(result.get("trade_time") or "")[:10], told))
             if told and (told[0] in region["lost"] or told[0] in region["net"] and _reversing(self.parser, told[1])):
                 region["told"].append((record, told))
 
@@ -838,7 +972,7 @@ class Unsaid:
             if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
-            for record, told, other in _returns(region["rows"]):
+            for record, told, other in _returns(region["rows"], sign):
                 index, text = told
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
@@ -848,7 +982,20 @@ class Unsaid:
             for record, (index, text) in region["told"]:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
-                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.UNREAD_REVERSAL_REASON, field="status"))
+                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.SENTENCE_REASON if index in region["said"] else status.UNREAD_REVERSAL_REASON, field="status"))
+
+
+def _of_else(sign, text):
+    """A sentence that calls off something else; but an order cancelled and paid back is a payment of its own."""
+    return sign.speaks_of_else(text) and not (re.search("退款|退货|退貨|退订", text) and not re.search("[冲沖]|撤[销銷]", text))
+
+
+def _told_of(sign, says, text):
+    return says(text) or _of_else(sign, text)
+
+
+def _said(sign, heading, text):
+    return _called_off(text) or _of_else(sign, text) or sign.customers_sentence(heading, text)
 
 
 def _taken_back(text):
@@ -875,19 +1022,29 @@ def _names_a_party(heading):
     return names_someone(heading)
 
 
-def _returns(rows):
+def _near(day, other):
+    from .table_amount_sign import ADJACENT_DAYS
+    try:
+        return abs((dt.date.fromisoformat(day) - dt.date.fromisoformat(other)).days) <= ADJACENT_DAYS
+    except ValueError:
+        return True
+
+
+def _returns(rows, sign):
     """(record, (column, text), record) of each payment a column says was taken back and the nearest one that fits it:
-    the same account, amount, currency and other party, the other way."""
+    the same account, amount, currency and other party, the other way. Beside a sentence that calls off something else
+    (an order, a debt) one of any party asks, a week away at most."""
     taken, books = set(), {}
     if any(row[-1] for row in rows):
-        for at, (_record, *book, _number, _name, _told) in enumerate(rows):
+        for at, (_record, *book, _number, _name, _day, _told) in enumerate(rows):
             books.setdefault(tuple(book), []).append(at)
-    for place, (record, own, way, amount, currency, number, name, told) in enumerate(rows):
+    for place, (record, own, way, amount, currency, number, name, day, told) in enumerate(rows):
         if told is None or place in taken or record["disposition"] != "accepted":
             continue
+        elsewhere = sign.speaks_of_else(told[1])
         fits = [at for at in books.get((own, "in" if way == "out" else "out", amount, currency), ())
                 if at not in taken and rows[at][0]["disposition"] == "accepted"
-                and (number == rows[at][5] if number and rows[at][5] else name == rows[at][6] if name and rows[at][6] else True)]
+                and (_near(day, rows[at][7]) if elsewhere else number == rows[at][5] if number and rows[at][5] else name == rows[at][6] if name and rows[at][6] else True)]
         if fits:
             at = min(fits, key=lambda at: abs(at - place))
             taken |= {place, at}
