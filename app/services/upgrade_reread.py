@@ -354,7 +354,7 @@ from .cases import ServiceError
 #      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
 #  86  amount-sign-reading-v28: such a return counts as the balances say, with its question, where the payment is made again
 #      after it; formerly as written, with a question.
-#      (87 is kept for PR 873.)
+#      (87 was not used: 88 holds the readings of PR 873 and PR 876.)
 #  88  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
 #      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
 #      amounts. The reread adds the missing side by itself where every row counted before stays exactly as it was
