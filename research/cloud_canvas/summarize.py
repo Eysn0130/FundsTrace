@@ -24,6 +24,11 @@ def read(path):
         assert paths['_graph']['delta'] == (row['n'] >= 8002)
         assert all(paths[name]['status'] == 200 for name in ['/api/track/state', '/api/graph', '/api/flows'])
         assert row['net'][0]['bytes'] == paths['/api/graph']['size']
+        if path.stem.startswith('full-'):
+            stats = row['full']
+            assert stats['fullControl'] and not stats['wasmBytes'] and 'rust' not in row
+            assert stats['rebuilt'] == row['n'] and stats['patches'] == i + 1 and not stats['fallbacks']
+            assert stats['dirtyNodes'] == 2 and stats['dirtyEdges'] == 3
         if path.stem.startswith('rust'):
             assert row['rust']['patches'] == i + 1 and row['rust']['fallbacks'] == 0
             assert row['rust']['rebuilt'] == 0
@@ -68,14 +73,38 @@ def table(headers, rows):
     print()
 
 
+def workload(folder, sizes, rounds):
+    manifest = folder / 'workload.json'
+    if not manifest.exists():
+        return [folder]
+    options = json.loads(manifest.read_text())
+    assert options['completed'] == options['blocks'] > 0, 'matrix is incomplete'
+    assert rounds == options['rounds'] and sizes == options['sizes'], 'use the recorded rounds and sizes'
+    if options['blocks'] == 1:
+        return [folder]
+    return [folder / f'block-{i + 1}' for i in range(options['blocks'])]
+
+
+def matched_arms(blocks, n, rounds):
+    reference = 'full' if (blocks[0] / f'full-{n}.log').is_file() else 'base'
+    arms = {reference: [], 'rust': []}
+    for block in blocks:
+        for arm in arms:
+            rows = read(block / f'{arm}-{n}.log')
+            assert len(rows) == 2 * rounds and all(row['n'] == n for row in rows), (block, arm, n)
+            arms[arm].extend(rows)
+    return arms
+
+
 def summarize(folder, sizes, rounds):
+    blocks = workload(folder, sizes, rounds)
     latency, stages, tail, visual, motion = [], [], [], [], []
+    contrasts = []
     neutral = []
     matched = []
     for n in sizes:
-        arms = {arm: read(folder / f'{arm}-{n}.log') for arm in ('base', 'rust')}
+        arms = matched_arms(blocks, n, rounds)
         for arm, rows in arms.items():
-            assert len(rows) == 2 * rounds
 
             def values(key):
                 return [v[key] for v in rows]
@@ -110,7 +139,9 @@ def summarize(folder, sizes, rounds):
                         '+' if add else '-',
                         median(query),
                         p95(query),
+                        max(query),
                         median([v['editMs'] for v in selected]),
+                        p95([v['editMs'] for v in selected]),
                     ]
                 )
             stages.append(
@@ -134,7 +165,21 @@ def summarize(folder, sizes, rounds):
                     max(values('heapMiB')),
                 ]
             )
-        pairs = list(zip(arms['base'], arms['rust']))
+        pairs = list(zip(arms['full' if 'full' in arms else 'base'], arms['rust'], strict=True))
+        if len(blocks) > 1:
+            for add in [True, False]:
+                changes = [b['queryMs'] - a['queryMs'] for a, b in pairs if a['add'] == add]
+                medians = [median(changes[i : i + rounds]) for i in range(0, len(changes), rounds)]
+                contrasts.append(
+                    [
+                        n,
+                        '+' if add else '-',
+                        len(changes),
+                        median(changes),
+                        sum(d < 0 for d in changes),
+                        *medians,
+                    ]
+                )
 
         def count(fields):
             return sum(all(a[k] == b[k] for k in fields) for a, b in pairs)
@@ -183,7 +228,21 @@ def summarize(folder, sizes, rounds):
                 max(v['clipped'] for v in arms['rust']),
             ]
         )
-    table(['Accounts', 'Arm', 'Edit', 'GET median', 'GET p95', 'Edit median'], latency)
+    table(
+        ['Accounts', 'Arm', 'Edit', 'GET median', 'GET p95', 'GET worst', 'Edit median', 'Edit p95'], latency
+    )
+    if contrasts:
+        table(
+            [
+                'Accounts',
+                'Edit',
+                'Pairs',
+                'Median GET Δ',
+                'Δ < 0',
+                *[f'Block {i + 1} Δ' for i in range(len(blocks))],
+            ],
+            contrasts,
+        )
     table(
         'Accounts Arm PUT Projection Encode Server KiB Body Read JSON Expand Index Wasm Layout Render Labels Viewport Draw Region FullDraw Table'.split(),
         stages,

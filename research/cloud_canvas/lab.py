@@ -155,6 +155,8 @@ def run(args):
                 'console', lambda m: print(m.type, m.text[:300], flush=True) if m.type == 'error' else None
             )
             page.on('response', lambda r: print(r.status, r.url, flush=True) if r.status >= 400 else None)
+            if args.full_control:
+                page.add_init_script(path=HERE / 'full_control.js')
             page.add_init_script(path=HERE / 'probe.js')
             page.add_init_script(path=HERE / 'check.js')
             page.goto(url)
@@ -211,14 +213,18 @@ def run(args):
                         sample = page.evaluate('lab.end()')
                 sample["peakRss"] = peak.peak
                 if args.wasm:
-                    sample['rust'] = page.evaluate('canvasDelta')
+                    stats = page.evaluate('canvasDelta')
+                    assert bool(stats.get('fullControl')) == args.full_control
+                    assert (stats['wasmBytes'] == 0) == args.full_control
+                    assert stats['dirtyNodes'] == 2 and stats['dirtyEdges'] == 3, stats
+                    sample['full' if args.full_control else 'rust'] = stats
                     if args.served:
                         sample['served'] = page.evaluate('canvasExact')
                     if args.reuse and args.n < 8000:
-                        assert sample['rust'].get('reuse', {}).get('partial'), sample['rust']
+                        assert stats.get('reuse', {}).get('partial'), stats
                     if args.n < 8000:
-                        assert sample['rust'].get('fullDraws') == i + 1, sample['rust']
-                    assert sample['rust']['patches'] == i + 1 and not sample['rust']['fallbacks'], sample
+                        assert stats.get('fullDraws') == i + 1, stats
+                    assert stats['patches'] == i + 1 and not stats['fallbacks'], sample
                 requests = list(spans)
                 if args.capture and i < 2:
                     path = Path(args.capture + str(i) + '.json')
@@ -273,6 +279,9 @@ if __name__ == '__main__':
     parser.add_argument('--browser', default='/usr/bin/chromium')
     parser.add_argument('--rounds', type=int, default=1)
     parser.add_argument('--grid', action='store_true')
+    parser.add_argument(
+        '--full-control', action='store_true', help='JS full-index phase with the same scene adapter'
+    )
     parser.add_argument('--settle-hover', action='store_true')
     parser.add_argument('--reuse', action='store_true', help='research incremental label and node refresh')
     parser.add_argument('--wasm', type=Path)
@@ -286,6 +295,8 @@ if __name__ == '__main__':
     )
     parser.add_argument('--served', action='store_true', help='exercise the complete loopback candidate')
     args = parser.parse_args()
+    if args.full_control and not args.served:
+        parser.error('--full-control requires --served')
     if args.settle_hover and not args.served:
         parser.error('--settle-hover requires --served')
     if args.served and not args.wasm:

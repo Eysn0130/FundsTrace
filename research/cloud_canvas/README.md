@@ -98,6 +98,10 @@ The capture also repeats the live draw after a forced full repaint. Add `--stabl
 
 ## Retained refresh and detailed diagnostics
 
+For repeated served pairs, add `--blocks 4 --rounds 5` to matrix.py. This opens fresh processes and reverses the starting arm for each successive block per size. Pass the printed root to summarize.py with the same sizes and rounds per block. It reads the temporary workload manifest, rejects incomplete blocks and compares all matched rows in run order. The per-block differences are medians of Rust minus the reference for each paired GET-to-usable interval.
+
+For a separate control, add `--scene-control` to the served matrix. Its `full` arm builds the original graph-view index and scans it for changed endpoints and relationships in JavaScript. It uses the same retained renderer, input, exact ID handling and guards as the Wasm arm. The optional label planner loads in both, but the ordinary edit never invokes it. The `full` record must show a complete index rebuild, zero index Wasm bytes, the proper dirty set and the same number of scene patches. The default comparison still uses the original application. Run `node "$R/adapter_test.mjs" "$W" --full-control` for the separate JavaScript control checks.
+
 The workbench's optional `--reuse` flag applies only to supported, noncompact, unchanged topology. The original renderer still owns uncertain, selected, filtered or modal transitions. It performs a complete viewport rebuild and paint. Inspect `canvasDelta.reuse` after each edit for the actual decision, invalidations and the number of accounts delegated to G6. See [diagnostic evidence and limitations](DIAGNOSTICS.md). Keep activation separate from the production baseline.
 
 ```bash

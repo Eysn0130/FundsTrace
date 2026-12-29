@@ -1,8 +1,8 @@
 'use strict';
 // Installed explicitly by the lab after the opening graph. All production
 // routes and money rows stay in the page. A slot is never a business ID.
-window.installCanvasDelta = async function installCanvasDelta(url) {
-  const {instance:{exports:wasm}} = await WebAssembly.instantiateStreaming(fetch(url));
+window.installCanvasDelta = async function installCanvasDelta(url,fullControl) {
+  const wasm=fullControl?null:(await WebAssembly.instantiateStreaming(fetch(url))).instance.exports;
   const original = FundsGraphView.createIndex;
   const append = window.appendGraphItems;
   const plans = new WeakMap();
@@ -48,6 +48,13 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     if (n+m>1100000 || !Array.isArray(data.tracked_ids)) return original(data);
     const last=prior.get(state.lastGraph);
     const prev=compatible(last,data)?last:null;
+    const frame=typeof graphFrames==='undefined'?null:graphFrames.get(data);
+    const compare=frame?same:sameRow;
+    const epoch=(stats.epoch+1)>>>0 || 1;
+    if (fullControl) {
+      stats.fullControl=true;
+      return publish(data,prev,epoch,fullControl(original,data,prev,frame,compare));
+    }
     const slots=prev?.slots || new Map();
     // Register with graph-view's private neighborhood ordering cache.
     const idx=original({nodes:[],edges:[]});
@@ -55,14 +62,11 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     const words=4+n+3*m, ptr=wasm.reserve(words);
     if (!ptr) throw Error('slot capacity');
     const input=new Uint32Array(wasm.memory.buffer,ptr,words);
-    const epoch=(stats.epoch+1)>>>0 || 1;
     input.set([prev?.epoch||0,epoch,n,m]);
     const nodes=new Set(), edges=new Set(), keys=[];
     // Frame accounts are shallow editable copies in app.js. Use the immutable
     // backing row as a hint only. Every model is still checked and rebound.
-    const frame=typeof graphFrames==='undefined'?null:graphFrames.get(data);
     const backing=frame?new Map():null;
-    const compare=frame?same:sameRow;
     let accountOrdinal=0;
     for (const node of data.nodes) {
       const id=node.account;
@@ -117,14 +121,17 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     idx.incoming={get:id=>get(id,'in')};
     idx.outgoing={get:id=>get(id,'out')};
     idx.neighbors={get:id=>get(id,'both')};
+    return publish(data,prev,epoch,{idx,nodes,edges,slots,backing,removed:result[2],rebuilt:result[3]});
+  }
+  function publish(data,prev,epoch,{idx,nodes,edges,slots,backing,removed,rebuilt}) {
     const context=caseContext();
     const reusable=prev && prev.data.membership_digest && data.membership_digest &&
-      prev.data.membership_digest!==data.membership_digest && result[2]===0 &&
-      prev.idx.edgeKeys.size===m && prev.idx===state.graphView.fullIndex;
+      prev.data.membership_digest!==data.membership_digest && removed===0 &&
+      prev.idx.edgeKeys.size===data.edges.length && prev.idx===state.graphView.fullIndex;
     if (reusable) plans.set(data,{context,idx,nodes,edges});
     prior=new WeakMap([[data,{slots,context,idx,epoch,data,backing}]]);
     Object.assign(stats,{epoch,updates:stats.updates+1,dirtyNodes:nodes.size,
-      dirtyEdges:edges.size,rebuilt:result[3],removed:result[2],wasmBytes:wasm.memory.buffer.byteLength});
+      dirtyEdges:edges.size,rebuilt,removed,wasmBytes:wasm?.memory.buffer.byteLength||0});
     return idx;
   }
   function createIndex(graph) {
