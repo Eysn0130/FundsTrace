@@ -806,3 +806,11 @@ Verified b77cb0f6405d81297a931c4ee8ec92548e198075. Ran application_census --asse
 See CENSUS.md. All 127 decisions and 33 priorities, with 14 of 36 imports, 18 of 44 payment groups and 21 of 47 traces completed. Gains of 14, 16 and 3. All 53 supported, 74 unresolved, no incorrect adoptions or supported omissions on the original scorer. Final opens after 147 withdrawals passed. The independent exposure check still reports four unbound units in withheld observations. No unconditional financial safety, generalization or model attribution claim.
 
 All six new business applications finished the first stage. Started the original observe --trial local model diagnostic after the application stage cleared. The original rules campaign remains unchanged. Preserve the real deadline and continue the other cold reads. Next verify the opt-in intake boundary separately. Do not publish any protected observations or read the original key.
+
+### Payment intake boundary · 19:55 UTC
+
+Verified 276ae28c834e99c9b66176ec9eb16ddd03d13718. Added opt-in ft2-explicit-payment-units/1 in know_v1. No shared edit or change to the original trial. Two public parser probes confirmed B mode, physical amount, balance and unit columns 5 to 7, each with one candidate and factor one. An independent check of all 18 supported groups passed. Ran currency_controls --record. Receipt fbbc0e5f05c5ba9cdca6c8b2f6ecb431b570e7809ffab113e9721a4fa3f8aea8.
+
+All four blank units withheld. Of the 44 groups, 37 eligible for further checks, including all 18 supported. The other seven remain unresolved here. Source tests covered 124 physical rows, 1,732 changed fields, four stable blanks, 258 wrong headings, 172 tail or encoding defects and 84 invalid sets. Parser verified 52 observations from 36 books and rejected 720 altered bindings or rows. No write credit from these checks. See UNIT_SCOPE.md for binding, revocation and compensation limits.
+
+Original runtime and CLI pins verified. The first local measurement began. Transfer completed all cold and revoked stages, pending the final fresh empty stage. The six-case business campaign continues separately. Next prove real controlled intake and withdrawal on independently generated data, preserving all prior failures and grants.
