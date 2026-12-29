@@ -215,7 +215,7 @@ def test_text_beside_the_answer_is_accepted_only_after_the_asked_cells_were_read
     from app.services.official_review_gateway import OfficialReviewProvider
     from test_official_review_submit import _mixed_turn
 
-    sheet = {1: {1: "合成银行活期账户明细"}, **{row + 1: cells for row, cells in rows(NAMES).items()}}
+    sheet = {1: {1: "合成银行活期账户明细"}, **{row + 1: cells for row, cells in rows({"付方": OUT, "收方": IN, "余额": AFTER}).items()}}
     decision = queue.Decision(gates.Gate(False, None, "first_disagree"), FormedFirst({}), {}, "0" * 64)
     with gate._model([calls(*read), _mixed_turn(), gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]}),
                       *[gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]})] * 2]) as (port, seen):
@@ -281,8 +281,9 @@ PLAIN = [("货款", "31.10"), ("货款", "-12.35"), ("转账", "77.25"), ("货�
     # A printed account number says whose account, not that this book is the account's.
     ("往来对账单 账号：6222", PLAIN, None, {"OTHER"}), ("对账单 账号：6222", PLAIN, None, set()),
     ("材料明细账 品名：水泥", PLAIN, None, {"OTHER"}), ("合成银行信用卡账户明细", PLAIN, None, {"OWED"}),
-    # The same mark on rows that raise and lower the figure speaks of the balance, and means the reverse in a company's own ledger.
-    ("合成银行账户明细", PLAIN, "借", {"OWED"}), ("银行存款日记账", PLAIN, "借", {"HELD"}), ("银行存款日记账", PLAIN, "贷", {"OWED"}),
+    # The same mark on rows that raise and lower the figure speaks of the balance. In a company's own ledger it means the
+    # reverse, which the import doesn't take for a proof either (`table_question.doubt`).
+    ("合成银行账户明细", PLAIN, "借", {"OWED"}), ("银行存款日记账", PLAIN, "借", set()), ("银行存款日记账", PLAIN, "贷", {"OWED"}),
     ("明细", [("消费", move) if move[0] == "-" else ("工资", move) for _, move in PLAIN], None, {"HELD"}),
     ("明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, {"OWED"}),
     # One title against the rows, and rows against each other, settle nothing.
@@ -293,3 +294,15 @@ PLAIN = [("货款", "31.10"), ("货款", "-12.35"), ("转账", "77.25"), ("货�
 ])
 def test_signs_of_what_a_balance_is(title, notes, side, stand):
     assert standing(book(title, notes, side=side), 4) == stand
+
+
+def test_the_review_calls_nothing_held_that_the_import_would_refuse():
+    """The one exception: wages that raise and spending that lowers the figure outweigh a debt named beside it."""
+    from app.services.decisions import table_question
+
+    apart = set()
+    for case in review_pack_cases.CASES:
+        shape = table_shape.read(case["rows"])
+        if "HELD" in standing(case["rows"], shape.reading.balance) and not table_question.money_held(shape, case["rows"], shape.moved):
+            apart.add(case["id"])
+    assert apart == {"X3", "X4"}

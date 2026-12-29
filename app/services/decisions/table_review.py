@@ -24,7 +24,7 @@ from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 OPEN = "OPEN"
 _OPEN = "原表的证据分不出是哪一项，或表头另有别的意思"
 PROCEDURE = "money-heading"
-VERSION = "table-review-v4|" + table_question.VERSION + "|" + evidence_lines.VERSION
+VERSION = "table-review-v5|" + table_question.VERSION + "|" + evidence_lines.VERSION
 LIST_CHARS, SHORT_CHARS = 2400, 400
 PAGE, SIDE, CELL_CHARS, WORDS_CHARS = 20, 8, 24, 120
 BREAKS = 8  # rows a proposed layout names where it does not close
@@ -176,7 +176,9 @@ def _sign(meaning, found, shape, rows, column):
     rows_held, rows_owed = len(found.held) >= SIGNS and not found.owed, len(found.owed) >= SIGNS and not found.held
     say = lambda places: "、".join(f"第{row}行{one}列“{word}”" for row, one, word in places[:ROWS])
     marked = found.side and ("HELD" if (found.side == "DEBIT") == found.journal else "OWED")
-    parts = [f"表头和表上方写着欠款一类的字：{say(debt)}" if debt else "表头和表上方没有欠款一类的字",
+    proven = bool(reading) and table_question.money_held(shape, rows, shape.moved)
+    parts = ["表内有只有本人账户才有的迹象" if proven else "表内没有只有本人账户才有的迹象",
+             f"表头和表上方写着欠款一类的字：{say(debt)}" if debt else "表头和表上方没有欠款一类的字",
              f"写着不是账户里的钱的字：{say(other)}" if other else "",
              f"写着账户一类的字：{say(found.printed['HELD'])}" if found.printed["HELD"] else "表头和表上方没有账户一类的字",
              f"消费、取现、费用让它增加，或工资、存入让它减少的{len(found.owed)}行；反过来的{len(found.held)}行",
@@ -195,7 +197,8 @@ def _sign(meaning, found, shape, rows, column):
     if debt:
         # A savings book may name a card or a loan as well. Wages that raise it and spending that lowers it settle that.
         return FOR if rows_held and found.wages and len(found.wages) < len(found.held) and not _DEBT.search(heading) else AGAINST, said, ()
-    return FOR if rows_held or named or marked or found.printed["HELD"] else UNKNOWN, said, ()
+    # The import lays a table out only on such a proof (`table_question.money_held`); the review asks for no less.
+    return FOR if proven and table_question.doubt(shape, rows) != "side_against_the_balance" else UNKNOWN, said, ()
 
 
 def lines(shape, rows, column):
