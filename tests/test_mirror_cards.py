@@ -53,7 +53,7 @@ def _state(client, cid):
 
 
 SEVERAL = _holders((B, CB, "合成乙"), (D, CB, "合成乙"))
-OTHERS = _holders((D, CB, "合成戊"))
+OTHERS = _holders((D, CB, "合成戊己"), (B, "", "合成乙"))  # The card is another person's than the book that prints it.
 
 
 @pytest.mark.parametrize("members", [
@@ -129,6 +129,17 @@ ELSEWHERE = "7000000000000808"  # An account that has no book here.
     # It names another person than the book's.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成戊己"), (B, "", "合成乙"))], ([], 2, 1)),
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"), (B, "", "张三"))], ([], 2, 1)),
+    # Nobody knows the holder of the book that prints the card: missing, and no contradiction (v73). The row names nobody, or the table's holder.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    ([_book(A, CA, (*PAID, {"对手户名": "-"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    # The row names another person than the table, a longer name, or one of no person; or the table names nobody it could agree with.
+    ([_book(A, CA, (*PAID, {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "张三"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "支付宝"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # The table names two people for the card.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (ELSEWHERE, CB, "欧阳庚辛"))], ([], 2, 1)),
     # It gives the card to two others.
     ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""), (SHOP, CB, ""))], ([], 2, 1)),
     # The account it names has a book here, without this receipt.
@@ -139,7 +150,8 @@ ELSEWHERE = "7000000000000808"  # An account that has no book here.
     ([_book(A, CA, PAID), _book(B, CB, (*GOT, {"交易卡号": ""})), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
     # Two payments may be the one receipt's.
     ([_book(A, CA, PAID, ("10:00:30", *PAID[1:])), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 3, 1)),
-], ids=["no-name", "same-holder", "two-names", "longer-name", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
+], ids=["no-name", "same-holder", "two-names", "longer-name", "holder-unknown", "a-dash", "the-tables-name", "another-name-written",
+        "shorter-name-written", "no-persons-name", "a-name-and-no-holder", "two-holders", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
 def test_a_card_the_table_gives_to_an_account_without_a_book_is_the_only_book_that_prints_it(client, make_case, members, after):
     assert _state(client, cid := _case(client, make_case, *members)) == after
     # The table read first or last says the same.
@@ -161,8 +173,9 @@ NOBODYS = _holders((ELSEWHERE, CB, ""))  # The table gives B's card to an accoun
     # Two transfers close together, the receipts booked a little before their payments: each finds its own.
     ([_book(A, CA, PAID, ("10:03:24", *PAID[1:])), _book(B, CB, ("09:59:34", *GOT[1:]), ("10:02:58", *GOT[1:])), NOBODYS], None),
 ], ids=["moved", "the-payers-column", "written-otherwise", "one-prints-none", "close-together"])
-def test_where_the_card_on_the_row_does_not_settle_it(client, make_case, members, after):
-    cid = _case(client, make_case, *members)
+@pytest.mark.parametrize("holder", ["", "合成乙"], ids=["names-nobody", "names-a-holder"])
+def test_where_the_card_on_the_row_does_not_settle_it(client, make_case, members, after, holder):
+    cid = _case(client, make_case, *(_holders((ELSEWHERE, CB, holder)) if member is NOBODYS else member for member in members))
     if after is None:
         met = db.q_raw("""select abs(date_diff('second',a.trade_time,b.trade_time)) apart from mirror_pairs m join flows a on a.id=m.flow_id
             join flows b on b.id=m.peer_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])

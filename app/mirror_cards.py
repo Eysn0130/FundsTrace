@@ -777,7 +777,7 @@ class _Step:
         if row["other"] in self.links.own:
             return None
         if stated and account not in stated:
-            return True if self._printed_here(row["card"], other, stated) else None
+            return True if self._printed_here(row, other, stated) else None
         if shown and row["card"] not in shown:
             return None
         if shown:
@@ -785,18 +785,22 @@ class _Step:
         return all(holder in self.extents and self.extents[holder][0] <= row["clock"] <= self.extents[holder][1]
                    for holder in stated - {account, row["self_account"]})
 
-    def _printed_here(self, card, other, stated):
+    def _printed_here(self, row, other, stated):
         """Whether a card the account table gives to one other account is shown to be this book's all the same (v70), as _printed
         has it for rows of one bank number: a print of this very record bears it, this book alone prints it, no other lists it,
-        and the table's account has no book here. Where the table names its holder, the book must be known to be that person's: a holder nobody knows may be
-        another one, and then the card is told of two people."""
-        account = other["self_account"]
+        and the table's account has no book here. No name may speak against it: the table's holder of the card and the book's
+        holder are not two people, nor is either another than the row names. Where nobody knows the book's holder that is missing and
+        no contradiction (v73): the card then rests on the record itself, but a name the row writes must be the one the table gives."""
+        card, account = row["card"], other["self_account"]
         holders = _holders({name for one in stated for name in self.links.names[one]})
         ours = _holders(self.names[account] | self.links.holders(account))
+        written = row["payee_name" if _paying(row) else "payer_name"]
+        said = _holders({written})
+        apart = lambda name, names: bool(names) and (_strange(name, names) or any(_another_person(name, one) for one in names))
         return (card in self._prints[other["id"]] and len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
                 and self.links.listed.get(card, set()) <= {account}
-                and (not holders or bool(ours)) and not any(
-                    _strange(name, ours) or any(_another_person(name, one) for one in ours) for name in holders))
+                and not any(apart(name, ours) or apart(name, said) or apart(name, holders - {name}) for name in holders)
+                and bool(ours or said and holders or not counterparty.given(written, name=True)))
 
     @cached_property
     def _prints(self):
