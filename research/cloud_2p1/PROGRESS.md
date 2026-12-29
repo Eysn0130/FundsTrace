@@ -964,3 +964,11 @@ Verified b85e11fb14fa91341572a7657f2d4d024f2fbe01. The original 24 observations 
 Read-only inspection of the stopped store found one case row and zero rows across source histories and the eight financial tables. The initial diagnostic used an unsupported relation fetch method. Retained the error and repeated the counts with connection.execute. The product initializes a default case. Require this exact default and no trial records before recovery.
 
 Next follow the fixed sequence in INCIDENT.md. Preserve the original comparison failure, use fresh stores for untouched checks only and retain the label-free publication barrier. The original baseline and all prior acceptance conditions remain binding.
+
+### Bind the separate financial continuation · 23:00 UTC
+
+Verified 917a0b98c8a0cfa7ab36283dd93e8ee51b03490e. No jobs active. The read-only incident_boundary.original check confirmed 16 intact original applications, two final reads, the original failure at the first window and only the initialized case in the stopped store. Verified both database and transaction log remained byte-identical. The incident_checks module passed the original development counters and 139 new refusals including changed lifecycle, actor, measurement, coverage, ledger and authority. Verified isolation before worker startup. No new live enrollment yet.
+
+The supplementary worker calls the original tracing adapter, validation, settlement, readback and last reopen in separate processes. Require committed code, exact incident binding and previously untouched windows. Prohibit reruns of incomplete financial attempts. The supplementary closure retains the six refusals, checks all nine application histories and separates the two unused stores. Original scoring stays closed. The public peer report at 2b97111114ddeb29fab5846faf4e889fa36a19ca with SHA-256 ea93810904f83647cab1ba9f04c8ef665fcdcf80276feb06ad12590246e3e0a9 documents the guard incident separately and does not recommend a new runtime.
+
+Next execute the first two steps of INCIDENT.md serially. Keep the separate native diagnostics waiting until all financial checks are complete.
