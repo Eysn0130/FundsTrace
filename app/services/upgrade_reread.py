@@ -380,13 +380,15 @@ from .cases import ServiceError
 #      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
 #      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
 #      J, and whose own balances prove no direction. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
-REREAD_GENERATION = 94
+#  95  The same reading: a table that writes no direction, and whose balances fit as well when each stands before its payment
+#      (all on one day without clocks), counts as before and asks one question for the table. Formerly it asked nothing.
+REREAD_GENERATION = 95
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {94: "cbe5e7c3eaaabd9c62ab16ff4f385a74"}
+READINGS_PINNED = {95: "cbe5e7c3eaaabd9c62ab16ff4f385a74"}
 
 
 def readings_digest():
