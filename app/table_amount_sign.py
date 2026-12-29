@@ -43,6 +43,7 @@ its own rule for the rows it proves.
 """
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -271,6 +272,8 @@ def tells_balances_aside(readings_json):
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 OPEN_PARTY_REASON = "这一列有的行写号码，有的行写户名，表头没有写明是账号还是户名，本格没有认作对方"
+OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
+BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
 PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这一行写正号，已照标志按付出计入"
@@ -719,34 +722,67 @@ PINYIN_LETTERS = {"j": "out", "d": "in"}
 PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()} | dict.fromkeys(("djc:d", "djc:j"))
 
 
-def pinyin_letters(values, elsewhere=False):
+def pinyin_letters(values, company=None):
     """The code under which a flag column's D and J are read: "dj" where it writes both, whatever else it writes, or one
-    of them where another column of the file writes both (``elsewhere``); "djc" beside a C; None where D may be debit."""
+    of them where another direction column of the file writes both (``company`` "pair"); "djc" beside a C, and for a lone
+    D in a file that uses it both ways ("both") or nowhere else and writes no balance ("alone"); None where D may be debit."""
     found = {code for value in values if (code := letter_code(value)) in {"d", "j", "c"}}
-    if "j" in found and {"d", "c"} & found or elsewhere and "d" in found:
-        return "djc" if "c" in found and "j" in found else None if "c" in found else "dj"
-    return "dj" if elsewhere and "j" in found else None
+    if "j" in found:
+        return "djc" if "c" in found else "dj" if "d" in found or company else None
+    return {"pair": "dj", "both": "djc", "alone": "djc"}.get(company) if found == {"d"} else None
 
 
 _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|标[志识记]|^(?:dc|cd|jd|dr|cr)|flag|sign|direct", re.I)
+# What the other members of an archive say of D and J (``pinyin_facts``) while one of them is read.
+PINYIN_ELSEWHERE = ContextVar("pinyin_elsewhere", default=frozenset())
 
 
-def pairs_pinyin(sheets):
-    """Whether a direction column of any of these tables writes D and J and no C."""
+def pinyin_facts(sheets, directs):
+    """What the direction columns of these tables write: "pair" where one has D and J and no C, "debit" where one has C
+    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction."""
+    facts = set()
+
+    def closed(letters):
+        if letters:
+            facts.add("lone" if len(letters) == 1 and "c" not in letters else "pair" if "c" not in letters
+                      else "debit" if "j" not in letters else "")
+
+    letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
     for rows in sheets:
-        heads, found = {}, defaultdict(set)
+        # The other texts above a letter, nearest last, and the last of those that was a heading, for each column.
+        above, heads, found = defaultdict(dict), {}, defaultdict(set)
         for row in rows:
             for index, cell in enumerate(row or ()):
-                if isinstance(cell, str) and cell and len(cell) <= 24:
-                    if _FLAG_HEADING.search(cell):
-                        if pinyin_letters(found.pop(index, ())) == "dj":
-                            return True
-                        heads[index] = cell
-                    elif index in heads and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
-                        found[index].add(code)
-        if any(pinyin_letters(letters) == "dj" for letters in found.values()):
-            return True
-    return False
+                if not isinstance(cell, str) or not cell:
+                    continue
+                code = letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())
+                if not code:
+                    if len(cell) <= 60 and not cell.isspace():
+                        texts = above[index]
+                        texts.pop(cell, None)
+                        texts[cell] = None
+                        if len(texts) > 32:  # A direction column writes no more than a few words.
+                            del texts[next(iter(texts))]
+                    continue
+                for text in reversed(above.pop(index, {})):
+                    # An opening row (-, 期初) or a note under the heading (D/J) is neither; 现转标志 begins another column.
+                    if (named := directs(text)) or len(text) > 2 and _FLAG_HEADING.search(text):
+                        closed(found.pop(index, ()))
+                        heads[index] = named
+                        break
+                if heads.get(index):
+                    found[index].add(code)
+        for letters in found.values():
+            closed(letters)
+    return frozenset(facts - {""})
+
+
+def pinyin_company(facts):
+    """How the tables beside a column that writes only D or only J use the letters."""
+    from .table_structure_reading import words_beside
+    if "pair" in facts:
+        return "both" if "debit" in facts else "pair"
+    return "alone" if "lone" in facts and "debit" not in facts and words_beside() else None
 
 
 # A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
@@ -3223,6 +3259,52 @@ def _file_code(code):
     return bool(code) and (code.isdigit() or code in LETTERS and exported_codes() or _pinyin(code))
 
 
+def direction_word(value):
+    """Whether a cell writes nothing but a direction, or a code that says one beside its fellow (1 and 0, D and J)."""
+    return bool(flag_word(letter_code(value), beside=False)) or letter_code(value) in {"0", "1", "d", "j"}
+
+
+def bare_code(value):
+    """Whether a flag is a number or a sign, which a column of another meaning may write as well."""
+    return letter_code(value) in {"0", "1", "+", "-"}
+
+
+def _said_beside(values):
+    """{cell: direction} of a column no heading names, as its cells read together; empty where they leave it open."""
+    codes = {value: letter_code(value) for value in values}
+    written = set(codes.values())
+    if "j" in written:
+        return {value: way for value, code in codes.items() if (way := PINYIN_LETTERS.get(code))} if written == {"d", "j"} else {}
+    if written & {"0", "1"}:
+        return {value: "in" if code == "1" else "out" for value, code in codes.items()} if written == {"0", "1"} else {}
+    return {} if written == {"d"} else {value: flag_word(code, beside=False) for value, code in codes.items()}
+
+
+def _denied_by_words(facts, beside, outcomes):
+    """The rows whose direction only the balances tell, in a ledger where a column nobody has read writes a direction
+    that says the opposite throughout: the balance may be money owed, and then every one of them moved the other way.
+
+    ``beside``: {(path, header): {column: {row: cell}}}, columns that write nothing but directions. Codes (1 and 0) and
+    signs must deny both ways, words may write one way alone. A reversal says nothing either way."""
+    ledgers = defaultdict(list)
+    for fact in facts:
+        outcome = outcomes.get((fact["path"], fact["row"]), ("",))
+        if outcome[0] == "direction" and not fact["flag"] and not fact["column"] and (
+                outcome[2] in {RUNNING_BASIS, WITNESS_BASIS} or outcome[2] == CODE_BASIS and _file_code(fact.get("code"))):
+            ledgers[_ledger(fact)].append((fact, outcome[1]))
+    denied = set()
+    for (path, header, *_), rows in ledgers.items():
+        for cells in beside.get((path, header), {}).values():
+            said = _said_beside(set(cells.values()))
+            against = Counter(way for fact, way in rows if not fact.get("reversal")
+                              and (word := said.get(cells.get(fact["row"]))) and word != way)
+            agree = sum(said.get(cells.get(fact["row"])) == way for fact, way in rows if not fact.get("reversal"))
+            bare = all(map(bare_code, cells.values()))
+            if against.total() > agree and (len(against) == 2 or not bare):
+                denied.update((path, fact["row"]) for fact, _way in rows)
+    return denied
+
+
 def _pinyin(code):
     from .table_structure_reading import both_sides
     return code in PINYIN_CODES and both_sides()
@@ -4642,7 +4724,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
+def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -4657,6 +4739,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     pairing leaves unpaired. no_payment: {(path, row): "nothing" or
     "failed"} of the bank's answers to a query (feedback_limits.answer). flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
+    beside: the columns of direction words that no heading names (words_beside).
     """
     from . import table_restorations
     final, status_final, fallback, asked, debts, unread = {}, {}, {}, {}, set(), set()
@@ -5102,11 +5185,14 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
-    # A J or D the balances of the file do not bear out stays open on every row, never on half of them.
+    # A J or D the balances of the file do not bear out stays open on every row, never on half of them; a number
+    # in one column with them means nothing either: only the balances of its own row may read it.
+    lettered = {(fact["path"], fact["header"]) for fact in as_written if _pinyin(fact.get("code"))}
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
             code = by_key[key].get("code") if key in by_key else None
-            if _pinyin(code) and not codes.get(code) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
+            if (_pinyin(code) and not codes.get(code) or outcome[2:3] == (CODE_BASIS,) and not _pinyin(code)
+                    and (by_key[key]["path"], by_key[key]["header"]) in lettered) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
                 outcomes[key] = "question", "negative_amount" if by_key[key]["sign"] == "-" else "missing_direction"
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):
@@ -5133,6 +5219,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         (final if key in final else fallback)[key] = ("direction", way, RUNNING_BASIS)
         taken.pop(key, None)
     taken = {key: row for key, row in taken.items() if row is not None}
+    if beside:
+        denied = _denied_by_words(as_written, beside, {**final, **fallback})
+        for outcomes in (final, fallback):
+            outcomes.update(dict.fromkeys(denied & outcomes.keys(), ("question", BOOK_CONFLICT)))
     for ledger, *_ in books if taken else ():
         # Balances before and after a row could tell how it moved. Where they do not say, its minus alone does not.
         balances = [fact["time"] for fact in ledger if fact.get("balance") is not None and fact["time"]]
