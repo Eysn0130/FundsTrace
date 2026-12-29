@@ -3,6 +3,7 @@ import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contract
 import { formatMoney, displayTime } from '../lib/format';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
+import { unreadText } from '../features/ImportDetails';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
 import { RowDirectionsDialog } from '../features/RowDirections';
 import { FlowSources } from '../features/FlowSources';
@@ -208,8 +209,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
   const cover = stats?.import_coverage;
-  const coverage = cover ? [['未解读', cover.unresolved_records], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
+  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
+  const unread = unreadText(cover?.unread_files, cover?.unread_sheets);
   const ledgerNotes = !!page?.items.some(row => row.source_ledger);
   if (page?.cnt != null) ranged.current = true;
   const appliedRange = rangeOf(filters);
@@ -277,7 +279,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
         <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
-          {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
+          {(unread || coverage.length > 0) && <small>{unread && <span className="files-unread">{unread}</span>}{unread && coverage.length > 0 && ' · '}{coverage.join(' · ')}</small>}</div>
         {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
           {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
             收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}</div>}

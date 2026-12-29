@@ -1113,6 +1113,19 @@ to {
   margin-top: 6px
 }
 
+:where(.funds-trace) .files-unread {
+  color: var(--state-warning)
+}
+
+:where(.funds-trace) .history-refused {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-meta);
+  overflow-wrap: anywhere
+}
+
 :where(.funds-trace) .history-action {
   flex-shrink: 0
 }

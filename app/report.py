@@ -192,7 +192,9 @@ def build_report(case_id, results, case_info):
     if note := same_side_pairs.note(same_side_pairs.undecided_count(case_id)):
         add(f'<p class="note">{_escape_text(note)}。</p>')
     if coverage is not None:
-        add(f"""<p class="note">已导入反馈来源中，资金效果未确定记录 {coverage['unresolved_records']:,} 条，
+        if unread := "、".join(f"{coverage[key]:,} 个{name}" for key, name in (("unread_files", "文件"), ("unread_sheets", "工作表")) if coverage.get(key)):
+            add(f'<p class="note">{unread}未导入，内容未计入本报告。</p>')
+        add(f"""<p class="note">已导入反馈来源中，资金效果未确定记录 {coverage['unresolved_records'] - coverage.get('unread_file_records', 0):,} 条，
         未计入流水统计；已匹配冲正／撤销事件 {coverage.get('cancelled_records', 0):,} 条，
         保留原始流水中退出分析 {coverage.get('excluded_flows', 0):,} 笔；非资金事件 {coverage['non_monetary_records']:,} 条单独保留，不计入金额与交易笔数。
         此完整性范围仅限已导入反馈来源的资金语义，不表示银行提供的数据齐全。</p>""")
