@@ -366,3 +366,19 @@ def test_same_fact_wrong_cached_flow_link_is_rejected_before_reference_replay(cl
     assert events.summary(cid)["confirmed_events"] == 1
     assert None in calls.sources
     assert_full_equal(database, cid)
+
+
+def test_withdrawing_the_last_cached_reference_removes_its_members(client, database, make_case, monkeypatch):
+    cid = make_case("SYN last reference")
+    receipt = ingest(client, cid, "SYN-LAST")
+    assert events.summary(cid)["confirmed_events"] == 1
+    calls = Calls(monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "_cache_inputs_stable", lambda _: pytest.fail("empty cache joined the case"))
+        response = client.delete(f"/api/batches/{receipt['batch_id']}", params={"case_id": cid})
+        assert response.status_code == 200
+    calls.only(set())
+    assert not database.q_raw("select 1 from event_observation_cache where case_id=?", [cid])
+    assert not database.q_raw("select 1 from event_members where case_id=?", [cid])
+    assert not database.q_raw("select 1 from resolved_events where case_id=?", [cid])
+    assert_full_equal(database, cid)

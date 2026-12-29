@@ -128,6 +128,19 @@ def _optional_summary_groups(case_id, rows, special, scope):
 
 def _candidates(case_id, summary_scope=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
+    # Every comparison below ultimately needs _rows(), including the
+    # original-member and optional-description cases. A legacy ledger may
+    # have no source links at all. Other links (_links, wallet, shared
+    # numbers) are separate questions and still run in _groups.
+    if not db.q_raw("select 1 from flow_sources where case_id=? limit 1", [case_id]):
+        return []
+    # Both windows require this narrower key. Look for any collision in
+    # the *physical* case, before excluding a single row. GROUP BY keeps
+    # nulls together. A collision proves nothing and takes the full path.
+    if not db.q_raw("""select 1 from flows where case_id=?
+            group by coalesce(trade_time_utc,trade_time),amount
+            having count(*)>1 limit 1""", [case_id]):
+        return []
     fields = ",".join("f." + name for name in _FACT_FIELDS)
     rows = db.q_raw(f"""with dup as materialized (
             select id from flows where case_id=?

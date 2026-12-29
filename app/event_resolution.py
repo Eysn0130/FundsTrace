@@ -387,6 +387,11 @@ def _full_rebuild(case_id, *, pair_decision=None):
         memberships = list(by_flow.values())
     independent = (deferred.index if deferred and not observations
                    and not trial_delayed_pair.has_sources(case_id) else None)
+    # Explicit declarations consume effective_flows, whose starting set is
+    # source_effective_flows. Use that same authority as _incremental, even
+    # when a cancellation changes membership without deleting a source
+    # link. A bank-only scan retains its case-local source projection.
+    source_rows = db.case_source_flows(case_id) if bank_sources and not observations else "source_effective_flows"
     observations.extend(bank_observations)
     has_bank_observations = bool(bank_observations or banking[0])
     del bank_events, bank_members, bank_observations
@@ -402,7 +407,7 @@ def _full_rebuild(case_id, *, pair_decision=None):
     del observations
     # Source exclusions determine membership. Rejoining every account and
     # display projection just to count can exhaust the upgrade transaction.
-    counts = db.q_raw(f"select count(*) n from {db.case_source_flows(case_id)} where case_id=?", [case_id])[0]["n"]
+    counts = db.q_raw(f"select count(*) n from {source_rows} where case_id=?", [case_id])[0]["n"]
     confirmed = sum(row["status"] == "confirmed" for row in memberships)
     conflicted = sum(row["status"] == "conflict" and row["flow_id"] in effective_ids for row in memberships)
     del effective_ids
@@ -600,7 +605,11 @@ def _incremental(case_id, source_ids):
                                    {row["flow_id"] for row in old if row["flow_id"] is not None})
     incoming = _observations(case_id, source_ids)
     _replace_cache(case_id, incoming, source_ids)
-    if not _cache_inputs_stable(case_id):
+    # _cache_inputs_stable starts at this exact cache, after replacement.
+    # With no such observations there is no role, link or endpoint to
+    # verify. Still replay the old closure and remove withdrawn members.
+    populated = db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id])
+    if populated and not _cache_inputs_stable(case_id):
         return _full_rebuild(case_id)
     references.update(hashlib.sha256(_json(validate_reference(row["evidence"])).encode()).hexdigest() for row in incoming)
     flow_ids.update(row["flow_id"] for row in incoming if row["flow_id"] is not None)
@@ -613,7 +622,7 @@ def _incremental(case_id, source_ids):
          "where case_id=? and flow_id in (select unnest(?::bigint[])))", [case_id, case_id, sorted(flow_ids)])
     db.x("delete from event_members where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(flow_ids)])
     _write_projection(case_id, events, memberships)
-    if not db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id]) and summary(case_id) is None:
+    if not populated and summary(case_id) is None:
         return None
     counts = db.q_raw("""select
         (select count(*) from source_effective_flows where case_id=$cid) observed,

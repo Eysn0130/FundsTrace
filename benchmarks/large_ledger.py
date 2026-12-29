@@ -242,7 +242,24 @@ def _run(args, root):
         _accepted_identity(cid)
 
     def start_service():
-        lifecycle.enter_context(client)
+        # Measure the first physical open inside the actual lifespan.
+        # Recursive con() calls while installing views still belong to it.
+        previous = db.con
+        first = True
+
+        def opening():
+            nonlocal first
+            if first:
+                first = False
+                return measure(stages, "startup_database", previous)
+            return previous()
+
+        db.con = opening
+        try:
+            lifecycle.enter_context(client)
+        finally:
+            db.con = previous
+        require(not first, "The lifespan did not open the closed database")
         view = client.get("/api/v1/cases", params={"with_counts": "false"}).raise_for_status().json()
         require(any(str(row["id"]) == str(cid) for row in view["items"]), "Case absent at first read")
 
@@ -277,10 +294,31 @@ def _run(args, root):
                 balance_chain.release(db._con)
                 db._con.close()
                 db._con = None
-            measure(stages, "startup_to_case_list", start_service)
-            measure(stages, "startup_first_page", first_page)
-            measure(stages, "startup_background", background)
-            measure(stages, "startup_settled_page", first_page)
+            # Nested measurements can overlap the first read. Process CPU
+            # includes activity on all threads. No timing replaces checking
+            # the committed identity policy and the pending trace state.
+            from app.services import tracing
+            compare = account_identity._read_case
+            refresh = tracing.refresh_all
+
+            def compare_case(case):
+                if case != cid:
+                    return compare(case)
+                return measure(stages, "startup_ledger_worker", lambda: compare(case))
+
+            def refresh_cases(*a, **kw):
+                return measure(stages, "startup_trace_refresh", lambda: refresh(*a, **kw))
+
+            account_identity._read_case = compare_case
+            tracing.refresh_all = refresh_cases
+            try:
+                measure(stages, "startup_to_case_list", start_service)
+                measure(stages, "startup_first_page", first_page)
+                measure(stages, "startup_background", background)
+                measure(stages, "startup_settled_page", first_page)
+            finally:
+                account_identity._read_case = compare
+                tracing.refresh_all = refresh
         if args.lifecycle:
             measure(stages, "database_open_generated", open_again)
             measure(stages, "database_reopen_unchanged", open_again)

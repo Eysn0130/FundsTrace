@@ -512,3 +512,34 @@ def test_number_backfill_only_skips_a_current_policy_without_competitors(databas
         assert reads.count(case) == 1
         pairs.ensure()
         assert reads.count(case) == 1
+
+
+def test_same_side_screen_is_only_a_negative_proof(database, make_case, monkeypatch):
+    from app import same_side_pairs as pairs
+    case, other = make_case("SYN clocks"), make_case("SYN other clocks")
+    scans = []
+    query = database.q_raw
+
+    def observe(sql, params=None):
+        if "qualify count(*) over" in sql.lower():
+            scans.append(True)
+        return query(sql, params)
+
+    monkeypatch.setattr(database, "q_raw", observe)
+    with database.transaction():
+        database.x("""insert into flows(id,case_id,amount,trade_time,trade_time_utc)
+            values (811,?,1.01,'2042-01-01',null),(812,?,1.02,'2042-01-01',null),
+                   (813,?,1.01,'2042-01-01',null)""", [case, case, other])
+        database.x("""insert into flow_sources values (?, 'SYN',1,811,'imported'),
+                     (?, 'SYN',2,812,'imported')""", [case, case])
+        assert pairs._candidates(case) == [] and not scans
+        # The instants coincide, but the time domains do not. Do not
+        # infer equivalence from a hit in the preliminary grouping.
+        database.x("""update flows set amount=1.01, trade_time_utc=trade_time where id=812""")
+        assert pairs._candidates(case) == [] and scans
+        # Neither a missing time nor a missing amount may hide a pair.
+        database.x("update flows set amount=null,trade_time=null,trade_time_utc=null where case_id=?", [case])
+        assert pairs._candidates(case) == [[811, 812]]
+        database.x("delete from flow_sources where case_id=?", [case])
+        scans.clear()
+        assert pairs._candidates(case) == [] and not scans
