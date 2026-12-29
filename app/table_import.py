@@ -3410,23 +3410,26 @@ def _party_parts(text):
             return None
         name = "".join(said["name"])
         return "".join(numbers), name if _states_someone(name) and not _no_entry(name) else ""
+    if (money := re.fullmatch(r"([0-9][0-9 \-]{8,}[0-9]) ?\(?([A-Za-z]{3})\)?", text)) and money[2].upper() in {"RMB", *_CURRENCY_CODES}:
+        return re.sub(r"[ \-]", "", money[1]), ""
     if len(plain) <= 40 and _PARTY_NUMBER.fullmatch(plain) and not re.search(r"[0-9]{10} +[0-9]{10}", text):
         return text, ""
     if not (both := _NUMBER_THEN_NAME.fullmatch(text) or _NAME_THEN_NUMBER.fullmatch(text)):
         return None if "@" in text or re.search(r"[0-9*](?:[ \-.]?[0-9*]){9}", text) else ("", text)
     number, name = re.sub(r"[ \-]", "", both["number"] or both["inner"]), both["name"].strip()
-    if re.fullmatch(r"[(\[][^()\[\]]*[)\]]", name):
+    if re.fullmatch(r"[(\[](?:[^()\[\]]|[(\[][^()\[\]]*[)\]])*[)\]]", name):
         name = name[1:-1].strip()
-    name = re.sub(r"[\s:,(/\-]*(?:账号|帐号|卡号|账户|帐户|户名|名称)[\s:]*$|^(?:户名|名称|姓名)[\s:]+", "", name).strip()
+    name = re.sub(r"[\s:,(/|\-]*(?:账号|帐号|卡号|账户|帐户|户名|名称)[\s:]*$|^(?:户名|名称|姓名)[\s:]+", "", name).strip(" |")
     if re.search(r"[0-9*](?:[ \-]?[0-9*]){9}", name) or _FIGURES_ELSE.fullmatch(number) or _NUMBERS_ELSE.search(name):
         return None
-    return number, "" if not _states_someone(name) or _no_entry(name) or name.upper() in {"人民币", *_CURRENCY_CODES} else name
+    return number, "" if name in {"无", "空", "不详", "未知"} or not _states_someone(name) or _no_entry(name) or name.upper() in {"人民币", *_CURRENCY_CODES} else name
 
 
 def _party_cells(headers, profile, found, region_rows, index):
-    """How many payments of the table write a number, a name, both or neither for sure in this column."""
+    """How many payments of the table write a number, a name, both or neither for sure in this column, and how many a
+    number with a label or a currency beside it."""
     rows, first = region_rows[:2]
-    numbers = words = both = unclear = 0
+    numbers = words = both = unclear = beside = 0
     for row in rows[first:]:
         if not row or len(row) != len(headers):
             continue
@@ -3439,9 +3442,10 @@ def _party_cells(headers, profile, found, region_rows, index):
         unclear += parts is None
         number, name = parts or ("", "")
         both += bool(number and name)
+        beside += bool(number) and _spelling_key(number) != _spelling_key(_text(row[index]))
         numbers += bool(number)
         words += bool(name)
-    return numbers, words, both, unclear
+    return numbers, words, both, unclear, beside
 
 
 def _named_party_part(headers, profile, candidates, region_rows, index, field, accounts=()):
@@ -3458,8 +3462,8 @@ def _named_party_part(headers, profile, candidates, region_rows, index, field, a
     if read:
         together = any("party_part" in item for item in read)
     else:
-        _numbers, _words, both, unclear = _party_cells(headers, profile, candidates, region_rows, index)
-        together = both and not unclear
+        _numbers, _words, both, unclear, beside = _party_cells(headers, profile, candidates, region_rows, index)
+        together = (both or beside) and not unclear
     return {"party_part": field == "counter_name"} if together else {}
 
 
@@ -3481,14 +3485,14 @@ def _bare_party(headers, profile, found, region_rows):
         found["trade_time"][0]["unread_parties"] = unread
     if len(at) != 1:
         return
-    numbers, words, both, unclear = _party_cells(headers, profile, found, region_rows, at[0])
+    numbers, words, both, unclear, beside = _party_cells(headers, profile, found, region_rows, at[0])
     if not numbers and not words and not unclear:
         return
     if unclear or numbers and words and not both:
         # Neither for the whole column: each row that writes it counts and asks (_interpret).
         found["trade_time"][0]["open_party"] = (at[0], _text(headers[at[0]]), ())
         return
-    # With both in one cell each row gives its number and its name.
+    # With both in one cell each row gives its number and its name; with a label or a currency beside the number, the number.
     fields = ("counter_account", "counter_name") if both else ("counter_account",) if numbers else ("counter_name",)
     taken = tuple(name for field in fields for name in _LATE_TAKEN[field])
     if any(found.get(name) for name in taken):
@@ -3497,7 +3501,7 @@ def _bare_party(headers, profile, found, region_rows):
     for field in fields:
         found[field] = [{"index": at[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                          "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS,
-                         **({"party_part": field == "counter_name"} if both else {})}]
+                         **({"party_part": field == "counter_name"} if both or beside and numbers else {})}]
 
 
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
@@ -5453,32 +5457,61 @@ _SAYS_ITSELF = re.compile(r"第?\s*[\d一二三四五六七八九十]+\s*[/页�
 _PLAIN_MONEY = re.compile(r"-?\d+(?:\.\d+)?")
 
 
+# A character that says what a column holds: a heading with one of them is explained, though no field reads it.
+_SAYS_SOMETHING = re.compile(r"[日时期间号费行码额款币类型态名址构点道人注要明果因率次数别式途户卡证摘备]|[a-z]{3}", re.I)
+_HEADING_UNIT = re.compile(r"[十百千万亿萬億]|k\b|usd|美元|港[元币]|欧元|日元", re.I)
+
+
 def _beside(lines, headers, mapped):
-    """The first and last column of a block that no field reads and that writes payments of its own beside the table's:
-    a time, an amount, a whole account number and one cell more in most rows, the time never the table's. Else None.
-    ``lines``: (cells, the row's own time)."""
-    width, block = max((len(row) for row, _ in lines), default=0), []
-    for column in range(width + 1):
-        if column < width and column not in mapped:
-            block.append(column)
+    """The first and last column of a block beside a table that nobody explains and that two rows or more fill, else None:
+    its columns have no heading, or stand apart, behind an empty column, under headings that say nothing, or write a
+    time and a sum under such headings. A remark
+    beside a table, words in one single column, is left alone. ``lines``: the cells of every line below the heading."""
+    width, filled = max([len(headers), *map(len, lines)], default=0), Counter()
+    for row in lines:
+        for place, cell in enumerate(row):
+            if place not in mapped and _cell_present(cell):
+                filled[place] += 1
+    if not filled:
+        return None
+    names = [_text(headers[place]) if place < len(headers) else "" for place in range(width)]
+    empty = [place for place in range(width) if not names[place] and not filled[place]]
+    first, last = min(mapped), max(mapped)
+    apart = lambda place: any(last < gap < place or place < gap < first for gap in empty)
+    open_columns = {place for place in filled if not names[place] or apart(place) and not _SAYS_SOMETHING.search(names[place])}
+    # A block of its own whose headings name nothing the rules read takes the explained columns within it along.
+    for start in sorted(open_columns):
+        if start - 1 in open_columns:
             continue
-        kinds = Counter()
-        for place in block if len(block) >= 4 else ():
-            cells = [(cell, moment) for row, moment in lines if place < len(row) and (cell := _text(row[place]))]
-            if len(cells) * 2 < len(lines):
-                continue
-            most = lambda says: sum(bool(says(pair)) for pair in cells) * 5 >= len(cells) * 4
-            if most(lambda pair: whole_party_number(pair[0])):
-                kinds["account"] += 1
-            elif most(lambda pair: sum(map(str.isdigit, pair[0])) >= 6 and (read := _time(pair[0])) is not None and read != pair[1]):
-                kinds["time"] += 1
-            elif most(lambda pair: re.fullmatch(r"[-+]?[\d,]+\.\d{1,2}", pair[0])):
-                kinds["money"] += 1
-            else:
-                kinds["more"] += 1
-        if kinds["time"] and kinds["money"] and kinds["account"] and sum(kinds.values()) >= 4:
+        block = [start]
+        while block[-1] + 1 < width and block[-1] + 1 not in mapped and filled[block[-1] + 1]:
+            block.append(block[-1] + 1)
+        there = [cells for row in lines if any(cells := [_text(row[place]) if place < len(row) else "" for place in block])]
+        if len(there) < 2:
+            continue
+        columns = [[text for text in column if text] for column in zip(*there)]
+        if sum(map(bool, columns)) == 1 and (texts := next(filter(None, columns))) and sum(
+                any(map(str.isalpha, text)) and _time(text) is None and not _account_shapes([text]) and not re.search(r"\d+\.\d{2}", text)
+                for text in texts) * 5 >= len(texts) * 4:
+            continue
+        return block[0], block[-1]
+    # Right beside the table: columns under headings that mostly say nothing, a time and a sum among them.
+    for start in sorted(filled):
+        if start - 1 in filled:
+            continue
+        block = [start]
+        while block[-1] + 1 in filled:
+            block.append(block[-1] + 1)
+        if len(block) < 3 or sum(bool(_SAYS_SOMETHING.search(names[place])) for place in block) * 2 > len(block):
+            continue
+        shapes = set()
+        for place in block:
+            texts = [text for row in lines if place < len(row) and (text := _text(row[place]))]
+            most = lambda says: len(texts) >= 2 and sum(bool(says(text)) for text in texts) * 5 >= len(texts) * 4
+            shapes.add("time" if most(lambda text: sum(map(str.isdigit, text)) >= 6 and _time(text) is not None)
+                       else "sum" if most(re.compile(r"[-+]?(?:[1-9][\d,]{0,11}|0)(?:\.\d{1,2})?").fullmatch) else "")
+        if {"time", "sum"} <= shapes:
             return block[0], block[-1]
-        block = []
     return None
 
 
@@ -5512,26 +5545,26 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             unicodedata.category(char) == "Lo" for char in text) else ""
 
     def may_head(texts):
-        """Text or names over the time, the amount and most columns, no time and no amount; or figures that number the
-        columns. A page foot, a sum, a signature or a line of dashes says what it is, or leaves those columns out."""
+        """Text over most columns, no time and no amount; or figures that number the columns. A page foot, a sum, a
+        signature or a line of dashes says what it is."""
         written = [text for text in texts if text]
-        if len(written) < 3 or len(written) * 2 < sum(1 for name in headers if _text(name)) or not all(
-                any(_text(_value(texts, item)) for item in columns) for columns in (times, moneys)):
+        if len(written) < 3 or len(written) * 2 <= sum(1 for name in headers if _text(name)):
             return False
         if any(re.search(r"\d{4}", _text(_value(texts, item))) for item in (*times, *owns)):
             return False
-        if not any(map(str.isalnum, "".join(written))) or any(_SAYS_ITSELF.match(text) or table_structure_reading.footer_word(text)
+        if len(set(written)) == 1 and len(written[0]) < 5 and re.fullmatch(r"[无空同上略续（）()]+", written[0]) or not any(map(str.isalnum, "".join(written))) or any(_SAYS_ITSELF.match(text) or table_structure_reading.footer_word(text)
                 or table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text) for text in written):
             return False
         if all(re.fullmatch(r"\d{1,3}", text) for text in written):
-            return table_second_part.NUMBERED
+            return table_second_part.WEAK
         return not any(_money_cell(_value(texts, item)) for item in (*moneys, *balances)) and table_second_part.HEADING
 
     def printed_again(texts):
         """Whether a line prints the heading again: "same" with some of its cells left out, "altered" where a cell it
         read is now in words no rule reads, else None: another heading, or none."""
         written = [(at, text) for at, text in enumerate(texts) if text]
-        alike = [at for at, text in written if at < len(headers) and _norm(text) == _norm(_text(headers[at]))]
+        unit = lambda text: _HEADING_UNIT.findall(text.lower())
+        alike = [at for at, text in written if at < len(headers) and _norm(text) == _norm(_text(headers[at])) and unit(text) == unit(_text(headers[at]))]
         if len(alike) < 2 or len(alike) * 2 < len(written):
             return None
         changed = [at for at, _ in written if at not in alike]
@@ -5540,7 +5573,14 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         found = {item["index"] for columns in _candidates(texts, profile).values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
         return "altered" if mapped.intersection(changed) and not found.intersection(changed) else None
 
-    entries, again, paid = [], set(), []
+    split = [items("income_amt"), items("expense_amt")]
+
+    def signed(row):
+        """The amount with its sign where money in and money out are two columns and one of them writes a plain sum."""
+        into, out = ([value for item in columns if (value := money(row, item))] for columns in split)
+        return None if len(into) + len(out) != 1 or (into or out)[0] < 0 else into[0] if into else -out[0]
+
+    entries, again, seen = [], set(), []
     for index in range(header_row + 1, len(rows) + 1):
         row = grouped.get(index, {}).get("row") or rows[index - 1]
         if index in skipped or included is not None and index not in included:
@@ -5548,14 +5588,16 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         if not row or not any(_cell_present(cell) for cell in row):
             entries.append((table_second_part.GAP, index))
             continue
+        seen.append((index, row))
         amounts = [abs(value) for item in moneys if (value := money(row, item))]
-        if amounts and any(_time(_value(row, item)) is not None for item in times):
-            paid.append(index)
+        if (amounts or any(money(row, item) is not None for item in moneys)) and any(_time(_value(row, item)) is not None for item in times):
+            # An amount of nothing is compared too: it may be a balance.
+            amounts = amounts or [Decimal(0)]
             entries.append(table_second_part.Row(
                 index, number(row, owns), key if whole_party_number(key := number(row, others)) else "",
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
-                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances))))
+                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None))
             continue
         texts = [_text(cell) for cell in row]
         if (reprint := printed_again(texts)) and index not in stated:
@@ -5568,16 +5610,14 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         if head := may_head(texts):
             entries.append((head, index, False))
         elif index in segments or table_structure_reading.states_own_number(texts, _text):
-            after_head = entries and entries[-1][0] in (table_second_part.HEADING, table_second_part.NUMBERED)
+            after_head = entries and entries[-1][0] in (table_second_part.HEADING, table_second_part.WEAK)
             entries.append((entries[-1][0], index, True) if after_head else (table_second_part.GAP, index))
         elif len([text for text in texts if text]) < 3 and not _writes_entry(texts, candidates):
             entries.append((table_second_part.GAP, index))
     waits = table_second_part.apart(entries)
-    seen = [(rows[index - 1], next((read for item in times if (read := _time(_value(rows[index - 1], item))) is not None), None))
-            for index in dict.fromkeys([*paid[:100], *paid[-100:]])]
-    if len(seen) >= 2 and (block := _beside(seen, headers, mapped)):
-        for index in paid:
-            if any(_time(cell) is not None and sum(map(str.isdigit, _text(cell))) >= 6 for cell in rows[index - 1][block[0]:block[1] + 1]):
+    if block := _beside([row for _, row in seen], headers, mapped):
+        for index, row in seen:
+            if any(map(_cell_present, row[block[0]:block[1] + 1])):
                 waits.setdefault(index, block)
     return waits, again
 
@@ -18313,7 +18353,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 above_it = second_parts[index]
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason, reason=(
-                    f"本行第 {above_it[0] + 1} 至 {above_it[1] + 1} 列另写着一笔交易，像是并排的另一张表，表头认不出；两笔都未计入资金统计。"
+                    f"本行第 {above_it[0] + 1} 至 {above_it[1] + 1} 列另有内容，没有表头说明，可能是并排的另一张表；本行未计入资金统计。"
                     if isinstance(above_it, tuple) else
                     f"第 {above_it} 行可能是另一张表的表头，写法认不出；其下各行的余额、本方账号未能证明仍按第 {document['header_rows'][-1]} 行的表头排列，未计入资金统计。"
                     if above_it else

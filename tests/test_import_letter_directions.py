@@ -333,3 +333,9 @@ def _two_sheets(client, make_case, first, waits=False):
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
     assert bool(summary["reason_counts"].get("missing_direction")) is waits
     return summary["currency_direction_totals"]["CNY"]
+
+
+@pytest.mark.parametrize("remark", ["见附件", "备注续行"])
+def test_one_remark_under_the_direction_heading_parts_no_letters(client, make_case, remark):
+    ledger = flagged(["D", "D", "J", "J"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger[:3], f",,,{remark},,", *ledger[3:]]) == {"in": "90.00", "out": "70.00"}
