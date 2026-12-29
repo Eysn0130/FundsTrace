@@ -221,6 +221,25 @@ def held(rows, moved):
     return bool(rows[0].get("money") == "deposit" or rows[0].get("money") and not contradicted(rows, moved) or fell[True] >= 2 and fell[True] > 3 * fell[False] or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
 
+def classed(rows, moved):
+    """Whether the bank's own class of a posting, in its own column, shows a card's debt: the account is written as a
+    card, three purchases or more raise the balance, one in ten at most lowers it, and a repayment lowers it as well,
+    which no shop's sales have. The same words in a remark show less, and such a table waits."""
+    if not all(fact.get("by_card") for fact in rows) or any(fact.get("balance_kind") == "held" for fact in rows):
+        return False
+    told = Counter((fact["card_kind"], moved[fact["row"]] > 0) for fact in rows if fact.get("card_kind") and moved.get(fact["row"]))
+    way = Counter(moved[fact["row"]] > 0 for fact in rows if fact.get("kind_way") == "out" and not fact.get("reversal") and moved.get(fact["row"]))
+    return way[True] >= 3 and way[False] * 10 < way.total() and told["repaid", False] > 0 and not told["repaid", True]
+
+
+def agreed(rows, moved):
+    """Whether two rows or more move as the bank's own class of them says (消费 paid, 退货 received), and none otherwise:
+    read the other way round, the table would deny every one of its classes."""
+    told = Counter((fact["kind_way"] == "in") == (moved[fact["row"]] > 0) for fact in rows
+                   if fact.get("kind_way") and not fact.get("reversal") and moved.get(fact["row"]))
+    return told[True] >= 2 and not told[False]
+
+
 def exported(rows):
     """Whether the table is one a bank or a lender wrote: its columns say so, or each row prints the holder's own number
     beside the other party's. That tells whose word 借 is, and nothing of whether the balance is held or owed. A
@@ -246,7 +265,7 @@ def unshown(facts, outcomes, bases, apart, movements):
         signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
         # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        if not held(rows, moved) and not (signs and exported(rows) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(rows, {**signs, **moved})):
+        if not held(rows, moved) and not agreed(rows, {**signs, **moved}) and not (signs and exported(rows) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(rows, {**signs, **moved})):
             found.append((rows, moved))
     return found
 
