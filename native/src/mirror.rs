@@ -13,26 +13,26 @@ use std::ops::Range;
 type Key = u32;
 type Pos = u32;
 type Movement = (Key, Key, i64, Key);
-type Input = (
+type Input<'a> = (
     i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
     Option<i64>,
-    Option<String>,
+    Option<&'a str>,
     u8,
-    Option<String>,
+    Option<&'a str>,
     serials::Values,
 );
-type Original = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
+type Original<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
     bool,
-    Option<(Option<String>, Option<String>)>,
+    Option<(Option<&'a str>, Option<&'a str>)>,
 );
 type Pending = (i64, Option<String>, Option<String>, Option<Vec<i64>>, bool);
 type Selected = (Vec<i64>, Vec<i64>, Vec<Pending>, Vec<i64>);
@@ -125,17 +125,17 @@ impl MirrorRoster {
     fn name(&mut self, text: Option<&str>) -> PyResult<Key> {
         self.words.intern(text.unwrap_or(""))
     }
-    fn read(&mut self, row: Input) -> PyResult<()> {
+    fn read(&mut self, row: Input<'_>) -> PyResult<()> {
         let (id, payer, payee, own, name, other, raw, cents, unit, clock, serial, values) = row;
         let Some(own) = own else {
             return Ok(());
         };
-        let mine = self.words.intern(&own)?;
-        let pays = payer.as_deref() == Some(own.as_str());
-        let booked = pays || payee.as_deref() == Some(own.as_str());
+        let mine = self.words.intern(own)?;
+        let pays = payer == Some(own);
+        let booked = pays || payee == Some(own);
         if mine != 0 {
             self.owners.insert(mine);
-            let holder = self.name(name.as_deref())?;
+            let holder = self.name(name)?;
             if holder != 0 {
                 self.names.entry(holder).or_default().insert(mine);
             }
@@ -144,12 +144,8 @@ impl MirrorRoster {
         // cannot survive the inner join back on that grouping key.
         if booked && payer.is_some() {
             if let Some(no) = serial.filter(|v| !v.is_empty()) {
-                let number = self.words.intern(&no)?;
-                let opposite = if pays {
-                    payee.as_deref()
-                } else {
-                    payer.as_deref()
-                };
+                let number = self.words.intern(no)?;
+                let opposite = if pays { payee } else { payer };
                 let counter = self.name(opposite)?;
                 self.serials.push(serials::Number::new(
                     (mine, pays, number),
@@ -166,17 +162,17 @@ impl MirrorRoster {
         let Some(value) = cents.filter(|&amount| amount > 0) else {
             return Ok(());
         };
-        let p = self.name(payer.as_deref())?;
-        let q = self.name(payee.as_deref())?;
+        let p = self.name(payer)?;
+        let q = self.name(payee)?;
         if p == 0 || q == 0 || p == q {
             return Ok(());
         }
-        let actual = self.name(unit.as_deref())?;
+        let actual = self.name(unit)?;
         if actual == 0 || clock > 3 || self.entries.len() >= u32::MAX as usize {
             return Err(invalid());
         }
-        let counter_name = self.name(other.as_deref())?;
-        let raw_counter = self.name(raw.as_deref())?;
+        let counter_name = self.name(other)?;
+        let raw_counter = self.name(raw)?;
         let flags = if pays { PAYS } else { 0 }
             | if clock & 2 != 0 { UTC } else { 0 }
             | if status >= 2 { CONFLICT } else { 0 }
@@ -381,10 +377,12 @@ impl MirrorRoster {
         Ok(())
     }
 
-    fn extend(&mut self, py: Python<'_>, rows: Vec<Input>) -> PyResult<()> {
+    fn extend(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {
         if self.sealed || self.balances.is_some() {
             return Err(invalid());
         }
+        let page = crate::page::pin(batch)?;
+        let rows = crate::page::read::<Input<'_>>(&page)?;
         self.separate = true;
         py.detach(move || {
             self.entries
@@ -402,10 +400,12 @@ impl MirrorRoster {
 
     /// Supply comparison-only endpoints to the mirror scan and actual
     /// endpoints to every later ledger reader, in the same DuckDB page.
-    fn collect(&mut self, py: Python<'_>, rows: Vec<(Input, Original)>) -> PyResult<()> {
+    fn collect(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {
         if self.sealed || self.separate {
             return Err(invalid());
         }
+        let page = crate::page::pin(batch)?;
+        let rows = crate::page::read::<(Input<'_>, Original<'_>)>(&page)?;
         py.detach(move || {
             let mut entries = Vec::new();
             entries.try_reserve(rows.len()).map_err(|_| exhausted())?;
@@ -416,19 +416,18 @@ impl MirrorRoster {
                 .try_reserve(rows.len())
                 .map_err(|_| exhausted())?;
             for (record, (rp, rq, owner, typed, original)) in rows {
-                let (payer, payee) =
-                    original.unwrap_or_else(|| (record.1.clone(), record.2.clone()));
+                let (payer, payee) = original.unwrap_or((record.1, record.2));
                 let (wall, utc, amount, balance) = record.11;
                 entries.push((
                     record.0,
                     payer,
                     payee,
-                    record.3.clone(),
+                    record.3,
                     amount,
                     balance,
                     wall,
                     utc,
-                    record.8.clone(),
+                    record.8,
                     rp,
                     rq,
                     (owner, typed),

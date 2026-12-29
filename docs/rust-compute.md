@@ -76,3 +76,14 @@ out=$(mktemp -d)
 .venv/bin/python -B -m benchmarks.statement_cells --reference --output "$out/reference.json"
 .venv/bin/python -B -m benchmarks.statement_cells --output "$out/native.json"
 ```
+
+### 原生页、持有人和原行回查
+
+一次分析、镜像或余额窗口只在当前事务或只读快照内使用。DuckDB 每次最多交给调用方 8192 行。Rust 暂时固定该页的元组，完整检查字段类型后借用字符串，只有需要跨页保留的文字才进入各自的字典。原件账号和比较坐标仍分列。同一段足以覆盖物理流水时直接取首尾 ID 和行数，超过内存预算仍按原分段读取。时间、分币种整数分、未知量和冲突均沿原契约。
+
+机构支付宝读法要求开户号完整，括号逐层配对，括号内出现另一完整开户号则不取身份。过深嵌套交原读法。机构户主只读一次。CSV 查证只在记录边界跳过未选中的完整无引号行，字节长度须同时满足行和字段字符上限，另核列数。多行、混合换行、跨块与异常输入仍逐字符读，无法确认时交独立读法。选中行照旧由 CSV 解析器解释。
+
+```sh
+.venv/bin/python scripts/test.py tests/test_native_analysis.py tests/test_native_balance_chain.py tests/test_native_mirror.py
+.venv/bin/python scripts/test.py tests/test_native_originals.py tests/test_native_statement_cells.py
+```

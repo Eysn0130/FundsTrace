@@ -50,66 +50,94 @@ impl OriginalCsv {
 
     fn scan(&mut self, chunk: &str, end: bool) -> PyResult<Option<Page>> {
         let mut rows = Vec::new();
-        for ch in chunk.chars() {
-            // CRLF is one terminator and two characters of the budget,
-            // even if the chunk ended exactly between them.
-            if let Some(n) = self.carriage_return.take() {
-                if ch == '\n' {
-                    if n >= self.record_limit {
+        for line in chunk.split_inclusive('\n') {
+            if self.index == self.wanted.len() && self.carriage_return.is_none() {
+                break;
+            }
+            // At a record boundary a complete unquoted line has no CSV
+            // state to carry. Its bytes bound both character budgets from
+            // above. Ambiguity, oversized bytes and partial lines still go
+            // through the character scanner, including CRLF across blocks.
+            if self.record == 0
+                && self.carriage_return.is_none()
+                && self.wanted[self.index] != self.number
+                && line.len() <= self.record_limit.min(self.field_limit)
+                && line.ends_with('\n')
+            {
+                let body = &line[..line.len() - 1];
+                let body = body.strip_suffix('\r').unwrap_or(body);
+                if !body.contains('"') && !body.contains('\r') {
+                    if self.width_limit != 0
+                        && body.bytes().filter(|&b| b == self.delimiter as u8).count()
+                            >= self.width_limit
+                    {
                         return Ok(None);
                     }
+                    self.number = self.number.checked_add(1).ok_or_else(invalid)?;
                     continue;
                 }
             }
-            if self.index == self.wanted.len() {
-                break;
-            }
-            self.record += 1;
-            if self.record > self.record_limit {
-                return Ok(None);
-            }
-            if self.state != Field::Quoted && matches!(ch, '\r' | '\n') {
-                if ch == '\r' {
-                    self.carriage_return = Some(self.record);
-                }
-                self.emit(&mut rows)?;
-                continue;
-            }
-            if self.wanted[self.index] == self.number {
-                self.saved
-                    .try_reserve(ch.len_utf8())
-                    .map_err(|_| memory())?;
-                self.saved.push(ch);
-            }
-            if ch == '"' {
-                self.state = match self.state {
-                    Field::AtStart => Field::Quoted,
-                    Field::Quoted => Field::Closed,
-                    Field::Closed => {
-                        self.field += 1;
-                        Field::Quoted
+            for ch in line.chars() {
+                // CRLF is one terminator and two characters of the budget,
+                // even if the chunk ended exactly between them.
+                if let Some(n) = self.carriage_return.take() {
+                    if ch == '\n' {
+                        if n >= self.record_limit {
+                            return Ok(None);
+                        }
+                        continue;
                     }
-                    // csv.reader also accepts some unquoted literals.
-                    // Leave their exact interpretation to the full reader.
-                    Field::Plain => return Ok(None),
-                };
-            } else if ch == self.delimiter && self.state != Field::Quoted {
-                self.columns += 1;
-                if self.width_limit != 0 && self.columns > self.width_limit {
+                }
+                if self.index == self.wanted.len() {
+                    break;
+                }
+                self.record += 1;
+                if self.record > self.record_limit {
                     return Ok(None);
                 }
-                self.state = Field::AtStart;
-                self.field = 0;
-            } else {
-                self.state = match self.state {
-                    Field::AtStart | Field::Plain => Field::Plain,
-                    Field::Quoted => Field::Quoted,
-                    Field::Closed => return Ok(None),
-                };
-                self.field += 1;
-            }
-            if self.field > self.field_limit {
-                return Ok(None);
+                if self.state != Field::Quoted && matches!(ch, '\r' | '\n') {
+                    if ch == '\r' {
+                        self.carriage_return = Some(self.record);
+                    }
+                    self.emit(&mut rows)?;
+                    continue;
+                }
+                if self.wanted[self.index] == self.number {
+                    self.saved
+                        .try_reserve(ch.len_utf8())
+                        .map_err(|_| memory())?;
+                    self.saved.push(ch);
+                }
+                if ch == '"' {
+                    self.state = match self.state {
+                        Field::AtStart => Field::Quoted,
+                        Field::Quoted => Field::Closed,
+                        Field::Closed => {
+                            self.field += 1;
+                            Field::Quoted
+                        }
+                        // csv.reader also accepts some unquoted literals.
+                        // Leave their exact interpretation to the full reader.
+                        Field::Plain => return Ok(None),
+                    };
+                } else if ch == self.delimiter && self.state != Field::Quoted {
+                    self.columns += 1;
+                    if self.width_limit != 0 && self.columns > self.width_limit {
+                        return Ok(None);
+                    }
+                    self.state = Field::AtStart;
+                    self.field = 0;
+                } else {
+                    self.state = match self.state {
+                        Field::AtStart | Field::Plain => Field::Plain,
+                        Field::Quoted => Field::Quoted,
+                        Field::Closed => return Ok(None),
+                    };
+                    self.field += 1;
+                }
+                if self.field > self.field_limit {
+                    return Ok(None);
+                }
             }
         }
         if end && self.record != 0 {
@@ -203,6 +231,20 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn budgets_and_mixed_endings_survive_plain_line_skips() {
+        let mut reader = OriginalCsv::new(vec![4], ',', 8, 8, 2).unwrap();
+        let (_, rows) = reader
+            .scan("甲乙丙,1\r\na,b\nc\rd,e\n", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows, vec![(4, "d,e".into())]);
+        let mut wide = OriginalCsv::new(vec![2], ',', 20, 20, 2).unwrap();
+        assert!(wide.scan("a,b,c\r\n4,5", true).unwrap().is_none());
+        let mut last = OriginalCsv::new(vec![1], ',', 4, 4, 1).unwrap();
+        assert!(last.scan("a\nb,c\n", false).unwrap().unwrap().0);
     }
 
     #[test]

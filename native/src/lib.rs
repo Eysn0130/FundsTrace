@@ -20,6 +20,7 @@ mod identity;
 mod independent;
 mod ledger_index;
 mod mirror;
+mod page;
 mod payment;
 mod physical;
 mod sheet;

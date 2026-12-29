@@ -103,3 +103,16 @@ def test_single_event_reading_uses_complete_confirmed_members_of_the_case(databa
         assert sorted(book._exceptional([(1, 15, "P", "same"), (2, 35, "T", "alone"), (3, 38, "U", "held"),
                                          (4, 22, "S", None), (5, 35, "T", None)])) == [
             (1, "R", 19), (2, "T", 35), (4, "S", 22)]
+
+
+def test_borrowed_ledger_page_is_validated_before_mutation():
+    book = native.core.AnalysisBook([], [])
+    row = (2**53 + 1, "SYN付款", "SYN收款", None, "😀", "SYN收款", 2**53 + 1, "CNY", 0, None)
+    with pytest.raises((TypeError, ValueError)):
+        book.extend((row, row[:-1]))
+    assert len(book) == 0
+    book.extend((row,))
+    assert book.midnights(0, 1) == [(2**53 + 1, 0)]
+    book.seal([])
+    with pytest.raises(ValueError):
+        book.extend((row,))

@@ -93,7 +93,61 @@ fn wallet_move(
     }
 }
 
+/// A complete issuing UID followed by at most two balanced groups. The
+/// caller retains Python's Unicode whitespace and null-spelling semantics.
+/// A second possible UID anywhere in the suffix makes the cell ambiguous.
+#[pyfunction]
+fn alipay_holder(value: &str) -> PyResult<Option<(&str, &str)>> {
+    fn uid(s: &[u8]) -> bool {
+        s.starts_with(b"2088") && s[4..].iter().all(u8::is_ascii_digit)
+    }
+    if value.len() < 16 || !uid(&value.as_bytes()[..16]) {
+        return Ok(None);
+    }
+    // The UID check established a UTF-8 boundary at byte 16.
+    let (account, tail) = value.split_at(16);
+    if tail.as_bytes().windows(16).any(uid) {
+        return Ok(None);
+    }
+    let mut expected = [')'; 64];
+    let (mut depth, mut groups, mut start) = (0, 0, 0);
+    let mut title = "";
+    for (position, ch) in tail.char_indices() {
+        match ch {
+            '(' | '（' => {
+                if depth == 0 {
+                    if groups == 2 {
+                        return Ok(None);
+                    }
+                    start = position + ch.len_utf8();
+                }
+                if depth == expected.len() {
+                    return crate::declined();
+                }
+                expected[depth] = if ch == '(' { ')' } else { '）' };
+                depth += 1;
+            }
+            ')' | '）' => {
+                if depth == 0 || ch != expected[depth - 1] {
+                    return Ok(None);
+                }
+                depth -= 1;
+                if depth == 0 {
+                    if groups == 0 {
+                        title = &tail[start..position];
+                    }
+                    groups += 1;
+                }
+            }
+            _ if depth == 0 => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok((depth == 0).then_some((account, title)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(alipay_holder, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_state, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_move, m)?)?;
     Ok(())

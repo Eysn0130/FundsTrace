@@ -26,19 +26,19 @@ const WHOLE: u8 = 2;
 const VETO: u8 = 4;
 const TYPED: u8 = 8;
 
-pub(super) type Input = (
+pub(super) type Input<'a> = (
     i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
     Option<i64>,
     Option<i64>,
     Option<i64>,
     Option<i64>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    (Option<String>, bool),
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    (Option<&'a str>, bool),
 );
 
 type Span = (usize, i64, i64, Vec<i64>);
@@ -221,7 +221,7 @@ impl BalanceBook {
         })
     }
 
-    pub(super) fn ingest(&mut self, rows: Vec<Input>) -> PyResult<()> {
+    pub(super) fn ingest(&mut self, rows: Vec<Input<'_>>) -> PyResult<()> {
         self.lines.try_reserve(rows.len()).map_err(|_| memory())?;
         for (id, p, q, own, amount, balance, wall, utc, unit, rp, rq, (raw, typed)) in rows {
             if self.lines.len() >= u32::MAX as usize {
@@ -236,13 +236,13 @@ impl BalanceBook {
                 utc: utc.unwrap_or(ABSENT),
                 cents: amount.unwrap_or(ABSENT),
                 balance: balance.unwrap_or(ABSENT),
-                payer: self.word(p.as_deref())?,
-                payee: self.word(q.as_deref())?,
-                own: self.word(own.as_deref())?,
-                unit: self.word(unit.as_deref())?,
-                raw_payer: self.word(rp.as_deref())?,
-                raw_payee: self.word(rq.as_deref())?,
-                raw_own: self.word(raw.as_deref())?,
+                payer: self.word(p)?,
+                payee: self.word(q)?,
+                own: self.word(own)?,
+                unit: self.word(unit)?,
+                raw_payer: self.word(rp)?,
+                raw_payee: self.word(rq)?,
+                raw_own: self.word(raw)?,
                 flags: if typed { TYPED } else { 0 },
             };
             if self.accounts.contains(&entry.own) && entry.raw_own != NULL {
@@ -366,10 +366,12 @@ impl BalanceBook {
         Self::empty(words, scopes)
     }
 
-    fn extend(&mut self, py: Python<'_>, rows: Vec<Input>) -> PyResult<()> {
+    fn extend(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {
         if self.phase != 0 {
             return Err(invalid());
         }
+        let page = crate::page::pin(batch)?;
+        let rows = crate::page::read::<Input<'_>>(&page)?;
         py.detach(move || self.ingest(rows))
     }
 

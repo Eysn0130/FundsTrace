@@ -95,15 +95,15 @@ impl Order {
     }
 }
 
-type Input = (
+type Input<'a> = (
     i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
     Option<i64>,
-    Option<String>,
+    Option<&'a str>,
     Option<i64>,
     Option<i64>,
 );
@@ -390,43 +390,38 @@ impl AnalysisBook {
         self.members.hidden_midnights(&self.skip)
     }
 
-    fn extend(&mut self, py: Python<'_>, values: Vec<Input>) -> PyResult<()> {
+    fn extend(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {
         if self.sealed {
             return Err(invalid());
         }
+        let page = crate::page::pin(batch)?;
+        let values = crate::page::read::<Input<'_>>(&page)?;
         py.detach(move || {
             self.rows
                 .try_reserve(values.len())
                 .map_err(|_| overflow())?;
             offset(self.rows.len() + values.len())?;
             for (id, payer, payee, own, name, other, amount, unit, wall, absolute) in values {
-                self.members.observe(
-                    &mut self.words,
-                    id,
-                    own.as_deref(),
-                    payer.as_deref(),
-                    wall,
-                    absolute,
-                )?;
+                self.members
+                    .observe(&mut self.words, id, own, payer, wall, absolute)?;
                 if self.skip.contains(&id) {
                     continue;
                 }
-                let mut key =
-                    |text: &Option<String>| self.words.intern(text.as_deref().unwrap_or(""));
+                let mut key = |text: Option<&str>| self.words.intern(text.unwrap_or(""));
                 let (cents, unit, count, flags) = match self.facts.remove(&id) {
                     Some(values) => values,
-                    None => (amount.unwrap_or(NONE), key(&unit)?, 1, 0),
+                    None => (amount.unwrap_or(NONE), key(unit)?, 1, 0),
                 };
                 let f = Flow {
                     id,
                     cents,
                     wall: wall.unwrap_or(NONE),
                     clock: absolute.or(wall).unwrap_or(NONE),
-                    payer: key(&payer)?,
-                    payee: key(&payee)?,
-                    payer_name: key(&name)?,
-                    payee_name: key(&other)?,
-                    own: key(&own)?,
+                    payer: key(payer)?,
+                    payee: key(payee)?,
+                    payer_name: key(name)?,
+                    payee_name: key(other)?,
+                    own: key(own)?,
                     unit,
                     count,
                     flags: flags | u8::from(absolute.is_some()),

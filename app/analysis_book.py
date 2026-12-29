@@ -137,9 +137,15 @@ class Book:
         # for a 1.6M case. Wide records still use the original page size.
         limit = db.memory_bytes(db.q_raw("select current_setting('memory_limit') cap")[0]["cap"])
         rows = max(1, min(2_000_000, limit // 1024))
-        sections = db.q_raw("""select min(id) first_id,max(id) last_id,count(*) n from (
-                select id,row_number() over (order by id) place from flows where case_id=?)
-                group by (place-1)//? order by first_id""", [case_id, rows])
+        # A single stretch needs no row-number sort. Use the physical
+        # denominator, including exclusions, in the same read snapshot.
+        bounds, = db.q_raw("""select min(id) first_id,max(id) last_id,count(*) n
+            from flows where case_id=?""", [case_id])
+        sections = [bounds] if bounds["n"] else []
+        if bounds["n"] > rows:
+            sections = db.q_raw("""select min(id) first_id,max(id) last_id,count(*) n from (
+                    select id,row_number() over (order by id) place from flows where case_id=?)
+                    group by (place-1)//? order by first_id""", [case_id, rows])
         for stretch in sections:
             with db.raw_rows(f"""select {_COLUMNS} from {db.case_flows(case_id)}
                     where case_id=? and id between ? and ?""",

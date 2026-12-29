@@ -411,6 +411,19 @@ def _number_cell(value, text):
 
 
 def _alipay_party(value):
+    if native.core is None:
+        return _reference_party(value)
+    try:
+        identity = native.core.alipay_holder(value)
+    except (native.core.Declined, UnicodeEncodeError):
+        return _reference_party(value)
+    if identity is not None:
+        account, title = identity
+        return ALI_UID + account, title.strip()
+    return "", "" if value.casefold() in {"null", "none", "nan", "/", "-"} else value
+
+
+def _reference_party(value):
     """The holder in a closed institutional export. No UID extraction from remarks or mixed numbers."""
     if match := re.match(r"^(2088[0-9]{12})(?=$|[(（])", value):
         # The issuing UID is outside the brackets. A legal name can
@@ -556,7 +569,8 @@ def prepare(layout, row, columns, bound, text):
             notes.update(remark=cell(memo)[:256], remark_column=memo + 1)
     if layout.kind in (ALI_BOOK, ALI_ORDERS):
         notes["order"] = cell(at["trade_no"])[:128]
-        notes["uid"] = _alipay_party(cell(at["self_account"]))[0]
+        own, owner_name = _alipay_party(cell(at["self_account"]))
+        notes["uid"] = own
     if layout.kind == ALI_WEB:
         # The historical personal web export distinguishes creation,
         # execution, state, fees and refund totals. An amount for a period
@@ -658,7 +672,6 @@ def prepare(layout, row, columns, bound, text):
     else:
         stated("direction", "收" if result == "in" else "支")
     if layout.kind in (ALI_ORDERS, ALI_BOOK):
-        own, owner_name = _alipay_party(cell(at["self_account"]))
         counter, name = _alipay_party(cell(at["counter_account"]))
         if not own:
             return columns, notes, "missing_identity"

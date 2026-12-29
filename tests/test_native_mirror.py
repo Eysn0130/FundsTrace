@@ -114,3 +114,21 @@ def test_repeated_serials_treat_missing_facts_and_supports_of_one_posting_exactl
     roster = mirror_candidates.Roster(case, {})
     for rep in (lambda k: k, reps.get, lambda _: 17):
         assert pairs.reused_numbers(case, roster, rep) == pairs.reused_numbers(case, {}, rep)
+
+
+def test_nested_roster_page_keeps_original_endpoints_and_owns_all_text():
+    roster = native.core.MirrorRoster()
+    number, cents = 2**53 + 13, 999999999999999999
+    row = (number, "合成甲", "合成乙", "合成甲", "用户名", None, None, cents, "CNY", 1,
+           "SYN-001", (77, None, cents, -cents))
+    original = ("A", "B", "A", False, ("合成甲", "原始乙😀"))
+    batch = [(row, original)]
+    with pytest.raises((TypeError, ValueError)):
+        roster.collect([*batch, (row, original[:-1])])
+    roster.collect(batch)
+    batch.clear()
+    del row, original
+    roster.complete()
+    assert roster.locate(["合成甲"]) == 1
+    assert roster.movements(0, 1) == [
+        (number, "合成甲", "合成甲", "原始乙😀", cents, "CNY", -cents, 77, None)]

@@ -62,3 +62,25 @@ def test_calendar_validation_and_precision(monkeypatch):
         expected = [table_import._time(v) for v in times]
     assert [table_import._time(v) for v in times] == expected
     assert table_import._time("2040-02-29 10:02:01") == dt.datetime(2040, 2, 29, 10, 2, 1)
+
+
+def test_native_issuer_identity_matches_the_closed_grammar(monkeypatch):
+    from app import wallet_statement as wallet
+    account = "2088000000000001"
+    seen = []
+    reader = native.core.alipay_holder
+
+    def observe(text):
+        seen.append(text)
+        return reader(text)
+
+    monkeypatch.setattr(native.core, "alipay_holder", observe)
+    for name in ("", "合成甲", "合成甲(乙)", "😀", "\x1c甲\u2003", "2088000000000004"):
+        for left, right, extra in product(("(", "（"), (")", "）"), ("", "(注)", "尾", "()()")):
+            value = account + left + name + right + extra
+            assert wallet._alipay_party(value) == wallet._reference_party(value)
+    for value in ("", "NULL", "None", "NA", "未提供", account, account + "\n", "合成" + account,
+                  account + "(" * 65 + "甲" + ")" * 65, account + "(\ud800)", "2088" + "１" * 12):
+        assert wallet._alipay_party(value) == wallet._reference_party(value)
+    assert account in seen
+    assert wallet._alipay_party(account + "（甲(乙)）(注)") == (wallet.ALI_UID + account, "甲(乙)")
