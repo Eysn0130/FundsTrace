@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 import hashlib
+from operator import itemgetter
 import threading
 
 from . import bank_posting_pairs as pairs, bank_single_postings as singles
@@ -146,18 +147,19 @@ def _read(case_id):
             if len(page) > len(keys):
                 raise ValueError("More than one support at a source position")
             for offset in range(0, len(page), 1024):
-                batch = []
-                for path, number, line, flow, status, ledger, pair, basis, fields in page[offset:offset+1024]:
+                # Register only members actually read, in first appearance
+                # order. Keep the map bounded to this page even in archives.
+                batch = page[offset:offset+1024]
+                paths = dict.fromkeys(map(itemgetter(0), batch))
+                for path in paths:
                     if path not in members:
                         members[path] = journal.register(*info[path][1])
-                    location = (members[path], number, line, flow, status in ("imported", "duplicate"),
-                                basis == "source_transaction_id", status == "unresolved")
-                    batch.append((location, ledger, pair, fields))
-                check = journal.ingest(batch)
+                    paths[path] = members[path]
+                check = journal.ingest(batch, paths)
                 if check:
                     admitted = []
                     for slot, i in check:
-                        path, _, _, _, _, ledger, pair, basis, _ = page[offset + i]
+                        path, _, _, _, _, ledger, pair, basis, _ = batch[i]
                         verified = _checked(dict(ledger_evidence=ledger, pair_evidence=pair,
                                                  trade_no_basis=basis, parser_version=info[path][0]))
                         admitted.append((slot, verified))

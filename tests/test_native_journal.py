@@ -543,3 +543,83 @@ def test_same_side_screen_is_only_a_negative_proof(database, make_case, monkeypa
         database.x("delete from flow_sources where case_id=?", [case])
         scans.clear()
         assert pairs._candidates(case) == [] and not scans
+
+
+def test_the_posting_index_reads_source_and_live_pages_directly(database, client, make_case, monkeypatch):
+    cid = make_case("SYN native page bridge")
+    rows = entries() + singles()
+    for row in rows[:4]:
+        row["对手开户银行"] = "123456"
+    add_source(client, cid, encoded(rows))
+    implementation = native.core.Journal
+    seen = set()
+
+    class Observed:
+        def __init__(self):
+            self.engine = implementation()
+
+        def __getattr__(self, name):
+            return getattr(self.engine, name)
+
+        def ingest(self, batch, members):
+            assert 0 < len(batch) <= 1024
+            assert all(len(record) == 9 and record[0] in members for record in batch)
+            result = self.engine.ingest(batch, members)
+            seen.add("source")
+            return result
+
+        def current(self, batch):
+            self.engine.current(batch)
+            seen.add("current")
+
+        def set_effective(self, batch):
+            self.engine.set_effective(batch)
+            seen.add("effective")
+
+    monkeypatch.setattr(native.core, "Journal", Observed)
+    _compare(database, cid, monkeypatch)
+    assert seen == {"source", "current", "effective"}
+    original = bank_projection._page
+
+    def corrupt(*args):
+        page = original(*args)
+        # The last registration must still reach the full validator,
+        # even if every preceding posting used the ordinary Rust reader.
+        page[-1] = (*page[-1][:5], "{}", *page[-1][6:])
+        return page
+
+    monkeypatch.setattr(bank_projection, "_page", corrupt)
+    with database.transaction(), pytest.raises(ValueError, match="来源记账"):
+        bank_projection._read(cid)
+
+
+def test_registration_offsets_and_view_rows_are_not_borrowed_beyond_the_call():
+    journal = native.core.Journal()
+    members = {name: journal.register("SYN", name, "SYN" + name, False, False, False)
+               for name in ("一", "二")}
+    page = [("一", 1, 3, 7, "duplicate", None, None, None, None),
+            ("二", 4, 9, None, "unresolved", "{}", None, "source_transaction_id", None)]
+    assert journal.ingest(page, members) == [(1, 1)]
+    page.clear()
+    members.clear()
+    with pytest.raises(ValueError):
+        journal.finish()  # the pending check cannot disappear when its Python page is released
+    empty = native.core.Journal()
+    assert empty.finish() == 0
+    empty.begin([])
+    current = [(7, "SYN", "甲", "乙", "甲", "CNY", 10203, 12345, 123, None)]
+    with pytest.raises((ValueError, TypeError)):
+        empty.current([*current, ("bad",)])
+    empty.current(current)  # no partial row was stored by the invalid batch
+    current.clear()
+    effective = [(7, "甲", "乙", "甲")]
+    with pytest.raises((ValueError, TypeError)):
+        empty.set_effective([*effective, ("bad",)])
+    empty.set_effective(effective)
+    effective.clear()
+    with pytest.raises(ValueError):
+        empty.project(False)  # cannot publish before checking competing postings
+    wanted = empty.single_requests()
+    empty.known_cross(wanted)
+    assert empty.project(False)[0] == 0
+    empty.release_view()

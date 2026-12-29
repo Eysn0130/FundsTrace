@@ -51,21 +51,33 @@ type Proof = (
     (String, String, String, String),
 );
 type Checked = (bool, bool, String, String, Option<Proof>);
-type SourceRow = (Key, i64, i64, Option<i64>, bool, bool, bool);
-type Original = (SourceRow, Option<String>, Option<String>, Option<String>);
-type Raw = (
+// A source page has the exact nine columns selected by bank_projection._page.
+// The large JSON strings live on the pinned page only. Store interned facts
+// and positions, never pointers into the source or live view.
+type Original<'a> = (
+    &'a str,
     i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
+    i64,
+    Option<i64>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+type Raw<'a> = (
+    i64,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
     Option<i64>,
     Option<i64>,
     Option<i64>,
     Option<i64>,
 );
-type Effective = (i64, Option<String>, Option<String>, Option<String>);
+type Effective<'a> = (i64, Option<&'a str>, Option<&'a str>, Option<&'a str>);
 type Claim = (String, String, i64, String);
 type Identity = (Key, Key, i64);
 type Position = (Key, Key, Key, bool, i64);
@@ -488,17 +500,28 @@ impl Journal {
         Ok(index)
     }
 
-    fn ingest(&mut self, py: Python<'_>, rows: Vec<Original>) -> PyResult<Vec<(Pos, usize)>> {
+    fn ingest(
+        &mut self,
+        py: Python<'_>,
+        rows: &Bound<'_, PyAny>,
+        members: HashMap<String, Key>,
+    ) -> PyResult<Vec<(Pos, usize)>> {
         if self.sealed {
             return Err(invalid());
         }
+        let page = crate::page::pin(rows)?;
+        let rows = crate::page::read::<Original<'_>>(&page)?;
         py.detach(move || {
             let mut check = vec![];
             self.rows.try_reserve(rows.len()).map_err(|_| memory())?;
-            for (i, ((member, no, line, flow, accepted, basis, held), source, pair, fields)) in
+            for (i, (path, no, line, flow, status, source, pair, kind, fields)) in
                 rows.into_iter().enumerate()
             {
+                let member = *members.get(path).ok_or_else(invalid)?;
                 let current = *self.members.get(member as usize).ok_or_else(invalid)?;
+                let accepted = matches!(status, Some("imported" | "duplicate"));
+                let held = status == Some("unresolved");
+                let basis = kind == Some("source_transaction_id");
                 let pos = key(self.rows.len())?;
                 self.rows.push(Record {
                     member,
@@ -516,9 +539,8 @@ impl Journal {
                 if held {
                     self.scopes.insert(pos);
                 }
-                if let Some(values) = source
-                    .as_deref()
-                    .and_then(|s| read::ordinary(s, pair.as_deref(), current.authority, basis))
+                if let Some(values) =
+                    source.and_then(|s| read::ordinary(s, pair, current.authority, basis))
                 {
                     self.store(pos, values)?;
                 } else if source.is_none() && pair.is_none() {
@@ -528,7 +550,7 @@ impl Journal {
                     self.todo.insert(pos);
                 }
                 if let Some(encoded) = fields {
-                    if let Some(claims) = read::primary_columns(&encoded) {
+                    if let Some(claims) = read::primary_columns(encoded) {
                         for reference in claims {
                             let k = self.words.intern(&reference)?;
                             // This same source position will already be
@@ -660,10 +682,12 @@ impl Journal {
         self.view.excluded = excluded.into_iter().collect();
         Ok(())
     }
-    fn current(&mut self, py: Python<'_>, rows: Vec<Raw>) -> PyResult<()> {
+    fn current(&mut self, py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<()> {
         if !self.sealed || self.projected {
             return Err(invalid());
         }
+        let page = crate::page::pin(rows)?;
+        let rows = crate::page::read::<Raw<'_>>(&page)?;
         py.detach(move || {
             self.view
                 .rows
@@ -675,9 +699,9 @@ impl Journal {
                 .map_err(|_| memory())?;
             for (id, serial, p, q, own, curr, amount, balance, wall, utc) in rows {
                 let ends = Ends {
-                    payer: optional(&mut self.words, p.as_deref())?,
-                    payee: optional(&mut self.words, q.as_deref())?,
-                    own: optional(&mut self.words, own.as_deref())?,
+                    payer: optional(&mut self.words, p)?,
+                    payee: optional(&mut self.words, q)?,
+                    own: optional(&mut self.words, own)?,
                 };
                 if id == NO_ID
                     || self
@@ -690,8 +714,8 @@ impl Journal {
                 }
                 self.view.rows.push(Current {
                     original: ends,
-                    serial: optional(&mut self.words, serial.as_deref())?,
-                    unit: optional(&mut self.words, curr.as_deref())?,
+                    serial: optional(&mut self.words, serial)?,
+                    unit: optional(&mut self.words, curr)?,
                     cents: number(amount),
                     balance: number(balance),
                     wall: number(wall),
@@ -704,10 +728,12 @@ impl Journal {
         })
     }
 
-    fn set_effective(&mut self, py: Python<'_>, rows: Vec<Effective>) -> PyResult<()> {
+    fn set_effective(&mut self, py: Python<'_>, rows: &Bound<'_, PyAny>) -> PyResult<()> {
         if !self.sealed || self.projected {
             return Err(invalid());
         }
+        let page = crate::page::pin(rows)?;
+        let rows = crate::page::read::<Effective<'_>>(&page)?;
         py.detach(move || {
             for (id, p, q, own) in rows {
                 let Some(&pos) = self.view.by_id.get(&id) else {
@@ -718,9 +744,9 @@ impl Journal {
                     return Err(invalid());
                 }
                 live.projected = Some(Ends {
-                    payer: optional(&mut self.words, p.as_deref())?,
-                    payee: optional(&mut self.words, q.as_deref())?,
-                    own: optional(&mut self.words, own.as_deref())?,
+                    payer: optional(&mut self.words, p)?,
+                    payee: optional(&mut self.words, q)?,
+                    own: optional(&mut self.words, own)?,
                 });
             }
             Ok(())
