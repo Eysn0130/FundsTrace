@@ -447,9 +447,14 @@ def moved(*moves, codes=("0", "1"), day="", up=False, own="SYN-OWN", start=1000)
 @pytest.mark.parametrize("day", ["", "2024-01-01", "2024-01-01 10:00:00"])
 @pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, 5, -5, -5), (5, -5, 5, -5), (-5, 8, -7)])
 def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(codes, moves, day, up):
-    """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only."""
+    """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only. A page
+    of one day, or of equal sums in turn, closes the other way round too where each balance stands before its payment:
+    1 and 0 settle that, codes nobody has read ask once and count (ruling of 2026-12-29)."""
+    open_ = codes != ("1", "0") and (bool(day) or set(map(abs, moves)) == {5} and moves[1] < 0)
     expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
-    assert read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up)) == (expected[::-1] if up else expected)
+    found = read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up))
+    assert [(*row[:3], None) for row in found] == (expected[::-1] if up else expected)
+    assert sum(row[3] is not None for row in found) == open_
 
 
 @pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, -5, 5, -5)])
