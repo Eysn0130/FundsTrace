@@ -26,8 +26,13 @@ def evaluate(data):
             for i, row in enumerate(file, 2):
                 ident = receipt["links"].get(str(i))
                 ids.append(ident)
+                cancelled = key == "p04" and len(ids) in (1, 2)
+                disposition = (["non_transaction", "reversal_pair"] if cancelled else
+                               ["imported", "transaction_valid"])
+                if receipt["dispositions"].get(str(i)) != disposition:
+                    failures.append("journal_reason")
                 # D6 leaves both physical cells accessible but creates no effective flows.
-                if key == "p04" and len(ids) in (1, 2):
+                if cancelled:
                     if ident is not None:
                         failures.append("reversal_link")
                     continue
@@ -42,7 +47,9 @@ def evaluate(data):
                     ends = (row.owner, row.peer) if row.flag == "借" else (row.peer, row.owner)
                     if (actual["raw_payer_account"], actual["raw_payee_account"]) != ends:
                         failures.append("wrong_endpoint")
-                if actual["sources"] != [{"source_id": receipt["source_id"], "source_row": i,
+                # This table has one header and no blank lines. /records
+                # uses physical i; flow_sources.source_row is record_no i-1.
+                if actual["sources"] != [{"source_id": receipt["source_id"], "source_row": i-1,
                                          "sha256": receipt["digest"], "source_available": True}]:
                     failures.append("provenance")
         live = [i for i in ids if i is not None]
