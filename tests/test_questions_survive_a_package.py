@@ -1,5 +1,5 @@
-"""Every kind of question the program can write is still asked after the program was closed and started again, and
-restores with its case package as it was asked. Synthetic data only.
+"""Every kind of question the program can write is still asked after the pair rules ran again and the program was
+closed and started again, and restores with its case package as it was asked. Synthetic data only.
 
 A question the restore doesn't know refuses the whole package. So a kind without an example here fails the first test:
 each place that writes a row's question, each question kept with a row, and each kind asked between two books.
@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 import pytest
 
-from app import account_identity, confirmed_totals, db, mirror_unequal, source_ledger, table_amount_sign, table_import
+from app import account_identity, confirmed_totals, db, mirror_pairs, mirror_unequal, source_ledger, table_amount_sign, table_import
 from app.main import app
 from app.services import upgrade_reread
 import test_loan_ledger_balances as loans
@@ -208,6 +208,10 @@ def _start_again(case):
 
 def _round_trip(client, case):
     before, asked = _facts(client, case), _asked(case)
+    with db.case_transaction(case):
+        mirror_pairs.rebuild(int(case))
+    for part, said in _asked(case).items():
+        assert said == asked[part], f"{part} after the pair rules ran again"
     found, still = _start_again(case)
     for part, said in still.items():
         assert said == asked[part], f"{part} after a start"
