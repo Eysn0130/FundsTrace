@@ -311,3 +311,28 @@ def test_the_pair_is_not_booked_and_the_source_text_stays(client, make_case, wri
     commit(client, case, answer.json()) if answer.json().get("ready_evidence") else None
     from app import db
     assert f"{written}失败" in {row["summary"] for row in db.q("select summary from flows where case_id=?", [case])}
+
+
+def _in_columns(said, *columns):
+    """The payment and what may undo it, the word in the remark, the column of the kind, or both."""
+    head = ["账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", "交易类型", "摘要"]
+    row = lambda minute, amount, side, after, kind, text: [OWN, f"2025-03-01 09:{minute}:00", amount, side, PARTY, "合成乙", after, kind, text]
+    return [head, row(10, "20.00", "出", "1000.00", "转账", "运费"), row(20, "10.00", "出", "990.00", "转账", "货款"),
+            row(34, "10.00", "进", "1005.00", said if "交易类型" in columns else "转账", said if "摘要" in columns else "货款"),
+            row(50, "7.00", "出", "998.00", "转账", "运费")]
+
+
+@pytest.mark.parametrize("columns", [("摘要",), ("交易类型",), ("摘要", "交易类型")], ids=["remark", "kind", "both"])
+@pytest.mark.parametrize("said", ["冲账", "冲帐", "消费撤销/退货", "消费撤消/退货"])
+def test_the_word_in_the_remark_the_kind_or_both_asks_once(client, make_case, said, columns):
+    from app import db, source_ledger
+    from test_reselect_unread_column import commit
+    case = make_case()
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*_in_columns(said, *columns)))})
+    assert answer.status_code == 200, answer.text
+    if answer.json().get("ready_evidence"):
+        commit(client, case, answer.json())
+    rows = {str(row["id"]): str(row["amount"]) for row in db.q("select id,amount from flows where case_id=? order by trade_time", [case])}
+    assert [*rows.values()] == ["20.00", "10.00", "10.00", "7.00"]
+    asked, marked = source_ledger.open_questions(case, [*rows]), source_ledger.reversal_suspects(case, [*rows])
+    assert [str(item["flow_id"]) for item in asked] + [*map(str, marked)] == [[*rows][2]]

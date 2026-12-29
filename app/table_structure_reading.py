@@ -434,6 +434,11 @@ def newly_read_remark(name):
     return _described_since(name) == 25 and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
 
 
+def known_remark(name):
+    """Whether this heading is read as a remark by its name, in any version."""
+    return _read_before(name) or _described_since(name) is not None
+
+
 def _read_before(name):
     from .table_import import _ALIASES, _READING_FIELDS
     return name in _ALIASES["summary"] or name in _READING_FIELDS

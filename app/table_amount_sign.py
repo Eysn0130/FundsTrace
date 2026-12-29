@@ -457,23 +457,27 @@ _TICKET_TAKEN_BACK = re.compile("(?<!传)(?<!傳)票[^，,；;。\\s]{0,6}(?:红
 
 # A sentence that speaks of an order, a ticket or a debt called off, and of no payment (撤销婚礼预订的违约金, 冲销旧账用这笔):
 # what it calls off is named next to the word, no payment stands between or before them, and it says something besides.
-# 订单撤销 by itself may be a shop's own mark on the payment and stays one.
-_CALLS_OFF = "(?:" + "|".join((*REVERSAL_WORDS, "冲销", "沖銷", "冲抵", "冲账", "冲帐", "冲回", "回冲", "取消", "作废")) + ")"
+# 订单撤销 by itself may be a shop's own mark on the payment and stays one. 冲正, 抹账 and 反交易 are the bank's words for the
+# payment itself, whatever text of the original follows (冲正-酒店房费); only an invoice is 冲正 in a payer's sentence.
+_CALLS_OFF = "(?:" + "|".join((*(word for word in REVERSAL_WORDS if word[-1] not in "正账帐帳"), "冲抵", "冲账", "冲帐", "冲回", "回冲", "取消", "作废")) + ")"
 _A_DEBT = "旧[账帐]|舊賬|欠款|欠[账帐]|借款|债务?|債務?|坏[账帐]|借条|欠条|发票|發票"
 _AN_ORDER = _A_DEBT + ("|订单|訂單|预订|預訂|预定|预约|預約|行程|航班|机票|機票|车票|船票|门票|戏票|票务|酒店|客房|房间|包间|座位|婚礼|婚宴|宴席|酒席|会议|活动|演出|展位|课程|报名"
                        "|合同|协议|约定|会员|租约|保单|保险|安装|快递|物流")
 _ELSE_CALLED_OFF = re.compile(
     rf"(?:撤[销銷]|取消)险|(?<!交易)(?<!支付)(?<!付款)(?<!消费)(?<!转[账帐])(?<!扣款)(?<!汇款){_CALLS_OFF}(?:[了过的掉]|(?!{_AN_ORDER}|交易|支付|付款|消费|转[账帐]|扣|汇|款)[^，,；;。.、/\s\d]){{0,6}}(?:{_AN_ORDER})"
     rf"(?!的?(?:交易|支付|付款|消费|转[账帐]|扣款|扣费|汇款|代扣|收款|缴费|预授权|[费費款金号號编編]))"
-    rf"|(?:{_AN_ORDER})(?:(?!交易|支付|付款|消费|转[账帐]|扣|汇|款|[费費金号號编編])[^，,；;。.、/\s\d]){{0,4}}{_CALLS_OFF}(?!交易|支付|付款)")
-_BY_ITSELF = re.compile(rf"(?:冲销|沖銷|冲抵)[了过的]?(?:{_A_DEBT})|(?:发票|發票)已?{_CALLS_OFF}")
+    rf"|(?:{_AN_ORDER})(?:(?!交易|支付|付款|消费|转[账帐]|扣|汇|款|[费費金号號编編])[^，,；;。.、/\s\d]){{0,4}}{_CALLS_OFF}(?!交易|支付|付款)"
+    r"|(?:发票|發票)[^，,；;。.、/\s\d]{0,4}[冲沖]正(?!交易|支付|付款)")
+_BY_ITSELF = re.compile(rf"(?:冲销|沖銷|冲抵)[了过的]?(?:{_A_DEBT})|(?:发票|發票)已?(?:{_CALLS_OFF}|[冲沖]正)")
+_BANKS_WORD = re.compile(r"[\W_]*(?:[冲沖]正|抹[账帐賬帳]|反交易)")
 
 
 def without_else_called_off(text):
-    """``text`` without what it says of an order, a ticket or a debt called off, each of its cells read by itself."""
-    if not text or not _ELSE_CALLED_OFF.search(text):
+    """``text`` without what it says of an order, a ticket or a debt called off, each of its cells read by itself. A cell
+    that begins with the bank's own word, or a text that states the 原流水号 of a payment, speaks of the payment."""
+    if not text or not _ELSE_CALLED_OFF.search(text) or _ORIGINAL_NUMBER.search(text):
         return text
-    return "；".join(left if (left := _ELSE_CALLED_OFF.sub(" ", cell)) != cell and (
+    return "；".join(left if not _BANKS_WORD.match(cell) and (left := _ELSE_CALLED_OFF.sub(" ", cell)) != cell and (
         _NEUTRAL.sub(" ", left).strip() or _BY_ITSELF.fullmatch(cell.strip())) else cell for cell in text.split("；"))
 
 
@@ -546,9 +550,14 @@ _NEUTRAL = re.compile("货款|貨款|手续费|手續費|利息|工资|交易|�
 
 def customers_sentence(heading, text):
     """Whether a cell of the payer's own words writes a reversal among other things (用途：归还，冲销借款): it says nothing
-    certain of the row's own payment, which counts and asks; nor does a remark first read since v25. The bank's word alone (冲正, 转账撤销) says so there too."""
-    from . import table_structure_reading
-    if not text or not (_CUSTOMERS.search(heading) or table_structure_reading.newly_read_remark(heading)) or not (reversal(text) or offset(text)):
+    certain of the row's own payment, which counts and asks; nor does a remark first read since v25, unless it names the
+    原流水号 of a payment. The bank's word alone (冲正, 转账撤销) says so there too."""
+    from . import table_structure_reading, table_unseen_headings
+    customers = _CUSTOMERS.search(heading)
+    if not text or not (customers or table_structure_reading.newly_read_remark(heading) or table_unseen_headings.note_heading(heading)
+                        and not table_structure_reading.known_remark(heading)) or not (reversal(text) or offset(text)):
+        return False
+    if original_number(text) and not customers:
         return False
     words, *_rest = _words()
     left = _SPREAD.sub(r"\1\2", _one_spelling(text))
@@ -585,7 +594,10 @@ def _says(fact):
 
 def kind_text(cell):
     """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
-    others (平台发起冲正/联机批交易): the label stands on postings of either kind."""
+    others (平台发起冲正/联机批交易): the label stands on postings of either kind. 消费撤销/退货 stays whole: whichever it
+    is, a payment before it may be undone."""
+    if undoes_or_returns(cell):
+        return cell
     parts = re.split("[/／、或]", cell)
     others = [part for part in parts if part.strip() and not reversal(part)]
     return "/".join(others) if len(parts) > 1 and others else cell

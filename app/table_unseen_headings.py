@@ -649,6 +649,24 @@ _NOTE_END = re.compile(r"(?:备注|備註|附言|附注|附註|附记|说明|說
 _NAMES_A_KIND = re.compile("(?:交易|业务|类型|类别|种类|代码|码|方式|渠道|摘要|用途|事项|功能|科目)名称$")
 
 
+def note_heading(heading):
+    """Whether a heading is a remark by its last word, whatever stands before it (柜员备注, 核对说明)."""
+    return bool(_NOTE_END.search(heading)) and not re.search("[对對](?:方|手)|收款|付款", heading) and not _names_a_party(_own_words(heading))
+
+
+def read_numbered_reversal(parser, headers, found, dated):
+    """Read a column no rule reads as a remark where its heading is one by its last word and one of its cells writes a
+    reversal and names the 原流水号 of the payment. The pair is proved as any other; other headings count and ask."""
+    sign = parser.table_amount_sign
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    placed |= {index for index, _heading in parser._status_columns(headers)[0]} | {*parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers)}
+    for index, header in enumerate(headers):
+        name = parser._norm(parser._text(header))
+        if index not in placed and note_heading(name) and any(
+                sign.original_number(text) and _reversing(parser, text) for row in dated() if index < len(row) and (text := parser._text(row[index]).strip())):
+            found.setdefault("summary", []).append({"index": index, "source_name": name, "remark": True, "factor": 1, "unit": "", "signed": False, "unit_currency": "", "basis": parser.table_structure_reading.SYNONYM_BASIS})
+
+
 def _own_words(heading):
     """The heading of a remark without the place, shop or bank's staff it names, and 业务类型名称 without 名称, which
     names nobody there; any other heading as it is."""
@@ -662,16 +680,44 @@ _MEANS = r"(?:[\"'“”‘’]?\s*(?:=|:|-{1,2}|—{1,2}|表示|代表|为|是)
 _LEGEND = re.compile(rf"(?<![0-9A-Za-z.])(?<!\d:)([0-9A-Za-z]{{1,8}}){_MEANS}((?:(?![;。|\n]|[,，、\s/][\"'“‘]?[0-9A-Za-z]{{1,8}}{_MEANS}).)+)")
 
 
+# With nothing but a space between code and meaning a line may as well count payments (3 成功 1 失败) or number its notes
+# (1 未成功交易不在本表列示): it explains codes only where each meaning is the outcome and nothing else, one of a success
+# and one of a failure stand there, and the line counts nothing (2026-12-29).
+_BARE_OUTCOME = re.compile("(?:交易|处理|已|未|不)*(?:成功|失败|入账|到账|撤销|退回|成交)[\"'”’]?")
+_WENT_WRONG = re.compile("未|不|失败|撤销|退回")
+_COUNTS_PAYMENTS = re.compile("共|合计|合計|小计|累计|总|總|笔|筆|[条次]数")
+# What a note says of the table or to the reader is no meaning of a code (1：未成功交易不在本表列示).
+_OF_THE_TABLE = re.compile("不在|本表|列示|另行|不收|收取|不计|计入|联系|请")
+
+
+class Codes(dict):
+    """{code: meaning}; ``spaced``: nothing but a space stands between them."""
+    spaced = False
+
+
+def _explained(text):
+    """[the match of each code and its meaning] of one line, without those that a space alone joins and that prove no legend."""
+    found = [*_LEGEND.finditer(text)]
+    spaced = [match for match in found if not text[match.end(1):match.start(2)].strip(" \t\"'“”‘’")]
+    said = [match[2].strip(" ,，、/()\t。") for match in spaced]
+    if spaced and (_COUNTS_PAYMENTS.search(text) or not all(map(_BARE_OUTCOME.fullmatch, said))
+                   or len({bool(_WENT_WRONG.search(meaning)) for meaning in said}) < 2):
+        return [match for match in found if match not in spaced], False
+    return found, bool(spaced)
+
+
 def legend(parser, cells):
     """{code: meaning} of the lines beside the payments that say which code means a payment that went through or failed;
     a code with two meanings keeps neither ("")."""
-    found, outcomes = {}, set()
+    found, outcomes = Codes(), set()
     for cell in cells:
         text = unicodedata.normalize("NFKC", cell)
-        for code, meaning in _LEGEND.findall(text):
+        pairs, spaced = _explained(text)
+        found.spaced |= spaced
+        for code, meaning in (match.groups() for match in pairs):
             # What the code means stands first; what follows explains it (D=交易未成功，资金未划转) or speaks to the reader.
             code, meaning = code.upper(), re.split("[,，]", meaning.strip(" \"'“”‘’,，、()"))[0].strip(" \"'“”‘’()")
-            meaning = re.sub("^被?(?:退回|拒绝)(?=未)", "", meaning)  # 被退回未入账
+            meaning = "" if _OF_THE_TABLE.search(meaning) else re.sub("^被?(?:退回|拒绝)(?=未)", "", meaning)  # 被退回未入账
             if meaning and parser.table_status.status([("交易状态", meaning, "state")]) in {"counted", "not_happened"}:
                 outcomes.add(code)
             found[code] = "" if found.get(code, meaning) != meaning else meaning
@@ -683,20 +729,23 @@ _OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤|冲|沖|fail|succ|re
 
 def beside_legend(cell):
     """What a line that explains codes says besides: 0=失败，本表均未入账 still speaks of the table."""
-    return _LEGEND.sub(lambda found: "，".join(re.split("[,，]", found[2])[1:]), unicodedata.normalize("NFKC", cell))
+    text = unicodedata.normalize("NFKC", cell)
+    for found in reversed(_explained(text)[0]):
+        text = text[:found.start()] + "，".join(re.split("[,，]", found[2])[1:]) + text[found.end():]
+    return text
 
 
 def legend_cells(parser, sheets):
     """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
     return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
-            for cell in row if isinstance(cell, str) and 4 <= len(cell) <= 600 and _OUTCOME.search(cell) and _LEGEND.search(
-                unicodedata.normalize("NFKC", cell)) and not any(parser._time(other) is not None for other in row if other not in (None, ""))]
+            for cell in row if isinstance(cell, str) and 4 <= len(cell) <= 600 and _OUTCOME.search(cell) and _explained(
+                unicodedata.normalize("NFKC", cell))[0] and not any(parser._time(other) is not None for other in row if other not in (None, ""))]
 
 
 def legend_names(cells):
     """What the legend lines say before their first code (交易状态：A=成功；D=失败): the column they stand for, if they name one."""
-    return tuple(name for cell in cells if (found := _LEGEND.search(text := unicodedata.normalize("NFKC", cell)))
-                 and (name := re.sub(r"[\s:'\"“”‘’()]", "", text[:found.start()])))
+    return tuple(name for cell in cells if (found := _explained(text := unicodedata.normalize("NFKC", cell))[0])
+                 and (name := re.sub(r"[\s:'\"“”‘’()]", "", text[:found[0].start()])))
 
 
 def legend_columns(parser, headers, candidates, rows, codes, names=()):
@@ -705,15 +754,19 @@ def legend_columns(parser, headers, candidates, rows, codes, names=()):
 
     A legend belongs to a column whose own heading speaks of success or state, or that the legend names, or whose
     failing codes stand on the very rows whose balance does not move. Where the table has no such column, another one
-    whose cells are the legend's codes (现转标志 0, 1) takes nothing out: it asks."""
+    whose cells are the legend's codes (现转标志 0, 1) takes nothing out: it asks. So does a column that writes a failing code
+    on every payment, where the line gives a meaning to failures only or a space alone joins its codes: such a line may
+    be a numbered note or a count of payments."""
     own = {index: said for index, header in enumerate(headers) if "(" in (text := unicodedata.normalize("NFKC", parser._text(header)))
            and (said := legend(parser, [text.partition("(")[2]])) and parser.table_status.outcome_heading(text.partition("(")[0].strip())}
     if not codes and not own:
         return {}, {}, {}
+    codes = codes or Codes()
     placed = {item["index"] for field, items in candidates.items() if field != "status" for item in items if "index" in item}
     states = {item["index"] for item in candidates.get("status", ()) if "index" in item} | {
         index for index, heading in enumerate(headers) if parser.table_status.outcome_heading(parser._text(heading))} | own.keys()
-    found, open_columns, lines = {}, {}, None
+    found, open_columns, always, lines = {}, {}, {}, None
+    went = {text for said in (codes, *own.values()) for text, meaning in said.items() if meaning and not fails(parser, said, text)}
     for index, header in enumerate(headers):
         if index in placed:
             continue
@@ -730,8 +783,11 @@ def legend_columns(parser, headers, candidates, rows, codes, names=()):
                 moved, still = lines = lines or moved_lines(parser, candidates, rows)
                 failed = {at for at, text in written if fails(parser, said, text)}
                 belongs = bool(failed) and failed <= still and len(rest := {at for at, _text in written} - failed) > 1 and not rest & still and len(rest - moved) < 2
+            if all(fails(parser, said, text) for text in cells) and (said.spaced or not went & said.keys()):
+                always[index] = heading or f"第{index + 1}列"
+                continue
             (found if belongs else open_columns)[index] = heading or f"第{index + 1}列"
-    return found, {} if found or states else open_columns, own
+    return found, {**always, **({} if found or states else open_columns)}, own
 
 
 def moved_lines(parser, candidates, rows):
@@ -749,7 +805,17 @@ def moved_lines(parser, candidates, rows):
     (down, _), (up, _) = orders
     if len(down) == len(up):
         return frozenset(down & up), frozenset()
-    return tuple(map(frozenset, orders[len(up) > len(down)]))
+    moved, still = orders[len(up) > len(down)]
+    # The first payment of all is told by the balance the statement opens with, where it prints one.
+    first, stated = lines[-1 if len(up) > len(down) else 0], set()
+    for row in rows[:lines[0][0]]:
+        cells = [text for cell in row or () if (text := parser._text(cell).strip())]
+        for at, text in enumerate(cells):
+            if match := _OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", text)):
+                stated.add(parser._money(match[1] or (cells[-1] if at + 1 < len(cells) else ""), {"factor": 1})[0])
+    if len(stated) == 1 and None not in stated and abs(first[2] - next(iter(stated))) == first[1]:
+        moved = moved | {first[0]}
+    return frozenset(moved), frozenset(still)
 
 
 def fails(parser, codes, text):
@@ -977,9 +1043,9 @@ class Unsaid:
                 index, text = told
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
-                for asks, beside in ((record, other), (other, record)):
+                for asks in (record, other):
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
-                        word=record["source_row"], other=beside["source_row"]), field="status"))
+                        word=record["source_row"], other=other["source_row"]), field="status"))
             for record, (index, text) in region["told"]:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
