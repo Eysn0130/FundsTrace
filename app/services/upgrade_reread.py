@@ -352,13 +352,15 @@ from .cases import ServiceError
 #      (82, posting-identity-v19, was a candidate that did not join.)
 #  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
 #      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
-REREAD_GENERATION = 85
+#  86  amount-sign-reading-v28: such a return counts as the balances say, with its question, where the payment is made again
+#      after it; formerly as written, with a question.
+REREAD_GENERATION = 86
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {85: "e318a7762a8d665e4cb3b3698ecac7f7"}
+READINGS_PINNED = {86: "5b83edcb8a6be14b3740be86c15e506d"}
 
 
 def readings_digest():

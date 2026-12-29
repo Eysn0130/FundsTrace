@@ -333,6 +333,8 @@ What is derived from a case (accounts, events, same-payment pairs) carries the v
 
 **第 85 代的收付方向。** 按 `amount-sign-reading-v27` 认读：余额两边都不容许原写的标志、另有旁证的行按余额改向：付款紧挨在前、10 分钟内退回的，整段两种标志写反的，连着几笔退回的（条件见 [automatic-import.md](automatic-import.md)）。以前照标志计入并出一题。重读后金额、余额和行数不变，只有这几行的收付方向改正。只凭付款紧挨在前改的，仍留一题，除非这一行自己写着退回；其余的题随之撤下。可一键退回。
 
+**第 86 代的收付方向。** 按 `amount-sign-reading-v28` 认读：退回之后又付了同样一笔的，退回那一行也按余额改向，题仍留着（除非它写着退回）。以前照标志计入并出一题。金额、余额和行数不变，可一键退回。
+
 **Generation 81, reversals that name another party (`amount-sign-reading-v26`).** After a reread a payment and its written reversal leave the count also where the two write their counterparty otherwise: if the balance returns exactly to what stood before the payment and every row between belongs to a pair that cancels out, or if both rows bear one issued number, what they write may be one party and no balance shows two movements. The first of these is settled over all files of the case, so another file with a better payment is heard first. Before, both counted. Each row keeps the party it writes. It can be reverted as any reread.
 
 **Generation 80, accounts listed twice (`posting-identity-v18`).** After a reread an account that its table lists whole more than once counts once also where the printed times and the balances disagree; before, a few of its repeated rows counted twice and were asked. It can be reverted as any reread.
