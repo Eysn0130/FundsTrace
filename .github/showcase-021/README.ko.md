@@ -16,22 +16,26 @@
 
 모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.
 
-<details>
-<summary>Agent 명령 메뉴에서 권한을 확인하세요.</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="전체 화면 왼쪽의 그래프에는 선택한 청록색 화살표가, 오른쪽 Agent에는 권한 항목이 강조된 명령 메뉴가 보입니다." width="1200"></picture></a></p>
-
-<p align="center"><sub>왼쪽에서 이체 경로를 선택하고 오른쪽에서 Agent 명령 메뉴를 열었습니다.<br><a href="assets/commands.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">화면 녹화 보기</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="왼쪽 연결선이 선택된 상태에서 오른쪽 Agent를 열고 질문을 입력합니다. 보내지는 않습니다." width="1200"></picture></a></p>
-
-<p align="center"><sub>보기 전용 모드를 직접 선택했습니다. 질문은 아직 보내지 않았습니다.<br><a href="assets/agent.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">화면 녹화 보기</a></sub></p>
-
-</details>
-
 > Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.
 
 <p><a href="../../docs/case-database-tools.md">사건 조회 권한</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent 권한</a></p>
+
+## Wiki 인용에서 원문까지
+
+지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="오프라인 지식 베이스의 4월 운임 검토 메모에 입금 두 건과 차액이 나옵니다. 오른쪽에는 관련 항목이 보입니다." width="1200"></a></p>
+
+<p align="center"><sub>야간 운임에 상하차비가 포함될까요? 인용을 따라 운임표 원본을 확인합니다. 가상 문서 7개로 직접 작성한 항목을 오프라인 읽기 전용 화면에서 녹화했습니다.<br><a href="assets/library.mp4?raw=1">인용 원문 찾기 · 35초</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">지식 그래프 보기</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">운임표 원본 보기</a></sub></p>
+
+위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
+
+<details>
+<summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
+
+</details>
 
 ## 선 하나에 어떤 이체가 포함될까요?
 
@@ -56,6 +60,14 @@
 
 </details>
 
+## 이 계좌와 직접 돈을 주고받은 계좌만 보기
+
+계좌를 두 번 클릭하면 해당 계좌와 직접 거래한 계좌만 남습니다. 자금 흐름에 따라 계층별로 배치하고 계좌를 여러 개씩 끌어 금액과 계좌 번호 사이에 여백을 만듭니다.
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="계좌 8개 중 岸桥配送로 들어오는 화살표는 4개, 나가는 화살표는 3개입니다. 청록색 화살표는 翰园物流를 가리킵니다." width="1200"></a></p>
+
+<p align="center"><sub>가상 계좌 128개 중 하나를 선택했습니다. 왼쪽은 입금한 계좌 4개, 오른쪽은 송금받은 계좌 3개입니다.<br><a href="assets/coast.mp4?raw=1">캔버스 조작 보기 · 27초</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">계좌 128개 모두 보기</a></sub></p>
+
 ## 자금이 갈라지고 모이는 지점
 
 화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.
@@ -72,20 +84,7 @@
 
 경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
 
-<details>
-<summary>다른 전체 화면 보기</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="FundsTrace 전체 창에서 왼쪽에는 거래 목록이, 오른쪽에는 계좌 사이의 이체 방향을 표시한 그래프가 보입니다." width="1200"></a></p>
-
-<p align="center"><sub>왼쪽에서 거래 내역을 대조하고 오른쪽에서 계좌 관계를 살펴봅니다.</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="FundsTrace 전체 화면. 이체가 왼쪽에서 오른쪽으로 나뉘고 모이며 청록색 화살표가 선택한 연결을 표시합니다." width="1200"></a></p>
-
-<p align="center"><sub>선의 굵기는 금액에 따라 변합니다. 청록색은 선택한 선입니다.</sub></p>
-
 캔버스마다 계좌를 묶고 메모를 추가하며 배치를 저장할 수 있습니다. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
-
-</details>
 
 ## 두 거래 명세서에 기록된 한 건의 이체
 
@@ -107,23 +106,6 @@
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">가져오기와 복구</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">금액과 통화</a></p>
-
-## Wiki 인용에서 원문까지
-
-지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="오프라인 지식 베이스의 4월 운임 검토 메모에 입금 두 건과 차액이 나옵니다. 오른쪽에는 관련 항목이 보입니다." width="1200"></a></p>
-
-<p align="center"><sub>야간 운임에 상하차비가 포함될까요? 인용을 따라 운임표 원본을 확인합니다. 가상 문서 7개로 직접 작성한 항목을 오프라인 읽기 전용 화면에서 녹화했습니다.<br><a href="assets/library.mp4?raw=1">인용 원문 찾기 · 35초</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">지식 그래프 보기</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">운임표 원본 보기</a></sub></p>
-
-위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
-
-<details>
-<summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
-
-</details>
 
 ## 2+1에서 재검토가 필요한 경우
 
@@ -149,13 +131,13 @@
 
 내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 
-중국어 화면은 0.2.1 소스에서 합성 데이터 미리 보기를 실행해 촬영했습니다. 설치 가능한 버전은 다운로드 페이지에서 확인하세요.
+중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요.
 
 ## Windows에서 사용하기
 
-<p><a href="https://fundstrace.cn/download.html">Windows용 다운로드</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">배포 버전</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">설치 및 업그레이드</a></p>
+<p><a href="https://fundstrace.cn/download.html">Windows 다운로드 안내</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">최신 배포 버전</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">설치 및 업그레이드</a></p>
 
-다운로드 페이지에서 배포된 Windows x64 버전과 시스템 요구 사항을 확인하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.
+공식 사이트에서 Windows x64 시스템 요구 사항을 확인한 뒤 GitHub Releases에서 설치 파일을 선택하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.
 
 업그레이드 전에는 프로그램을 종료하고 데이터 폴더와 원본을 백업하세요. 0.2.1에서는 별도의 <code>data-v2</code> 폴더를 사용합니다. 기존 <code>data</code> 폴더의 사건은 자동으로 옮겨지지 않습니다.
 

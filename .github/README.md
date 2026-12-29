@@ -4,7 +4,7 @@
 
 <p align="center"><strong>在本机看资金流向，沿连线查回原始账单。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
 
 <p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
@@ -16,22 +16,26 @@
 
 模型选择查询工具，程序负责计算金额。画布的案件查询工具只对获准读取全案的本机模型开放，查询可能包括图外流水。
 
-<details>
-<summary>打开 Agent 的命令菜单，检查当前权限。</summary>
-
-<p align="center"><a href="showcase-021/assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/commands-motion.webp"><img src="showcase-021/assets/commands.webp" alt="循迹完整桌面。左侧账户图谱中一条箭头呈青色，右侧 Agent 已展开命令菜单，焦点停在权限一项。" width="1200"></picture></a></p>
-
-<p align="center"><sub>左侧选中转账关系，右侧展开 Agent 命令菜单。<br><a href="showcase-021/assets/commands.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/commands-motion.webp?raw=1">操作录像</a></sub></p>
-
-<p align="center"><a href="showcase-021/assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/askdraft.webp"><img src="showcase-021/assets/agent.webp" alt="左侧是选中的连线，右侧打开 Agent 后输入问题，停在发送前。" width="1200"></picture></a></p>
-
-<p align="center"><sub>演示时手动选择了「仅可查看」。问题已输入，未发送。<br><a href="showcase-021/assets/agent.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/askdraft.webp?raw=1">操作录像</a></sub></p>
-
-</details>
-
 > 助手初始设置为「完全权限」，可访问本机文件和网络。外部模型、插件和 MCP 服务可能把内容发出本机。启用前请核对权限、接收方和发送范围。
 
 <p><a href="../docs/case-database-tools.md">案件查询权限</a> &nbsp;·&nbsp; <a href="../desktop/harness/policy/README.md">助手权限</a></p>
+
+## 读完 Wiki，回到原文
+
+安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
+
+<p align="center"><a href="showcase-021/assets/library.mp4?raw=1"><img src="showcase-021/assets/library.webp" alt="离线知识库打开北仓四月运费复核笔记。正文列出两笔入账与差额，右侧列出相关条目。" width="1200"></a></p>
+
+<p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查，35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
+
+引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
+
+<details>
+<summary>知识库与 Wiki 的引文路径示意</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
+
+</details>
 
 ## 一条连线里，有哪几笔转账？
 
@@ -56,6 +60,14 @@
 
 </details>
 
+## 只看一个账户的直接往来
+
+双击账户，画布只留下它和直接往来的账户。切换到「资金流向分层」，再成组拖动节点，把金额与账号分开。
+
+<p align="center"><a href="showcase-021/assets/coast.mp4?raw=1"><img src="showcase-021/assets/coast.webp" alt="图上有 8 个账户。4 条箭头指向岸桥配送，3 条从它出发，青色箭头指向翰园物流。" width="1200"></a></p>
+
+<p align="center"><sub>从 128 个合成账户中选出一个。左边 4 个账户向它付款，右边 3 个账户收到它的转账。<br><a href="showcase-021/assets/coast.mp4?raw=1">看画布操作，27 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/coast.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/shore.webp?raw=1">查看 128 账户全图</a></sub></p>
+
 ## 沿箭头看分流与汇合
 
 沿箭头往前看分流，往回查来源，找出多条路径汇入的账户。
@@ -72,20 +84,7 @@
 
 路径相连不代表流转的是同一笔钱，也不能据此判断资金性质。路径和环路的结果受搜索范围、跳数和结果上限约束。
 
-<details>
-<summary>更多整窗实拍</summary>
-
-<p align="center"><a href="showcase-021/assets/overview.webp?raw=1"><img src="showcase-021/assets/overview.webp" alt="循迹完整窗口。左侧列出流水，右侧用有向连线展示账户往来。" width="1200"></a></p>
-
-<p align="center"><sub>左侧对照流水，右侧查看账户往来。</sub></p>
-
-<p align="center"><a href="showcase-021/assets/hero.webp?raw=1"><img src="showcase-021/assets/hero.webp" alt="完整的循迹桌面。转账从左向右分流、汇合，青色箭头标出选中的账户关系。" width="1200"></a></p>
-
-<p align="center"><sub>线宽随金额变化，青色标出选中的关系。</sub></p>
-
 每张画布都能单独整理账户、添加注释、保留布局。 <a href="../docs/workspace-guide.md">工作台指南</a>
-
-</details>
 
 ## 两份账单，同一笔转账
 
@@ -107,23 +106,6 @@
 </details>
 
 <p><a href="../docs/import-lifecycle.md">导入与恢复</a> &nbsp;·&nbsp; <a href="../docs/money-contract.md">金额与币种</a></p>
-
-## 读完 Wiki，回到原文
-
-安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
-
-<p align="center"><a href="showcase-021/assets/library.mp4?raw=1"><img src="showcase-021/assets/library.webp" alt="离线知识库打开北仓四月运费复核笔记。正文列出两笔入账与差额，右侧列出相关条目。" width="1200"></a></p>
-
-<p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查，35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
-
-引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
-
-<details>
-<summary>知识库与 Wiki 的引文路径示意</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
-
-</details>
 
 ## 2+1 何时需要复审？
 
@@ -149,13 +131,13 @@
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 
-循迹 FundsTrace 的中文界面实拍来自 0.2.1 源码的合成预览。可安装版本以下载页为准。
+中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。
 
 ## 在 Windows 上使用
 
-<p><a href="https://fundstrace.cn/download.html">Windows 下载</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">已发布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">设备要求</a> &nbsp;·&nbsp; <a href="../docs/desktop-delivery.md">安装与升级</a></p>
+<p><a href="https://fundstrace.cn/download.html">Windows 下载说明</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">获取已发布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">设备要求</a> &nbsp;·&nbsp; <a href="../docs/desktop-delivery.md">安装与升级</a></p>
 
-下载页列出已发布的 Windows x64 版本和系统要求。遇到未签名的安装包，请先确认来源并核对校验值。
+先在官网核对 Windows x64 系统要求，再从 GitHub 的发布页选择安装包。遇到未签名的安装包，请先确认来源并核对校验值。
 
 升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 <code>data-v2</code> 目录，不会自动迁入旧 <code>data</code> 中的案件。
 

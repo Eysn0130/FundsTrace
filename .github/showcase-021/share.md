@@ -23,7 +23,7 @@
 - 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
 
-[返回首页](../README.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载](https://fundstrace.cn/download.html)
+[返回首页](../README.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载说明](https://fundstrace.cn/download.html)
 
 ## en
 
@@ -44,7 +44,7 @@ FundsTrace icon and translucent glass lettering
 - 1280 × 640 · GitHub · [Day](assets/card-day.jpg) · [Night](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Day](assets/share-day.jpg) · [Night](assets/share-night.jpg)
 
-[Back to the project](README.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows downloads](https://fundstrace.cn/download.html)
+[Back to the project](README.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows download guide](https://fundstrace.cn/download.html)
 
 ## ja
 
@@ -65,7 +65,7 @@ FundsTrace icon and translucent glass lettering
 - 1280 × 640 · GitHub · [昼](assets/card-day.jpg) · [夜](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [昼](assets/share-day.jpg) · [夜](assets/share-night.jpg)
 
-[プロジェクトに戻る](README.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版のダウンロード](https://fundstrace.cn/download.html)
+[プロジェクトに戻る](README.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版の入手方法](https://fundstrace.cn/download.html)
 
 ## fr
 
@@ -86,7 +86,7 @@ Icône de FundsTrace et nom en lettres de verre translucide
 - 1280 × 640 · GitHub · [Jour](assets/card-day.jpg) · [Nuit](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Jour](assets/share-day.jpg) · [Nuit](assets/share-night.jpg)
 
-[Retour au projet](README.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Télécharger pour Windows](https://fundstrace.cn/download.html)
+[Retour au projet](README.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Téléchargement pour Windows](https://fundstrace.cn/download.html)
 
 ## ru
 
@@ -107,7 +107,7 @@ Icône de FundsTrace et nom en lettres de verre translucide
 - 1280 × 640 · GitHub · [День](assets/card-day.jpg) · [Ночь](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [День](assets/share-day.jpg) · [Ночь](assets/share-night.jpg)
 
-[К проекту](README.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Скачать для Windows](https://fundstrace.cn/download.html)
+[К проекту](README.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Загрузка для Windows](https://fundstrace.cn/download.html)
 
 ## pt-br
 
@@ -128,7 +128,7 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [Dia](assets/card-day.jpg) · [Noite](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Dia](assets/share-day.jpg) · [Noite](assets/share-night.jpg)
 
-[Voltar ao projeto](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Baixar para Windows](https://fundstrace.cn/download.html)
+[Voltar ao projeto](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Guia de download para Windows](https://fundstrace.cn/download.html)
 
 ## ko
 
@@ -149,7 +149,7 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [낮](assets/card-day.jpg) · [밤](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [낮](assets/share-day.jpg) · [밤](assets/share-night.jpg)
 
-[프로젝트로 돌아가기](README.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows용 다운로드](https://fundstrace.cn/download.html)
+[프로젝트로 돌아가기](README.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows 다운로드 안내](https://fundstrace.cn/download.html)
 
 ## zh-tw
 
@@ -170,4 +170,4 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
 
-[返回首頁](README.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載](https://fundstrace.cn/download.html)
+[返回首頁](README.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載說明](https://fundstrace.cn/download.html)

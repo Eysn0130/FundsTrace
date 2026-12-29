@@ -16,22 +16,26 @@ Keep the graph in view while you ask the assistant to find transfers by date, ch
 
 The model selects a query. The software calculates the amounts. The canvas query tools require a local model authorized to read the entire case. That can include transactions outside the canvas.
 
-<details>
-<summary>Open the Agent command menu to check permissions.</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="The entire desktop. A turquoise arrow is selected on the account graph. In the Agent panel on the right, the command menu is open with Permissions highlighted." width="1200"></picture></a></p>
-
-<p align="center"><sub>A transfer link is selected on the left. The Agent menu is open on the right.<br><a href="assets/commands.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Watch the recording</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="With a link selected on the left, the Agent opens on the right. A question is typed and left unsent." width="1200"></picture></a></p>
-
-<p align="center"><sub>View only was selected manually. The question is still a draft.<br><a href="assets/agent.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Watch the recording</a></sub></p>
-
-</details>
-
 > The assistant starts with full permissions, including access to local files and the network. External models, plugins and MCP services may send content off your computer. Check permissions, recipients and the scope of any transfer before you enable them.
 
 <p><a href="../../docs/case-database-tools.md">Case query permissions</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Assistant permissions</a></p>
+
+## From a Wiki citation to the original
+
+With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="The offline viewer shows the April freight review with two payments, a discrepancy and a list of related entries." width="1200"></a></p>
+
+<p align="center"><sub>Does the night rate include loading? Follow the reference to the original rate sheet. The read-only offline viewer shows hand-curated entries from seven synthetic files.<br><a href="assets/library.mp4?raw=1">Follow the citation · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Open the knowledge graph</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Open the rate sheet</a></sub></p>
+
+A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
+
+<details>
+<summary>How citations in the knowledge base and Wiki work</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
+
+</details>
 
 ## From the total to the source row
 
@@ -56,6 +60,14 @@ In 追踪核对, choose 明细 to check the source file, row number and original
 
 </details>
 
+## Who paid this account, and whom did it pay?
+
+Double-click an account to show just its direct connections. Switch to a layered flow layout, then drag groups of accounts apart to give amounts and labels room.
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="Eight accounts. Four arrows point to 岸桥配送 and three leave it. The cyan arrow leads to 翰园物流." width="1200"></a></p>
+
+<p align="center"><sub>One account in a network of 128 synthetic accounts. Four payers sit on the left and three recipients on the right.<br><a href="assets/coast.mp4?raw=1">Watch the canvas in action · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">See all 128 accounts</a></sub></p>
+
 ## Where payments split and converge
 
 Follow outgoing payments to see where a path branches. Trace incoming payments to find accounts that receive transfers along several routes.
@@ -72,20 +84,7 @@ Replay transactions in time order. A separate cycle search finds paths that retu
 
 A connected path alone cannot establish that the same funds moved through every account or what the payments were for. Path and cycle searches are limited by scope, hop count and a cap on results.
 
-<details>
-<summary>More full-window captures</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="The full FundsTrace window shows transactions on the left and arrows between accounts on the right." width="1200"></a></p>
-
-<p align="center"><sub>Compare the transactions on the left with the account graph on the right.</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="The complete FundsTrace desktop. Transfers branch and converge from left to right. A turquoise arrow marks the selected link." width="1200"></a></p>
-
-<p align="center"><sub>Line width reflects the amount. Turquoise marks the selection.</sub></p>
-
 Each canvas keeps its own account groups, notes and layout. <a href="../../docs/workspace-guide.md">Workspace guide</a>
-
-</details>
 
 ## When both sides record a transfer
 
@@ -107,23 +106,6 @@ Once you confirm that a debit and a credit represent the same transfer, FundsTra
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">Import and recovery</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Amounts and currencies</a></p>
-
-## From a Wiki citation to the original
-
-With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="The offline viewer shows the April freight review with two payments, a discrepancy and a list of related entries." width="1200"></a></p>
-
-<p align="center"><sub>Does the night rate include loading? Follow the reference to the original rate sheet. The read-only offline viewer shows hand-curated entries from seven synthetic files.<br><a href="assets/library.mp4?raw=1">Follow the citation · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Open the knowledge graph</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Open the rate sheet</a></sub></p>
-
-A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
-
-<details>
-<summary>How citations in the knowledge base and Wiki work</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
-
-</details>
 
 ## When does 2+1 need another review?
 
@@ -149,13 +131,13 @@ FundsTrace must reread and verify the source before accepting a result. Anything
 
 Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 
-The Chinese interface was captured using the synthetic preview from the 0.2.1 source. See the downloads page for available builds.
+The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version.
 
 ## Using FundsTrace on Windows
 
-<p><a href="https://fundstrace.cn/download.html">Windows downloads</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Published releases</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">System requirements</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation and upgrades</a></p>
+<p><a href="https://fundstrace.cn/download.html">Windows download guide</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Get the latest release</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">System requirements</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation and upgrades</a></p>
 
-See the downloads page for published Windows x64 builds and system requirements. For an unsigned installer, verify the source and checksum before running it.
+Check the Windows x64 requirements on the official site, then choose an installer from GitHub Releases. For an unsigned installer, verify the source and checksum before running it.
 
 Before upgrading, quit the app and back up the data directory and original files. Version 0.2.1 keeps cases in a separate <code>data-v2</code> directory. It does not automatically migrate cases from <code>data</code>.
 

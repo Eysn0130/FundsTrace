@@ -16,22 +16,26 @@
 
 照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。
 
-<details>
-<summary>Agent のコマンドメニューから権限を確認。</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="左の口座グラフに水色の矢印、右の Agent にはコマンドメニューが表示され、権限の項目にフォーカスがあります。" width="1200"></picture></a></p>
-
-<p align="center"><sub>左で口座間の線を選び、右で Agent のコマンドメニューを開いています。<br><a href="assets/commands.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">操作を見る</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="左で線を選ぶと、右で Agent を開いて質問を入力します。まだ送信していません。" width="1200"></picture></a></p>
-
-<p align="center"><sub>手動で閲覧のみに設定しました。質問は未送信です。<br><a href="assets/agent.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">操作を見る</a></sub></p>
-
-</details>
-
 > Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。
 
 <p><a href="../../docs/case-database-tools.md">案件照会の権限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent の権限</a></p>
+
+## Wiki の引用から原文へ
+
+ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="オフライン画面の 4 月分運賃の照合メモ。入金 2 件と差額、右側に関連項目が並んでいます。" width="1200"></a></p>
+
+<p align="center"><sub>夜間運賃に荷役料は含まれるか。引用をたどって運賃表の原文を確認します。架空の資料 7 点を手作業で整理し、オフラインの閲覧専用画面で収録しました。<br><a href="assets/library.mp4?raw=1">引用元を確認する（35 秒）</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">ナレッジグラフを見る</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">運賃表を見る</a></sub></p>
+
+場所を一意に特定できる場合は、元の行またはセルが開きます。特定できない場合は参照元ファイルで確認します。共通ライブラリは参考資料です。Wiki の要約は、元の資料とは別の独立した証拠にはなりません。 <a href="../../docs/knowledge/background-lookup.md">引用元の確認</a>
+
+<details>
+<summary>ナレッジベースと Wiki で引用元を確認する流れ</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/wiki-dark.svg"><img src="assets/figures/ja/wiki.svg" width="710" alt="Wiki の引用から場所を特定できれば元の行またはセルへ、できなければ参照元ファイルへ移ります。"></picture></p>
+
+</details>
 
 ## 一本の線には、どの取引が含まれるか
 
@@ -56,6 +60,14 @@
 
 </details>
 
+## この口座の入金元と支払先を見る
+
+口座をダブルクリックすると、直接取引のある口座だけが周りに残ります。資金の流れに沿って階層表示し、複数の口座をまとめてドラッグして、金額と口座番号の間に余白を取ります。
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="8 口座の図。4 本の矢印が岸桥配送に入り、3 本が出ています。水色の矢印の先は翰园物流です。" width="1200"></a></p>
+
+<p align="center"><sub>架空の 128 口座から 1 つを選びました。左に入金元の 4 口座、右に支払先の 3 口座が並びます。<br><a href="assets/coast.mp4?raw=1">キャンバスの操作を見る · 27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">128 口座の全体図</a></sub></p>
+
 ## 資金の分岐と合流をたどる
 
 矢印をたどって振込先の分岐を、逆にたどって入金元を調べます。複数の経路から入金を受けた口座も探せます。
@@ -72,20 +84,7 @@
 
 経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。
 
-<details>
-<summary>ほかの画面を原寸で見る</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="循迹 FundsTrace のウィンドウ全体。左に取引一覧、右に口座間の入出金を示す矢印があります。" width="1200"></a></p>
-
-<p align="center"><sub>左側で取引を照合し、右側で口座間の関係を確認します。</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="循迹の画面全体。資金が左から右へ分岐・合流し、選択した関係は水色の矢印で示されています。" width="1200"></a></p>
-
-<p align="center"><sub>線の太さは金額を表し、水色は選択中の線を示します。</sub></p>
-
 キャンバスごとに口座をまとめ、注釈を付け、配置を保存できます。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
-
-</details>
 
 ## 二つの明細に載った一つの振込
 
@@ -107,23 +106,6 @@
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">取り込みと復旧</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額と通貨</a></p>
-
-## Wiki の引用から原文へ
-
-ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="オフライン画面の 4 月分運賃の照合メモ。入金 2 件と差額、右側に関連項目が並んでいます。" width="1200"></a></p>
-
-<p align="center"><sub>夜間運賃に荷役料は含まれるか。引用をたどって運賃表の原文を確認します。架空の資料 7 点を手作業で整理し、オフラインの閲覧専用画面で収録しました。<br><a href="assets/library.mp4?raw=1">引用元を確認する（35 秒）</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">ナレッジグラフを見る</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">運賃表を見る</a></sub></p>
-
-場所を一意に特定できる場合は、元の行またはセルが開きます。特定できない場合は参照元ファイルで確認します。共通ライブラリは参考資料です。Wiki の要約は、元の資料とは別の独立した証拠にはなりません。 <a href="../../docs/knowledge/background-lookup.md">引用元の確認</a>
-
-<details>
-<summary>ナレッジベースと Wiki で引用元を確認する流れ</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/wiki-dark.svg"><img src="assets/figures/ja/wiki.svg" width="710" alt="Wiki の引用から場所を特定できれば元の行またはセルへ、できなければ参照元ファイルへ移ります。"></picture></p>
-
-</details>
 
 ## 2+1 で再審査を行う条件
 
@@ -149,13 +131,13 @@
 
 書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 
-中国語の画面は 0.2.1 のソースから架空のデータで撮影しました。インストールできるバージョンはダウンロードページをご覧ください。
+中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。
 
 ## Windows で使う
 
-<p><a href="https://fundstrace.cn/download.html">Windows 版のダウンロード</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">公開済みのリリース</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">システム要件</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">インストールと更新</a></p>
+<p><a href="https://fundstrace.cn/download.html">Windows 版の入手方法</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">公開済みの最新版</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">システム要件</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">インストールと更新</a></p>
 
-ダウンロードページで公開済みの Windows x64 版とシステム要件を確認できます。署名のないインストーラーは、入手元とチェックサムを確認してから実行してください。
+公式サイトで Windows x64 の動作環境を確認し、GitHub のリリースページでインストーラーを選びます。署名のないインストーラーは、入手元とチェックサムを確認してから実行してください。
 
 更新前にアプリを終了し、データディレクトリと元資料をバックアップしてください。0.2.1 は専用の <code>data-v2</code> ディレクトリを使います。旧 <code>data</code> の案件は自動では移行されません。
 

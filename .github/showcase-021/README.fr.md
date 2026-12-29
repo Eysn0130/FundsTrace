@@ -16,22 +16,26 @@ Gardez le graphe à l’écran et demandez à l’Agent de retrouver les opérat
 
 Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seuls les modèles locaux autorisés à lire l’ensemble du dossier peuvent interroger les données du canevas. La recherche peut inclure des opérations absentes du graphe.
 
-<details>
-<summary>Ouvrez le menu des commandes de l’Agent pour vérifier les autorisations.</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="Sur le bureau complet, une flèche turquoise est sélectionnée à gauche. Le menu de l’Agent met en évidence les autorisations à droite." width="1200"></picture></a></p>
-
-<p align="center"><sub>Une liaison est sélectionnée à gauche. Le menu de l’Agent est ouvert à droite.<br><a href="assets/commands.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Voir l’enregistrement</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Une liaison est sélectionnée à gauche. À droite, une question est saisie dans le volet Agent sans être envoyée." width="1200"></picture></a></p>
-
-<p align="center"><sub>Le mode lecture seule a été choisi manuellement. La question n’a pas été envoyée.<br><a href="assets/agent.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Voir l’enregistrement</a></sub></p>
-
-</details>
-
 > Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.
 
 <p><a href="../../docs/case-database-tools.md">Accès aux données du dossier</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Autorisations de l’Agent</a></p>
+
+## Du Wiki au document d’origine
+
+Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="La note de contrôle du fret d’avril présente deux règlements, l’écart et les fiches associées sur la droite." width="1200"></a></p>
+
+<p align="center"><sub>Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’origine. La visionneuse hors ligne, en lecture seule, présente des fiches rédigées à partir de sept documents fictifs.<br><a href="assets/library.mp4?raw=1">Remonter à la source · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Voir le graphe de connaissances</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Voir le barème</a></sub></p>
+
+Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume. <a href="../../docs/knowledge/background-lookup.md">Vérification des références</a>
+
+<details>
+<summary>Comment retrouver une référence du Wiki dans les pièces du dossier</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>
+
+</details>
 
 ## Quels virements se cachent derrière une liaison ?
 
@@ -56,6 +60,14 @@ Dans « 追踪核对 », ouvrez « 明细 » pour vérifier le nom du fichier, l
 
 </details>
 
+## Qui verse de l’argent sur ce compte et qui en reçoit ?
+
+Double-cliquez sur un compte pour ne garder que ses liens directs. Choisissez la disposition en couches dans le sens des flux, puis déplacez les comptes par groupes pour espacer les montants et les numéros de compte.
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="Huit comptes. Quatre flèches arrivent sur 岸桥配送 et trois en partent. La flèche turquoise mène à 翰园物流." width="1200"></a></p>
+
+<p align="center"><sub>Un compte parmi 128 comptes fictifs. Les quatre payeurs sont à gauche, les trois bénéficiaires à droite.<br><a href="assets/coast.mp4?raw=1">Voir la manipulation · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">Voir les 128 comptes</a></sub></p>
+
 ## Où les flux se séparent et se rejoignent
 
 Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez le trajet pour voir d’où proviennent les versements reçus par un même compte.
@@ -72,20 +84,7 @@ Rejouez les opérations dans l’ordre chronologique. La recherche de cycles rep
 
 Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements. La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
 
-<details>
-<summary>Autres captures en plein cadre</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="Fenêtre complète de FundsTrace. Les opérations figurent à gauche et les liens entre comptes à droite." width="1200"></a></p>
-
-<p align="center"><sub>Comparez les opérations à gauche avec les relations entre comptes à droite.</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="Bureau complet de FundsTrace. Les flux se divisent et se rejoignent de gauche à droite. La flèche turquoise marque la liaison sélectionnée." width="1200"></a></p>
-
-<p align="center"><sub>L’épaisseur du trait varie avec le montant. Le turquoise signale la sélection.</sub></p>
-
 Chaque canevas garde ses propres groupes de comptes, ses notes et sa disposition. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
-
-</details>
 
 ## Un virement présent sur deux relevés
 
@@ -107,23 +106,6 @@ Après confirmation que le débit et le crédit correspondent au même virement,
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">Importation et reprise</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Montants et devises</a></p>
-
-## Du Wiki au document d’origine
-
-Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="La note de contrôle du fret d’avril présente deux règlements, l’écart et les fiches associées sur la droite." width="1200"></a></p>
-
-<p align="center"><sub>Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’origine. La visionneuse hors ligne, en lecture seule, présente des fiches rédigées à partir de sept documents fictifs.<br><a href="assets/library.mp4?raw=1">Remonter à la source · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Voir le graphe de connaissances</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Voir le barème</a></sub></p>
-
-Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume. <a href="../../docs/knowledge/background-lookup.md">Vérification des références</a>
-
-<details>
-<summary>Comment retrouver une référence du Wiki dans les pièces du dossier</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>
-
-</details>
 
 ## Quand faut-il un nouvel examen en mode 2+1 ?
 
@@ -149,13 +131,13 @@ Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configur
 
 Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 
-L’interface chinoise a été capturée à partir des sources 0.2.1 en mode de démonstration avec des données fictives. Consultez la page de téléchargement pour connaître les versions disponibles.
+Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur.
 
 ## Utiliser FundsTrace sous Windows
 
-<p><a href="https://fundstrace.cn/download.html">Télécharger pour Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Versions publiées</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">Configuration requise</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation et mise à niveau</a></p>
+<p><a href="https://fundstrace.cn/download.html">Téléchargement pour Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Dernière version publiée</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">Configuration requise</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation et mise à niveau</a></p>
 
-La page de téléchargement indique les versions Windows x64 publiées et la configuration requise. Si le programme d’installation n’est pas signé, vérifiez sa provenance et sa somme de contrôle avant de l’exécuter.
+Vérifiez sur le site officiel la configuration requise pour Windows x64, puis choisissez le programme d’installation sur GitHub Releases. Si le programme d’installation n’est pas signé, vérifiez sa provenance et sa somme de contrôle avant de l’exécuter.
 
 Avant toute mise à niveau, quittez l’application et sauvegardez le répertoire de données ainsi que les originaux. La version 0.2.1 utilise un répertoire distinct, <code>data-v2</code>. Les dossiers de l’ancien répertoire <code>data</code> ne migrent pas automatiquement.
 

@@ -16,22 +16,26 @@ Com o grafo à vista, peça ao Agent que encontre movimentações de um dia, con
 
 O modelo escolhe a consulta. O programa calcula os valores. Só modelos locais autorizados a ler o caso inteiro podem usar as ferramentas de consulta do espaço de análise. A busca pode incluir transações fora do grafo.
 
-<details>
-<summary>Abra o menu de comandos do Agente para conferir as permissões.</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="Janela inteira com uma seta turquesa no grafo à esquerda e a opção de permissões em destaque no menu do Agent à direita." width="1200"></picture></a></p>
-
-<p align="center"><sub>Há uma ligação selecionada à esquerda. À direita, o menu do Agent está aberto.<br><a href="assets/commands.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">Ver gravação</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="Com uma conexão selecionada à esquerda, o Agent é aberto à direita. A pergunta é digitada, mas não é enviada." width="1200"></picture></a></p>
-
-<p align="center"><sub>O modo de somente leitura foi escolhido manualmente. A pergunta ainda é um rascunho.<br><a href="assets/agent.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">Ver gravação</a></sub></p>
-
-</details>
-
 > Por padrão, o Agent tem permissões completas, inclusive para acessar arquivos locais e a rede. Modelos externos, plugins e serviços MCP podem transmitir conteúdo para fora do computador. Confira as permissões, os destinatários e os dados envolvidos antes de ativá-los.
 
 <p><a href="../../docs/case-database-tools.md">Permissões de consulta ao caso</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Permissões do Agent</a></p>
+
+## Da citação na Wiki ao original
+
+Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="A nota de conferência do frete de abril mostra os dois pagamentos, a diferença e os verbetes relacionados à direita." width="1200"></a></p>
+
+<p align="center"><sub>O frete noturno inclui carga e descarga? A referência leva à tabela de preços original. A gravação mostra o leitor offline em modo de leitura, com verbetes organizados manualmente a partir de sete arquivos fictícios.<br><a href="assets/library.mp4?raw=1">Conferir a fonte · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Abrir o grafo de conhecimento</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Abrir a tabela de preços</a></sub></p>
+
+Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume. <a href="../../docs/knowledge/background-lookup.md">Verificação de citações</a>
+
+<details>
+<summary>Como verificar as citações da Wiki e da base de conhecimento</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/wiki-dark.svg"><img src="assets/figures/pt-BR/wiki.svg" width="710" alt="Quando a posição é única, a citação da Wiki leva à linha ou à célula original. Nos demais casos, ela leva ao arquivo de origem."></picture></p>
+
+</details>
 
 ## Quais transferências formam essa ligação?
 
@@ -56,6 +60,14 @@ Em “追踪核对”, abra “明细” para conferir o nome do arquivo, o núm
 
 </details>
 
+## Quem pagou a esta conta e quem recebeu dela?
+
+Clique duas vezes em uma conta para ver apenas as conexões diretas. Escolha a disposição em camadas no sentido dos pagamentos e arraste os grupos para separar os valores dos números das contas.
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="Oito contas. Quatro setas chegam a 岸桥配送 e três saem dela. A seta azul-turquesa aponta para 翰园物流." width="1200"></a></p>
+
+<p align="center"><sub>Uma conta entre 128 contas fictícias. À esquerda ficam os quatro pagadores e à direita, os três destinatários.<br><a href="assets/coast.mp4?raw=1">Ver a organização do grafo · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">Ver as 128 contas</a></sub></p>
+
 ## Onde os caminhos se dividem e se encontram
 
 Siga as setas para ver como os pagamentos se distribuem. No sentido inverso, localize as origens dos depósitos que chegaram à mesma conta por caminhos diferentes.
@@ -72,20 +84,7 @@ Reproduza as transferências em ordem cronológica. A busca por ciclos identific
 
 A continuidade de um caminho, por si só, não comprova que o mesmo dinheiro passou por todas as contas nem determina a natureza dos pagamentos. A pesquisa de caminhos e ciclos tem limites de escopo, número de saltos e quantidade de resultados.
 
-<details>
-<summary>Mais capturas da janela inteira</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="Janela inteira do FundsTrace com a lista de transações à esquerda e o grafo das contas à direita." width="1200"></a></p>
-
-<p align="center"><sub>Compare as transações à esquerda com o grafo de contas à direita.</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="Janela inteira do FundsTrace. Os pagamentos se dividem e se reencontram da esquerda para a direita. Uma seta turquesa marca a ligação selecionada." width="1200"></a></p>
-
-<p align="center"><sub>A espessura das linhas reflete o valor. O tom turquesa indica a seleção.</sub></p>
-
 Cada espaço de análise mantém os próprios grupos de contas, notas e disposição. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
-
-</details>
 
 ## Uma transferência em dois extratos
 
@@ -107,23 +106,6 @@ Quando o débito e o crédito são confirmados como a mesma transferência, o Fu
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">Importação e recuperação</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Valores e moedas</a></p>
-
-## Da citação na Wiki ao original
-
-Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="A nota de conferência do frete de abril mostra os dois pagamentos, a diferença e os verbetes relacionados à direita." width="1200"></a></p>
-
-<p align="center"><sub>O frete noturno inclui carga e descarga? A referência leva à tabela de preços original. A gravação mostra o leitor offline em modo de leitura, com verbetes organizados manualmente a partir de sete arquivos fictícios.<br><a href="assets/library.mp4?raw=1">Conferir a fonte · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Abrir o grafo de conhecimento</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Abrir a tabela de preços</a></sub></p>
-
-Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume. <a href="../../docs/knowledge/background-lookup.md">Verificação de citações</a>
-
-<details>
-<summary>Como verificar as citações da Wiki e da base de conhecimento</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/wiki-dark.svg"><img src="assets/figures/pt-BR/wiki.svg" width="710" alt="Quando a posição é única, a citação da Wiki leva à linha ou à célula original. Nos demais casos, ela leva ao arquivo de origem."></picture></p>
-
-</details>
 
 ## Quando o processo 2+1 pede uma revisão?
 
@@ -149,13 +131,13 @@ O 2+1 depende da compilação para Windows, dos modelos locais e das configuraç
 
 Antes de compartilhar uma exportação, confira os campos sensíveis e as transações ligadas às conexões ocultas. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 
-A interface em chinês foi gravada com dados fictícios na prévia local do código 0.2.1. Consulte a página de downloads para ver quais versões podem ser instaladas.
+As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub.
 
 ## Usar no Windows
 
-<p><a href="https://fundstrace.cn/download.html">Baixar para Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Versões publicadas</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">Requisitos do sistema</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Instalação e atualização</a></p>
+<p><a href="https://fundstrace.cn/download.html">Guia de download para Windows</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Última versão publicada</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">Requisitos do sistema</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Instalação e atualização</a></p>
 
-Veja na página de downloads as versões publicadas para Windows x64 e os requisitos do sistema. Se o instalador não tiver assinatura, verifique a origem e a soma de verificação antes de executá-lo.
+Confira no site oficial os requisitos para Windows x64 e escolha o instalador na seção Releases do GitHub. Se o instalador não tiver assinatura, verifique a origem e a soma de verificação antes de executá-lo.
 
 Antes de atualizar, feche o aplicativo e faça uma cópia da pasta de dados e dos arquivos de origem. A versão 0.2.1 usa uma pasta separada, <code>data-v2</code>. Os casos da pasta <code>data</code> não migram automaticamente.
 

@@ -4,7 +4,7 @@
 
 <p align="center"><strong>在本機查看資金流向，沿連線查回原始對帳單。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
@@ -16,22 +16,26 @@
 
 模型選擇查詢工具，金額由程式計算。畫布的案件查詢工具只開放給獲准讀取全案的本機模型。查詢範圍可能包含畫布外的交易。
 
-<details>
-<summary>開啟 Agent 的指令選單，檢查目前的權限。</summary>
-
-<p align="center"><a href="assets/commands-motion.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/commands-motion.webp"><img src="assets/commands.webp" alt="循迹完整桌面。左側關係圖中有一支青色箭頭，右側 Agent 的命令選單已展開，焦點停在權限。" width="1200"></picture></a></p>
-
-<p align="center"><sub>左側選取轉帳關係，右側開啟 Agent 命令選單。<br><a href="assets/commands.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/commands-motion.webp?raw=1">操作錄影</a></sub></p>
-
-<p align="center"><a href="assets/askdraft.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/askdraft.webp"><img src="assets/agent.webp" alt="左側選取連線，右側開啟 Agent 並輸入問題，停在送出前。" width="1200"></picture></a></p>
-
-<p align="center"><sub>此處手動選擇了「仅可查看」。問題已輸入，尚未送出。<br><a href="assets/agent.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/askdraft.webp?raw=1">操作錄影</a></sub></p>
-
-</details>
-
 > 助手預設為「完全权限」，可以存取本機檔案與網路。外部模型、外掛程式和 MCP 服務可能將內容傳出電腦。啟用前請確認權限、接收方與傳送範圍。
 
 <p><a href="../../docs/case-database-tools.md">案件查詢權限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">助手權限</a></p>
+
+## 沿 Wiki 引文查回原文
+
+安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。
+
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="離線知識庫開啟北倉四月運費複核筆記。正文列出兩筆入帳與差額，右側列出相關條目。" width="1200"></a></p>
+
+<p align="center"><sub>夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。<br><a href="assets/library.mp4?raw=1">查看原文查核過程，35 秒</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">查看知識圖譜</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">查看計價原頁</a></sub></p>
+
+若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
+
+<details>
+<summary>知識庫與 Wiki 引文的查核路徑</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>
+
+</details>
 
 ## 一條連線包含哪些轉帳？
 
@@ -56,6 +60,14 @@
 
 </details>
 
+## 只看一個帳戶的直接往來
+
+按兩下帳戶，畫布只留下它和直接往來的帳戶。切換到「资金流向分层」，再一次拖曳多個節點，讓金額和帳號分開顯示。
+
+<p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="畫面有 8 個帳戶。4 支箭頭指向岸桥配送，3 支從它出發。青色箭頭指向翰园物流。" width="1200"></a></p>
+
+<p align="center"><sub>從 128 個模擬帳戶選出一個。左側 4 個帳戶匯款給它，右側 3 個帳戶收到它的匯款。<br><a href="assets/coast.mp4?raw=1">看畫布操作，27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">查看 128 個帳戶的全圖</a></sub></p>
+
 ## 沿箭頭看資金分流與匯集
 
 順著箭頭查看款項轉往何處，反向追溯來源，找出多條路徑匯入的帳戶。
@@ -72,20 +84,7 @@
 
 路徑相連，無法證明沿途流動的是同一筆錢，也不能據此認定款項性質。路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
 
-<details>
-<summary>更多完整視窗實拍</summary>
-
-<p align="center"><a href="assets/overview.webp?raw=1"><img src="assets/overview.webp" alt="循迹完整視窗。左側列出交易明細，右側以箭頭呈現帳戶往來。" width="1200"></a></p>
-
-<p align="center"><sub>左側比對交易明細，右側查看帳戶往來。</sub></p>
-
-<p align="center"><a href="assets/hero.webp?raw=1"><img src="assets/hero.webp" alt="完整的循迹桌面。資金從左到右分流與匯集，青色箭頭標示選取的帳戶關係。" width="1200"></a></p>
-
-<p align="center"><sub>線寬隨金額變化，青色標示選取的關係。</sub></p>
-
 每張畫布都能分別整理帳戶、加註說明與保留配置。 <a href="../../docs/workspace-guide.md">工作區指南</a>
-
-</details>
 
 ## 兩份對帳單，同一筆轉帳
 
@@ -107,23 +106,6 @@
 </details>
 
 <p><a href="../../docs/import-lifecycle.md">匯入與復原</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額與幣別</a></p>
-
-## 沿 Wiki 引文查回原文
-
-安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。
-
-<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="離線知識庫開啟北倉四月運費複核筆記。正文列出兩筆入帳與差額，右側列出相關條目。" width="1200"></a></p>
-
-<p align="center"><sub>夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。<br><a href="assets/library.mp4?raw=1">查看原文查核過程，35 秒</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">查看知識圖譜</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">查看計價原頁</a></sub></p>
-
-若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
-
-<details>
-<summary>知識庫與 Wiki 引文的查核路徑</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>
-
-</details>
 
 ## 2+1 何時需要複核？
 
@@ -149,13 +131,13 @@
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 
-簡體中文介面實拍取自 0.2.1 原始碼的合成預覽。可安裝的版本請以下載頁為準。
+簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。
 
 ## 在 Windows 上使用循迹
 
-<p><a href="https://fundstrace.cn/download.html">Windows 下載</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">已發布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">系統需求</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">安裝與升級</a></p>
+<p><a href="https://fundstrace.cn/download.html">Windows 下載說明</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">取得已發行版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">系統需求</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">安裝與升級</a></p>
 
-下載頁列出已發布的 Windows x64 版本與系統需求。如安裝程式未簽署，執行前請確認來源與校驗值。
+先在官網查看 Windows x64 系統需求，再到 GitHub 發行頁面選擇安裝程式。如安裝程式未簽署，執行前請確認來源與校驗值。
 
 升級前請先結束程式，備份資料目錄與原件。0.2.1 使用獨立的 <code>data-v2</code> 目錄，不會自動移轉舊 <code>data</code> 目錄中的案件。
 
