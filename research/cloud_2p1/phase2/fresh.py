@@ -22,7 +22,7 @@ ROOT = HERE.parents[2]
 BASE = PRIVATE / "experiments"
 AUTH = ("engine.py", "composition.py", "scopes.py", "inventory.py", "intake.py", "columns.py", "issuer.py",
         "routes.py", "ordinary.py", "postings.py", "columns_audit.py", "issuer_audit.py", "routes_audit.py", "material.py", "measure.py",
-        "linux_review.py", "linux_runtime.py", "linux_pins.py", "acquire.py", "loopback.cjs", "fresh.py",
+        "linux_review.py", "linux_runtime.py", "linux_pins.py", "acquire.py", "loopback.cjs", "review_budget.cjs", "fresh.py",
         "compare.py", "settlement.py", "last_reopen.py", "observe.py", "readback.py", "commitment.json", "linux_pins.json",
         "compact.py", "matrix.py", "packet_audit.py", "candidate.py", "seal.py", "holdbacks.py", "freeze.py", "scoring.py")
 

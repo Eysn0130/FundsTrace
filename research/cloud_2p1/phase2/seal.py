@@ -108,7 +108,7 @@ def native(packet, measurement, arm):
     require(len(review["host"]) == review["host_invocations"] <= 2 and
             0 <= review["forwarded_tool_reads"] <= review["attempted_tool_reads"], "tool progress")
     for host in review["host"]:
-        require(set(host) <= {"payload","bytes","exit","stdout","timeout"} and hash_ok(host["payload"])
+        require(set(host) <= {"payload","bytes","exit","stdout","timeout","sdk_and_http_ms"} and hash_ok(host["payload"])
                 and host["bytes"] > 0 and ("stdout" not in host or hash_ok(host["stdout"])), "host fields")
     require("stopped" in measurement or not measurement["proof"]["assessed"], "unexpected model authority")
     if review["terminal_match"]:
@@ -204,6 +204,13 @@ def from_run(home):
         row = observed[key]
         require(row == fresh.read(home / f"native-{key}.json"), "changed native checkpoint")
         check_model(row, sample)
+        from app.services import official_review_wire as wire
+        if "two" in row:
+            for number,host in enumerate(row["two"].get("review",{}).get("host",[])):
+                budget = host.get("sdk_and_http_ms")
+                limit = wire.DECISION_SECONDS if number else wire.REVIEW_SECONDS
+                require(type(budget) is int and 0 < budget <= limit * 1000,
+                        "missing native deadline binding")
         positions[key] = dict(model=row, business={})
     stores = set()
     for arm in fresh.ARMS:

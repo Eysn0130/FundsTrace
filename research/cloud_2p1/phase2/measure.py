@@ -79,7 +79,7 @@ def _observe(provider, log, q, first, events):
     require(0 <= forwarded <= executed and 0 <= event_count <= 2, "invalid host progress")
     checked.update(attempted_tool_reads=executed, forwarded_tool_reads=forwarded,
                    host=[{k:v for k,v in e.items() if k in
-                          {"payload","bytes","exit","stdout","timeout"}} for e in events])
+                          {"payload","bytes","exit","stdout","timeout","sdk_and_http_ms"}} for e in events])
     if events:
         prompt = _blind_prompt(q)
         require(events[0]["payload"] == digest(prompt.encode()) and events[0]["bytes"] == len(prompt.encode()),

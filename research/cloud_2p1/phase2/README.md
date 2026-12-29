@@ -84,8 +84,11 @@ Use the exact official Linux llama.cpp b12548 release and [pins](linux_pins.json
 
 ```bash
 python -B -m research.cloud_2p1.phase2.linux_setup --offline-npm --include-weights
+python -B -m research.cloud_2p1.phase2.budget_spec
 python -B -u -m research.cloud_2p1.phase2.observe --development window issuer direction
 ```
+
+Two development investigations reached Node fetch's independent 300-second header timeout after a valid blind result. [review_budget.cjs](review_budget.cjs) configures the reviewed install's own Undici dispatcher for the same remaining milliseconds that the signed-off profile passes to the SDK. The parent, gateway and provider keep enforcing their original deadlines. No stream content, request, SDK, profile, provider or model is substituted. [budget_spec.py](budget_spec.py) checks the network guard and both expiry and success against a local delayed HTTP 204 with no inference body.
 
 The real product `ModelRuntime` checks its local child listeners on this VM. Each diagnostic receives a new lease. The single arm calls d1 once. The two-first arm calls both independent models again with the same serialized request. The official product gate uses its unchanged confidence and abstention rules. Only eligible disagreements or weak votes go to blind review. The reviewer first receives the question alone with a constrained choice schema. Only after the blind submission can a separate investigation receive both actual first JSON responses and scoped tools. Count a forwarded tool result only with evidence of delivery. Distinguish a failed request, a blind proposal, a matched investigation, a whole-original program check and an authorized write.
 
