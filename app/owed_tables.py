@@ -237,7 +237,9 @@ def agreed(rows, moved):
     read the other way round, the table would deny every one of its classes."""
     told = Counter((fact["kind_way"] == "in") == (moved[fact["row"]] > 0) for fact in rows
                    if fact.get("kind_way") and not fact.get("reversal") and moved.get(fact["row"]))
-    return told[True] >= 2 and not told[False]
+    # A payment (付款) lowers a debt to a supplier as it lowers money held; only spending raises the one and lowers the other.
+    spent = any(fact.get("card_kind") == "spent" and (moved.get(fact["row"]) or 0) < 0 for fact in rows)
+    return spent and told[True] >= 2 and not told[False] and rows[0].get("titled") != PARTY and not rows[0].get("owed")
 
 
 def exported(rows):
