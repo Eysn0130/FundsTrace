@@ -43,3 +43,15 @@ With the V5 Wasm, stable wire order, retained refresh and guarded hover, a separ
 With multiple active browser workloads, the unchanged production suite logged three subprocess timeouts at 90, 90 and 30 seconds for the canvas editor, graph interaction and table workspace. The other 111 passed. A 144-account hub replay also once aborted with status 134 during shutdown after seven matching observations. That run failed. The harness now waits for service shutdown and calls the application's database close before its synthetic directory is removed, as in the repository preview. The same replay then passed twice through clean exit. This does not prove the cause of the abort.
 
 The isolated production rerun completed 113 of 114 tests. Only graph interaction timed out. Running the underlying `node --test tests/graph_interaction_harness.mjs` directly passed all 494 tests in 83.753 seconds with zero skipped. Running the unchanged Python wrapper by itself again exceeded the 90-second subprocess deadline. The earlier 114-pass run and both later timeout results remain distinct.
+
+## Serial repository check
+
+The [repository benchmark](../../docs/performance.md) measures a different, server-only graph sample. Ran `python -B scripts/test.py -q tests/test_benchmarks.py` (9 passed), followed by `python -B scripts/benchmark.py` with fresh temporary JSON outputs, default seed 20261014 and two database threads. All four reports passed integrity checks at the same runner source fingerprint `f98aefaed3fc630e622b51a2c42b42d1e6526d71b056f3cc763b039cd0d6a11c`. The 100-row, one-repeat `--check` sample was for correctness only. Each other graph had 2000 tracked payments, 257 nodes and 256 relationships. The last row is one capacity observation. Omit its percentile.
+
+| Synthetic CSV rows | Independent runs | Process wall median, s | Process peak MiB | Graph preparation median, ms | Graph preparation p95, ms |
+|---:|---:|---:|---:|---:|---:|
+| 10000 | 3 | 28.17 | 324.7 | 793.6 | 1540.5 |
+| 100000 | 3 | 44.71 | 561.9 | 2645.3 | 3109.7 |
+| 1000000 | 1 | 240.79 | 3161.7 | 7796.0 | — |
+
+No browser runs, other benchmarks or builds overlapped these trials. Documentation, harness editing and checkpoint activity continued. This sequence never loads the candidate. Do not pool it with the browser trials.
