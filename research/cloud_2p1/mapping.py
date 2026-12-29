@@ -4,7 +4,7 @@ from decimal import Decimal
 import re
 
 from app import balance_chain
-from app.services.decisions import evidence_import, import_columns, import_proofs
+from app.services.decisions import evidence_import, import_columns, import_proofs, import_queue
 
 from .examples import HEADER
 
@@ -16,7 +16,7 @@ ROLES = {1: "trade_time", 2: "amount", 4: "balance", 5: "self_account",
 def material(source, sample=(2, 3, 4)):
     columns = [import_columns.Column(c, heading, tuple(source.rows[r-2][c-1] for r in sample),
                                      ROLES.get(c)) for c, heading in enumerate(source.header, 1)]
-    return import_columns.column_material(3, columns, ["direction"], header_row=1, sample_rows=sample)
+    return import_queue._question(3, columns, ("direction",), 1, sample)
 
 
 def valid(source):

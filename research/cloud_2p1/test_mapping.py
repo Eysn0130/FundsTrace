@@ -76,3 +76,11 @@ def test_revoke_between_judges():
                                         active=lambda: not any(records.values()))
         assert outcome == "stale"
         assert sum(map(len, records.values())) == 1
+
+
+def test_boundary_filters():
+    packet = mapping.full_packet(examples.MIX)
+    assert 5 not in packet.shown_columns and "000071" not in packet.text
+    assert packet.review_columns == {3}
+    assert packet.shown_columns == {1, 2, 3, 4, 6, 7}
+    assert 'R7C3="借"' in packet.text

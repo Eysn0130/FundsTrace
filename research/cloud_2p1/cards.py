@@ -64,7 +64,7 @@ def structure(inquiry, reply, reads):
     return "requires_program_proof"
 
 
-def destination(window):
+def trace_records(window):
     def amount(cents):
         return None if cents is None else f"{cents//100}.{cents%100:02d}"
     records = []
@@ -72,6 +72,11 @@ def destination(window):
         post = books.Posting(line.clock, books.A, line.peer or "", "借" if n else "贷", amount(line.post),
                              line.id, "", line.currency, amount(line.amount))
         records.append(row(f"R{n}", "ledger.csv", n+2, post, "候选出账" if n else "到账"))
+    return tuple(records)
+
+
+def destination(window):
+    records = trace_records(window)
     nums = [r.line for r in records[1:]]
     options = {r.code: f"仅原第{r.line}行的出账全部来自本笔" for r in records[1:]}
     cited = "、".join(map(str, nums))
