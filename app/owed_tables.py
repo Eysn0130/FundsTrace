@@ -450,6 +450,12 @@ def counted(reason, rows):
     return COUNTED.get(reason) if all(_written(fact) or fact["flag"] and fact.get("ledger_side") for fact in rows) else None
 
 
+def moved_by(rows):
+    """What the question adds where no heading named the sums: the column the balance named, and what the way rests on."""
+    names = {fact.get("moved_by") for fact in rows} - {None}
+    return f"。金额取自「{'」「'.join(sorted(names))}」列：表头没有写明是金额，但余额逐行只按这一列变动；收付方向由余额升降得出" if names else ""
+
+
 def follow(rows, moved, answers):
     """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
 

@@ -5549,7 +5549,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else None),
             {RUNNING_BASIS, SIGN_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
         reason = owed_tables.WAITS["held"]
-        told, (ways, _) = owed_tables.COUNTED[reason], owed_tables.follow(rows, moved, answers or {})
+        told, (ways, _) = owed_tables.COUNTED[reason] + owed_tables.moved_by(rows), owed_tables.follow(rows, moved, answers or {})
         if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, TABLE_REASONS) for fact in rows):
             continue  # One question stands for the table already.
         for fact in sorted(rows, key=lambda fact: fact["row"]):
