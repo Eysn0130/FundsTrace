@@ -24,3 +24,4 @@ desktop/harness/runtime/*.tsv -text
 desktop/review-runtime/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Server-sent event streams end on a blank line by format.
 tests/fixtures/verdict_v2_trial/*.sse text eol=lf -whitespace
+scripts/practice/*/questions.jsonl -text
