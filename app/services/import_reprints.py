@@ -18,6 +18,7 @@ from itertools import chain, islice, product
 from math import prod
 import datetime as dt
 import json
+import re
 
 from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
@@ -1351,11 +1352,19 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
 
 
 def two_customers(mine, rows, told, others):
-    """Whether one account number stands under two 主账号 and under plainly two holders: two customers', whatever number
-    or balance the rows share. ``told``, ``others``: the numbers the rows write, 主账号 among them."""
+    """Whether one account number stands under two 主账号 and under plainly two holders or at two banks: two customers',
+    whatever number or balance the rows share. ``told``, ``others``: the numbers the rows write, 主账号 among them."""
     main = (told or {}).get(overlap.WRITTEN_MAIN)
-    return bool(main) and any((other or {}).get(overlap.WRITTEN_MAIN, main) != main for other in others) and any(
-        two_names(own[1], other[1]) for row in rows for own in mine["own"] for other in row["own"])
+    apart = [other for other in others if other and main and other.get(overlap.WRITTEN_MAIN, main) != main]
+    return bool(apart) and (any(two_banks(told.get(overlap.WRITTEN_BANK), other.get(overlap.WRITTEN_BANK)) for other in apart)
+                            or any(two_names(own[1], other[1]) for row in rows for own in mine["own"] for other in row["own"]))
+
+
+def two_banks(one, other):
+    """Whether two written banks are plainly two: each named up to 银行 or 信用社, and neither name within the other
+    (工商银行, 中国工商银行甲支行). Two branches, or a short form (工行), are not."""
+    heads = [found[0] for text in (one, other) if (found := re.match(r".*?(?:银行|信用(?:合作)?社|信用联社)", re.sub(r"\s|股份|有限|公司", "", text or "")))]
+    return len(heads) == 2 and heads[0] not in heads[1] and heads[1] not in heads[0]
 
 
 def _renumbered(mine, rows, told, others):

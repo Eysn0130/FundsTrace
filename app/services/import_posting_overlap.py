@@ -1314,7 +1314,10 @@ WRITTEN_CLOCK = "未用作交易时间的原表时刻"
 # The 主账号 a row writes beside the account it is booked under, stored likewise: one account number under two main
 # accounts may be two customers', so that only a number or a balance of its own makes two such rows one payment.
 WRITTEN_MAIN = "本行账号所属的原表主账号"
-_BESIDE_NUMBERS = frozenset((WRITTEN_CLOCK, WRITTEN_MAIN))
+# The bank such a row writes for its own account. It is never compared as a number; two banks beside two main accounts are two accounts.
+WRITTEN_BANK = "本行账号的原表开户行"
+_OWN_BANK_HEADINGS = frozenset(("开户行", "开户银行", "本方开户行", "本方开户银行", "本方银行", "账户开户行", "账户开户银行"))
+_BESIDE_NUMBERS = frozenset((WRITTEN_CLOCK, WRITTEN_MAIN, WRITTEN_BANK))
 # The role of an issued number (F47, coordinator ruling 2026-12-04): the
 # record's own number (every heading not named below), a parent number (the
 # order a refund returns, 原订单号 ...) or a related number (the record of
@@ -1677,7 +1680,7 @@ def _row_ordinals(cells):
 def _compared(left, right):
     """The headings of either row; the clock and the main account only where both write one, as a table
     without them says nothing of it."""
-    return (left.keys() | right.keys()) - {name for name in _BESIDE_NUMBERS if not (name in left and name in right)}
+    return (left.keys() | right.keys()) - {name for name in _BESIDE_NUMBERS if name == WRITTEN_BANK or not (name in left and name in right)}
 
 
 def vector_relation(left, right):
@@ -2552,6 +2555,9 @@ def _with_clocks(clocks, found, mains=frozenset()):
             if evidence_resolution._whole_number(number) and len(number) >= 12:
                 # In words, so that two of them may be two customers' or one's, as clocks nobody can read.
                 more[WRITTEN_MAIN] = f"主账号 {number}"
+                banks = {text for name, cell in zip(names, literals) if name in _OWN_BANK_HEADINGS and (text := str(cell or "").strip())}
+                if len(banks) == 1:
+                    more[WRITTEN_BANK] = banks.pop()
         if more:
             blank = (None,) * (len(headings) - len(literals))
             found[place] = (*original[:2], ((*headings, *more), (*literals, *blank, *more.values())), *original[3:])

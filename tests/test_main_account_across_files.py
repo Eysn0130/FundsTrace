@@ -57,12 +57,12 @@ MAINS = "6200110000000000001", "6200110000000000002"
 FORMS = {"nothing": (), "number": ("交易流水号",), "balance": ("账户余额",), "both": ("交易流水号", "账户余额")}
 
 
-def under(name, main, *, told=(), days=(1, 2, 3), at="09:30:05", holder="虚构本方", text="", sub=SUB, batch=""):
+def under(name, main, *, told=(), days=(1, 2, 3), at="09:30:05", holder="虚构本方", text="", sub=SUB, batch="", bank=""):
     """Payments of one 账号 under one 主账号."""
-    lines = [",".join(["主账号", "账号", "本方户名", "交易时间", "借贷标志", "交易金额", "对方账号", "对方户名", "摘要", *told, *(["批次号"] if batch else [])])]
+    lines = [",".join(["主账号", "账号", "本方户名", "交易时间", "借贷标志", "交易金额", "对方账号", "对方户名", "摘要", *told, *(["批次号"] if batch else []), *(["本方开户行"] if bank else [])])]
     for day in days:
         more = {"交易流水号": f"PL2030{day:02d}7919{day:03d}", "账户余额": f"{9000 + sum(700 + 11 * n for n in range(1, day + 1))}.25"}
-        lines.append(",".join([main, sub, holder, f"2024-03-{day:02d} {at}".strip(), "贷", f"{700 + 11 * day}.25", OTHER, "虚构甲", text, *map(more.get, told), *([batch] if batch else [])]))
+        lines.append(",".join([main, sub, holder, f"2024-03-{day:02d} {at}".strip(), "贷", f"{700 + 11 * day}.25", OTHER, "虚构甲", text, *map(more.get, told), *([batch] if batch else []), *([bank] if bank else [])]))
     return name, ("\n".join(lines) + "\n").encode()
 
 
@@ -89,9 +89,9 @@ def test_a_batch_number_proves_nothing_under_two_main_accounts(client, make_case
 
 
 def test_a_short_account_under_two_main_accounts_is_never_joined(client, make_case):
-    """00001 is the first sub-account of either customer."""
+    """00001 is the first sub-account of either customer: the rows wait, as in one file."""
     files = [under(f"{main}.csv", main, sub="00001") for main in MAINS]
-    assert case_of(client, make_case, *files)[1] == 6
+    assert case_of(client, make_case, *files)[1] == 0
 
 
 def test_a_second_page_that_leaves_the_account_blank_is_asked(client, make_case):
@@ -100,3 +100,9 @@ def test_a_second_page_that_leaves_the_account_blank_is_asked(client, make_case)
     lines = under("b.csv", MAINS[0], told=FORMS["both"], sub="", days=(2, 3, 4))[1].decode().splitlines(True)
     _, flows, asked = case_of(client, make_case, (name, first + "".join(lines).encode()))
     assert flows in (4, 6) and (flows == 4 or asked >= 2)
+
+
+@pytest.mark.parametrize("banks, flows, asked", [(("虚构甲银行", "虚构乙银行城东支行"), 6, 3), (("虚构甲银行", "虚构甲银行城东支行"), 3, 0), (("虚构甲银行城西支行", "虚构甲银行城东支行"), 3, 0)])
+def test_one_number_at_two_banks_is_two_accounts(client, make_case, banks, flows, asked):
+    files = [under(f"{main}.csv", main, told=FORMS["both"], bank=bank) for main, bank in zip(MAINS, banks)]
+    assert case_of(client, make_case, *files)[1:] == (flows, asked)

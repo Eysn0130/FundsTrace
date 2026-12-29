@@ -478,3 +478,22 @@ def test_a_currency_named_between_two_parts_is_never_lost(lines, gap, again):
     table = [HEAD, *ledger(OWN), *([[""] * 7] if gap else []), *(line.split(",") for line in lines), *([HEAD] if again else []), *ledger(OWN, year=2025)]
     plan = table_import.parse(io.BytesIO("\n".join(map(",".join, table)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
+
+
+@pytest.mark.parametrize("line, foot", [
+    *((text, True) for text in ("虚构支行,经办人,复核人,已盖章", "虚构银行城东支行,经办,复核,授权", "虚构营业部,制单,,打印人,柜员", "经办人,张三,复核人,李四,虚构网点", "柜员,授权人,经办人,盖章")),
+    *((text, False) for text in ("虚构支行,虚构甲,虚构乙,虚构丙", "柜员,网点,交易日期,发生额", "柜员,交易网点,经办人,复核人", "对方银行,经办人,复核人,柜员", "虚构支行,经办人,复核人,金额(美元)",
+                                 "虚构支行,虚构营业部,虚构网点,虚构分行", "支行,经办人,复核人,柜员"))])
+def test_a_signature_line_with_the_name_of_a_branch_is_a_page_foot(line, foot):
+    table = [HEAD, *ledger(OWN), line.split(","), *ledger(OWN, year=2025)]
+    width = max(map(len, table))
+    plan = table_import.parse(io.BytesIO("\n".join(",".join([*row, *[""] * (width - len(row))]) for row in table).encode()), suffix=".csv",
+                              _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert len(plan["rows"]) == (16 if foot else 8)
+
+
+@pytest.mark.parametrize("line, counted", [
+    ("已冲正,作废,作废,虚构甲,作废,作废", 16), ("作废,作废,作废,作废,作废,作废,作废", 16), ("已撤銷,虚构甲,已撤銷,已撤銷", 16),
+    ("作废,虚构甲,虚构乙,虚构丙,虚构丁", 8), ("冲正标志,作废标志,虚构甲,虚构乙", 8), ("作废,作废,作废,数额(美元)", 8)])
+def test_a_row_struck_out_over_its_columns_is_no_heading(line, counted):
+    assert len(read(HEAD, *ledger(OWN), line.split(","), *ledger(OWN, year=2025))[0]) == counted

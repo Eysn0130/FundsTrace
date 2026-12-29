@@ -5470,8 +5470,10 @@ _OWN_ACCOUNT_FIELDS = ("self_account", "self_card", "payer_account", "payee_acco
 # What a cell of a page foot, a signature or a carried sum says; the cell behind one of the second kind is its value.
 _FOOT_CELL = re.compile(r"第?\s*[\d一二三四五六七八九十]+\s*[/页頁].*|共\s*\d+.*|page\b.*|[承接续續过過转轉][上下次前][页頁].*|[上本]页(?:余额|结转).*|结转.*|已核对"
                         r"|.{0,6}专用章|(?:电子)?回单|(?:.{0,8}银行)?对账单|客户联|以下|空白|[^:：]{1,8}[:：]\s*\S.*|[-+¥￥]?\d[\d,]*(?:\.\d+)?\s*[笔条页元]?", re.I)
-_FOOT_LABEL = re.compile(r"(?:制[表单證证]|复核|審核|审核|主管|经办|柜员|操作员|打印|签[字名章]|盖章)[人员者]?(?:时间|日期|签[字名章]|盖章|号)?\s*[:：]?|备注[:：]|说明[:：]"
+_FOOT_LABEL = re.compile(r"已?(?:制[表单證证]|复核|審核|审核|主管|经办|授权|柜员|操作员|打印|签[字名章]|盖章)[人员者]?(?:时间|日期|签[字名章]|盖章|号)?\s*[:：]?|备注[:：]|说明[:：]"
                          r"|(?:prepared|checked|approved|printed)\s*(?:by|on)\s*:?", re.I)
+# The name of a bank or a branch at a page's foot (虚构银行城东支行); 对方银行, 开户支行 and 交易网点 head columns.
+_BRANCH_NAME = re.compile(r"(?!.*(?:对方|对手|对端|本方|我方|开户|交易|所属|归属|受理|经办|办理|收款|付款|收付|发卡|代理|往来|记账|清算|核算|机构|柜[员台]|上级|管理|名称))[^\W\d_]{2,20}(?:银行|分行|支行|营业部|网点)")
 # A unit or a currency as a heading names it: 金额(万元), 单位：美元, （千元）.
 _NAMED_UNIT = re.compile(r"((?:[十百千万亿萬億]+)[元圆]?|美元|港[元币]|欧元|日元|usd|hkd|eur|jpy)\s*[)）\]】]?", re.I)
 _PLAIN_MONEY = re.compile(r"-?\d+(?:\.\d+)?")
@@ -5578,15 +5580,20 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         """Whether every filled cell says that the line is a page foot, a sum or a signature, or is the value of such a
         word right before it. One other word makes the line a heading: 经办人 and 柜员 head columns too."""
         written, value = [text for text in texts if text and not _no_entry(text)], False
+        if any(map(_FOOT_LABEL.fullmatch, written)):  # A branch alone proves nothing.
+            written = [text for text in written if not _BRANCH_NAME.fullmatch(text)]
         if len(set(written)) == 1 and re.fullmatch(r"[空同上略续（）()]{1,4}", written[0]) or not any(map(str.isalnum, "".join(written))):
             return True
+        voided = [text for text in written if re.fullmatch("已?(?:冲正|作废|撤销|取消)", _simplified(text))]
+        if len(voided) >= 2 and len(voided) * 2 > len(written):
+            return True  # A row struck out writes the word over its columns; no heading says it twice.
         for text in written:
             says = table_structure_reading.footer_word(text) or table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text)
             words = text.split(maxsplit=1)
             says = says or len(words) == 2 and _FOOT_LABEL.fullmatch(words[0]) and not _NAMED_UNIT.search(words[1])  # 柜员 001
             label = bool(_FOOT_LABEL.fullmatch(text) or says)
-            if not (label or value or _FOOT_CELL.fullmatch(text) or _time(text) is not None) or value and _NAMED_UNIT.search(text):
-                return False
+            if not (label or value or _FOOT_CELL.fullmatch(text) or _time(text) is not None) or value and (_NAMED_UNIT.search(text) or re.search("(?:银行|分行|支行|营业部|网点|机构|部门)$", text)):
+                return False  # Behind a signature word too, 交易网点 is another heading.
             value = label and not value
         return True
 
@@ -6155,6 +6162,51 @@ def _speaks_of_another(texts, stated):
             or re.sub(r"\D", "", "".join(cells)) != re.sub(r"\D", "", str(stated["cell"]["value"])))
 
 
+_OWN_WORD = re.compile(r"(?:[账帐卡]号|(?<!客)[户戶]号|[账帐]户|户口|account|acct|a/c|card)(?:号码|号|number|num|no|#)?[\s:.(#]*$", re.I)
+_OTHERS_WORD = re.compile(r"[收付汇]款(?:人|方|单位|银行|行)?|对方|对手|对端|交易伙伴|转入|转出|转至|转给|他行|附言|摘要|备注|用途|说明"
+                          r"|beneficiary|payee|payer|counter\s?-?party|remitt|opposite|remark|memo|\b(?:to|from)\b", re.I)
+_OTHER_NUMBER_WORD = re.compile(
+    r"(?:号码?|编号|代码|编码|[Ii][Dd]|证件?|身份证|护照|执照|电话|手机|热线|客服|传真|联系方式|邮编|页码?|柜员|网点|机构|凭证|流水|回单|打印|合计|总计|小计|余额|金额|笔数|户数|发生额"
+    r"|\b(?:tel|phone|mobile|fax|page|voucher|ref|reference|serial|branch|teller|customer|client|cif|print|trace|batch|che(?:que|ck)|order|invoice|receipt|slip"
+    r"|transaction|txn|swift|passport|licen[cs]e|tax|bank|sort|terminal|balance|total|amount|sum)(?:\s*(?:id|no|number|num|code))?)[\s:.(#]*$", re.I)
+_LINE_NUMBER = re.compile(r"(?<![\d*.,])[\d*](?:[ \-]?[\d*xX](?![A-Za-z])){7,}(?![\d*]|[.,]\d)")
+_CODE_LETTERS = re.compile(r"[A-Za-z]+$")
+
+
+def _names_new_account(texts, own_cells, digits):
+    """Whether a line of its own writes a number as long as an account that is not ``digits``, whatever its words are,
+    unless the line itself calls the number something else: another party's, a voucher, a telephone, a page, a sum."""
+    before = ""
+    for text in texts:
+        cell = table_structure_reading.without_written_times(unicodedata.normalize("NFKC", text))
+        label, other = before, False
+        if text in own_cells:
+            start = 0
+            for found in _LINE_NUMBER.finditer(cell):
+                said = cell[start:found.start()]
+                if re.search(r"\w", said.replace("或", "")) or not start:
+                    label, other = said if re.search(r"\w", said) else before, False
+                start = found.end()
+                number, shown = found[0], re.sub(r"[\s\-]", "", found[0])
+                plain = re.sub(r"\D", "", shown)
+                if other or _shows_number(shown, digits) or shown == digits or _OTHERS_WORD.search(label):
+                    other = True
+                    continue
+                if _OWN_WORD.search(label):
+                    return True
+                glued = _CODE_LETTERS.search(cell[:found.start()])
+                if (_OTHER_NUMBER_WORD.search(label) or len(plain) < 4 or len(shown) < 9 or _date_digits(plain[:8])
+                        or re.fullmatch(r"1[3-9][\d*xX]{9}", shown) or re.match("[A-Za-z]", cell[found.end():])
+                        or len(plain) == len(shown) == 18 and _date_digits(plain[6:14])
+                        or len(plain) == len(shown) == 17 and _date_digits(plain[6:14]) and cell[found.end():found.end() + 1] in ("X", "x")
+                        or glued and not re.fullmatch(r"(?:.*[^A-Za-z])?(?:NRA|OSA|FT[A-Z]|NO|[A-Z]{3})", cell[:found.start()], re.I)):
+                    other = True
+                    continue
+                return True
+        before = cell if cell.strip() else before
+    return False
+
+
 def _line_cells(texts, candidates):
     """(the cells of an untimed line that may speak of an account, whether it writes an entry, whether it is a total) (F88)."""
     # With no time, amounts may be another account's subtotal, told by its word or by both sides being written;
@@ -6293,7 +6345,7 @@ def _same_holder(first, second):
     return False
 
 
-def _segment_account(block, current, known, candidates, profile, headers, strict, begun):
+def _segment_account(block, current, known, candidates, profile, headers, strict, begun, heading=0, printed=frozenset()):
     """(whose the entries below ``block`` are, whether those above it are nobody's that can be told) (F89).
 
     ``block`` holds the lines since the last entry. Whose: an account, None when another's that cannot be told, or _GOES_ON.
@@ -6301,8 +6353,10 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
     Only a line that writes 账号：… or 卡号：… begins another account's rows. A line that names another
     holder than ``known``, or is wholly another number, ends this one's; ``strict`` as _own_account_goes_on
     reads lines. Before any entry (``begun``) a card beside the account stated above is that account's.
+    A line below the ``heading`` that writes a number as long as an account in words nobody reads ends this one's as well,
+    unless a page repeats what is ``printed`` above the heading together with the account itself.
     """
-    lines, another, closed, digits = [], False, False, _account_digits(current)
+    lines, another, closed, digits, again = [], False, False, _account_digits(current), False
     for number, texts in block:
         numbers = _numbers_behind_labels(texts)
         looked, entry, total = _line_cells(["" if index in numbers else text for index, text in enumerate(texts)], candidates)
@@ -6324,7 +6378,7 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
             stated, held, texts, another = None, True, own, True
         if same:
             # The rows below the last line that says so are the same account's.
-            lines, another = [], False
+            lines, another, again = [], False, True
         elif held and current and (numbers := _masked_numbers(texts)) and all(
                 _shows_number(shown, digits) for shown in numbers) and _names_known(texts, known):
             lines, another = [], False
@@ -6347,6 +6401,9 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
         several = any(not _same_holder(name, named[0]) for name in named)
         return None if bare or foreign or several or another and not closed else stated, closed
     if held or another or current and bare:
+        return None, closed
+    if current and any(_names_new_account(texts, set(_title_cells(texts, candidates)), digits) for number, texts in lines
+                       if number > heading and not (again and printed.issuperset(filter(None, texts)))):
         return None, closed
     if current:
         if known and any(not any(_same_holder(name, other) for other in known) for name in named) or any(
@@ -6389,10 +6446,15 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
     heading, times = [_text(cell) for cell in rows[header_no]], candidates.get("trade_time", ())
     top, current, start, block, found, holders = stated, stated, 0, list(above), {}, {}
     entries, labelled, known = 0, 0, _known_names(stated)
+    printed = frozenset(_text(cell) for row in rows[:header_no] for cell in row or ())
+    digits, numbered = _account_digits(stated), 0
 
     def says(lines):
         # Lines of details stand in any column.
         return any(any(_account_said([line], bare, profile, headers)) for line in lines)
+
+    def names(lines):
+        return bool(digits) and any(_names_new_account(line, set(_title_cells(line, bare)), digits) for _, line in lines)
 
     for number, row in enumerate(rows[header_no + 1:], header_no + 2):
         if not row or included is not None and number not in included:
@@ -6406,7 +6468,8 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         entries += 1
         if block:
             labelled += entries > 1 and says(block)
-            account, closed = _segment_account(block, current, known, bare, profile, headers, strict, entries > 1)
+            numbered += entries > 1 and names(block)
+            account, closed = _segment_account(block, current, known, bare, profile, headers, strict, entries > 1, header_no + 1, printed)
             if closed and entries > 1:
                 if start:
                     found[start] = None
@@ -6432,6 +6495,8 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         if entries > 1 and says(block) and (
                 below is not _GOES_ON and top is None and not above or labelled + 1 >= entries > 2):
             return top, {}
+        if numbered + 1 >= entries > 2 and names(block):
+            return top, {}  # Every entry has a line with another number below it: its own details.
     if strict:
         for begin, names in holders.items():
             account = found.get(begin) if begin else stated

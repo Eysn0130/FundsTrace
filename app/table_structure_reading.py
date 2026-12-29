@@ -805,6 +805,11 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
+def without_written_times(text):
+    """A text whose days, clocks and spans are taken out, so that no figure of theirs reads as a number."""
+    return _WRITTEN_TIME.sub("；", _INVISIBLE.sub("", _DASHES.sub("-", text)))
+
+
 def states_own_number(row, text):
     """Whether a line states an own or query number by its label."""
     return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
