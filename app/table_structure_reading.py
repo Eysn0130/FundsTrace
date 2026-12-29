@@ -887,6 +887,19 @@ def _stated(rows, text, kind):
     return found
 
 
+_LATER_NUMBER = re.compile(r"(?:(?:新|现|变更后|更换后|换卡后)的?(?:客户|存款|银行)?(?:[账帐][号户]|卡)[账帐]?号?|变更为|更换为):?\s*([0-9][0-9 \-]{6,}[0-9])")
+
+
+def _replaced_number(rows, text, number):
+    """The (row, column, value) above the header that states a newer number of the account than ``number`` (新账号), else None."""
+    for line, row in enumerate(rows, 1):
+        for column, cell in enumerate(row or (), 1):
+            for match in _LATER_NUMBER.finditer(unicodedata.normalize("NFKC", text(cell))):
+                if _number_key(match[1]) != number:
+                    return {"row": line, "column": column, "value": match[1].strip()}
+    return None
+
+
 def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
@@ -922,6 +935,9 @@ def own_account(rows, text):
             numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    if clocks_and_parties() and not query and (newer := _replaced_number(rows, text, next(iter(numbers)))):
+        # 账号：B（已销户） 新账号：A: which of the two the payments below belong to is not said.
+        return {"status": "pending", "cells": [{key: cells[0][key] for key in ("row", "column", "value")}, newer]}
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}

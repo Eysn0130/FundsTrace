@@ -329,14 +329,14 @@ def first_page(case_id):
 
 def _reading_notes(row):
     """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
-    and another own number the row writes (identity_complement)."""
+    a 同上 that names nobody, and another own number the row writes (identity_complement)."""
     from app import identity_complement
 
     details = json.loads(row["details_json"] or "{}")
     place = f"原第 {row['member_row']} 行：" if row["member_row"] is not None else ""
     notes = []
-    if clock := json.loads(details.get("table_structure_basis") or "{}").get("clock"):
-        notes.append(clock)
+    read = json.loads(details.get("table_structure_basis") or "{}")
+    notes += [read[kind] for kind in ("clock", "ditto") if read.get(kind)]
     marks = json.loads(details.get(identity_complement.CONFLICT_FIELD) or "[]")
     others = dict.fromkeys(mark["heading"] for mark in marks if mark.get("kind") == "differs" and mark.get("heading")
                            and not re.search("对方|对手|对端|付款|收款|转出|转入", mark["heading"]))
