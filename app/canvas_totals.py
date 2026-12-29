@@ -14,15 +14,16 @@ PAYMENTS = """select flow_id,'event '||event_id::varchar payment from event_memb
     union all select unnest([flow_id,kept_id]),'record '||kept_id::varchar from fact_fold_members where case_id=?"""
 
 
-def records(case_id, canvas_id=None):
+def records(case_id, canvas_id=None, *, ids=None):
     """``(sql, params)``: the records counted on a canvas, or in the whole case where ``canvas_id`` is None.
 
     A counterparty known by name only is keyed by its leaf under the own account (F37)."""
     if canvas_id is None:
         return leaf_source("select f.* from effective_flows f where f.case_id=?"), [case_id]
-    return leaf_source("""select f.* from effective_flows f join tracked_flows t
+    view, args = ("effective_flows", []) if ids is None else ("effective_flows_among(?,?::bigint[])", [case_id, ids])
+    return leaf_source(f"""select f.* from {view} f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
-        where f.case_id=? and t.canvas_id=?"""), [case_id, canvas_id]
+        where f.case_id=? and t.canvas_id=?"""), [*args, case_id, canvas_id]
 
 
 def within(clauses, params, include_undated):

@@ -6,10 +6,13 @@ issues nine: a case of twenty records opened in a second and a half. Inside its 
 rows are read once into temporary tables of the views' own names, which that connection finds first; the
 statements stay as they are. The tables hold the snapshot's rows and go with its connection: nothing is written
 to the case, shared with another reader or kept for the next one.
+For a large case, only the complete set of marks on a small canvas may
+be materialized. Account, source and other case-wide lookups keep reading
+the full views.
 """
 import duckdb
 
-from . import db
+from . import db, native
 
 # Beyond this a copy costs more memory than the preparation costs time.
 MOST_RECORDS = 20_000
@@ -41,12 +44,41 @@ def lay_out(case_id):
     return True
 
 
-def selected(source, params):
-    """``(sql, params)`` reading the same records as ``source``, which is computed once where the case is laid out.
+def _tracked(case_id, canvas_id):
+    """All marks of one canvas, only if the complete list is small."""
+    if (not native.core or not db.in_read_snapshot() or "effective_flows" in db.snapshot_tables()
+            or db.memory_bytes(db._limit_text(db._read_state.connection)) < 768 * 1024**2):
+        return
+    if db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] <= MOST_RECORDS:
+        return
+    rows = db.q_raw(f"""select flow_id from tracked_flows where case_id=? and canvas_id=?
+        order by flow_id limit {MOST_RECORDS + 1}""", [case_id, canvas_id])
+    if len(rows) <= MOST_RECORDS:
+        return [row["flow_id"] for row in rows]
 
-    Facts have been read by now, so want of memory here fails the read, as it does in the statements it stands for."""
+
+def canvas(case_id, canvas_id):
+    """Materialize the selected records once, within this snapshot only.
+
+    Keep visible rows (including uncounted observations) separate. Neither
+    selection shadows the full case used by identity and card lookups.
+    """
+    from . import canvas_totals
+    ids = _tracked(case_id, canvas_id)
+    source, params = canvas_totals.records(case_id, canvas_id, ids=ids)
+    visible = (("effective_visible_flows", []) if ids is None else
+               ("effective_visible_flows_among(?,?::bigint[])", [case_id, ids]))
+    return *selected(source, params, bounded=ids is not None), *visible
+
+
+def selected(source, params, *, bounded=False):
+    """Reuse a complete small case or a bounded canvas within its snapshot.
+
+    Facts have been read by now, so want of memory here fails the read,
+    as it does in the statements it stands for.
+    """
     kept = db.snapshot_tables()
-    if "effective_flows" not in kept:
+    if "effective_flows" not in kept and not (bounded and db.in_read_snapshot()):
         return source, params
     name = next((name for name, read in kept.items() if read == (source, list(params))), None)
     if name is None:

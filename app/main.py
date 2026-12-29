@@ -996,7 +996,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
-    canvas_source, canvas_params = case_book.selected(*canvas_totals.records(case_id, canvas_id))
+    canvas_source, canvas_params, marked_visible, marked_params = case_book.canvas(case_id, canvas_id)
     source, params = f"select f.* from ({canvas_source}) f where true", list(canvas_params)
     windowed_sql, windowed_params = "", []
     if view is not None:
@@ -1230,10 +1230,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked records with nothing to draw are counted, never silently lost (B1); a window counts its own.
     undrawn = db.q(f"""select f.currency,count(*) n,case when count(f.amount)=count(*) then sum(f.amount) end amount
-        from effective_visible_flows f
+        from {marked_visible} f
         join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=? and not {_DRAWABLE}{windowed_sql} group by f.currency order by f.currency""",
-                   [case_id, canvas_id, *windowed_params])
+                   [*marked_params, case_id, canvas_id, *windowed_params])
     result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
                          "amount_totals": [{"currency": row["currency"],
                                             "amount": None if row["amount"] is None else money_string(row["amount"])}
