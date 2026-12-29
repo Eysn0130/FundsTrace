@@ -1,12 +1,14 @@
 """Dependency-free regressions for CI planning and its required result gate."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -230,10 +232,32 @@ class ShardTests(unittest.TestCase):
                 left = list(codes)
                 run = lambda extra: (calls.append(extra), left.pop(0))[1]
                 self.assertEqual(regression.run_passes(run, 4, "synthetic"), expected)
-            self.assertEqual(calls[0][:4], ["-n", "4", "--dist", "worksteal"])
-            self.assertEqual(calls[1], ["--ci-pass=alone", "--ci-pass-dir=synthetic"])
+            limit = ["-o", f"faulthandler_timeout={regression.HANGS_AFTER_SECONDS}"]
+            self.assertEqual(calls[0][:8], [*limit, "-o", "faulthandler_exit_on_timeout=true", "-n", "4", "--dist", "worksteal"])
+            self.assertEqual(calls[1], [*limit, "--ci-pass=alone", "--ci-pass-dir=synthetic"])
         with redirect_stderr(io.StringIO()), tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
             self.assertEqual(regression.run_passes(lambda extra: 0, 4, temporary), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("xdist"), "needs requirements-ci.lock")
+    def test_a_test_that_hangs_shows_its_place_fails_and_takes_no_other_with_it(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-hang-") as temporary, \
+                patch.object(regression, "HANGS_AFTER_SECONDS", 3), patch.object(regression, "PASSES", ("together",)):
+            (Path(temporary) / "test_a.py").write_text(
+                "import threading\nimport pytest\n\n\ndef waits_for_ever():\n    threading.Event().wait()\n\n\n"
+                "def test_hangs():\n    waits_for_ever()\n\n\n"
+                "@pytest.mark.parametrize('at', range(12))\ndef test_ends(at):\n    pass\n", encoding="utf-8")
+            done = []
+
+            def run(extra):
+                options = [part for part in extra if not part.startswith("--ci-pass")]
+                done.append(subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--rootdir={temporary}",
+                                            "-c", os.devnull, *options, temporary], capture_output=True, text=True, cwd=temporary, timeout=120))
+                return done[-1].returncode
+            self.assertEqual(regression.run_passes(run, 2, temporary), 1)
+        said = done[0].stdout + done[0].stderr
+        self.assertIn("in waits_for_ever", said)
+        self.assertRegex(said, "FAILED.*test_hangs")
+        self.assertIn("1 failed, 12 passed", said)
 
     def test_ids_from_another_root_are_refused(self):
         # Such IDs match no entry of ALONE, so timed tests would run beside others.
