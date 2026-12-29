@@ -27,14 +27,15 @@
     Object.defineProperty(res,'blob',{configurable:true,value:async()=>{
       const file=await original(), suffix='</body></html>';
       if (await file.slice(-suffix.length).text()!==suffix) throw Error('无法附加离线查找，请重新导出');
-      const script='<'+'script id="canvasReader">('+offlineReader.toString()+')();<'+'/script>';
+      const script='<'+'script id="canvasReader">('+offlineReader.toString()+')('+
+        window.createCanvasAppendix.toString()+');<'+'/script>';
       return new Blob([file.slice(0,-suffix.length),script,suffix],{type:file.type});
     }});
     return res;
   };
 
   // Self-contained offline code. Only the original graph and DATA are used.
-  function offlineReader() {
+  function offlineReader(installAppendix) {
     const graph=window.__g, data=window.DATA;
     if (!graph || window.G6?.version!=='4.8.19' || !data) return;
     const make=(tag,text,parent)=>{
@@ -88,6 +89,7 @@
     make('strong','逐条阅读',heading);
     const restore=button(heading,'还原视角',reset);
     restore.disabled=true;
+    installAppendix({make,button,heading,entries:()=>all,text});
     button(heading,'关闭',close);
     const input=make('input',null,panel);
     input.type='search';

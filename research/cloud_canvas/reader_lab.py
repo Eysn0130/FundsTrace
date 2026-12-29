@@ -112,7 +112,7 @@ def stale(page, downloads):
     report(stale=bad.value.status, retired=status['retired'], unexpectedDownloads=len(downloads) - count)
 
 
-def visit(browser, file, n, errors, shots=None):
+def visit(browser, file, n, errors, shots=None, check_print=False):
     context = browser.new_context(offline=True, viewport={'width': 1600, 'height': 1000})
     try:
         page = context.new_page()
@@ -129,6 +129,10 @@ def visit(browser, file, n, errors, shots=None):
         stats = page.evaluate((HERE / 'reader_check.js').read_text(), n)
         report(verification=stats)
         assert stats['rows'] == 2 * n and stats['flows'] == n
+        if check_print:
+            from print_check import appendix
+
+            appendix(page, file, n, shots)
         panel = page.locator('#graphReader')
         for width, height in [(1600, 1000), (640, 780)]:
             if width != 1600:
@@ -225,7 +229,7 @@ def run(args):
             shots = Path(tempfile.mkdtemp(prefix='canvas-reader-images-')) if args.capture else None
             if shots:
                 report(screens=str(shots))
-            visit(browser, file, args.n, errors, shots)
+            visit(browser, file, args.n, errors, shots, args.appendix)
             if args.n < 1000:
                 stale(page, downloads)
                 page.evaluate('n=>auditCanvas(n,false)', args.n)
@@ -240,6 +244,7 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--wasm', type=Path, required=True)
     cli.add_argument('--capture', action='store_true')
+    cli.add_argument('--appendix', action='store_true', help='print and verify the full text companion')
     cli.add_argument('--n', type=int, default=72)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.set_defaults(base=False)

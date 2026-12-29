@@ -24,6 +24,8 @@ Open the printed loopback URL in an isolated browser on that same Cloud machine.
 
 Use `--reader` to make an extra checkbox available after selecting HTML in the export dialog. Checking it adds a self-contained reader to that download. The original server response passes through byte-for-byte when the option is off. The offline 逐条阅读 panel lists 50 accounts or directed relationships per page, searches labels and exact observation IDs (prefix the ID with `#`), and focuses the original G6 item. 查看导出字段 exposes the supplied fields. Closing the panel restores the camera unless a resize has fitted a new viewport. The panel cannot supply ledger rows absent from the file. The standard HTML, PNG, PDF and Excel commands remain available.
 
+From the offline panel, choose 打印清单 to preview the exported accounts and directed relationships as selectable text. The report follows export order. N and E numbers are references within the same file. The report keeps each endpoint label, supplied transaction amount, funding amount and range by currency and supplied flow IDs. It copies the original scope note. For more than 250 records it opens the first numbered section. Choose 全部 for the whole file. A search never limits this report. Select 打印 / 保存 PDF only after verifying the selected range and page count. Returning to the graph cancels unfinished work. This is an additional print view of the supplied graph, separate from the original HTML canvas and ordinary bitmap exports.
+
 Use `--settle-hover` to request one guarded whole-canvas paint after leaving an item. This addresses differences between the regional bitmap and the same camera's full repaint. This option preserves history and gesture locks. Both options are independent of the Rust index.
 
 ## Reproduce
@@ -44,7 +46,7 @@ python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
-python -B "$R/reader_lab.py" --wasm "$W" --capture
+python -B "$R/reader_lab.py" --wasm "$W" --capture --appendix
 python -B "$R/reader_lab.py" --wasm "$W" --n 8000
 python -B "$R/precision_lab.py" --wasm "$W" --reader
 python -B "$R/source_lab.py" --wasm "$W"
