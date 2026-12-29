@@ -142,3 +142,85 @@ def test_an_original_that_cannot_be_read_proves_no_difference(client, make_case)
     db.x("delete from ledger_identity_pairs where case_id=?", [case])
     compared_again(case)
     assert verdicts(case)[one][0] == account_identity.UNREAD_CELLS and (paid(), len(questions(case))) == (240, 120)
+
+
+@pytest.mark.parametrize("files", [2, 1], ids=["two files", "one table"])
+def test_money_that_goes_on_to_the_holders_next_account_is_two_payments_nobody_asks_about(client, make_case, files):
+    """It comes to one account, leaves it and comes to the next in one second: the two receipts write one number, second,
+    amount and balance. The other party tells them; where the second receipt names nobody, the payment between them does."""
+    case, said = make_case("goes on"), {}
+    texts = [{}, {}]
+    for index, (named, numbers, late, times) in enumerate(product((True, False), ("one", "counters", "none"), (0, 4), (1, 5))):
+        one, other, sides = account(index), twin(index), ([], [])
+        for turn in range(times):
+            at, amount = DAY + timedelta(days=turn, seconds=11 * turn), 3000 + 170 * turn + index
+            number = {"one": str(815_000_000_000_000_000 + 7_919_000_033 * (100 * index + turn)), "none": ""}.get(numbers)
+            tell = lambda side: str(10 * side + turn) if number is None else number
+            beyond = f"60009900000000{300 + turn:05}"
+            sides[0].extend([payment(at, amount, amount, tell(1), beyond, "贷"), payment(at, amount, 0, tell(1), other)])
+            at += timedelta(seconds=late)
+            sides[1].extend([payment(at, amount, amount, tell(4), one if named else "", "贷"),
+                             payment(at + timedelta(hours=1), amount, 0, "" if number == "" else f"{number or 7}9", beyond)])
+        said[one] = said[other] = 2 * times, 0
+        if files == 1 and not named and not late and numbers != "counters":
+            # One table that names the payer on one receipt alone: asked since the ruling of 2026-12-26 (``_two_numbers``).
+            said[one] = 2 * times, times
+        texts[0][one] = HEAD + lines(one, sides[0]) + (lines(other, sides[1]) if files == 1 else "")
+        texts[1][other] = HEAD + lines(other, sides[1])
+    brought(client, case, *texts[:files])
+    assert counted(case) == said
+
+
+def two_books(rows, clock, numbers):
+    """The rows of one book as two files print them, and the heading of the second."""
+    head = HEAD.replace("交易时间", "记账时间") if clock == "booked" else HEAD
+    shift = {"41 s": timedelta(seconds=41), "8 h": timedelta(hours=8), "booked": timedelta(minutes=7)}.get(clock, timedelta())
+    number = {"issued": lambda row, turn: row["number"], "counter": lambda row, turn: str(11 + turn), "none": lambda row, turn: ""}
+    first = [{**row, "number": number[numbers[0]](row, turn)} for turn, row in enumerate(rows)]
+    second = [{**row, "number": number[numbers[1]](row, turn), "at": f"{row['at'] + shift:%Y-%m-%d}" if clock == "day" else row["at"] + shift}
+              for turn, row in enumerate(rows)]
+    return first, second, head
+
+
+CLOCKED = [form for form in product(("two", "one"), ("same", "41 s", "8 h", "day", "booked"),
+                                    (("issued", "issued"), ("issued", "counter"), ("counter", "counter"), ("none", "none")), ("moving", "none"))
+           # The named limit: other clocks, no number of the bank's own on both and no balance that moves.
+           if form[3] == "moving" or form[2] == ("issued", "issued") or form[1] == "same" or form[0] == "one" and form[1] != "8 h"]
+
+
+@pytest.mark.parametrize("part", range(2))
+def test_other_clocks_and_counters_do_not_hide_that_two_files_may_print_one_book(client, make_case, part):
+    """Under one own number or two unlike ones: a counter beside a number of the bank's own is no proof of two payments."""
+    case, couples, texts = make_case("clocks"), [], [{}, {}]
+    for index, form in enumerate(CLOCKED[part::2]):
+        owns, clock, numbers, balance = form
+        rows = book(index + 1, [DAY + timedelta(hours=9 * turn, seconds=7 * turn) for turn in range(5)])
+        rows = [{**row, "peer": f"60009900000000{100 + turn:05}"} for turn, row in enumerate(rows)]
+        one, other = account(index), twin(index) if owns == "two" else account(index)
+        first, second, head = two_books(rows, clock, numbers)
+        texts[0][one], texts[1][other] = HEAD + lines(one, first, balance), head + lines(other, second, balance)
+        couples.append((form, one, other))
+    brought(client, case, *texts)
+    asked, silent = questions(case), []
+    for form, one, other in couples:
+        paid = db.q_raw("""select count(distinct coalesce(m.kept_id,f.id)) n from flows f left join fact_fold_members m
+            on m.case_id=f.case_id and m.flow_id=f.id where f.case_id=? and f.self_account in (?,?)""", [case, one, other])[0]["n"]
+        if not 5 <= paid <= 10 or asked.count(tuple(sorted((one, other)))) != paid - 5:
+            silent.append((form, paid, asked.count(tuple(sorted((one, other))))))
+    assert not silent
+
+
+def test_a_short_counter_beside_an_eleven_digit_number_is_asked(client, make_case):
+    """Two rows equal in second, amount, direction and balance among others that write one number in both files."""
+    case, rows = make_case("counter"), book(3, [DAY + timedelta(hours=9 * turn) for turn in range(12)])
+    rows = [{**row, "number": str(48_100_000_000 + 7_919_033 * turn * turn)} for turn, row in enumerate(rows)]
+    other = [{**row, "number": str(20 + turn)} if turn in (4, 9) else row for turn, row in enumerate(rows)]
+    brought(client, case, {account(0): HEAD + lines(account(0), rows)}, {twin(0): HEAD + lines(twin(0), other)})
+    assert [paid for paid, _ in counted(case).values()] == [12, 12] and len(questions(case)) == 12
+
+
+def test_two_numbers_of_the_banks_own_are_two_payments(client, make_case):
+    case, rows = make_case("two numbers"), book(3, [DAY + timedelta(hours=9 * turn) for turn in range(5)])
+    other = [{**row, "number": row["number"][::-1].replace("0", "5"), "at": row["at"] + timedelta(seconds=41)} for row in rows]
+    brought(client, case, {account(0): HEAD + lines(account(0), rows)}, {twin(0): HEAD + lines(twin(0), other)})
+    assert not questions(case)
