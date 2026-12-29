@@ -57,3 +57,36 @@ Monotonic seconds from WireLog after lease setup and decision start. Keep the 18
 Cloud 2 independently requires rules first, complete original columns, all payment rivals, full windows including prior funds, exact currencies, same case and revision, stale denial, real durable writes, rollback, repeat, cold read and withdrawal. Speed alone cannot pass. Linux diagnostics confer no production, Windows or business approval.
 
 **Coordination** · `codex/cloud-ai-runtime` at `45d5ddae4a68d3425ce01b1b5a3a8c856db098af` returned GitHub 404 for `research/cloud_ai_runtime/DSH_RUNTIME.md` at 14:57 UTC. No candidate assessed yet. Recheck only the pinned handoff and explicitly identified safe artifacts. Cloud 5 owns the runtime. Append the independent decision here.
+
+## Semantic diagnosis · Cloud 2 v1
+
+[Reconstructed payload and timeline check](timing.py) against the pinned source, [receipt](timing.json) SHA-256 `021bcb27310a1d94037acab90cc070c3c8b1aadef6ff7931a9c0fa3d07ba05a9`. Run `python -B -m research.cloud_2p1.phase2.know_v1.timing`. No inference. Both actual first packets restore to their full physical dossiers. Issuer retains two rivals and 15 columns. Window shows the principal and three debits across ten columns. Its earlier balance is implicit in the first post-balance and credit. The prior posting itself must be checked in the ledger. Both independent blind and subsequent CLI payload hashes match the reconstruction. Only issuer included the signed-off procedure. No offered knowledge tool.
+
+|phase|issuer s|window s|
+|---|---:|---:|
+|d1 / d3 send|0.207 / 29.856|0.129 / 17.560|
+|blind chat|147.848|105.984|
+|first investigative chat|319.299|231.829|
+|schema returned to model|1066.225|664.445|
+|summary returned|1497.061|1025.925|
+|second summary / drill returned|—|1260.445 / 1410.492|
+|approximate remaining time on final send|302.939|389.508|
+|exit|1802.880|1801.700|
+
+The final delivery in each column was already on the constrained turn. The gateway reserves 240 + 180 seconds. Tool-free submission therefore had less than 420 seconds. The first investigation-to-next-tokenize gaps alone were 746.318 and 431.946 seconds. These include possible processing, generation, tool work and orchestration. No isolated latency or cause inside the worker can be recovered. Prior Node failures exited about 308 seconds after the initial investigative chat. Under the corrected transport, both reached the actual decision deadline.
+
+- Issuer sent 44,733 cumulative chat body bytes. The pair of weak first votes and blind vote did not become proof. Schema and summary can locate records. Neither establishes independent reference scope or exclusion of every rival. No `compare_cells`, `same_amount_rivals` or submission was delivered.
+- Window sent 56,696 bytes. Two summaries have distinct argument and output hashes. The historical content cannot establish semantic novelty. There was no byte-identical repeated tool invocation, refusal or truncation. The drill yielded no original rows. No balance recount or `route_bounds` return was observed. The blind preference differed from one first judge. A full allocation still needs the earlier balance, each debit, joint bounds and exclusion of missing sources.
+- Both investigations spent every executed read on database navigation. The official prompt suggests schema and summary before the case-specific checks. Each send includes prior results. Repeated general guidance and a large schema consume time without satisfying original-cell requirements. Make the exact original and counterexample tools easier to select first. Preserve every option, scope, deadline and proof gate. Measure any change separately. There is no evidence of a verified correction, recovered case or autonomous write here.
+
+### Counterpart baseline cross-check
+
+Read-only [Cloud 5 handoff](https://github.com/Eysn0130/FundsTrace/blob/83b4685b14f5dc3ea4387b7759bbc5822432c629/research/cloud_ai_runtime/DSH_RUNTIME.md) at `83b4685b14f5dc3ea4387b7759bbc5822432c629`, blob `a5e92ad2284f5d50ee6f9c40b370851e5bb25918`. Verified both Git blob identities. Its explicitly linked synthetic baseline matches all 24 sends, both roles per case, six return bindings, host budgets, source identities, outcome and elapsed times. Feed the exact published bytes to [crosscheck.py](crosscheck.py).
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/Eysn0130/FundsTrace/contents/research/cloud_ai_runtime/evidence/ft25_baseline.json?ref=83b4685b14f5dc3ea4387b7759bbc5822432c629' \
+  | python -B -m research.cloud_2p1.phase2.know_v1.crosscheck
+```
+
+**Decision at this pin** · Baseline agrees. Both reviews failed to complete. No runtime candidate declared yet. No adoption.
