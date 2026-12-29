@@ -83,3 +83,11 @@ ecc18b921c22bcc63f808faa1de7a480aef5cc48 远端已核实。将八语流水、时
 76545fdfbd216e05753225fe213d42a84ed8c41d 已核对远端。按用户要求从全部读者页面移除导入回执、流水表和字段映射图，批量选中、流水全览和空画布不展示。保留核对收付款的简短说明与指南。暂停拍摄 1,024 账户的准备流程，实拍重点为带回答的 Agent、引文原件、关系穿透与大小画布之间的交互。
 
 三层玻璃字标试光遭否决，全套台座方案退出。核查 [OpenAI 动画指引](https://developers.openai.com/api/docs/guides/latest-model#code-driven-animation)、[场景与镜头实录](https://developers.openai.com/blog/architectural-visualization-with-astra)、[Strata](https://developers.openai.com/showcase/strata) 与 [MCP 说明](https://learn.chatgpt.com/docs/extend/mcp)。使用云机已有三维工具与批准的内置图像工具，不接第三方生成服务，不改插件配置。改用光学细节带动连续动作，字标独立。下一关按动态样片而非分镜图验收。
+
+### 一道金边与原始行 · 13:08 UTC
+
+a0f6f0eed86690a22320f79266a535abfa017a40 已核实远端。10 个真实 GitHub 页面均返回新修订。本地 8 份 README 和分享页经 cmark-gfm 检查，旧回执、批量和单表界面已离开阅读路径。
+
+从[材质稿到实际光线](editor/production.md)。内置 ImageGen 绘制无文字参考，不作画面素材。重建带状玻璃截面、纸面、窗光、金边和光线折射。两次试拍后输出 69 帧动态小样并完成解码，临时文件 SHA-256 为 `07d209e987d791bab50bb0fd0929ae351e8626a00325fff9c5f626db8e474656`。修正侧边转角、光板入镜问题。1920 × 1080 日光封面已核验。自动审查拒绝移动旧 cover、cover-dark，两个旧文件保留不动，新文件使用 daybreak。额外保存概念图时终端拒绝过大的二进制输入，保留完整生成提示，未将临时传输件用于制作。
+
+逐帧渲染已启动，目标为 30 帧／秒。亮边接到合成原表第 8 行。下一步完成后续变焦、实体纸页和独立字标，接通八语影片、网站、分享和字幕替代。工程存盘按现有分支续作，须继续核查所有阅读入口。
