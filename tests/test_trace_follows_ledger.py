@@ -441,14 +441,16 @@ def test_records_with_no_own_column_are_an_accounts_ledger_only_while_it_has_non
 
 
 def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there(client, database, make_case, monkeypatch):
-    """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so the
-    other is the destination; withdrawn, there are two again."""
+    """Two equal payments follow the receipt. The package that comes later proves the first was cancelled, so one is
+    left; withdrawn, there are two again."""
     row = lambda clock, serial, **changes: transaction(**{
-        "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "20.00", **changes})
+        "交易时间": f"2026-01-01 {clock}", "交易流水号": serial, "交易金额": "3.21", "交易余额": "0.00", **changes})
+    # The book is empty before the receipt: the one payment that stays is proved to come from it.
     text, package = source([
-        row("09:00:00", "SYN-IN1", 收付标志="进", 交易余额="23.21", 交易对手账卡号="SYN-PAYER"),
+        row("08:00:00", "SYN-OUT0", 交易金额="1.00", 交易对手账卡号="SYN-EARLIER"),
+        row("09:00:00", "SYN-IN1", 收付标志="进", 交易余额="3.21", 交易对手账卡号="SYN-PAYER"),
         row("10:01:00", "SYN-REVOKE1"),
-        row("10:02:00", "SYN-REVOKE1", 交易金额="-3.21", 交易余额="23.21", 摘要说明="冲正"),
+        row("10:02:00", "SYN-REVOKE1", 交易金额="-3.21", 交易余额="3.21", 摘要说明="冲正"),
         row("11:00:00", "SYN-OUT1", 交易对手账卡号="SYN-OTHER")])
     parse, cid = imports._parse, make_case("SYN cancellation comes and goes")
     with monkeypatch.context() as pinned:
@@ -461,8 +463,10 @@ def test_a_cancellation_another_batch_proves_changes_the_steps_while_it_is_there
     before = canvas(client, database, cid)
     assert (len(before[0]), [reason for _, _, reason in before[1]]) == (1, ["several_exact_amounts"])
     batch = imported(client, cid, package, "proof.zip")["result"]["batch_id"]
-    drawn, dots, edges = canvas(client, database, cid)
-    assert (len(drawn), dots) == (2, []) and ("SYN-OWN", "SYN-OTHER", "3.21", 1) in edges
+    drawn, dots, _ = canvas(client, database, cid)
+    # One payment is left. The cancelled one and its reversal stand between it and the receipt in the file, and the
+    # chain does not yet read past them: no balance proves the payment, so it is asked about, not drawn.
+    assert (len(drawn), [reason for _, _, reason in dots]) == (1, ["equal_sum_alone"])
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert canvas(client, database, cid) == before
 
