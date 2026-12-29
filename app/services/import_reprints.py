@@ -1775,6 +1775,15 @@ def one_by_balance(case, pairs, vouched=()):
     return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
 
 
+def told_nothing_by_balance(case, flow_ids):
+    """``balance_tells_nothing`` of registered flows."""
+    if not flow_ids:
+        return set()
+    by_position = dict(enumerate(db.q_raw(f"""select id flow_id,{",".join(FIELDS)},trade_time_utc from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case, sorted(flow_ids)]), 1))
+    return {by_position[pos]["flow_id"] for pos in balance_tells_nothing(case, by_position, list(by_position))}
+
+
 def balance_tells_nothing(case, by_position, positions, excluded=()):
     """Of these rows, those whose balance proves no one posting: their account's never moves, or the same amount moved
     the other way at the written time (a day where the row writes the day alone), here or among the registered flows."""
