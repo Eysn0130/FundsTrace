@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import threading
+import time
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 import duckdb
@@ -69,7 +70,15 @@ class _WritersLock:
         acquired = self._inner.acquire(blocking=False)
         if not acquired and blocking:
             with foreground.waiting():
-                acquired = self._inner.acquire(timeout=timeout)
+                since = time.monotonic()
+                while not (acquired := self._inner.acquire(timeout=0.1 if timeout == -1 and foreground.reads() else timeout)):
+                    if timeout != -1:
+                        break
+                    # A read does not wait for background work that holds the lock for minutes (``pages_beside``).
+                    if foreground.work is None or self.owner != foreground.work.thread:
+                        since = time.monotonic()
+                    elif time.monotonic() - since >= SOON:
+                        raise foreground.KeptWaiting(same=False)
         if acquired:
             if self.owner == threading.get_ident():
                 self._depth += 1
@@ -119,6 +128,9 @@ class _LoansLock(_WritersLock):
                 _violation("loans_lock_after_read_admission")
         return self._take(blocking, timeout)
 
+
+# How long a read waits for background work that holds a lock before it says so.
+SOON = 2.0
 
 _lock = _WritersLock()
 _loans = _LoansLock()

@@ -3126,20 +3126,27 @@ def _read(case_id):
     nothing and the case is read again. Until the second commits, readers
     count each record as written.
     """
-    from . import analysis_snapshot, case_derivation, db
+    from . import analysis_snapshot, case_derivation, db, pages_beside
     from .services import tracing, upgrade_reread
     # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
     _step()
+    if case_derivation.waits(case_id):
+        return  # read once it is derived (``read_waiting``)
+
+    def due():
+        return db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
+            where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()])
     # As much memory as the import that wrote the case: a large case has the local models make way.
     budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
         "ledger_identity", relieve=upgrade_reread.models_give_way(case_id))
-    with budget:
+    # An import compares within its own loan and is not background work (``read_now``).
+    pages = pages_beside.prepared(case_id, whole=False) if not getattr(db._transaction_state, "depth", 0) and due() else nullcontext()
+    with pages, budget:
         with db.transaction():
             _step()
             if case_derivation.waits(case_id):
-                return  # read once it is derived (``read_waiting``)
-            if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
+                return
+            if not due():
                 return
             with _guard:
                 if case_id in _tried:

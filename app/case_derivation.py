@@ -82,12 +82,15 @@ def _short_of_memory(error):
 
 def _derive(case_id, gives_way=None):
     """All steps of one case in one transaction, or nothing."""
+    from . import pages_beside
     from .services import upgrade_reread
     _deriving.case = int(case_id)
     try:
         with (db.memory_headroom("case_derivation", relieve=upgrade_reread.models_give_way(case_id)),
               db.case_transaction(case_id) as connection,
-              gives_way.writing(connection) if gives_way is not None else nullcontext()):
+              gives_way.writing(connection) if gives_way is not None else nullcontext(),
+              db.canvases_beside()):  # no step uses a canvas row
+            db.after_db_scope(pages_beside.drop)
             for _, ensure in _steps():
                 if _ended.is_set():
                     raise InterruptedError
@@ -136,7 +139,7 @@ def settle(case_id):
 
     It gives way as an upgrade re-read does (``upgrade_reread._drain``): ended when a write of the user's waits, it is
     taken again after a quiet that grows, and after the last of these it is derived to its end."""
-    from . import account_identity, diagnostics, foreground
+    from . import account_identity, diagnostics, foreground, pages_beside
     from .services import tracing, upgrade_reread
     from .services.decisions import queue as decision_queue
     global _running
@@ -158,7 +161,8 @@ def settle(case_id):
             gives_way = upgrade_reread._GivesWay(None if gave_way >= len(upgrade_reread.RETRY_AFTER) else threading.Event())
             _running = threading.get_ident()
             try:
-                _derive(case_id, gives_way)
+                with pages_beside.prepared(case_id, whole=True):
+                    _derive(case_id, gives_way)
             except foreground.GaveWay:
                 gave_way, since = gave_way + 1, time.monotonic()
                 continue

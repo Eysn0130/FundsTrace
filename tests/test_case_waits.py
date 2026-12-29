@@ -5,6 +5,7 @@ an account under two names, the user's marks on both, a photo, a canvas and trac
 """
 from pathlib import Path
 import json
+import pickle
 import threading
 import time
 import zipfile
@@ -14,9 +15,9 @@ import pytest
 
 from fastapi.testclient import TestClient
 
-from app import account_identity, analysis_snapshot, case_derivation, diagnostics, mirror_pairs, same_side_pairs
+from app import account_identity, analysis_snapshot, case_derivation, diagnostics, foreground, mirror_pairs, pages_beside, same_side_pairs
 from app.main import app
-from app.services import case_database, imports, upgrade_reread
+from app.services import case_database, cases, imports, upgrade_reread
 from app.services.decisions import queue as decision_queue
 from test_import_auto_resume import interrupted_commit, no_workbench  # noqa: F401 - a fixture
 from test_mirror_pending_groups import decide, payee, payer, pending
@@ -475,3 +476,239 @@ def test_a_case_deleted_while_it_waits_is_dropped(client, database, monkeypatch)
     assert client.delete(f"/api/cases/{cid}").status_code == 200
     case_derivation.settle_all()
     assert not case_derivation.waits(cid)
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """``held(module, name)``: the function waits when it is called, until ``go`` is set."""
+    def hold(module, name):
+        there, go, real = threading.Event(), threading.Event(), getattr(module, name)
+
+        def waits(*args, **options):
+            there.set()
+            assert go.wait(120)
+            return real(*args, **options)
+        monkeypatch.setattr(module, name, waits)
+        opened.append(go)
+        return there, go
+    opened = []
+    yield hold
+    for go in opened:
+        go.set()
+
+
+def opening(cid):
+    """What a page asks for on opening the case, and what else it can ask for."""
+    first = {"stats": f"/api/v1/cases/{cid}/stats", "totals": f"/api/stats?case_id={cid}", "canvas": f"/api/graph?case_id={cid}",
+             "transactions": f"/api/v1/cases/{cid}/flows?account=&kw=&page=1&page_size=50&granularity=events"}
+    beside = {"sources": f"/api/v1/cases/{cid}/flows/1/sources", "files": f"/api/v1/cases/{cid}/imports", "batches": f"/api/batches?case_id={cid}",
+              "canvases": f"/api/canvases?case_id={cid}", "sign": f"/api/graph/ledgers-unread?case_id={cid}", "cases": "/api/v1/cases?with_counts=true"}
+    others = {"accounts": f"/api/account-registry?case_id={cid}", "second page": f"/api/v1/cases/{cid}/flows?page=2",
+              "resolution": f"/api/v1/cases/{cid}/resolution", "card": f"/api/context/1?case_id={cid}", "main accounts": f"/api/main-accounts?case_id={cid}",
+              "directions": f"/api/v1/cases/{cid}/row-directions"}
+    return first, beside, others
+
+
+def in_order(value):
+    """A canvas lists what it holds in no fixed order."""
+    if isinstance(value, dict):
+        return {key: in_order(item) for key, item in value.items()}
+    return sorted(map(in_order, value), key=repr) if isinstance(value, list) else value
+
+
+def answers(client, paths, *, seconds=20):
+    """{name: (status, body)} of requests sent together; none may take long."""
+    found, began = {}, time.monotonic()
+
+    def ask(name, path):
+        response = client.get(path)
+        body = response.json()
+        if isinstance(body, dict) and "edges" in body:
+            body = in_order(body)
+        found[name] = response.status_code, body
+    threads = [threading.Thread(target=ask, args=item, daemon=True) for item in paths.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, seconds - (time.monotonic() - began)))
+    assert set(found) == set(paths), f"no answer: {set(paths) - set(found)}"
+    return found
+
+
+def deriving(case_id):
+    worker = threading.Thread(target=case_derivation.settle, args=(case_id,), daemon=True)
+    worker.start()
+    return worker
+
+
+def test_a_large_case_opens_while_it_is_derived(client, database, monkeypatch, held):
+    """On the case of 108 files its totals had no answer for the half hour of the derivation: a small case never waits
+    for the memory it borrows. The limit of a large one is lowered here, and the memory is really borrowed."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    cid = released(database, monkeypatch)
+    first, beside, others = opening(cid)
+    before = answers(client, {**first, **beside})
+    assert {status for status, _ in before.values()} == {200}
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    there, go = held(mirror_pairs, "rebuild")
+    worker = deriving(cid)
+    assert there.wait(60)
+    assert database._active_headroom is not None and database._headroom_thread == worker.ident
+    assert answers(client, {**first, **beside}) == before
+    assert before["canvas"][1]["ledgers_unread"] == "pending" and before["stats"][1]["ledgers_pending"] is True
+    assert len({before[name][1]["analysis_revision"] for name in first}) == 1
+    frame = client.get(first["canvas"], headers={"X-FundsTrace-Graph": "rows-v1"})
+    assert frame.status_code == 200 and len(frame.json()["nodes"]) == len(before["canvas"][1]["nodes"])
+    refused = answers(client, others)
+    assert {name: status for name, (status, _) in refused.items()} == dict.fromkeys(others, 409)
+    assert refused["accounts"][1]["detail"] == refused["resolution"][1]["error"]["message"] == case_derivation.BUSY
+    assert refused["resolution"][1]["error"]["code"] == "case_waits"
+    assert refused["card"][1]["detail"] == "后台正在核对流水，请稍后再试。"  # whichever case the lock is held for
+    # Asked again and again it goes on: only what the user writes makes it give way.
+    client.post("/api/context/summary", json={"case_id": cid, "flow_ids": [1]})
+    assert worker.is_alive() and case_derivation._running == worker.ident
+    go.set()
+    worker.join(60)
+    assert not case_derivation.waits(cid) and foreground.work is None and not pages_beside._kept
+    after = answers(client, {**first, **beside, **others})
+    assert {status for status, _ in after.values()} == {200}
+    assert after["stats"][1]["analysis_revision"] != before["stats"][1]["analysis_revision"] and after["stats"] != before["stats"]
+
+
+def test_what_was_kept_is_dropped_with_the_commit(client, database, monkeypatch, held):
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    cid = released(database, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    kept, real = [], database.after_db_scope
+
+    def noted(callback, *args):
+        real(lambda: kept.append((len(pages_beside._kept), database._lock._is_owned(), stale())) if callback is pages_beside.drop else None)
+        real(callback, *args)  # runs first
+    monkeypatch.setattr(database, "after_db_scope", noted)
+    assert case_derivation.settle(cid)
+    assert kept == [(0, True, set())]
+
+
+@pytest.mark.parametrize("ends", ["gives way", "memory", "closes"])
+def test_nothing_is_kept_however_the_derivation_ends(database, monkeypatch, ends):
+    cid = released(database, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    seen, error = [], {"gives way": foreground.GaveWay, "memory": duckdb.OutOfMemoryException, "closes": InterruptedError}[ends]
+
+    def fails(_):
+        seen.append(len(pages_beside._kept))
+        if ends == "closes":
+            case_derivation._ended.set()
+        raise error("SYN")
+    monkeypatch.setattr(mirror_pairs, "rebuild", fails)
+    if ends == "gives way":
+        monkeypatch.setattr(upgrade_reread, "_yield_to_user", lambda gave_way, *_, **__: gave_way > 1 and case_derivation._ended.set())
+    assert not case_derivation.settle(cid)
+    assert seen and all(seen) and not pages_beside._kept and foreground.work is None
+
+
+def test_a_page_that_does_not_fit_is_not_kept(client, database, monkeypatch, held):
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    cid = released(database, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    first, beside, _ = opening(cid)
+    stats = len(pickle.dumps(cases.stats(str(cid))))
+    monkeypatch.setattr(pages_beside, "KEPT_BYTES", stats)
+    there, go = held(mirror_pairs, "rebuild")
+    worker = deriving(cid)
+    assert there.wait(60)
+    assert sum(map(len, pages_beside._kept.values())) <= stats
+    found = answers(client, {**first, **beside})
+    assert (found["stats"][0], found["canvas"][0]) == (200, 409)
+    assert found["canvas"][1]["detail"] == case_derivation.BUSY and found["cases"][0] == 200
+    go.set()
+    worker.join(60)
+
+
+def test_a_smaller_case_is_read_beside_the_derivation(client, database, make_case, monkeypatch, held):
+    from test_cross_source_support import register
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    cid = released(database, monkeypatch)
+    other = make_case("SYN other")
+    register(client, other, payer("2026-01-02 10:00:00"))
+    assert account_identity.wait_idle(60)
+    first, beside, others = opening(other)
+    flow = database.q_raw("select min(id) id from flows where case_id=?", [other])[0]["id"]
+    beside["sources"] = f"/api/v1/cases/{other}/flows/{flow}/sources"
+    before = answers(client, {**first, **beside})
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: int(case_id) == cid)
+    there, go = held(mirror_pairs, "rebuild")
+    worker = deriving(cid)
+    assert there.wait(60)
+    assert answers(client, {**first, **beside}) == before
+    live = answers(client, {name: others[name] for name in ("accounts", "second page", "resolution")})
+    assert {status for status, _ in live.values()} == {200}
+    # Large too, and not the one being derived: its own words.
+    monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: True)
+    [(status, body)] = answers(client, {"accounts": others["accounts"]}).values()
+    assert (status, body["detail"]) == (409, "后台正在核对流水，请稍后再试。")
+    go.set()
+    worker.join(60)
+
+
+def test_what_the_user_saves_in_the_last_round_is_kept(client, database, monkeypatch, held):
+    """In its last round the derivation gives way to nobody. A canvas is saved beside it; a mark waits, as beside an
+    import, and is there afterwards. Neither is refused."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", ())
+    monkeypatch.setattr(database, "SOON", 0.2)
+    cid = released(database, monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    there, go = held(mirror_pairs, "rebuild")
+    worker = deriving(cid)
+    assert there.wait(60)
+    saved = client.post("/api/canvases/save", json={"case_id": cid, "name": "SYN beside", "snapshot": {"nodes": []}})
+    assert saved.status_code == 200, saved.text
+    assert "SYN beside" in [canvas["name"] for canvas in client.get(f"/api/canvases?case_id={cid}").json()]
+    marked = []
+    mark = threading.Thread(target=lambda: marked.append(client.post("/api/main-accounts", json={"case_id": cid, "account": OWN, "is_main": True, "on": True})))
+    mark.start()
+    mark.join(3)
+    assert mark.is_alive() and not marked and worker.is_alive()
+    go.set()
+    worker.join(60)
+    mark.join(60)
+    assert marked[0].status_code == 200, marked[0].text
+    assert case_derivation.reason(cid) is None
+
+
+def test_a_large_case_opens_while_its_books_are_compared(client, database, make_case, monkeypatch, held):
+    from test_cross_source_support import register
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    cid, other = make_case("SYN large"), make_case("SYN other")
+    register(client, other, payer("2026-01-02 10:00:00"))
+    assert account_identity.wait_idle(60)
+    register(client, cid, payer("2026-01-02 10:00:00"))
+    assert account_identity.wait_idle(60)
+    there, go = held(account_identity, "_compared")
+    with database.transaction():
+        account_identity.read_again(cid)  # as an answer about two of its rows does
+    assert there.wait(60) and database._active_headroom is not None
+    first, beside, others = opening(cid)
+    flow = database.q_raw("select min(id) id from flows where case_id=?", [cid])[0]["id"]
+    beside["sources"] = f"/api/v1/cases/{cid}/flows/{flow}/sources"
+    found = answers(client, {**first, **beside})
+    assert {status for status, _ in found.values()} == {200}
+    assert found["stats"][1]["flows"] == 1 and found["stats"][1]["analysis_revision"] == found["canvas"][1]["analysis_revision"]
+    [(status, body)] = answers(client, {"second page": others["second page"]}).values()
+    assert (status, body["error"]["code"], body["error"]["message"]) == (409, "case_waits", case_derivation.BUSY)
+    # A write to another case changes nothing here; one to this case, and what was read before it is not shown any more.
+    with database.transaction():
+        analysis_snapshot.invalidate(other)
+    assert answers(client, {"stats": first["stats"]})["stats"][0] == 200
+    with database.transaction():
+        analysis_snapshot.invalidate(cid)
+    refused = answers(client, first)
+    assert (refused["stats"][0], refused["canvas"][0]) == (409, 200)
+    # A case that is deleted is gone at once.
+    with database.transaction():
+        for table in ("analysis_state", "cases"):
+            database.x(f"delete from {table} where {'id' if table == 'cases' else 'case_id'}=?", [cid])
+    assert answers(client, {"stats": first["stats"]})["stats"][0] == 404
+    go.set()
+    assert account_identity.wait_idle(60) and foreground.work is None
