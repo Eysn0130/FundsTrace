@@ -901,7 +901,8 @@ def _retained_until(ledger, anchor_span):
     anchor and before that debit is a credit, a transfer between two numbers of the account included, and
     leaves at least the anchor's amount. The ledger chains by its balances from the record before the
     anchor, or the anchor itself (closed_from), to the one after the debit, in posting order
-    (balance_chain.closed_rows) or in the order of its times (closed_by_time)."""
+    (balance_chain.closed_rows; to the debit itself where the ledger ends with it) or in the order of its times
+    (closed_by_time)."""
     from . import balance_chain
     anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
     amount = Decimal(anchor["amount"])
@@ -943,7 +944,8 @@ def _retained_until(ledger, anchor_span):
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
     if not (closed_from(case_id, (account, ledger.currency), anchor["id"], *span, index, rebuilt)
-            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
+            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span, after=bisect_right(clocks, end) < len(own),
+                                                  opening=anchor["id"])) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
 

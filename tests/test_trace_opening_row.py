@@ -78,3 +78,17 @@ def test_an_earlier_file_that_comes_later_decides_the_step_again(client, make_ca
     assert shown() == ({anchor, paid}, [])
     imported(client, cid, _printed(["70.00"], ("2026-03-01 09:00:00", E, "进", "70.00")), "earlier.csv")
     assert shown() == ({anchor}, ["equal_sum_alone"])
+
+
+@pytest.mark.parametrize("balances,dots", [
+    # The receipt opens the book and the debit ends it: all of the receipt was still there when 0.21 came and until the debit.
+    (["100.00", "100.21", "0.00"], []),
+    # The debit's balance does not follow: a row may be missing before it.
+    (["100.00", "100.21", "1.00"], ["window_empty"]),
+], ids=["closed", "broken"])
+def test_a_small_credit_before_the_payment_that_ends_the_book(client, make_case, balances, dots):
+    rows = [RECEIPT, ("2026-05-01 10:00:00", E, "进", "0.21"), ("2026-05-01 11:00:00", D, "出", "100.21")]
+    found, shown, lines, _ = _traced(client, make_case, _printed(balances, *rows))
+    assert (lines, shown) == (set(), dots)
+    if not dots:
+        assert found["rule"] == "retained_until"
