@@ -75,7 +75,8 @@ from .services.import_posting_overlap import vector_relation
 # v21 (the same day): a third print of one payment, which another file writes by the day or the minute, is asked too (``_half_timed``).
 # v23 (2026-12-29): two spellings of one own number whose rows bear one transaction number are asked, balances or none
 # (``_one_number_written_two_ways``).
-POLICY = "same-side-pending-v23"
+# v24 (the same day): their digits tell which two cells may write one number, not a list of spellings (``account_keys.one_by_writing``).
+POLICY = "same-side-pending-v24"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -2395,8 +2396,8 @@ def _alike_in_two_books(case_id):
 
 def _one_number_written_two_ways(case_id):
     """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side, currency and day, under two own
-    numbers that one export may write for the other (``account_keys.one_by_writing``: ".0" or "-CNY" behind it, zeros
-    before it, digits hidden), where neither the holders nor two balances tell them apart. A number a bank gives out may
+    numbers that one export may write for the other (``account_keys.one_by_writing``: the digits
+    of one are those of the other, or their beginning or end), where neither the holders nor two balances tell them apart. A number a bank gives out may
     return and two accounts may be written that near: nothing is joined, each counts and is asked (2026-12-29). Rows of one
     other end and time meet first, one to one."""
     from . import account_identity
