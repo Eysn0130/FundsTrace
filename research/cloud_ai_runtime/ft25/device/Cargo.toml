@@ -1,0 +1,12 @@
+[package]
+name = "ft25-device-simulation"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ft-lab = { path = "../.." }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.145", features = ["preserve_order"] }

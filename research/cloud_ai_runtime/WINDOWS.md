@@ -136,3 +136,72 @@ The busy-display, missing-identity, battery, hot, TGP, pending allocation
 and integrated-only probes admitted no offload. RAM pressure, exhausted
 commit and import holds also denied CPU. The CPU-to-device choice remains
 unavailable to the live Linux scheduler. No Windows or GPU job ran.
+
+## Offline replay across admission, allocation and cleanup
+
+The earlier single-snapshot simulator answers whether a hypothetical
+placement fits its illustrative envelope. The separate
+[portable Rust runner](ft25/device/src/main.rs) adds time-ordered
+synthetic observations. It consumes no operating-system inventory,
+opens no device and cannot launch a worker. Both dispatch permission
+and hardware qualification are always false. A completed simulation
+means only that the supplied synthetic trace reached clean shutdown.
+
+Use the same Rust 1.91.1 pins in a separate empty target. The
+[lockfile](ft25/device/Cargo.lock) adds the local package to the M22
+dependency set. Its SHA-256 is
+`eb6a29163dc0df7588564ee63b9d76a753338f7c541cb66c90a9a1c0c4a78c66`.
+The source checkpoint has passed formatting and offline dependency
+resolution only. Defer compilation and simulated replay until the
+ordered CPU measurements release the machine.
+
+```sh
+export CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR="$R/ft25/device-target-1"
+m="$P/ft25/device/Cargo.toml"
+cargo fmt --manifest-path "$m" --check
+cargo test --release --offline --locked --manifest-path "$m"
+cargo clippy --release --offline --locked --manifest-path "$m" --all-targets -- -D warnings
+cargo build --release --offline --locked --manifest-path "$m"
+runner="$CARGO_TARGET_DIR/release/ft25-device-simulation"
+"$runner" --example | "$runner"
+"$runner" --matrix
+```
+
+The [trace format](ft25/device/src/protocol.rs) limits input to 256 KiB
+and 64 events. Version one requires `simulation_only` at both trace
+and inventory level. Use `--example` to print a complete synthetic
+4 GiB fixture. The same stdin format is intended for an offline
+Windows build later. No Windows build or device test is implied.
+
+The [reservation](ft25/device/src/reservation.rs) reuses M17 admission
+and binds the selected ordinal, both device identities, node, driver,
+architecture, capacity, power and thermal limits. The host, scope, slot
+count and physical window must continue to match. A changed edition,
+power state, grant, pressure hold, adapter or unsupported image can
+invalidate the reservation. A different available adapter cannot take
+over the request. A loaded worker must stay inside each ceiling. Charges
+are supplied as integer bytes of attributed resident, committed and
+dedicated memory. The remaining reservation rounds up to MiB only
+after exact subtraction. A one-byte overrun fails. The checks require
+the supplied usage to fit the corresponding observed totals. Shared
+memory has no input field. A 16K review still reserves 32K per slot.
+
+The [lifecycle](ft25/device/src/lib.rs) allows a single CPU retry for a
+pre-input spawn or health failure only after confirmed cleanup, under
+the original deadline with a newer observation and fresh CPU admission.
+A reported OOM remains distinct and cannot trigger this retry. Owner
+loss, cancellation and post-input failure deny release. A reply cannot
+complete the simulation before cleanup, which requires the same owner
+and return of reserved capacity. A callback from the prior generation
+cannot settle its replacement.
+
+The [matrix](ft25/device/src/controls.rs) specifies 624 starting profiles
+across the 13 inventory rows, three RAM sizes, two slot counts, two
+logical windows and four backends. Every eligible profile receives
+negative controls. GPU profiles add power, heat, age, pressure,
+driver-change and pre-input fallback scenarios. Nonzero synthetic
+device use, an additional discrete device, exact-byte limits, changed
+grants, deadline exhaustion and cancellation after reply have separate
+[tests](ft25/device/src/tests.rs). Keep the advertised laptop capacities,
+compatibility references and hardware validation limits above. No
+offload choice from these examples is a deployment recommendation.

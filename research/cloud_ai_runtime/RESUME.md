@@ -25,22 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M55 Locate the first live wire rejection with verified CPU placement
-Verified parent ad7782611e8e934cb5e2385852a095fbdb557bc7.
-Packed AB closed normally. M43 source, M44 probe, M27 reference,
-six worker births and all first responses checked. See ft25/TOPOLOGY.md.
-Issuer raised TerminalFailure at line 721 in 988258 ns. Window terminal
-failed proof after 189.666 s final prefill. No passing gate. Four
-published-receipt tests pass and the M52 report digest is unchanged.
-Peer 240fc3e8ed17c11df09b53580471ac7001e5f44f retains prior limits.
-Spread AB live, then spread BA and packed BA. Check each sealed
-observer, stamp, meter and parser. Keep all failures, especially
-M28 cut and the original missing import. Use the M54 cost reader.
-Do not compete with the run or change placement after input.
-M53 Rust lookup remains uncompiled. V5, Lite, M22 mixed reverse,
-profiles, faults, pilot, fresh public commitment before scoring and
-V6 measured coverage remain. Build V6 only while idle and never into
-the frozen M22, M27 or M43 targets.
+### M56 Add a portable simulation of placement through cleanup
+Verified parent ef66686599a3cb10ad53ee859990152181637f7e.
+M43 spread AB active. Packed AB sealed at ef66686599a3cb10ad53ee859990152181637f7e.
+Peer da01526841a7256e99ea59ceef7342cc9da0ed5e acknowledges its measured
+parser position as a distinct attempt. Retain prior timeouts, M28
+cut and original import failure. Next verify spread AB stamp, meter,
+observer and reader cost. Then spread BA and packed BA, no changes.
+See WINDOWS.md for ft25/device. Offline lock and formatting passed.
+No hardware access or real dispatch. Rust tests and simulated profiles
+pending, in device-target-1. M53 ft25/batch still awaits compilation
+in batch-target-1 and independent build before live V6.
+Do not interfere with V4. Next V5, Linux Lite, M22 mixed reverse,
+Q profiles, fault controls, development pilot and fresh published
+commitment before scoring. Never touch measured M22, M27, M43 targets.
 
 ## Permanent priority · ordinary Windows laptops
 
