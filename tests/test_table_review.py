@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.services import model_runtime, official_review_wire as wire
-from app.services.decisions import evidence_lines, investigate, procedures, table_review as review, table_shape
+from app.services.decisions import evidence, evidence_lines, gates, investigate, procedures, queue, table_review as review, table_shape
+from app.services.desktop_model_trial import FormedFirst
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import review_pack
@@ -200,3 +201,39 @@ def test_the_pack_runs_whole_and_goes_on_where_it_stopped(tmp_path, monkeypatch,
     assert (backward["answer"], backward["refused"]) == ("OWED", evidence_lines.UNCITED)
     assert column["reason"] is None and "1 runs" in (out / "summary.txt").read_text("utf-8")
     assert list((out / "trace").iterdir()) and json.loads((out / "run.json").read_text("utf-8"))["review_host"] == "_Host"
+
+
+@pytest.mark.parametrize("read, answered", [
+    # Rows with the asked cells written out are a reading of the original: a hand-in with text beside it gets one more turn.
+    (("table_rows", {"rows": "3-8"}), True), (("balance_ways", {"column": 4}), True),
+    # The heading, a count and a proof of a layout show none of the asked cells, and rows outside the postings hold none.
+    (("table_headings", {}), False), (("table_notes", {}), False), (("column_facts", {"column": 4}), False),
+    (("check_layout", {"received": 3, "paid": 2, "amount": 0, "balance": 4, "when": "after", "kind": "held"}), False),
+    (("table_rows", {"rows": "1"}), False)], ids=lambda read: "-".join(map(str, (read[0], *read[1].values()))) if isinstance(read, tuple) else None)
+def test_text_beside_the_answer_gets_another_turn_only_after_the_asked_cells_were_read(read, answered):
+    from app.services.official_review_gateway import OfficialReviewProvider
+    from test_official_review_submit import _mixed_turn
+
+    sheet = rows(NAMES)
+    decision = queue.Decision(gates.Gate(False, None, "first_disagree"), FormedFirst({}), {}, "0" * 64)
+    with gate._model([calls(*read), _mixed_turn(), gate.says({"answer": "HELD", "basis": ["HEADING"]})]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, _Host(), wire.CHAT)
+        result, refused = review.look(provider, table_shape.read(sheet), sheet, 4, decision, {"case_id": 1}, lambda: True)
+    if not answered:
+        assert (result.answer, result.stage, len(seen)) == (None, "native_stream_rejected", 2)
+        return
+    assert (result.answer, refused, len(seen)) == ("HELD", None, 3) and "tools" not in seen[-1]
+    summary = provider.official_review_receipt["tool_calls"][0]["summary"]
+    assert summary["original_cells"] == len(summary["cited"]) > 0 and {column for _, _, column in summary["cited"]} == {4}
+
+
+def test_a_cell_that_is_cut_masked_or_empty_and_a_listing_that_is_cut_prove_no_reading():
+    sheet = rows(NAMES)
+    shape = table_shape.read(sheet)
+    kind = lambda **cells: type(review.tools(shape, {**sheet, 5: {**sheet[5], **{int(k[1:]): v for k, v in cells.items()}}}, 4)[0]["table_rows"].run({}, {"rows": "5"}))
+    assert kind() is evidence.OriginalCells
+    for text in ("", "看备注", "0" * 30 + "1.00"):
+        assert kind(c4=text) is evidence.Finding
+    long = {row: {**cells, 6: "合成" * 200} for row, cells in sheet.items()}
+    found = review.tools(shape, {**long, 5: {**sheet[5], **{n: "合成说明" * 6 for n in range(6, 160)}}}, 4)[0]["table_rows"].run({}, {"rows": "5"})
+    assert found.truncated

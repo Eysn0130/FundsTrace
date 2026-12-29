@@ -14,16 +14,17 @@ Pure and read-only; nothing calls it in the product, and nothing may write from 
 import re
 
 from . import evidence_lines, investigate, procedures, shown_text, table_question, table_shape
-from .evidence import Finding, Tool, render
+from .evidence import Finding, OriginalCells, Tool, render
 from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 
 OPEN = "OPEN"
 _OPEN = "原表的证据分不出是哪一项，或表头另有别的意思"
 PROCEDURE = "money-heading"
-VERSION = "table-review-v2|" + table_question.VERSION + "|" + evidence_lines.VERSION
+VERSION = "table-review-v3|" + table_question.VERSION + "|" + evidence_lines.VERSION
 LIST_CHARS, SHORT_CHARS = 2400, 400
 PAGE, SIDE, CELL_CHARS, WORDS_CHARS = 20, 8, 24, 120
 BREAKS = 8  # rows a proposed layout names where it does not close
+PROVED = 6  # cells of the asked column a listing names as read: more would not fit the host's receipt of a call
 COMPARED = 3  # rows with a sum of its own that a comparison needs: the chain itself already stands on more
 _LONG = re.compile(r"\d{7,}")
 
@@ -140,9 +141,20 @@ def _row(shape, rows, row, columns, limit=CELL_CHARS):
     return f"第{row}行：" + "，".join(f"{column}列{_cell(rows[row][column], limit)}" for column in columns if rows[row].get(column) not in (None, ""))
 
 
-def _finding(said, limit, columns, **numbers):
+def _finding(said, limit, columns, *, kind=Finding, **numbers):
     text, cut = render(said, limit)
-    return Finding(text, numbers, tuple(("table", row, column) for row, column in columns), cut)
+    return kind(text, numbers, tuple(("table", row, column) for row, column in columns), cut)
+
+
+def _listing(shape, rows, column, said, shown, places, /, **numbers):
+    """A finding that writes out whole rows. Where these show cells of the asked column on postings, each written in full,
+    it is a reading of the original (`OriginalCells`) and cites the first of those cells; a count, a heading or a cell
+    that is masked, shortened or empty never is."""
+    read = [row for row in shown if row in shape.postings and _figure(rows, row, column) is not None
+            and _cell(rows[row][column]) == _cell(rows[row][column], len(str(rows[row][column])) + 1)]
+    if not read:
+        return _finding(said, LIST_CHARS, places, **numbers)
+    return _finding(said, LIST_CHARS, [(row, column) for row in read[:PROVED]], kind=OriginalCells, **numbers, original_rows=len(read))
 
 
 def _picked(text):
@@ -197,8 +209,8 @@ def tools(shape, rows, column):
         asked = _picked(target["rows"])[:PAGE]
         shown = [row for row in asked if row in rows and written(row)]
         missing = [row for row in asked if row not in shown]
-        return _finding(f"{span}。\n" + "\n".join(_row(shape, rows, row, written(row)) for row in shown)
-                        + (f"\n没有文字或不在表内的行：{len(missing)}行。" if missing else ""), LIST_CHARS, [(row, column) for row in shown if row in shape.postings], rows=len(shown))
+        return _listing(shape, rows, column, f"{span}。\n" + "\n".join(_row(shape, rows, row, written(row)) for row in shown)
+                        + (f"\n没有文字或不在表内的行：{len(missing)}行。" if missing else ""), shown, [(row, one) for row in shown for one in written(row)][:PROVED], rows=len(shown))
 
     def facts(_binding, target):
         one = target["column"]
@@ -225,7 +237,7 @@ def tools(shape, rows, column):
     def ways(_binding, target):
         one = target["column"]
         sides = {way: [row for row, (first, after) in _neighbours(shape, rows, one).items() if first != after and (after > first) is way] for way in (True, False)}
-        said = []
+        said, shown = [], []
         for way, name in ((True, "增加"), (False, "减少")):
             kept, known = [], set()
             for row in sides[way]:  # one row for each different wording first
@@ -234,9 +246,10 @@ def tools(shape, rows, column):
                     known.add(wording)
                     kept.append(row)
             kept = kept[:SIDE]
+            shown += kept
             said.append(f"第{one}列的数比上一笔{name}的行（{len(sides[way])}行，列出{len(kept)}行）：\n"
-                        + "\n".join(_row(shape, rows, row, [*words, *(n for n in figures if n != one)]) for row in kept))
-        return _finding("\n".join(said), LIST_CHARS, [(row, one) for way in sides.values() for row in way][:ROWS], rises=len(sides[True]), falls=len(sides[False]))
+                        + "\n".join(_row(shape, rows, row, [*words, *figures]) for row in kept))
+        return _listing(shape, rows, column, "\n".join(said), shown, [(row, one) for row in shown][:PROVED], rises=len(sides[True]), falls=len(sides[False]))
 
     closed = lambda **properties: {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
     whole = lambda among: {"type": "integer", "enum": among}
