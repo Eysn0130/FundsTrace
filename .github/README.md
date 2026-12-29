@@ -4,11 +4,11 @@
 
 <p align="center"><strong>在本机看资金流向，沿连线查回原始账单。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/agent.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;载</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
 
-<p align="center"><a href="showcase-021/assets/answer.webp"><img src="showcase-021/assets/answer-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
-<p align="center"><sub>左侧选中一条连线，右侧对照两笔转账。<br>中文界面实拍，使用合成账单。Agent 回复为预写会话回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/answer.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/agent.mp4?raw=1">看 Agent 回放</a></sub></p>
+<p align="center"><sub>一条连线，两笔运费。Agent 列出原始行号，再核对初稿多出的 320 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答，42 秒</a></sub></p>
 
 ## 图谱旁的 Agent
 

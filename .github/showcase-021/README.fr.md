@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Démo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Démo</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
 
-<p align="center"><sub>Une flèche sélectionnée à gauche, deux virements à vérifier à droite.<br>Capture de l’interface chinoise avec des données fictives. L’Agent rejoue un échange préparé. Le temps affiché ne mesure pas la vitesse du modèle.<br><a href="assets/answer.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Revoir l’échange avec l’Agent</a></sub></p>
+<p align="center"><sub>Une flèche regroupe deux règlements de transport. L’Agent indique les lignes du relevé, puis examine les 320 CNY en trop sur le projet de facture.<br>Séquence enregistrée dans l’application en chinois avec des données fictives. Les trois échanges écrits à l’avance s’affichent progressivement. Les durées ne mesurent pas la vitesse du modèle.<br><a href="assets/north.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Voir les trois échanges · 42 s</a></sub></p>
 
 ## L’Agent à côté du graphe
 

@@ -4,11 +4,11 @@
 
 <p align="center"><strong>手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>公&#8288;式&#8288;サ&#8288;イ&#8288;ト</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>公&#8288;式&#8288;サ&#8288;イ&#8288;ト</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
-<p align="center"><sub>左側の矢印を選び、右側で 2 件の振込を照合。<br>中国語版の画面で架空の明細を使用。Agent の応答は事前に用意した会話の再生で、表示時間はモデルの速度を示すものではありません。<br><a href="assets/answer.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Agent の会話を再生</a></sub></p>
+<p align="center"><sub>1 本の矢印に運賃の支払いが 2 件。Agent が明細の行番号を示し、請求書の初稿で 320 元多かった理由を確認します。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a></sub></p>
 
 ## グラフの横で Agent に質問
 

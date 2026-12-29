@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Acompanhe as transferências no seu computador e confira cada lançamento no extrato original.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Vídeo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Vídeo</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
-<p align="center"><sub>Uma seta selecionada à esquerda, duas transferências para conferir à direita.<br>Gravação da interface em chinês com dados fictícios. O Agente reproduz um diálogo preparado. O tempo exibido não mede a velocidade do modelo.<br><a href="assets/answer.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Ver o diálogo com o Agente</a></sub></p>
+<p align="center"><sub>Uma seta reúne dois pagamentos de frete. O Agente aponta as linhas no extrato e verifica os 320 CNY a mais no rascunho da cobrança.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a></sub></p>
 
 ## O Agent ao lado do grafo
 

@@ -4,11 +4,11 @@
 
 <p align="center"><strong>在本機查看資金流向，沿連線查回原始對帳單。</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;下&#8288;載</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
-<p align="center"><sub>左側選取一條連線，右側核對兩筆轉帳。<br>簡體中文介面實錄，採用模擬帳單。Agent 回覆是預先寫好的對話重播，畫面上的時間不代表模型速度。<br><a href="assets/answer.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">觀看 Agent 對話重播</a></sub></p>
+<p align="center"><sub>一條連線，兩筆運費。Agent 列出原始列號，再核對初稿多出的 320 元人民幣。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答，42 秒</a></sub></p>
 
 ## 關係圖旁的 Agent
 

@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Справка</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Обзор</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Справка</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Обзор</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="1200"></a></p>
 
-<p align="center"><sub>Слева выбрана одна связь, справа можно сверить два перевода.<br>Запись китайского интерфейса с вымышленными данными. Показан заранее составленный диалог. По времени на экране нельзя судить о скорости модели.<br><a href="assets/answer.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Посмотреть диалог с агентом</a></sub></p>
+<p align="center"><sub>Одна стрелка объединяет два платежа за перевозку. Агент указывает строки выписки и проверяет, откуда в черновике счёта взялись лишние 320 юаней.<br>Запись китайского интерфейса с вымышленными данными. Три заранее написанных ответа появляются по частям. Время на экране не отражает скорость модели.<br><a href="assets/north.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Посмотреть три вопроса и ответа · 42 с</a></sub></p>
 
 ## Панель Agent рядом с графом
 

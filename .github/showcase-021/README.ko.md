@@ -4,11 +4,11 @@
 
 <p align="center"><strong>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
 
-<p align="center"><sub>왼쪽에서 화살표 하나를 선택하고 오른쪽에서 이체 두 건을 대조합니다.<br>중국어 화면에서 가상 거래 내역으로 녹화했습니다. Agent 대화는 미리 작성한 내용을 재생한 것으로 화면의 시간은 모델 속도와 무관합니다.<br><a href="assets/answer.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Agent 대화 다시 보기</a></sub></p>
+<p align="center"><sub>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 원본 행 번호를 짚고 청구서 초안에 320위안이 더 적힌 이유를 살펴봅니다.<br>중국어 앱에서 가상 거래 내역으로 녹화했습니다. 미리 작성한 세 차례의 문답을 순차적으로 재생하며, 화면의 시간은 모델 응답 속도와 무관합니다.<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a></sub></p>
 
 ## 그래프 옆에서 Agent에 질문하기
 

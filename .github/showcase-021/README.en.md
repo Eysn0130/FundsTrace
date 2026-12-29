@@ -4,11 +4,11 @@
 
 <p align="center"><strong>Trace payments on your PC, right back to the original statement.</strong></p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/agent.mp4?raw=1"><strong>Tour</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Tour</strong></a></p>
 
-<p align="center"><a href="assets/answer.webp"><img src="assets/answer-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
+<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
-<p align="center"><sub>One selected arrow on the left, two transfers to check on the right.<br>Recorded in the Chinese interface with synthetic data. The Agent replays a scripted exchange. The time shown does not measure model speed.<br><a href="assets/answer.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/agent.mp4?raw=1">Watch the Agent replay</a></sub></p>
+<p align="center"><sub>One arrow covers two freight payments. The Agent lists the source rows, then checks a CNY 320 difference in the draft bill.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a></sub></p>
 
 ## Ask the Agent
 
