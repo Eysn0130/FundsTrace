@@ -182,6 +182,20 @@ def of_notes(rows):
     return None
 
 
+def above_payments(rows):
+    """What the lines above the first payment of a sheet say of its unit: ``(line, unit, heading line)`` of a unit that
+    is not the yuan, ``()`` where they name none but the yuan, None where they name none at all, or no payment follows.
+    The last line written before the payment is its heading and is read with its columns."""
+    lines = [(number, row) for number, row in enumerate(rows, 1) if row and any(source._text(cell) for cell in row)]
+    first = next((at for at, (_, row) in enumerate(lines) if any(source._time(cell) is not None for cell in row) and any(
+        source._money_cell(cell) for cell in row if source._time(cell) is None)), None)
+    if first is None:
+        return None
+    said = [(number, *found) for at, (number, row) in enumerate(lines[:max(first - 1, 0)])
+            for found in of_row(row, lines[at + 1][1]).values()]
+    return next(((number, unit) for number, kind, unit in said if kind != YUAN), () if said else None)
+
+
 # What the other files of the same upload say: ((label, (kind, unit)), ...).
 ELSEWHERE = ContextVar("units_of_other_files", default=())
 

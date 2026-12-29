@@ -373,6 +373,7 @@ from .cases import ServiceError
 #      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
 #  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
+#      A payment sheet that names no unit beside one of its workbook that names 万元 counts as written and is asked about once.
 REREAD_GENERATION = 92
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

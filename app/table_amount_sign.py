@@ -1320,7 +1320,8 @@ def question(candidates, cells, reason, field="direction"):
     whether a two-ended row moved as listed (payer to payee) or reversed;
     "currency" whether the money is CNY; "account" whose the rows are, the
     account's of the part above or the one stated between the two; "party" which
-    column's number is the other party's own."""
+    column's number is the other party's own; "unit" what the amounts of a sheet
+    are counted in where another sheet of its workbook names a unit."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
