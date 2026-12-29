@@ -938,3 +938,13 @@ Next verify publication of these commitments before independent flag_review --re
 Verified 927bcb7b4781395845c1478e5f882abfdc333ea8 before flag_review --record. The independent scorer reloaded and compared the registered plan and evidence, then compared the original signed postings and exact per-currency totals with the applications. It exited zero. Four correct automatic column applications, 130 movements checked, six specific refusals before upload, four source withdrawals, ten empty restarts and zero measured errors. Aggregate SHA-256 f8fdd89e53bae8018cc6a6528d8159fac13ce38724273a27d99bad884e7451ed. The safety veto earns no separate resolution credit. Keep the unsafe preview counterexamples.
 
 Next replay flag_review against this committed aggregate. The original comparison is at 22 positions. Complete both remaining application arms serially as documented, then retain the private comparison and publish digest-only evidence. Continue with the separate registered native diagnostics and public-only runtime review.
+
+### Original measurements complete · 22:26 UTC
+
+Verified 8e14dc70bba5a96cae52ebc60b7aa52a7db18787. Replayed the committed flag_review assessment, identical aggregate digest f8fdd89e53bae8018cc6a6528d8159fac13ce38724273a27d99bad884e7451ed. The original observe --trial process has now exited zero. The 24 registered position records match the complete archived observation and the pre-inference rules digest. There are 23 standalone single checkpoints. Preserve all 24 and defer transport and outcome totals until all three application arms are complete.
+
+The first follow-on launch was refused due to possible overlap with an earlier 22-position status. Confirmed no new store or job had started. Separately verified the successful exit, 24 finished positions, exact archive entries and completion digest, three baseline final empty reads, absence of a running inference worker and no prior single application attempt. Repeated those checks at launch and started only compare --arm single. No repeated measurement.
+
+A transient HTTP 503 at the pre-commit reference check left the reviewed files staged. The next read confirmed unchanged matching local and remote heads.
+
+Next require completion of all three single stores including fourth reads before compare --arm two. Continue the closed comparison and separate registered diagnostic as specified. The public peer report at dea1474df647e86042bbe4dfdaa750f0fcb3c684 retains the d77c75b6 report blob.
