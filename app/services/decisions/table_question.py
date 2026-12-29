@@ -85,6 +85,10 @@ UNIT_KNOWN = re.compile(rf"(?:户名|戶名|账户名称|(?:客户|单位)(?:名
 BORROWED = re.compile(r"贷款|貸款|借款(?:合同|余额|账户)|放款|本金|罚息|利息[费額额]?|期数|分期|额度|額度|循环|垫款|入库|出库|发出|发货|供应商|供货|对账函|loan|principal|instal|credit (?:line|limit)|supplier", re.I)
 # Goods, units and holdings, by the title or a heading: they come and go under the words of money.
 HOLDINGS = re.compile(r"原料|物料|物资|收发|领料|库存|庫存|存货|仓库|持仓|持倉|份额|份額|申购|申購|赎回|贖回|计提|inventory|stock|units? held|holdings", re.I)
+# A month or a quarter before the wages, an advance, goods sent for another: something is owed, no money came.
+ACCRUED = re.compile(r"(?:\d{1,2}|[一二三四五六七八九十]+|本|当|上|每|第.)\s*(?:月|季度?|年度?)(?:份|度)?\S{0,4}(?:工资|薪|奖金|养老|社保|公积金|利息|结息)|预支|预借|借支|代发(?:货|商品|物|件)|(?:应付|应计|未付|欠付|累计)\S{0,4}(?:工资|薪|奖金|利息|养老|社保)|accru|payable|owed", re.I)
+# Columns that name a change and no money: 本期增加 is said of a debt as well.
+CHANGES = re.compile(r"增加|减少|減少|increase|decrease", re.I)
 SHOP = re.compile(r"商店|超市|便利店|餐厅|餐饮|饭店|酒店|宾馆|药店|药房|加油站|影城|影院|百货|商场|专卖|咖啡|书店|面包|火锅|外卖|\b(?:store|market|mart|cafe|restaurant|hotel|pharmacy)\b", re.I)
 TRADE = re.compile(r"货款|貨款|结算|結算|转账|轉賬|汇|匯|工资|薪|租|服务费|往来", re.I)
 GOODS = re.compile(r"数量|數量|单价|單價|规格|品名(?!称)|quantity|unit price", re.I)
@@ -368,6 +372,8 @@ def money_held(shape, rows, moved):
     goods or another party's book above the table stop it besides."""
     came, went, against = _money_words(shape, rows, moved)
     words = f"{_above(shape, rows)} {' '.join(shape.headings.values())}"
+    if any(CHANGES.search(shape.headings.get(column) or "") for column in (shape.reading.received, shape.reading.paid, shape.reading.amount)):
+        return False
     return bool(came and went and not against and _plain(shape, rows, stated=True)
                 and not any(stop.search(words) for stop in (BORROWED, HOLDINGS, GOODS)) and not RELATION.search(_above(shape, rows)))
 
@@ -382,6 +388,8 @@ def _money_words(shape, rows, moved):
         text = " ".join(str(cell) for column, cell in rows[row].items() if cell and column not in read and _side(cell) not in SIDES
                         and not PARTY_COLUMN.search(shape.headings.get(column, "")))
         if not sum_ or RETURNED.search(text):
+            continue
+        if ACCRUED.search(text):
             continue
         if NOT_HELD.search(text) or sum_ > 0 and SHOP.search(text) and not TRADE.search(text):
             against += 1
