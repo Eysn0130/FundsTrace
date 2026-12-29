@@ -3081,6 +3081,7 @@ def _html_snapshot_models(nodes, edges, width, height):
     def finite(value):
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
+    nodes, edges = transaction_time.written_times(nodes), transaction_time.written_times(edges)
     rows = [index for index, node in enumerate(nodes) if isinstance(node, dict) and "id" not in node
             and "account" in node]
     unplaced = [index for index in rows if not (finite(nodes[index].get("x")) and finite(nodes[index].get("y")))]
@@ -3430,14 +3431,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         rows = [{**row, **transaction_time.public(row)} for row in rows]
         cols.update(trade_time_wall="来源壁钟", trade_time_original="来源时间原文", trade_time_offset="来源偏移",
                     trade_time_utc="UTC瞬间", trade_time_basis="时间依据")
-    df = pd.DataFrame(rows, columns=list(cols)).rename(columns=cols)[list(cols.values())]
     # Excel's datetime representation/readers round to milliseconds. Preserve
-    # the original timestamp as text, just as exact money and IDs below.
-    def timestamp_text(value):
-        if value is None or pd.isna(value):
-            return None
-        return value.isoformat(sep=" ") if hasattr(value, "isoformat") else str(value)
-    df["交易时间"] = df["交易时间"].map(timestamp_text)
+    # the original timestamp as text, just as exact money and IDs below. A day
+    # whose time is unknown stands alone: as text it still sorts before the
+    # day's own times, and Excel's date functions read it.
+    rows = transaction_time.written_times(rows)
+    df = pd.DataFrame(rows, columns=list(cols)).rename(columns=cols)[list(cols.values())]
     # Excel numbers cannot preserve all DECIMAL(18,2) cents or bigint IDs.
     df["交易金额"] = df["交易金额"].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
     df["流水ID"] = df["流水ID"].map(str)
@@ -3457,12 +3456,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                          ).pipe(w.add, "资金统计")
             if snapshot["open_rows"]:
                 pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
-                               "交易时间": row["trade_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
+                               "交易时间": row["written_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
                                "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
                               for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
+            originals = transaction_time.written_times(originals)
             original_cols = {"id": "原流水ID", "trade_time": "交易时间", "raw_self_account": "本方账号",
                              "amount": "观察金额", "balance": "本方原余额", "currency": "币种",
                              "raw_payer_account": "付款账号", "raw_payee_account": "收款账号", "trade_no": "原流水号"}
@@ -3477,13 +3477,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             for key in ("amount", "balance"):
                 original[key] = original[key].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)
             original["id"] = original["id"].map(str)
-            original["trade_time"] = original["trade_time"].map(timestamp_text)
             original[list(original_cols)].rename(columns=original_cols).pipe(w.add, "原始账簿观察")
         # 待调取账号：当前画布出现、但尚未导入其本人流水的对手账户。
         pending = pending.copy()
         for column in ("首次交易", "末次交易"):
             if column in pending:
-                pending[column] = pending[column].map(timestamp_text)
+                pending[column] = pending[column].map(transaction_time.written)
         pending.pipe(w.add, "待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
         # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。

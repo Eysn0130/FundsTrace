@@ -5202,9 +5202,11 @@ function nodeLabel(n) {
 }
 
 /* ---------- 边标签（多选分行） ---------- */
+// 连线标签随画布进入 PNG、PDF 与 HTML。没有时区的零点只证明到日，只写日期（transaction_time.written）。
 function fmtEdgeSpan(a, b) {
   if (!a) return '';
-  a = String(a); b = String(b || '');
+  const written = value => String(value || '').replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1');
+  a = written(a); b = written(b);
   return a === b ? a : `${a} ~ ${b}`;    // 完整年月日时分秒
 }
 

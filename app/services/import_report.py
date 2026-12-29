@@ -519,12 +519,16 @@ def records(case_id,source_id,member_path,expected_revision,currency=None,accoun
 
 
 def document(case_id,source_id,member_path,expected_revision,**options):
-    data=report(case_id,source_id,member_path,expected_revision=expected_revision,**options)
+    data=transaction_time.written_times(report(case_id,source_id,member_path,expected_revision=expected_revision,**options))
     # This is an inspectable current-view brief, not a full-source export or a
     # claim that all relationship pages have been rendered.
     e=lambda value:escape('—' if value is None else str(value))
     def table(headers,rows,caption=None):
         return '<table>'+('<caption>'+e(caption)+'</caption>' if caption else '')+'<thead><tr>'+''.join('<th>'+e(h)+'</th>' for h in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+e(c)+'</td>' for c in r)+'</tr>' for r in rows)+'</tbody></table>'
+    def period(start):
+        # The calendar period as the page names it (trendPeriod): its limits are no transaction times.
+        year,month,day=start[:4],int(start[5:7]),int(start[8:10])
+        return f'{year}年'+('' if data['timeline_grain']=='年' else f'{month}月')+(f'{day}日' if data['timeline_grain']=='日' else '')
     currency=data['currency']
     money_unit='元' if currency=='CNY' else currency or '币种未明确'
     money_suffix='元' if currency=='CNY' else f' {currency}' if currency else ''
@@ -552,7 +556,7 @@ def document(case_id,source_id,member_path,expected_revision,**options):
     for key,label in [('top_in','进账来源前10'),('top_out','出账去向前10')]:
         body+='<h2>'+label+'</h2>'+table(['对手户名','对手账号','笔数',f'金额（{money_unit}）'],[(','.join(r['names']),r['account_number'],r['count'],r['amount']) for r in data[key]])
     body+='<h2>时间变化</h2><p>本章范围：'+e(trend['account_count'])+'个账户'+('；匹配“'+e(trend['search'])+'”' if trend['search'] else '')+'。进账'+e(trend['summary']['in_count'])+'笔，'+money(trend['summary']['in_amount'])+'；出账'+e(trend['summary']['out_count'])+'笔，'+money(trend['summary']['out_amount'])+'。</p>'
-    body+='<p>粒度：'+e(data['timeline_grain'])+'；第'+e(data['timeline_pagination']['page'])+'页，共'+e(data['timeline_pagination']['total'])+'个日历时段，每页最多120个。无纳入记录的时段留空。</p>'+table(['时间依据','桶起点','桶终点','进账笔数',incoming,'出账笔数',outgoing,f'收支差额（{money_unit}）'],[(r['time_basis'],r['start'],r['end'],r['in_count'],r['in_amount'],r['out_count'],r['out_amount'],r['net_amount']) for r in data['timeline'] if r['has_records']])
+    body+='<p>粒度：'+e(data['timeline_grain'])+'；第'+e(data['timeline_pagination']['page'])+'页，共'+e(data['timeline_pagination']['total'])+'个日历时段，每页最多120个。无纳入记录的时段留空。</p>'+table(['时间依据','期间','进账笔数',incoming,'出账笔数',outgoing,f'收支差额（{money_unit}）'],[(r['time_basis'],period(r['start']),r['in_count'],r['in_amount'],r['out_count'],r['out_amount'],r['net_amount']) for r in data['timeline'] if r['has_records']])
     body+='<h2>关联明细</h2><p>第'+e(data['relations']['page'])+'页，共'+e(data['relations']['total'])+'项</p>'+table(['本方账号','对手账号',incoming,'进账笔数',outgoing,'出账笔数','时间依据','首笔时间','末笔时间'],[(r['account_number'],r['counterparty_number'] or '对手标识未载明',r['in_amount'],r['in_count'],r['out_amount'],r['out_count'],r['time_basis'],r['first_time'],r['last_time']) for r in data['relations']['items']])
     body+='<h2>统计口径与来源</h2>'+''.join('<p><strong>'+e(p['title'])+'。</strong>'+e(p['text'])+'</p>' for p in data['method_paragraphs'])
     machine=json.dumps({'schema':'import-member-funds-report.v1','scope':'current_view',
