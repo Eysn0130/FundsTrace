@@ -632,23 +632,28 @@ def counted(reason, rows):
     return COUNTED.get(reason) if all(_written(fact) or fact["flag"] and fact.get("ledger_side") for fact in rows) else None
 
 
-def follow(rows, moved, answers):
-    """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
-
-    One answered row says what a rise of the balance means, or a plus where the table writes both signs; answers that
-    disagree speak for their own rows alone."""
+def changes(rows, moved):
+    """{row: whether it raised what the table counts} of the rows that show it: an answer about one of them tells the others."""
     both = {fact["sign"] for fact in rows} >= {"+", "-"}
 
     def change(fact):
-        """Whether the row raised what the table counts, or None."""
         if fact["row"] in moved:
             return moved[fact["row"]] > 0
         if fact.get("ledger_side") and _way(fact):
             return _way(fact) == "in"
         return fact["sign"] == "+" if both and fact["sign"] in {"+", "-"} else None
+    return {fact["row"]: rose for fact in rows if (rose := change(fact)) is not None}
+
+
+def follow(rows, moved, answers):
+    """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
+
+    One answered row says what a rise of the balance means, or a plus where the table writes both signs; answers that
+    disagree speak for their own rows alone."""
+    rises = changes(rows, moved)
     said = {(way == "in") == rose for fact in rows if (way := answers.get((fact["path"], fact["row"])))
-            and (rose := change(fact)) is not None}
+            and (rose := rises.get(fact["row"])) is not None}
     if len(said) != 1:
         return {}, None
     [held] = said
-    return {fact["row"]: "in" if rose == held else "out" for fact in rows if (rose := change(fact)) is not None}, not held
+    return {row: "in" if rose == held else "out" for row, rose in rises.items()}, not held

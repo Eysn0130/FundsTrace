@@ -5939,8 +5939,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
         elif by_code and written[rows[0]["path"], rows[0]["header"]] == {"0", "1"} and {
                 (letter_code(fact.get("code")), told[fact["row"]]) for fact in rows if fact["row"] in told} <= {("1", "in"), ("0", "out")} and (
-                not owed_tables.names_debt(rows, _chain_movements(rows, (), chain_breaks(rows)))):
-            other = None  # A column of 1 and 0 means received and paid, every balance bears it out, and nothing names a debt.
+                not owed_tables.names_debt(rows, _chain_movements(rows, (), chain_breaks(rows)))) and not (
+                    (against := _either_way([{**fact, "card": False} for fact in rows], told, True)) and against[1]):
+            other = None  # A column of 1 and 0 means received and paid, every balance bears it out and none the opposite, and nothing names a debt.
             plainly.update(map(at, rows))
         else:
             card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
@@ -5954,10 +5955,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         if other:
             both.append((rows, told, other, by_code))
         elif by_code:
-            shown_codes.update(fact["code"] for fact in rows if fact["row"] in told and fact.get("code"))
+            shown_codes.update((fact["code"], told[fact["row"]]) for fact in rows if fact["row"] in told and fact.get("code"))
     for rows, told, (other, differs), by_code in both:
-        if by_code and shown_codes.intersection(fact.get("code") for fact in rows):
-            continue
+        if by_code and shown_codes:  # Another table of the file shows what the codes mean: the same as here, or it proves nothing.
+            here = {(fact["code"], told[fact["row"]]) for fact in rows if fact["row"] in told and fact.get("code")}
+            if here & shown_codes and not here & {(code, "in" if way == "out" else "out") for code, way in shown_codes}:
+                continue
         free = [fact for fact in rows if fact["row"] in told and at(fact) not in paired and not any(
             any(outcomes[at(fact)][3:]) for outcomes in (final, fallback) if at(fact) in outcomes)
             and fact["countable"] and fact["reason"] in {None, "missing_direction", "invalid_direction"} and not fact["standing"]]
@@ -5971,14 +5974,17 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             continue
         if not free:
             continue
-        speaks = free[0]
+        speaks = next((fact for fact in free if fact["row"] in other), free[0])  # Its answer has to tell the others.
         way = (answers or {}).get(at(speaks))
         speakers.add(at(speaks))
         for fact in rows:
             outcomes = fallback if watched(fact) else final
             if way and way != told[speaks["row"]] and fact is not speaks and at(fact) not in paired:
                 if fact["row"] in told and fact["row"] not in other:
-                    outcomes[at(fact)] = "question", "missing_direction"
+                    # No balance reaches it in the other reading: it turns with the others and asks.
+                    outcomes[at(fact)] = "direction", "in" if told[fact["row"]] == "out" else "out", FOLLOWED_BASIS, False, EDGE_REASON
+                    speakers.add(at(fact))
+                    edges.add(at(fact))
                 elif fact["row"] in other:
                     outcomes[at(fact)] = "direction", other[fact["row"]], FOLLOWED_BASIS
         outcomes = fallback if watched(speaks) else final
@@ -6055,17 +6061,28 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         for rows in books_without:
             ways, _ = owed_tables.follow(
                 rows, moved, {key: way for key, way in (answers or {}).items() if key not in edges})  # That answer tells its own row alone.
+            shows = owed_tables.changes(rows, moved)
+            read_now = lambda fact: (fallback if watched(fact) else final).get((fact["path"], fact["row"])) or (
+                ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
+            turned = any(ways.get(fact["row"], way) != way for fact in rows for now in (read_now(fact),) if now[0] == "direction" for way in now[1:2])
+            # The question stands on a row whose answer tells the others, where there is one.
+            tells = any(fact.get("countable") and (key := (fact["path"], fact["row"])) not in asked and key not in edges and fact["row"] in shows for fact in rows)
             for fact in sorted(rows, key=lambda fact: fact["row"]):
-                key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
-                now = outcomes.get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
-                if now[0] != "direction" or key in paired or key in folded or key in edges:
+                key, outcomes, now = (fact["path"], fact["row"]), fallback if watched(fact) else final, read_now(fact)
+                if now[0] != "direction" or key in paired or key in folded:
+                    continue
+                if turned and key not in (answers or {}) and (key in edges or fact["row"] not in shows) and now[2] in {RUNNING_BASIS, CODE_BASIS}:
+                    # No balance tells surely how this row moved: read like the others so far, it turns with them, and asks as before.
+                    outcomes[key] = "direction", "in" if now[1] == "out" else "out", FOLLOWED_BASIS, *now[3:]
+                    continue
+                if key in edges:
                     continue
                 if key in (answers or {}):
                     outcomes[key] = (*now[:3], False, told)  # Its answer is put in its place below.
                 elif ways:
                     if ways.get(fact["row"], now[1]) != now[1]:
                         outcomes[key] = "direction", ways[fact["row"]], FOLLOWED_BASIS
-                elif fact.get("countable") and key not in asked and not any(now[4:5]):
+                elif fact.get("countable") and key not in asked and not any(now[4:5]) and (not tells or fact["row"] in shows):
                     outcomes[key] = (*now[:3], False, told)
                     break
             asked_for.append(([(fact["path"], fact["row"]) for fact in rows], (told,), None))

@@ -90,6 +90,30 @@ def test_two_balances_decide_before_an_unknown_column(client, make_case):
     assert found(client, make_case("SYN balances"), file("one.csv", FIRST, "工单", True), file("two.csv", second, "工单", True)) == (4, 0)
 
 
+@pytest.mark.parametrize("rows, gap, expected", [
+    # The balance of the last row falls by 40 or by 20: another payment may stand beside it either way.
+    (4, True, (5, 1)), (4, False, (5, 1)),
+    # A row before and one after: the balances leave out a payment, or none.
+    (5, True, (6, 1)), (5, False, (5, 0))], ids=["last, a gap", "last", "between, a gap", "between, closed"])
+@pytest.mark.parametrize("together", [False, True], ids=["two uploads", "one archive"])
+@pytest.mark.parametrize("turned", [False, True], ids=["as listed", "the other way round"])
+def test_a_balance_in_one_file_alone_settles_it_only_where_it_closes_on_both_sides(client, make_case, rows, gap, expected, turned, together):
+    first = [*FIRST, (40, "进", "A5")][:rows]
+    name, raw = file("two.csv", [(minute, way, "B4" if minute == 30 else cell) for minute, way, cell in first], "工单", True)
+    if gap:
+        lines = raw.decode().splitlines()
+        lines[4:] = [f"{line.rpartition(',')[0]},{float(line.rpartition(',')[2]) - 20:.2f}" for line in lines[4:]]
+        raw = ("\n".join(lines) + "\n").encode()
+    files = [file("one.csv", first, "工单"), (name, raw)][::-1 if turned else 1]
+    if together:
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w") as archive:
+            for title, content in files:
+                archive.writestr(title, content)
+        files = [("both.zip", held.getvalue())]
+    assert found(client, make_case("SYN one balance"), *files) == expected
+
+
 def test_the_banks_number_decides_before_an_unknown_column(client, make_case):
     files = []
     for name, cells in (("one.csv", "A1 A2 A3"), ("two.csv", "A1 A2 B3")):

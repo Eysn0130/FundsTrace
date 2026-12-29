@@ -7809,6 +7809,10 @@ def _balance_goes_on(above, row, candidates):
                                       for item in candidates.get(field, ()) if (value := _shop_figure(_value(line, item)))}
 
 
+# 账号为 6200… and 账号【6200…】 say what 账号：6200… says.
+_LABELLED_OTHERWISE = re.compile(r"^\s*((?:本方|银行|客户|查询)?(?:[账帐]号|卡号))\s*(?:为|是|[【\[(（〔])\s*(\d[\d \-]{6,}\d)\s*[】\])）〕]?\s*$")
+
+
 def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
     """(the first rows' own account, {row number: the own account from that entry on, or None}) of a table without own numbers (F89).
 
@@ -7841,7 +7845,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         if texts == heading or not any(texts):
             continue
         if not any(_time(_value(row, item)) is not None for item in times):
-            block.append((number, texts))
+            block.append((number, [_LABELLED_OTHERWISE.sub(r"\1：\2", text) for text in texts]))
             continue
         entries += 1
         if block:

@@ -3718,9 +3718,49 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     other_columns, column_questions = _OtherColumns(incoming, history, place_and_cells, registered_cells), defaultdict(dict)
 
     def told_by_a_column(item, member, original, entry):
-        """Whether a column nobody has read tells this row from a registered row; a balance on both decides instead."""
-        return None in (item.get("balance"), entry[1].get("balance")) and other_columns.tell(
-            (None, member), original, (entry[2], entry[3]), registered_cells(entry))
+        """Whether a column nobody has read tells this row from a registered row. A balance on both decides instead, and
+        so does one on either where the balances before and after the row close: its file then leaves no payment out."""
+        if None not in (item.get("balance"), entry[1].get("balance")) or not other_columns.tell(
+                (None, member), original, (entry[2], entry[3]), registered_cells(entry)):
+            return False
+        return not (closes_here(item) if item.get("balance") is not None else closes_there(entry))
+
+    def told_here(pos, peer):
+        """The same of two rows of this upload in two files."""
+        rows = by_position[pos], by_position[peer]
+        if None not in (rows[0].get("balance"), rows[1].get("balance")):
+            return False
+        (member, original), (peer_member, other) = map(place_and_cells, rows)
+        return other_columns.tell((None, member), original, (None, peer_member), other) and not any(
+            row.get("balance") is not None and closes_here(row) for row in rows)
+
+    def closed(earlier, row, later):
+        """Whether one row before and one after, each with its balance, leave no room for a payment beside this one."""
+        if len(earlier) != 1 or len(later) != 1 or None in (balances := [entry.get("balance") for entry in (*earlier, row, *later)]):
+            return False
+        before, after, last = (Decimal(str(balance)) for balance in balances)
+        return before + moves(row) == after and after + moves(later[0]) == last
+
+    def closes_here(row):
+        if not row.get("self_account") or not row.get("trade_time") or _own_side(row) is None or unread(row["_source_row"]):
+            return False
+        times, moments, _ = page_of(row["_source_row"])
+        at = bisect_left(times, when := same_ledger_repeat.moment(row))
+        return 0 < at < len(times) - 1 and len(moments[when]) == 1 and closed(moments[times[at - 1]], row, moments[times[at + 1]])
+
+    def closes_there(entry):
+        """The same of a registered row, in the file that states it."""
+        row, source = entry[1], entry[2]
+        if row.get("balance") is None or not row.get("self_account") or not row.get("trade_time") or _own_side(row) is None:
+            return False
+        beside = db.q_raw("""
+            with page as (select coalesce(v.trade_time_utc,v.trade_time) tm,v.trade_time_utc is not null utc,v.amount,v.balance,
+                          v.self_account,v.payer_account,v.payee_account from flow_sources f join flows v on v.case_id=f.case_id and v.id=f.flow_id
+                          where f.case_id=? and f.source_id=? and v.self_account=? and v.currency=?)
+            select * from page where tm in (?, (select max(tm) from page where tm<?), (select min(tm) from page where tm>?)) order by tm""",
+            [case, source, row["self_account"], row["currency"], *[row.get("trade_time_utc") or row["trade_time"]] * 3])
+        at = row.get("trade_time_utc") or row["trade_time"]
+        return len(beside) == 3 and len({entry["utc"] for entry in beside}) == 1 and str(beside[1]["tm"]) == str(at) and closed(beside[:1], row, beside[2:])
 
     def ask_by_a_column(pos, sha256, number, trade_no):
         column_questions[pos][f"{sha256}:{number}:{hashlib.sha256((trade_no or '').encode()).hexdigest()[:12]}"] = None
@@ -4187,9 +4227,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     relisted = {pos: kept for pos, kept in relisted.items() if not unread(pos) or not balances_around(pos)[1] or len({import_reprints.original_cells(
         actual[collision_records[at].member, collision_records[at].number]) for at in (pos, kept)}) == 1}
     compared = {key: [row for row in group if row["_source_row"] not in relisted] for key, group in compared.items()}
+    by_column = defaultdict(list)
+
+    def columned(pos, flow, peer):
+        row = by_position[pos]
+        if peer is None:
+            found = [(entry[4], entry[5], entry[1].get("trade_no")) for entry in history.get(_key(row), ()) if entry[0] == flow
+                     and told_by_a_column(row, *place_and_cells(row), entry)]
+        else:
+            member, at = place_and_cells(by_position[peer])[0], collision_records.get(peer)
+            found = [(members.get(member), at.number, by_position[peer].get("trade_no"))] if at is not None and told_here(pos, peer) else []
+        by_column[pos] += found
+        return bool(found)
+
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here, holders_of)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here, holders_of, columned)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
@@ -4209,6 +4262,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 entry[0] not in met for entry in registered_facts.of_same_facts(_key(by_position[pos]), by_position[pos])):
             singled[pos] = peer
     without(prints.keys() | booked.keys() | singled.keys())
+    for pos in by_column.keys() - prints.keys() - booked.keys():
+        for found in by_column[pos]:
+            ask_by_a_column(pos, *found)
 
     terminal_repeats = set()
     isolated = former_isolated = None
@@ -4908,9 +4964,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                         if told_by_a_column(leader[1], leader[2], leader[4], entry)]
                             else:
                                 peer, peer_member, peer_number = place_of[slot[1]]
-                                told = [(members.get(peer_member), peer_number, peer.get("trade_no"))] if None in (
-                                    leader[1].get("balance"), peer.get("balance")) and other_columns.tell(
-                                        (None, leader[2]), leader[4], (None, peer_member), original_of[slot[1]]) else []
+                                told = [(members.get(peer_member), peer_number, peer.get("trade_no"))] if told_here(leader[0], slot[1]) else []
                             for found in told:
                                 ask_by_a_column(leader[0], *found)
                             return bool(told)
