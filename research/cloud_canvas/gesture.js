@@ -7,6 +7,7 @@ window.gestures=(()=>{
   const matrix=()=>Array.from(state.graph.get('group').getMatrix());
   const raf=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   const check=(v,what)=>{if(!v) throw Error(what);};
+  let pinnedBend;
   function layout(dense) {
     const positions=state.positions;
     for (const {account} of state.lastGraph.nodes) {
@@ -21,7 +22,8 @@ window.gestures=(()=>{
       for (let i=10;i<20;i++) positions['A'+i]={x:(i-15)*230,y:600};
     }
     state.edgeTypes[key(4,5)]='quadratic';
-    state.edgeBendPos[key(4,5)]=[dense?{x:-10,y:115}:{x:575,y:-240}];
+    pinnedBend=dense?{x:-10,y:115}:{x:575,y:-240};
+    state.edgeBendPos[key(4,5)]=[{...pinnedBend}];
     state.edgeLabelPos[key(4,5)]=.37;
     state.edgeLabelPos[key(2,3)]=.5;
     state.forceFit=false;
@@ -97,7 +99,8 @@ window.gestures=(()=>{
       if (clip) check(clip.query({minX:p.x-1,minY:p.y-1,maxX:p.x+1,maxY:p.y+1}).edgeKeys.has(k),'label clip');
     }
     check(state.edgeLabelPos[key(4,5)]===.37 && state.edgeLabelPos[key(2,3)]===.5,'manual ratio lost');
-    check(state.edgeBendPos[key(4,5)][0].x===(state.lastGraph.nodes.length<1000?-10:575),'manual bend lost');
+    const saved=state.edgeBendPos[key(4,5)];
+    check(saved?.length===1 && saved[0].x===pinnedBend.x && saved[0].y===pinnedBend.y,'manual bend lost');
     return true;
   }
   function verifyViewport() {

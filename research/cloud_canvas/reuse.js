@@ -14,7 +14,7 @@ window.prepareCanvasReuse=(g,view,plan)=>{
     invalidZoom:!g.getZoom()
   };
   const denied=Object.keys(gates).filter(k=>gates[k]);
-  const report=window.canvasDelta.reuse={reusedNodes:0,refreshedNodes:0,partial:false,denied};
+  const report=window.canvasDelta.reuse={reusedNodes:0,refreshedNodes:0,unaligned:0,partial:false,denied};
   if (denied.length) return null;
 
   const graphThemeAtStart=graphTheme(),zoom=g.getZoom(),mode=view.labelMode;
@@ -48,6 +48,17 @@ window.prepareCanvasReuse=(g,view,plan)=>{
         if (Object.keys(want.labelCfg).length!==1 || !matchesGraphStyle(m.labelCfg?.style,want.labelCfg.style))
           return false;
       } else if ((k!=='label' && k!=='fundsLabel') || m[k]!==want[k]) return false;
+    }
+    // At a different fit zoom even a solid node can carry a sub-pixel
+    // correction from placeNode. Keeping it through the next changeData
+    // differs from the anchor G6 would rebuild. Use the native path whenever
+    // we cannot establish the exact standard anchor. Never round the output.
+    const text=labelShapes(item).find(s=>s.get('name')==='text-shape');
+    const body=item.getKeyShape()?.getBBox();
+    if (!text || !body || text.attr('textAlign')!=='center' || text.attr('textBaseline')!=='top' ||
+        text.attr('x')!==(body.minX+body.maxX)/2 || text.attr('y')!==body.maxY+6*zoom/zoom) {
+      report.unaligned++;
+      return false;
     }
     // On first refresh G6 copies internal state defaults into each model.
     // Let the native method perform that transition even for identical text.

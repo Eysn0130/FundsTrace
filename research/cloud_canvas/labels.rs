@@ -4,7 +4,13 @@
 use super::STATE;
 use std::collections::{HashMap, HashSet};
 
-const MAX_CHOICES: usize = 32;
+const MAX_CHOICES: usize = 64;
+const PASSES: u32 = 2;
+
+#[no_mangle]
+pub extern "C" fn placement_passes() -> u32 {
+    PASSES
+}
 
 #[no_mangle]
 pub extern "C" fn placement_choices() -> u32 {
@@ -72,7 +78,8 @@ impl Stroke {
             (x.max(u) + p).min(clip.2),
             (y.max(v) + p).min(clip.3),
         );
-        (b.0 < b.2 && b.1 < b.3).then_some(b)
+        // The separating-axis test treats tangency as a hit, even at the viewport boundary.
+        (b.0 <= b.2 && b.1 <= b.3).then_some(b)
     }
     fn hits(self, label: Rect) -> bool {
         // Separating axes of a box and a line segment. The two box axes
@@ -146,51 +153,62 @@ fn plan(input: &[u32]) -> Option<Vec<u32>> {
     }
     let mut out = vec![0; n];
     let mut budget = 4_000_000usize;
-    for (i, choice) in out.iter_mut().enumerate() {
-        let slot = fixed + i;
-        let mut blockers = |r: Rect| -> Option<(bool, HashSet<u32>)> {
-            let mut boxed = false;
-            let mut ink = HashSet::new();
-            for cell in r.cells()? {
-                if let Some(group) = grid.get(&cell) {
-                    for &other in group {
-                        budget = budget.checked_sub(1)?;
-                        if other >= live.len() {
-                            let stroke = routes[other - live.len()];
-                            if stroke.owner != i as u32 && stroke.hits(r) {
-                                ink.insert(stroke.owner);
+    // A later label can vacate the only usable place for an earlier one.
+    // Revisit the live layout under the same budget. Every accepted move
+    // either clears a rectangle or strictly reduces its own crossing set.
+    for _ in 0..PASSES {
+        let mut any = false;
+        for (i, choice) in out.iter_mut().enumerate() {
+            let prior = *choice;
+            let slot = fixed + i;
+            let mut blockers = |r: Rect| -> Option<(bool, HashSet<u32>)> {
+                let mut boxed = false;
+                let mut ink = HashSet::new();
+                for cell in r.cells()? {
+                    if let Some(group) = grid.get(&cell) {
+                        for &other in group {
+                            budget = budget.checked_sub(1)?;
+                            if other >= live.len() {
+                                let stroke = routes[other - live.len()];
+                                if stroke.owner != i as u32 && stroke.hits(r) {
+                                    ink.insert(stroke.owner);
+                                }
+                            } else if other != slot && r.overlaps(live[other]) {
+                                boxed = true;
                             }
-                        } else if other != slot && r.overlaps(live[other]) {
-                            boxed = true;
                         }
                     }
                 }
+                Some((boxed, ink))
+            };
+            let (boxed, ink) = blockers(live[slot])?;
+            // Prefer a completely clear anchor. Where a route is unavoidable,
+            // a move may resolve a box overlap while crossing a subset of the
+            // same relationships, never introduce a different crossing.
+            let mut best = ink.len() + usize::from(boxed);
+            for j in 1..k {
+                if best == 0 {
+                    break;
+                }
+                let r = rects[fixed + i * k + j];
+                if !r.inside(viewport) {
+                    continue;
+                }
+                let (blocked, intersections) = blockers(r)?;
+                if !blocked && intersections.len() < best && intersections.is_subset(&ink) {
+                    *choice = j as u32;
+                    best = intersections.len();
+                }
             }
-            Some((boxed, ink))
-        };
-        let (boxed, ink) = blockers(live[slot])?;
-        // Prefer a completely clear anchor. Where a route is unavoidable,
-        // a move may resolve a box overlap while crossing a subset of the
-        // same relationships, never introduce a different crossing.
-        let mut best = ink.len() + usize::from(boxed);
-        for j in 1..k {
-            if best == 0 {
-                break;
-            }
-            let r = rects[fixed + i * k + j];
-            if !r.inside(viewport) {
-                continue;
-            }
-            let (blocked, intersections) = blockers(r)?;
-            if !blocked && intersections.len() < best && intersections.is_subset(&ink) {
-                *choice = j as u32;
-                best = intersections.len();
+            if *choice != prior {
+                any = true;
+                // Old buckets remain conservative. Every hit checks the live box.
+                live[slot] = rects[fixed + i * k + *choice as usize];
+                insert(&mut grid, slot, live[slot])?;
             }
         }
-        if *choice != 0 {
-            // Old buckets remain conservative. Every hit checks the live box.
-            live[slot] = rects[fixed + i * k + *choice as usize];
-            insert(&mut grid, slot, live[slot])?;
+        if !any {
+            break;
         }
     }
     Some(out)
@@ -219,6 +237,45 @@ mod tests {
         assert_eq!(plan(&input), Some(vec![2, 0]));
         assert_eq!(plan(&input[..20]), None);
     }
+    #[test]
+    fn second_pass_uses_space_freed_by_a_later_move() {
+        // Two blocked labels, A can only move into B's original area.
+        let input = [
+            0, 0, 200, 100, 2, 2, 2, 5, 5, 30, 30, 62, 5, 70, 30, 10, 10, 20, 20, 55, 10, 61, 20,
+            50, 10, 65, 20, 90, 10, 105, 20,
+        ];
+        assert_eq!(plan(&input), Some(vec![1, 1]));
+    }
+
+    #[test]
+    fn tangent_stroke_at_screen_edge_is_still_a_blocker() {
+        let x = (-2i32) as u32;
+        let input = [
+            0,
+            0,
+            200,
+            100,
+            0,
+            1,
+            2,
+            0,
+            10,
+            20,
+            20,
+            55,
+            10,
+            75,
+            20,
+            u32::MAX,
+            x,
+            0,
+            x,
+            60,
+            2,
+        ];
+        assert_eq!(plan(&input), Some(vec![1]));
+    }
+
     #[test]
     fn impossible_does_not_hide_or_push_offscreen() {
         assert_eq!(

@@ -30,12 +30,14 @@ function touches([l,t,r,b],[owner,x,y,u,v,pad]) {
 // Independent exhaustive collision search, no spatial hash.
 let savedSeed;
 const fine=wasm.placement_choices?.()>=32;
-for (let round=0;round<(fine?240:200);round++) {
+const detailed=wasm.placement_choices?.()>=64;
+const passes=wasm.placement_passes?.() ?? 1;
+for (let round=0;round<(detailed?260:fine?240:200);round++) {
   if (round===200) savedSeed=seed;
   const fixed=Array.from({length:15},()=>rect(random(13000)-2000,random(13000)-2000,400,400));
   const movable=Array.from({length:96},()=>{
     const w=100+random(2800),h=100+random(500),x=random(13000)-2000,y=random(13000)-2000;
-    if (round>=200) return Array.from({length:32},(_,j)=>{
+    if (round>=200) return Array.from({length:round>=240?64:32},(_,j)=>{
       const d=j%2===0?j/2:-(j+1)/2;
       return rect(x+d*125,y+d*65,w,h);
     });
@@ -45,16 +47,17 @@ for (let round=0;round<(fine?240:200);round++) {
     random(2)?random(movable.length):-1,random(12000)-1000,random(12000)-1000,
     random(12000)-1000,random(12000)-1000,1+random(60)]);
   const live=movable.map(group=>group[0]);
-  const choices=movable.map((group,i)=>{
+  const choices=movable.map(()=>0);
+  for (let pass=0;pass<passes;pass++) movable.forEach((group,i)=>{
     const blocked=box=>fixed.some(b=>overlaps(box,b))||live.some((b,j)=>i!==j&&overlaps(box,b));
     const hits=box=>new Set(routes.filter(s=>s[0]!==i&&touches(box,s)).map(s=>s[0]));
-    const before=hits(group[0]);
+    const before=hits(live[i]);
     const valid=group.map((box,index)=>({box,index,ink:hits(box)}))
-      .filter(v=>inside(v.box) && !blocked(v.box) && [...v.ink].every(key=>before.has(key)))
+      .filter(v=>v.index!==0 && inside(v.box) && !blocked(v.box) && [...v.ink].every(key=>before.has(key)))
       .sort((a,b)=>a.ink.size-b.ink.size || a.index-b.index);
-    const next=valid.length && (blocked(group[0]) || valid[0].ink.size<before.size)?valid[0].index:0;
+    const next=valid.length && (blocked(live[i]) || valid[0].ink.size<before.size)?valid[0].index:choices[i];
     live[i]=group[next];
-    return next;
+    choices[i]=next;
   });
   const words=[...viewport,fixed.length,movable.length,movable[0].length,...fixed.flat(),...movable.flat(2),...routes.flat()];
   const ptr=wasm.reserve(words.length);
@@ -95,4 +98,4 @@ const cross=FundsGraphViewport.build({nodes:[{id:'left',x:-2000,y:0},{id:'right'
   edges:[{source:'left',target:'right'}]}).query({minX:-1,minY:-1,maxX:1,maxY:1});
 assert.equal(cross.nodeIds.size,0);
 assert.deepEqual([...cross.edgeKeys],['left=>right']);
-console.log((fine?'23,040':'19,200')+' label decisions including stroke clearance, 360 patched viewport queries and endpoint-free crossing passed');
+console.log((detailed?'24,960':fine?'23,040':'19,200')+' label decisions including stroke clearance, 360 patched viewport queries and endpoint-free crossing passed');

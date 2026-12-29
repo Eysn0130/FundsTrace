@@ -1,0 +1,35 @@
+# Follow-up diagnostics in the served workspace
+
+Use the [reproduction instructions](README.md). Evidence here is from isolated Cloud Linux services with synthetic inputs. The original [baseline](MEASUREMENTS.md), [served matrix](SERVED.md) and [controlled replays](VALIDATION.md) remain separate. Do not pool these samples. “V3” refers to the release Wasm recorded at M5b, SHA-256 `b187f4b2efba8dadcf417673902cefe9ba78e1c02d50318366a6bb370b104678`. “V4” is the M9 release at commit `8b38ab5`.
+
+## Reader and export integrity
+
+On V3, `source_lab.py --events 501` imported a synthetic CSV pair of observations for each event. The real aggregate edge review reached all 1002 observations. Eleven event pages and 21 observation pages completed at 50 per page. Opening a source row on the first and last observation pages verified every original cell in CSV rows 51 and 1003 for the indicated observations. The fixture independently required 417.50 CNY and 840.01 EUR. No conversion or grouping was performed in the candidate.
+
+The large `interaction_lab.py --n 8000 --offline --restore` run used the same V3 app and original export endpoints. All manual labels, bends, account coordinates, tracked facts and the exact saved matrix survived reopening in a fresh context. Both saved and restored cameras showed 38 texts, eight cut by the viewport boundary and none below 10 CSS px. The HTML file contained 8000 nodes and 8000 edges. The offline renderer, with network access disabled, matched the supplied facts and checked all node positions, pinned ratios and manual control points. At auto-fit (zoom 0.06675) **all 16000 labels were tiny**. A focused A4 hit tested successfully at 13 px. The workbook passed both sheets' row and column checks.
+
+| Accounts | Download | Image size | Minimum text px | Below 10 px | Text overlaps | Text/body intersections | Hidden or clipped |
+|---|---|---|---|---|---|---|---|
+| 72 | PNG | 2218 × 1630 | 9.57 | 144 | 9 | 8 | 0 |
+| 72 | PDF bitmap | 3327 × 2445 | 14.36 | 0 | 9 | 8 | 0 |
+| 8000 | PNG | 2218 × 1630 | 1.17 | 16000 | 0 | 0 | 0 |
+| 8000 | PDF bitmap | 3327 × 2445 | 1.76 | 16000 | 0 | 0 | 0 |
+
+These are the production print scene's G6 text shapes at serialization. Intersections use bounding boxes. Zoom and font size give the nominal size in the raster, independent of a viewer's physical print size. All required IDs reached the real endpoints. The PNG and the bitmap extracted from the downloaded PDF preserved the submitted pixels. This check does not imply legibility. The print and original-source tests overlapped other functional tests and supply no isolated latency estimate.
+
+## Guarded node refresh
+
+The optional V4 `--reuse` experiment kept 142 of 144 node updates and refreshed two. The initial reversed 144-account replay matched all seven camera captures, including every inspected drawable at opening, addition and removal. At 7999, 7997 node updates were retained. Despite equal rendered pixels, item models, painter order and sampled crossing owners, the stricter surface comparison found **2798 different drawables on each edit**. For example, A999 retained y = 22.750000000001712 instead of 22.75. Two of four roaming views also differed in the visible-label list. This run fails exact geometry. The application corrects label positions against the transformed screen bounds. A correction left over from a different camera can survive a skipped native refresh. Keep this regression and compare the same coordinates without rounding.
+
+A separate regression using the application's actual `appendGraphItems` function failed when a node moved without a changed data row. The candidate eagerly read the compact edge generator before the node pass marked the dependent route. `publication_test.mjs` checks callback order, route control points, row binding and dirty detection. A temporary correction using a lazy iterator passed this probe. Further served verification follows.
+
+## Cost of changed-row detection
+
+`index_cost.py --compare-rows --iterations 10` used two browser publications from the V3 candidate, the unedited graph and the same directed pair with an additional payment. All five strategies had to find exactly A0, A1 and A0 → A1 on every pass in alternating directions. These times exclude the index, scene, network and server. Entries give median / worst milliseconds. Nearest-rank p95 equals the worst in this sample.
+
+| N | Equal object references | Original | Direct loop | Paired keys | Enumerated | JSON encoding |
+|---|---|---|---|---|---|---|
+| 7999 | 0 | 100.10 / 182.20 | 69.75 / 100.70 | 57.90 / 134.70 | 64.85 / 209.20 | 98.50 / 196.80 |
+| 8000 | 7999 | 13.05 / 31.00 | 12.55 / 35.60 | 12.55 / 44.90 | 12.15 / 35.30 | 111.85 / 156.50 |
+
+A direct loop with dense arrays had the lowest worst time in the plain JSON case. Paired keys had the lowest median at that size. The original comparison had the lowest worst time when the server sent references. These observations motivate a loop for plain JSON only. No numerical tolerances, abbreviated identities or probabilistic equality are used.
