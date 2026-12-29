@@ -8,7 +8,7 @@ postings in order, and the wrong reading makes the dates run back. A date of
 trade can lie before its posting, so the chain speaks only where one reading
 never runs back, and it needs a second witness (another dated column, the
 period the table states, the same rows already booked from another source) or
-many places over several months, or days that follow each other closely and unevenly (`_day_order`). One witness against it, and
+many places over several months (`_day_order`). One witness against it, and
 the column stays open.
 Everything the balance-chain rule asks of a region (`import_balance_proof`:
 steps, distinct amounts, movements both ways, one order) is asked here too.
@@ -31,11 +31,9 @@ from ... import (account_keys, import_balance_proof, source_ledger, table_contra
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
 UNIT, DAY, HEADER = "unit", "day_order", "header_row"
-DAY_VERSION = "region-day-order-balance-v2"
+DAY_VERSION = "region-day-order-balance-v1"
 # Without a second witness: how many places must tell the readings apart, over how many months.
 DAY_PLACES, DAY_MONTHS = 5, 3
-# Balance steps that put the rows in order where every column is known by its heading.
-DAY_STEPS = 6
 # A posting, value or booking date of the same row lies within days of its date of trade. The two
 # readings of one date are four weeks apart at least, so a date cannot stand near both.
 _NEAR_DAYS = 5
@@ -92,7 +90,7 @@ def _scaled(text, factor):
     return None if error else amount
 
 
-def _prove(region, roles, combination, factors, steps=0):
+def _prove(region, roles, combination, factors):
     """The balance proof of the region with each money column scaled by `factors`."""
     from . import import_queue
 
@@ -105,7 +103,7 @@ def _prove(region, roles, combination, factors, steps=0):
     keys = [roles[name] for name in ("self_account", "currency") if name in roles]
     return import_balance_proof.prove(
         rows, [combination], money=lambda value: value, direction=import_queue._chain_flag,
-        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None, balance_open=False, steps_needed=steps)
+        segment=(lambda row: tuple(row.get(key) for key in keys)) if keys else None, balance_open=False)
 
 
 def _silent_beside(region, profile, columns):
@@ -305,7 +303,7 @@ def _chain_order(region, roles, combination, factors, column):
               for order in ("dmy", "mdy")}
     if any(stamp is None for each in stamps.values() for text, stamp in zip(texts, each) if text):
         return None
-    proof = _prove(region, roles, combination, factors, steps=DAY_STEPS)
+    proof = _prove(region, roles, combination, factors)
     if proof is None:
         return None
     keys, last = [roles[name] for name in ("self_account", "currency") if name in roles], {}
@@ -336,20 +334,7 @@ def _day_order(region, roles, combination, factors, column, booked):
     witness = _witness(region, column, order, {each: [stamp and stamp.date() for stamp in stamps[each]] for each in stamps},
                        booked(factors) if booked else {})
     many = len(places) >= DAY_PLACES and len(set(places)) >= DAY_MONTHS
-    return order if witness or witness is None and (many or _dense(stamps[order])) else None
-
-
-def _dense(stamps):
-    """Whether the days of a short table follow each other closely, and unevenly, under the one reading that never
-    runs back.
-
-    Two days of one month lie months apart once day and month change places, so the wrong reading of a table like
-    this runs back or leaps. One payment on a fixed day of every month is the exception: read the wrong way its days
-    follow each other one by one, and a single row dated back would decide. So even steps say nothing."""
-    days = sorted({stamp.date() for stamp in stamps if stamp})
-    steps = [(after - one).days for one, after in zip(days, days[1:])]
-    within = {step for step, one, after in zip(steps, days, days[1:]) if one.month == after.month}
-    return len(days) >= DAY_PLACES and max(steps) < 28 and len(within) >= 2
+    return order if witness or witness is None and many else None
 
 
 def booked_days(case_id, region, factors):

@@ -1944,7 +1944,7 @@ def settle_readings(case_id, import_id, preview):
             # A region is read once for its answer, and again only after one of its own was taken.
             if key not in found:
                 region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
-                          and ends[key] - key[1] > import_readings.DAY_STEPS
+                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS
                           and (not found or time.monotonic() - started <= RULE_SECONDS) else None)
                 found[key] = (region.headings, import_readings.settle(
                     region, profile, held, lambda factors, region=region: import_readings.booked_days(case_id, region, factors)),
