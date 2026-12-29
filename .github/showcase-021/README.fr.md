@@ -68,6 +68,19 @@ Double-cliquez sur un compte pour ne garder que ses liens directs. Choisissez la
 
 <p align="center"><sub>Un compte parmi 128 comptes fictifs. Les quatre payeurs sont à gauche, les trois bénéficiaires à droite.<br><a href="assets/coast.mp4?raw=1">Voir la manipulation · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">Voir les 128 comptes</a></sub></p>
 
+<details>
+<summary>Retrouver un virement parmi 1 024 comptes</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="Le canevas de FundsTrace répartit 1 024 comptes fictifs de transporteurs et de clients en cercles concentriques." width="1200"></a></p>
+
+<p align="center"><sub>Dans cet autre exemple fictif, 1 202 opérations relient 1 024 comptes. Double-cliquez sur 亭岫联运 pour ne garder que ses 10 contreparties directes.</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="Au centre, 亭岫联运 reçoit des paiements de cinq comptes à gauche et en verse à cinq comptes à droite." width="1200"></a></p>
+
+<p align="center"><sub>Suivez la flèche en haut à droite. 亭岫联运 a versé 361 279,92 CNY à 霜亭仓储. Centrez le graphe sur 霜亭仓储 et ce même virement arrive par la gauche.<br><a href="assets/relay.webp?raw=1">Voir le virement du côté du bénéficiaire</a></sub></p>
+
+</details>
+
 ## Où les flux se séparent et se rejoignent
 
 Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez le trajet pour voir d’où proviennent les versements reçus par un même compte.

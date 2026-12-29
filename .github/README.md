@@ -68,6 +68,19 @@
 
 <p align="center"><sub>从 128 个合成账户中选出一个。左边 4 个账户向它付款，右边 3 个账户收到它的转账。<br><a href="showcase-021/assets/coast.mp4?raw=1">看画布操作，27 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/coast.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/shore.webp?raw=1">查看 128 账户全图</a></sub></p>
 
+<details>
+<summary>从 1,024 个账户中找出同一笔转账</summary>
+
+<p align="center"><a href="showcase-021/assets/field.webp?raw=1"><img src="showcase-021/assets/field.webp" alt="合成联运网络，1,024 个账户在循迹画布上排成同心圆。" width="1200"></a></p>
+
+<p align="center"><sub>另一个合成网络中，1,202 笔交易连起了 1,024 个账户。双击「亭岫联运」，只看和它有直接往来的 10 个账户。</sub></p>
+
+<p align="center"><a href="showcase-021/assets/junction.webp?raw=1"><img src="showcase-021/assets/junction.webp" alt="亭岫联运在中间，左边是五个付款方，右边是五个收款方。" width="1200"></a></p>
+
+<p align="center"><sub>沿右上方的箭头看，亭岫联运付给霜亭仓储 361,279.92 元。切到霜亭仓储，同一笔钱出现在左边。<br><a href="showcase-021/assets/relay.webp?raw=1">从收款方看这笔转账</a></sub></p>
+
+</details>
+
 ## 沿箭头看分流与汇合
 
 沿箭头往前看分流，往回查来源，找出多条路径汇入的账户。

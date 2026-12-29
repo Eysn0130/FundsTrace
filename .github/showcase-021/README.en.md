@@ -68,6 +68,19 @@ Double-click an account to show just its direct connections. Switch to a layered
 
 <p align="center"><sub>One account in a network of 128 synthetic accounts. Four payers sit on the left and three recipients on the right.<br><a href="assets/coast.mp4?raw=1">Watch the canvas in action · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">See all 128 accounts</a></sub></p>
 
+<details>
+<summary>Find the same payment among 1,024 accounts</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="FundsTrace arranges 1,024 synthetic logistics accounts in concentric rings." width="1200"></a></p>
+
+<p align="center"><sub>In this separate simulation, 1,202 transactions connect 1,024 accounts. Double-click 亭岫联运 to see just its 10 direct counterparties.</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="Five payers on the left and five recipients on the right surround 亭岫联运." width="1200"></a></p>
+
+<p align="center"><sub>Follow the upper-right arrow. 亭岫联运 paid 霜亭仓储 CNY 361,279.92. Center the graph on 霜亭仓储 and the same payment comes in from the left.<br><a href="assets/relay.webp?raw=1">View the payment from the recipient’s side</a></sub></p>
+
+</details>
+
 ## Where payments split and converge
 
 Follow outgoing payments to see where a path branches. Trace incoming payments to find accounts that receive transfers along several routes.

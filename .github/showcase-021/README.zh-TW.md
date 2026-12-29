@@ -68,6 +68,19 @@
 
 <p align="center"><sub>從 128 個模擬帳戶選出一個。左側 4 個帳戶匯款給它，右側 3 個帳戶收到它的匯款。<br><a href="assets/coast.mp4?raw=1">看畫布操作，27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">查看 128 個帳戶的全圖</a></sub></p>
 
+<details>
+<summary>從 1,024 個帳戶中找到同一筆轉帳</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="循跡畫布將模擬聯運網路的 1,024 個帳戶排成同心圓。" width="1200"></a></p>
+
+<p align="center"><sub>另一組模擬資料中，1,202 筆交易串起 1,024 個帳戶。按兩下「亭岫联运」，只看和它直接往來的 10 個帳戶。</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="亭岫联运位於中央，左側是五個付款方，右側是五個收款方。" width="1200"></a></p>
+
+<p align="center"><sub>看右上方的箭頭，亭岫联运匯了人民幣 361,279.92 元給霜亭仓储。換成以霜亭仓储為中心，同一筆款項就從左側匯入。<br><a href="assets/relay.webp?raw=1">從收款方看這筆轉帳</a></sub></p>
+
+</details>
+
 ## 沿箭頭看資金分流與匯集
 
 順著箭頭查看款項轉往何處，反向追溯來源，找出多條路徑匯入的帳戶。

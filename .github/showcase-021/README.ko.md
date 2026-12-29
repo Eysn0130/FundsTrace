@@ -68,6 +68,19 @@
 
 <p align="center"><sub>가상 계좌 128개 중 하나를 선택했습니다. 왼쪽은 입금한 계좌 4개, 오른쪽은 송금받은 계좌 3개입니다.<br><a href="assets/coast.mp4?raw=1">캔버스 조작 보기 · 27초</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">계좌 128개 모두 보기</a></sub></p>
 
+<details>
+<summary>계좌 1,024개 사이에서 같은 이체 찾기</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="가상의 물류망 계좌 1,024개가 순환형으로 배치된 FundsTrace 캔버스." width="1200"></a></p>
+
+<p align="center"><sub>별도의 가상 예시에서 거래 1,202건이 계좌 1,024개를 연결합니다. 亭岫联运을 두 번 클릭하면 직접 거래한 상대 계좌 10개만 남습니다.</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="가운데에는 亭岫联运, 왼쪽에는 보낸 계좌 5개, 오른쪽에는 받은 계좌 5개가 있습니다." width="1200"></a></p>
+
+<p align="center"><sub>오른쪽 위 화살표를 따라가 보세요. 亭岫联运이 霜亭仓储에 361,279.92위안을 보냈습니다. 霜亭仓储를 중심에 놓으면 같은 거래가 왼쪽에서 들어오는 입금으로 표시됩니다.<br><a href="assets/relay.webp?raw=1">받은 쪽에서 이체 보기</a></sub></p>
+
+</details>
+
 ## 자금이 갈라지고 모이는 지점
 
 화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.

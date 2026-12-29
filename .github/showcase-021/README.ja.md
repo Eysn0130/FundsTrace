@@ -68,6 +68,19 @@
 
 <p align="center"><sub>架空の 128 口座から 1 つを選びました。左に入金元の 4 口座、右に支払先の 3 口座が並びます。<br><a href="assets/coast.mp4?raw=1">キャンバスの操作を見る · 27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">128 口座の全体図</a></sub></p>
 
+<details>
+<summary>1,024 口座の中から同じ送金をたどる</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="架空の物流網の 1,024 口座が循迹のキャンバス上に同心円状に並ぶ。" width="1200"></a></p>
+
+<p align="center"><sub>別の架空の例では、1,202 件の取引が 1,024 口座を結んでいます。「亭岫联运」をダブルクリックすると、直接取引した 10 口座に絞り込めます。</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="中央に亭岫联运、左に送金元の 5 口座、右に送金先の 5 口座。" width="1200"></a></p>
+
+<p align="center"><sub>右上の矢印は亭岫联运から霜亭仓储への 361,279.92 元の送金です。霜亭仓储を中心にすると、同じ金額が左からの入金として表示されます。<br><a href="assets/relay.webp?raw=1">受取側からこの送金を見る</a></sub></p>
+
+</details>
+
 ## 資金の分岐と合流をたどる
 
 矢印をたどって振込先の分岐を、逆にたどって入金元を調べます。複数の経路から入金を受けた口座も探せます。

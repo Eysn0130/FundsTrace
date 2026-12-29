@@ -68,6 +68,19 @@ Clique duas vezes em uma conta para ver apenas as conexões diretas. Escolha a d
 
 <p align="center"><sub>Uma conta entre 128 contas fictícias. À esquerda ficam os quatro pagadores e à direita, os três destinatários.<br><a href="assets/coast.mp4?raw=1">Ver a organização do grafo · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">Ver as 128 contas</a></sub></p>
 
+<details>
+<summary>Encontre a mesma transferência entre 1.024 contas</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="O FundsTrace distribui 1.024 contas de uma rede logística fictícia em círculos concêntricos." width="1200"></a></p>
+
+<p align="center"><sub>Nesta outra simulação, 1.202 transações ligam 1.024 contas. Clique duas vezes em 亭岫联运 para ver só as 10 contas que transacionaram diretamente com ela.</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="No centro, 亭岫联运 recebe de cinco contas à esquerda e paga a cinco contas à direita." width="1200"></a></p>
+
+<p align="center"><sub>Siga a seta no alto à direita. A 亭岫联运 pagou 361.279,92 CNY à 霜亭仓储. Ao centralizar a 霜亭仓储, você vê a mesma transferência chegando pela esquerda.<br><a href="assets/relay.webp?raw=1">Ver a transferência do lado de quem recebeu</a></sub></p>
+
+</details>
+
 ## Onde os caminhos se dividem e se encontram
 
 Siga as setas para ver como os pagamentos se distribuem. No sentido inverso, localize as origens dos depósitos que chegaram à mesma conta por caminhos diferentes.
