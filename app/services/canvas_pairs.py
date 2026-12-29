@@ -353,6 +353,13 @@ def own_files(db, question):
     return ([name for name, start, _ in found if said.start() <= start < said.end()] or names) if said else []
 
 
+def first_of_two(question, name, side):
+    """Whether what the own side paid or received is asked for first, and the named person's only after it:
+    超过三万的收款和付给周测试的钱. A search for the first is no slip."""
+    return bool(side) and any(name not in first and name in rest and (_ANY_OUT if side == "payer" else _ANY_IN).search(first)
+                              for first, rest in [re.split(r"[和与及]|以及", question, maxsplit=1)] * bool(re.search(r"[和与及]", question)))
+
+
 def ways(db, question, before=None, words=None):
     """`_ways`, with the person's whole `words`, from which `question` has lost the names of files: 保存为 往来明细.xlsx may
     ask for more than the 付款 beside it, and only the whole words say so."""

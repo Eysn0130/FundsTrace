@@ -436,6 +436,8 @@ TOTAL_REASON = "total_line"
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
+# [(member, line, first and last column)]: where another table may stand unread beside a row, counted or not.
+BESIDE = "_tables_beside"
 # A counted row whose two time columns of one name differ beyond the seconds (F86).
 TIME_QUESTION_FIELD = "time_columns_question"
 # The last record of a file ends early: held where nothing shows which cells it

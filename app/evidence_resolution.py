@@ -1473,6 +1473,8 @@ def _materialize_endpoints(projections):
 
 def rebuild(case_id):
     """Called inside the importing/deleting transaction; no partial revision."""
+    from . import case_derivation
+    case_derivation.require(case_id)
     evidence = _load(case_id)
     if (isinstance(evidence, _CaseEvidence) or not evidence) and not db.q_raw(f"select 1 from import_sources where case_id=? and parser_version in ({_PROFILE_SQL}) limit 1", [case_id, *sorted(PROFILES)]):
         return None
@@ -1753,21 +1755,29 @@ def _move_marks(case_id, moves, same_number, tables=tuple(_MARK_TABLES)):
             db.x(f"delete from {table} where case_id=? and account in (select unnest(?::varchar[]))", [case_id, gone])
 
 
-def ensure_card_projection():
-    """Upgrade derived endpoint/display state once when an old DB opens.
+def _former_institutions(case_id=None):
+    """The cases (or this one) that still hold rows of the former bank split."""
+    return {row["case_id"] for row in db.q_raw("""select case_id from resolved_endpoints where reason=? and (?::integer is null or case_id=?)
+        union select case_id from resolution_entities where json_extract_string(details_json,'$.status') in (?,?)
+          and (?::integer is null or case_id=?)""",
+        [_FORMER_INSTITUTION_REASON, case_id, case_id, *_FORMER_INSTITUTION_STATUSES, case_id, case_id])}
 
-    A case is rebuilt when its card projection version is stale or when it
-    still holds rows of the former bank split. Both scans read the projection
-    tables only; a database without such rows rebuilds nothing.
-    """
+
+def stale_card_projections(case_id=None):
+    """The cases (or this one) whose card projection version is stale or that hold rows of the former bank split.
+    Both scans read the projection tables only."""
     stale = db.q_raw("""select s.case_id from resolution_state s
         left join resolution_projection_versions v on v.case_id=s.case_id
-        where coalesce(v.card_version,'')<>?""", [CARD_PROJECTION])
-    former = {row["case_id"] for row in db.q_raw("""select case_id from resolved_endpoints where reason=?
-        union select case_id from resolution_entities where json_extract_string(details_json,'$.status') in (?,?)""",
-        [_FORMER_INSTITUTION_REASON, *_FORMER_INSTITUTION_STATUSES])}
-    cases = sorted({row["case_id"] for row in stale} | former)
+        where coalesce(v.card_version,'')<>? and (?::integer is null or s.case_id=?)""", [CARD_PROJECTION, case_id, case_id])
+    return sorted({row["case_id"] for row in stale} | _former_institutions(case_id))
+
+
+def ensure_card_projection(only=None):
+    """Upgrade derived endpoint/display state once when an old DB opens (``case_derivation``), of the case ``only``
+    inside its caller's transaction. A database without stale cases rebuilds nothing."""
+    cases = stale_card_projections(only)
     if cases:
+        former = _former_institutions(only)
         from . import account_keys, analysis_snapshot, counterparty_copies, event_resolution, mirror_pairs, same_side_pairs
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their version mark commits with them).
@@ -1796,8 +1806,9 @@ def ensure_card_projection():
                     same_side = True
                 if renamed or mirror_pairs.rebuild(case_id) or same_side or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-        with db._lock:
-            db.con().execute("checkpoint")
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 def summary(case_id):

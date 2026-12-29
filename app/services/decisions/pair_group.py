@@ -18,6 +18,13 @@ from .evidence import Unavailable
 POLICY = "mirror-group-correspondence-v5"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
+# Neither row writes a counterparty account, a name or a number: they met by time and amount alone (mirror_pairs._meetings),
+# which the check (pair_assessed) never accepts. No model is asked to guess it; the user decides.
+_SILENT = "pair_nothing_written"
+registry.register_reasons({_SILENT}, kind="undecidable")
+# The user took an answer about this pair back: it is theirs to decide.
+_REOPENED = "pair_reopened"
+registry.register_reasons({_REOPENED}, kind="undecidable")
 # Whether a model's answer may be adopted here. One payment and one receipt have a check of their own
 # (pair_assessed); larger groups only the rules' own closure, which a pending group fails. Shut until the
 # check has a calibrated unit: no question is asked meanwhile.
@@ -248,7 +255,7 @@ def _undecided(case_id, key, members, flow_id):
                 and live[0]["member_ids"] == members and not live[0]["facts"].get("reciprocal_balance_gaps"))
 
 
-def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, require, body=None, owner=None,
+def _ask(app, case_id, key, members, opened, revision, facts, *, oversize, require, body=None, owner=None,
          validate=None, check_only=False):
     """One undecided group's question, for an open card or in the background.
 
@@ -261,7 +268,7 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
             digest = sha256(card_queue._json([POLICY, position, revision, code]).encode()).hexdigest()
             registry.record(case_id, "pair", position, binding_sha256=digest, reason=code,
                             outcome="over_budget" if code == "input_over_budget" else "undecided")
-        return {"domain": "pair", "position": position, "state": "unresolved"}
+        return {"domain": "pair", "position": position, "state": "unresolved", **registry.why(code)}
 
     with db._lock:
         require()
@@ -270,6 +277,16 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         group = mirror_pairs._group_pairs(case_id, key)
         if not group or set(group.rows) != set(map(int, members)):
             return
+        if len(members) == 2 and mirror_pairs.reopened(case_id, [group.rows]):
+            return unavailable(_REOPENED)
+        silent = facts.get("unnamed") == "no_number"
+        classes = mirror_pairs._Classes(case_id) if silent or len(members) > 2 else None
+        # What either print of a payment writes counts for it.
+        if silent and not db.q_raw("""select 1 from flows where case_id=?
+                and id in (select unnest(?::bigint[])) and trim(coalesce(
+                    case when self_account=payer_account then payee_name else payer_name end,''))<>'' limit 1""",
+                [case_id, [copy for flow_id in group.rows for copy in classes.of(flow_id)]]):
+            return unavailable(_SILENT)
         # One posting on each side has its own bounded check of the unread rows (unread_postings).
         if (len(members) != 2 or not MODEL_PATH) and pending_clock.over_budget(case_id):
             return unavailable("input_over_budget")
@@ -297,9 +314,14 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
             if found and not found["judged"]:
                 options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
                 targets[alias] = pair
+        taken_back = mirror_pairs.reopened(case_id, targets.values(), classes) if len(members) > 2 else ()
+        for pair in taken_back:
+            alias = next(alias for alias, target in targets.items() if set(target) == pair)
+            del options[alias], targets[alias]
         if not targets:
             # In the background the position must end with a reason, or it would be asked for ever.
-            return unavailable("pair_shape_unsupported") if owner is None else None
+            return (unavailable(_REOPENED) if taken_back else
+                    unavailable("pair_shape_unsupported") if owner is None else None)
         dossier, rows, asked = None, (), None
         if MODEL_PATH:
             choices, _ = card_queue._offer("", options)
@@ -372,7 +394,7 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         scope, verify, publish, check_only=check_only, review_owner=owner, validate=validate,
         versions=(evidence_pair.DOSSIER, evidence_pair.VERSION, investigate.VERSION, investigate.VERDICT,
                   procedures.DELIVERY, procedures.digest(evidence_pair.PROCEDURE), pair_assessed.VERSION),
-        inquiry=asked, rows=rows, precheck=True, model_path=MODEL_PATH, pending_reason=reason)
+        inquiry=asked, rows=rows, precheck=True, model_path=MODEL_PATH, pending_reason=facts.get("reason"))
 
 
 def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
@@ -392,7 +414,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         if not pending["oversize"] and (not set(map(int, members)) <= current.flow_ids
                                         or key != mirror_pairs.group_key(members)):
             return
-    return _ask(app, case_id, key, members, anchor_id, current.revision, pending["facts"].get("reason"),
+    return _ask(app, case_id, key, members, anchor_id, current.revision, pending["facts"],
                 oversize=pending["oversize"], require=require, body=body, owner=current, check_only=check_only)
 
 
@@ -441,5 +463,5 @@ def ask(app, case_id, position):
         if analysis_snapshot.revision(case_id) != revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新")
 
-    return _ask(app, case_id, key, live["member_ids"], first, revision, live["facts"].get("reason"),
+    return _ask(app, case_id, key, live["member_ids"], first, revision, live["facts"],
                 oversize=live.get("oversize", False), require=require, validate=standing)

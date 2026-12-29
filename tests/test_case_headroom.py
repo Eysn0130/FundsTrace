@@ -72,6 +72,7 @@ def policies(database, monkeypatch):
     """(threads, optimizers off) at each rebuild of the two-ledger pairs."""
     seen, rebuild = [], mirror_pairs.rebuild
     monkeypatch.setattr(db.write_resources, "idle_cpus", lambda: 4)  # an import takes no more threads than are idle
+    monkeypatch.setattr(db, "_write_growth", lambda: 8 * 1024**3)  # nor than the spare memory of this computer allows
 
     def spy(case_id):
         threads, off = db.con().execute(

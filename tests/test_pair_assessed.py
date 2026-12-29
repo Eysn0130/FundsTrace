@@ -124,6 +124,24 @@ def test_an_assessed_pair_is_written_read_back_cold_and_overturned(client, datab
     assert registry.reason_class("assessed_paused") == "improvable"
 
 
+@pytest.mark.parametrize("answered_by", ["model", "user"])
+def test_a_models_answer_taken_back_pauses_its_unit_and_the_users_own_does_not(client, make_case, local, monkeypatch, answered_by):
+    cid, anchor, peer = _books(client, make_case)
+    before = state(client, cid)
+    _, entry = _runtime(local, monkeypatch)
+    if answered_by == "model":
+        review(client, cid, anchor)
+        assert _settled(client, cid, "pair")["outcome"] == "adopted"
+    else:
+        [group] = mirror_pairs.groups_for_rows(cid, [anchor])
+        assert decide(client, cid, group, "same").status_code == 200
+    assert [row["actor"] for row in _decisions(cid)] == [answered_by]
+    [group] = mirror_pairs.groups_for_rows(cid, [peer])
+    assert group["verdict"] == "same" and not calibration.paused(entry)
+    assert decide(client, cid, group, "open").status_code == 200
+    assert state(client, cid) == before and calibration.paused(entry) == (answered_by == "model")
+
+
 def test_models_never_write_that_a_pair_is_two_payments(client, make_case, local, monkeypatch):
     """The question offers the other row or no answer. Two models sure that it is not the other row change nothing: both rows
     count, the question stays open for the user, and the write itself refuses such an answer from a model."""
