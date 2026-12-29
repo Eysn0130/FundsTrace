@@ -327,6 +327,19 @@ test('a filter that leaves only part of an existing clue hides its complete scor
   assert.equal(h.trackCalls.length, 0);
 });
 
+test('a range is shown though a payment of it lies past the loaded rows, and a filter still hides it', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'none',rule:'retained_until',basis:'retained_until',until:'2026-10-18 08:00:00',
+    conditional_range:true,row_ids:['13','999'],proof:{grade:'balance_partial',score:70,sentence:'合计至少 0.20 来自本笔入账。',currency:'CNY',
+      allocations:[{flow_id:'13',lower:'0.20',upper:'0.60',source_row:7},{flow_id:'999',lower:'0.00',upper:'0.40',source_row:91}]}}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 7 行/);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 91 行/);
+  h.network(async () => ({}));
+  await h.change('ctxEnd', '2026-10-17');
+  assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /原第 91 行|合计至少/);
+});
+
 test('screening out an anchor hides the aggregate judgment while source mode alone keeps it', async () => {
   const h = harness(), data = result();
   data.suggestions.sources[0].anchor_ids = ['12', '14'];

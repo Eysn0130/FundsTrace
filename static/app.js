@@ -8758,8 +8758,11 @@ function renderSuggestions(rows) {
     }).join('');
     const settled = step?.status === 'none';
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true) || step?.conditional_range === true;
+    // A range draws nothing, and its payments may lie past the rows loaded here: only one filtered away hides it.
+    const inView = id => visible.has(String(id)) || reviewedRange && selection.mode !== (role === 'target' ? 'source' : 'target')
+      && !selection.data.rows.some(row => String(row.id) === String(id));
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
-      && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
+      && step.row_ids?.length && step.row_ids.every(inView) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
       ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>'
       : settled && step.until ? `<p class="sg-step-proof">本笔全额留存在账上，直到 ${esc(step.until)} 的下一笔转出。之后的去向待核。</p>` : '';
