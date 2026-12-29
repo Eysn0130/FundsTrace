@@ -34,6 +34,8 @@ def _ordered_group(group, account, metadata):
 
 
 LIMITED = "limited"
+# An equal sum is all that joins two records: the balances of the account say nothing between them.
+SUM_ALONE = "equal_sum_alone"
 # A destination step answered by a balance: nothing left the account before the time it names.
 RETAINED = "retained_until"
 
@@ -583,6 +585,18 @@ def _proven(case_id, account, anchor, direction):
     beyond = bool(earlier or placed or unplaced) or bool(ledger.records(
         other, "<" if before else ">", at, order="desc" if before else "asc", limit=1))
 
+    def settled_before_the_doubt(certain, doubtful):
+        """Whether one equal payment certainly left before the next credit and the ``doubtful`` ones, which share the
+        time of that credit, cannot change it: none has that amount, or the balances show the whole anchor already gone."""
+        amount = money_decimal(anchor["amount"])
+        exact = [row for row in certain if money_decimal(row["amount"]) == amount]
+        if len(exact) != 1:
+            return False
+        if all(money_decimal(row["amount"]) != amount for row in doubtful):
+            return True
+        shown = _proof(case_id, account, anchor, {"status": "proven", "rule": "exact_amount", "rows": exact}, direction)
+        return shown["grade"] == BALANCE_PROVEN
+
     def judge(rows):
         """The decision on one placement of the window."""
         # A window mixing zoned and bare times has no common clock.
@@ -591,7 +605,9 @@ def _proven(case_id, account, anchor, direction):
         at_edge = [row for row in rows if edge_span and _overlap(edge_span, _clock_span(row, dated, minutes))]
         inside = set() if not at_edge else None if before else _before_next_credit(ledger, anchor_span, edge_span, at_edge)
         if inside is None:
-            return pending("order_unknown", rows)
+            if before or not settled_before_the_doubt([row for row in rows if row not in at_edge], at_edge):
+                return pending("order_unknown", rows)
+            inside = set()
         window = [row for row in rows if row not in at_edge or int(row["id"]) in inside]
         window = _source_ordered(case_id, window, before)
         if len(window) > PROOF_WINDOW:
@@ -650,6 +666,10 @@ def _proven(case_id, account, anchor, direction):
             return {**pending("order_unknown", window), "note": OTHER_LEDGER}
         if _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dated, reverse, reverse_dated):
             return pending("reverse_ambiguous", window)
+        if _sum_alone(ledger, [anchor, *chosen], before) and (
+                rule == "exact_amount" and _others_between(case_id, window, chosen[0], before, dated, minutes)
+                or _equal_on_the_other_side(case_id, ledger, anchor, anchor_span, before)):
+            return pending(SUM_ALONE, window)
         return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
     from itertools import combinations
@@ -1775,6 +1795,54 @@ def _clock_span(row, dated, minutes):
 
 def _overlap(left, right):
     return left[0] <= right[1] and right[0] <= left[1]
+
+
+def _sum_alone(ledger, rows, before):
+    """Whether the account's own balances say nothing from the anchor to the chosen records: none is written, or one
+    figure stands beside every record although each of them moved money. An equal sum is then all that joins them."""
+    ids = {int(row["id"]) for row in rows}
+    clocks, own = _once(("own", ledger.case_id, ledger.account, ledger.currency),
+                        lambda: _own_ledger(ledger.case_id, ledger.account, ledger.currency))
+    places = [place for place, row in enumerate(own) if row["id"] in ids]
+    if len(places) < len(ids):
+        return True
+    import os
+    if os.environ.get("SUM_ALONE") == "closed":
+        from . import balance_chain
+        index = _movements(ledger.case_id, (ledger.account, ledger.currency))
+        times = [own[place]["trade_time"] for place in places]
+        return closed_from(ledger.case_id, (ledger.account, ledger.currency), int((rows[1] if before else rows[0])["id"]), min(times), max(times), index, _once("rebuilt", dict)) is None and balance_chain.closed_rows(
+            ledger.case_id, ledger.account, ledger.currency, min(times), max(times), after=False) is None
+    return len({row["balance"] for row in own[min(places):max(places) + 1] if row["balance"] is not None}) < 2
+
+
+def _others_between(case_id, window, chosen, before, dated, minutes):
+    """Whether another record of the window stands, or may stand, between the anchor and the chosen one."""
+    place = next(index for index, row in enumerate(window) if row["id"] == chosen["id"])
+    if place:
+        return True
+    if any(place in group for group in _unordered_groups(case_id, window)):
+        return True
+    span = _clock_span(chosen, dated, minutes)
+    return any(transaction_time.clock(row) != transaction_time.clock(chosen) and _overlap(span, _clock_span(row, dated, minutes))
+               for row in window[1:])
+
+
+def _equal_on_the_other_side(case_id, ledger, anchor, anchor_span, before):
+    """Whether a record of the anchor's amount and the other kind stands just before it (just after it, for a source):
+    a book may write a receipt some moments after the payment made from it (_SKEW)."""
+    low, high = ((anchor_span[0], _shift(anchor_span[1], _SKEW)) if before else (_shift(anchor_span[0], -_SKEW), anchor_span[1]))
+    day = timedelta(days=1)
+    rows = [row for row in ledger.records("in" if before else "out", ">=", _shift(low, -day), until=_shift(high, day))
+            if Decimal(row["amount"]) == Decimal(anchor["amount"])]
+    dated, minutes = _dated(case_id, rows), _minutes(case_id, rows)
+    at = transaction_time.clock(anchor)
+
+    def beside(row):
+        span = _clock_span(row, dated, minutes)
+        # What certainly came on the anchor's own side is a candidate of its window, not a rival from the other one.
+        return _overlap(span, (low, high)) and (span[1] >= at if before else span[0] <= at)
+    return any(beside(row) for row in rows)
 
 
 def _reverse_bound(case_id, ledger, anchor, before, at, anchor_dated):
