@@ -147,8 +147,10 @@ def test_a_posting_day_is_the_day_of_a_clock_only_where_the_user_names_both():
     cells = [("2026-01-02", "10:02:00"), ("2026-01-03", ""), ("", "10:04:00"), ("2026-01-05", "10:05:00")]
     booked = ["2026-01-02 10:02:00", "2026-01-05 10:05:00"]
     assert _day_and_clock(cells) == (booked, ["accepted", "unresolved", "unresolved", "accepted"])
-    # Nobody chose, or an earlier reading replays: the posting day is not borrowed.
-    assert _day_and_clock(cells, chosen=None)[0] == _day_and_clock(cells, version=18)[0] == []
+    # Nobody chose: the payment counts by its posting day, the clock stays unknown (ruling P1 of 2026-12-28).
+    assert _day_and_clock(cells, chosen=None) == (["2026-01-02 00:00:00", "2026-01-05 00:00:00"], ["accepted", "unresolved", "unresolved", "accepted"])
+    # An earlier reading replays as it was: nothing is borrowed.
+    assert _day_and_clock(cells, chosen=None, version=18)[0] == _day_and_clock(cells, version=18)[0] == []
 
 
 def test_a_time_written_whole_is_kept_beside_the_chosen_day():
@@ -158,10 +160,14 @@ def test_a_time_written_whole_is_kept_beside_the_chosen_day():
 
 @pytest.mark.parametrize("own", ["2026-01-01", ""])
 def test_a_table_with_a_transaction_day_of_its_own_borrows_none(own):
-    """A row that names another day than the posting keeps its own; one that names none stays held."""
+    """A row that names another day than the posting keeps its own; one that names none counts by its posting day
+    without a clock (ruling P1 of 2026-12-28), and an earlier reading holds it as before."""
     chosen, plain = (_day_and_clock([(f"{own},2026-01-02", "10:02:00")] * 2, chosen=choice, head="交易日期,记账日期,交易时间")
                      for choice in (DAY_AND_CLOCK, None))
-    assert chosen == plain == ((["2026-01-01 10:02:00"] * 2, ["accepted"] * 2) if own else ([], ["unresolved"] * 2))
+    assert chosen == plain == ((["2026-01-01 10:02:00"] if own else ["2026-01-02 00:00:00"]) * 2, ["accepted"] * 2)
+    if not own:
+        for choice in (DAY_AND_CLOCK, None):
+            assert _day_and_clock([(",2026-01-02", "10:02:00")] * 2, chosen=choice, head="交易日期,记账日期,交易时间", version=18) == ([], ["unresolved"] * 2)
 
 
 def test_the_mapping_a_preview_stores_reads_as_the_one_submitted():

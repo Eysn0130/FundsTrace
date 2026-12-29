@@ -36,6 +36,7 @@ class Row(NamedTuple):
     kinds: tuple = ()   # what each column that names a party or a balance writes: "number", "figure", "text" or ""
     signed: object = None  # the amount with its sign where money in and money out are two columns
     figures: tuple = ()    # what other cells of the row write as a plain sum, without its sign
+    clock: bool = False    # whether the row's time says an hour and a minute
 
 
 def _follows(before, row):
@@ -184,6 +185,10 @@ def _exchange(held, rows, gaps):
         gap = every[at].index in gaps
         parted = gap or every[at].own != every[at - 1].own
         sense = two_sided and _turned(senses[max(at - _NEAR, 0):at])
+        if sense and sum(map(bool, senses[max(at - _NEAR, 0):at])) == 1:
+            # One movement speaks for its own account alone, not for the rows of others.
+            told_by = next(every[place].own for place in range(at - 1, -1, -1) if senses[place])
+            sense = sense if any(row.own == told_by for row in every[at:at + 2 + _SURE]) else 0
         if follows[at + 1:at + 1 + _LOST] == [False] * _LOST and at >= latest and elsewhere(at) and _nearly_all(
                 [step for step in follows[max(at - _NEAR, 0):at] if step is not None]):
             return at - first + bool(follows[at])
@@ -234,6 +239,17 @@ def _owners(held, rows):
     return at if _nearly_all(running) and (named or anew or _nearly_all(turned)) else None
 
 
+def _day_lists(held, rows):
+    """The place from which a list of days and figures stands below the payments (accounts, cards, loans, balances by the
+    day), or None: nearly every row above wrote a clock and the other party's number, and from there on no row writes
+    either, nor does a balance run on."""
+    at = next((place for place in range(len(rows), 0, -1) if rows[place - 1].clock or rows[place - 1].other), 0)
+    above, below = [*held.near, *rows[:at]], rows[at:]
+    if len(above) < 2 or len(below) < 2 or sum(row.clock and bool(row.other) for row in above) * 5 < len(above) * 4:
+        return None
+    return None if any(_steps(below, {row.own: row for row in above})) else at
+
+
 def apart(entries):
     """``{index: the line that may be the heading, or None}`` of the rows that wait.
 
@@ -263,7 +279,7 @@ def apart(entries):
             near = [*near, row][-_NEAR:]
         if not rows:
             return
-        places = [place for place in (_exchange(held, rows, gaps), _owners(held, rows)) if place is not None]
+        places = [place for place in (_exchange(held, rows, gaps), _owners(held, rows), _day_lists(held, rows)) if place is not None]
         good = rows[:min(places, default=len(rows))]
         waits.update((row.index, None) for row in rows[len(good):])
         held.add(good)

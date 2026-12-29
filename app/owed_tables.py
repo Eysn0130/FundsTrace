@@ -221,6 +221,13 @@ def held(rows, moved):
     return bool(rows[0].get("money") == "deposit" or rows[0].get("money") and not contradicted(rows, moved) or fell[True] >= 2 and fell[True] > 3 * fell[False] or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
 
+def names_debt(rows, movements):
+    """Whether the title of the table or the words of its rows speak of a debt or of dealings with another party."""
+    moved = _moved(rows, movements)
+    return bool(rows[0].get("titled") in {PARTY, CARD, SHOPS} or rows[0].get("owed") or rows[0].get("balance_kind") in {"owed", "unclear"}
+                or contradicted(rows, moved) or classed(rows, moved))
+
+
 def classed(rows, moved):
     """Whether the bank's own class of a posting, in its own column, shows a card's debt: the account is written as a
     card, three purchases or more raise the balance, one in ten at most lowers it, and a repayment lowers it as well,

@@ -371,13 +371,36 @@ from .cases import ServiceError
 #  89  amount-sign-reading-v30: a table whose balance is a debt or whose title names a ledger between two companies waits
 #      with one question; formerly every payment of it was counted the other way round. A card's table that names itself
 #      and whose rows prove it (消费 raises the balance, 还款 lowers it) is read as a card's. No other table changes.
-REREAD_GENERATION = 89
+#  90  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
+#      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
+#      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
+#  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
+#      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
+#      A payment sheet that names no unit beside one of its workbook that names 万元 counts as written and is asked about once.
+#  93  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
+#      支出时收款人账号) is read as that account, in a CSV as in a workbook; formerly the column was left open.
+#      A heading that names no account (往来单位代码, 对方号码) stays open whatever its values look like, and so does 收付方账号, with a suggestion where the values speak for the other party.
+#  94  table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
+#      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
+#      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
+#      J, and whose own balances prove no direction. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
+#  95  The same reading: a table that writes no direction, and whose balances fit as well when each stands before its payment
+#      (all on one day without clocks), counts as before and asks one question for the table. Formerly it asked nothing.
+#  96  The same reading: a line that names another account in any words makes the rows below wait, an account's own block
+#      between the payments no longer does where every row names its account, and one full 账号 under two 主账号 in two files
+#      is one account. In payroll, fee and shop lists the numbers of the persons listed are no own accounts until the user
+#      says so, and a list of days and figures below the payments waits; formerly both counted.
+#      A 冲正标志 written as 1 pairs only with its one proven partner, else its row counts and asks; headings the administrator's
+#      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
+#      runs on across them is not the own account; an order number is not the bank's number of a payment.
+#      Nor does an order or voucher number (订单号, 凭证号) make two rows one: without a balance that tells, both count and ask.
+REREAD_GENERATION = 96
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {89: "c82548209c10b1a14b5f124a219dd0ec"}
+READINGS_PINNED = {96: "91c9abb0536cb851c0e0299b23ed2980"}
 
 
 def readings_digest():
@@ -826,7 +849,7 @@ def _capture(name, case_id, side, pair):
                   from source_number_cells where case_id=? and source_id in {here}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
-               f.id flow_id, e.id is not null counted,
+               f.id flow_id, e.id is not null counted, r.disposition in ('imported','duplicate') booked,
                case when f.id is not null then hash({fact}) end fact_digest,
                case when f.id is not null then md5_number_upper({facts}) end fact_hi,
                case when f.id is not null then md5_number_lower({facts}) end fact_lo,
@@ -1545,9 +1568,9 @@ def _counted_among(case_id, import_id, rows):
 def _loses_a_row(case_id, old_id, new_id):
     """Inside the write: whether a row the case counted by the former reading (``reread_before``) counts no longer by the
     new one. Row by row: a payment gained elsewhere in the original never hides one lost. A row that waits because
-    another file counts the same payment the other way is no loss. What a kept row says may change: that is a correction."""
+    another file counts the same payment the other way is no loss, nor is one that waited before and only stood on the canvas. What a kept row says may change: that is a correction."""
     from .import_posting_overlap import BALANCED_REASON
-    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.flow_id is not null and not exists (
+    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.booked and not exists (
         select 1 from import_records r where r.case_id=? and r.source_id=? and r.member_path=b.member_path and r.source_row=b.source_row
           and (r.disposition in ('imported','duplicate') or r.reason_code=?)) limit 1""", [old_id, case_id, new_id, BALANCED_REASON]))
 

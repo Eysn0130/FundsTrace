@@ -43,7 +43,9 @@ def _case(client, make_case, *files):
 @pytest.mark.parametrize("shared", [7, 1])
 def test_rows_of_two_spellings_with_one_number_are_asked(client, make_case, other, shared):
     ours, theirs = [(NUMBER, _cells(_book(0, 10)))], [(other, _cells(_book(10 - shared, 10)))]
-    assert _case(client, make_case, *((ours, theirs) if shared > 1 else (theirs, ours))) == (20, shared)
+    # The import reads a number with ".0" behind it as that number: its rows are prints of one another, and nothing is asked.
+    expected = (20 - shared, 0) if other.endswith(".0") else (20, shared)
+    assert _case(client, make_case, *((ours, theirs) if shared > 1 else (theirs, ours))) == expected
 
 
 @pytest.mark.parametrize("sides", [("", None), (None, "")], ids=["the first without", "the second without"])
@@ -78,7 +80,7 @@ def test_a_batch_beside_two_accounts_of_one_mask_joins_nothing(client, make_case
 
 
 @pytest.mark.parametrize("one,other,cells,book", [
-    (NUMBER + "-CNY", NUMBER + "-USD", ({}, {}), {}),
+    (NUMBER + "-CNY", NUMBER + "-USD", ({}, {"currency": "USD"}), {}),
     (NUMBER, NUMBER + "-USD", ({}, {"currency": "USD"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {"holder": "王五"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"times": 2}),
@@ -88,6 +90,12 @@ def test_a_batch_beside_two_accounts_of_one_mask_joins_nothing(client, make_case
 ], ids=["two currencies named", "rows of two currencies", "two holders", "other sums", "other numbers", "no numbers", "another number"])
 def test_what_tells_two_accounts_apart_is_not_asked(client, make_case, one, other, cells, book):
     assert _case(client, make_case, [(one, _cells(_book(0, 8), **cells[0]))], [(other, _cells(_book(0, 8, **book), **cells[1]))]) == (16, 0)
+
+
+def test_a_currency_the_own_number_names_against_its_column_waits(client, make_case):
+    """…-USD beside a currency column that says CNY: which of the two the sums are in is not said (2026-12-29)."""
+    files = [[(NUMBER + mark, _cells(_book(0, 8)))] for mark in ("-CNY", "-USD")]
+    assert _case(client, make_case, *files)[0] == 8
 
 
 def test_two_balances_that_differ_are_two_postings(client, make_case):

@@ -708,7 +708,15 @@ def test_a_banks_export_with_voucher_numbers_does_not_ask_whose_account_it_is(cl
     assert waits == [] and _fields(records) == {}
 
 
-@pytest.mark.parametrize("title,head,signed", [("", "交易类型", True), ("供应商对账单", "交易类型", True), ("月结单", "业务类型", True), ("", "交易类型", False)])
+@pytest.mark.parametrize("named,asks", [(range(1, 11), 0), ((1, 2, 4, 5, 6, 7, 9), 0), ((), 1), ((3,), 1)])
+def test_a_ledger_whose_rows_name_the_other_account_does_not_ask_whose_stands_above(client, make_case, named, asks):
+    headers, rows = _split(PLAIN, received="贷方")
+    rows = [[*row, f"60008800000000000{number + 10}" if number in named else "", f"虚构{number}公司"] for number, row in enumerate(rows, 1)]
+    _, waits, _, records, _ = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], [*headers, "对方账号", "对方户名"], rows)
+    assert waits == [] and [*_fields(records).values()].count("account") == asks
+
+
+@pytest.mark.parametrize(\"title,head,signed\", [("", "交易类型", True), ("供应商对账单", "交易类型", True), ("月结单", "业务类型", True), ("", "交易类型", False)])
 def test_a_payment_class_does_not_tell_money_held_from_a_debt_to_a_supplier(client, make_case, title, head, signed):
     """付款 lowers what is owed to a supplier and what stands on an account alike."""
     moves = [("进货" if money[0] == "-" else "付款", money) for _, money in PLAIN]

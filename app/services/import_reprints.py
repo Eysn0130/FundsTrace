@@ -18,6 +18,7 @@ from itertools import chain, islice, product
 from math import prod
 import datetime as dt
 import json
+import re
 
 from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
@@ -1350,17 +1351,35 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     return booked
 
 
+def two_customers(mine, rows, told, others):
+    """Whether one account number stands under two 主账号 and under plainly two holders or at two banks: two customers',
+    whatever number or balance the rows share. ``told``, ``others``: the numbers the rows write, 主账号 among them."""
+    main = (told or {}).get(overlap.WRITTEN_MAIN)
+    apart = [other for other in others if other and main and other.get(overlap.WRITTEN_MAIN, main) != main]
+    return bool(apart) and (any(two_banks(told.get(overlap.WRITTEN_BANK), other.get(overlap.WRITTEN_BANK)) for other in apart)
+                            or any(two_names(own[1], other[1]) for row in rows for own in mine["own"] for other in row["own"]))
+
+
+def two_banks(one, other):
+    """Whether two written banks are plainly two: each named up to 银行 or 信用社, and neither name within the other
+    (工商银行, 中国工商银行甲支行). Two branches, or a short form (工行), are not."""
+    # A cell's reading is kept in parts, each its kind and its text (_number_reading).
+    said = [" ".join(part for _kind, part in reading or ()) for reading in (one, other)]
+    heads = [found[0] for text in said if (found := re.match(r".*?(?:银行|信用(?:合作)?社|信用联社)", re.sub(r"\s|股份|有限|公司", "", text)))]
+    return len(heads) == 2 and heads[0] not in heads[1] and heads[1] not in heads[0]
+
+
 def _renumbered(mine, rows, told, others):
     """Whether one of ``rows`` writes another transaction number than ``mine``, or another issued number of one kind, or
     is of another holder (``two_holders``)."""
-    return any(meet_two_holders(mine["own"], row["own"]) or mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
+    return two_customers(mine, rows, told, others) or any(meet_two_holders(mine["own"], row["own"]) or mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
 
 
 def _reason(mine, rows, told, others, timed, turned, sheets=False):
     """Why a row is the posting that ``rows`` state, or None (``posting_prints.agree_all``). ``told``, ``others``: the
     issued numbers no field reads. ``timed``: both write the second. ``turned()``: whether the account may have come
     back to the balance within the day or the minute. ``sheets``: see ``between_sheets``."""
-    if any(meet_two_holders(mine["own"], row["own"]) for row in rows):
+    if any(meet_two_holders(mine["own"], row["own"]) for row in rows) or two_customers(mine, rows, told, others):
         return None
     account, accounts = mine["account"], posting_prints.joined(rows)["account"]
     reason = posting_prints.agree_all(mine, rows)
