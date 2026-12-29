@@ -51,6 +51,7 @@ FT_BENCH_WALLET_ROWS=10000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py
 FT_BENCH_ALIPAY_PAYMENTS=1000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_alipay_scale.py -s
 FT_BENCH_OLD_LEDGER_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_first_open.py -s
 FT_BENCH_REREAD_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py::test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_chat -s
+FT_BENCH_CANVAS_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_canvas_snapshot_scale.py -s
 FT_BENCH_BANK_ROWS=32800 FT_BENCH_LINKED_ROWS=1567200 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_journal_replay.py -s
 FT_BENCH_JOURNAL_ROWS=1599995 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_question_scale.py -s
 FT_BENCH_JOURNAL_ROWS=1599995 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_writeback_scale.py -s
@@ -80,6 +81,8 @@ out=$(mktemp -d)
 大案的桌面查案工具首次询问时，如果经过语句检查只读 `ledger_rows`，可先独立建立这张表。它含本案当前修订的全部有效观察、账面和折计金额、两端、状态、冲突和首选原件的登记键。逐行核对登记，缺链或重复编号不得发布。预判只使用空的锁定引擎。实际查询仍在另一份已禁外部访问的案件快照中再次检查，先核对修订、登记和授权。选择的原语句、限时、币种和重复合计检查均不变。查结构、查来源、分组、钻取和跨表调用仍用完整快照。缓存有同版完整快照时优先复用，旧版晚完成不能驱逐已发布的新版。各种快照均按原规则释放。
 
 Rust 再按已经检查的完整语法树核对所需列。单一流水表、每个列名都属于登记键、时刻、金额、余额、币种、三方账号、事实和冲突字段时，可只复制这 16 列。任何整行引用、通配列、位置引用、源列重命名、联表或子查询均走原列宽。查询和排序条件、窗口也要查。两种列宽共用登记优先顺序、完整的生效成员、事实、主键、升序及来源完整性验证。执行前对实际语句重做同一核验。不能从列少的快照查其余列，也不补空值代替缺列。缓存仍有两份上限。
+
+完整快照要能回答画布分组。先用全案各端、别名和所有待核组认定各方，再按已经读完的生效流水编号段写出带标签的宽表。各段按相同升序连续写入，不按页认定人名或分开计算同笔。独立读法一次写完整张表。设 `FT_BENCH_CANVAS_ROWS` 时检查每条物理次序、登记号、两端、币种和金额，再用画布汇总全部边，按独立的分币种生成公式核对。分别用原生和 `FUNDS_TRACE_NATIVE=0` 在新进程运行。相同 DuckDB 版本才比较 14 张表的行数和含位置的整行散列汇总。待查时钟列沿用大案按需读法，另由原件回查用例核实。
 
 用 [model_portability_probe.py](../scripts/model_portability_probe.py) 的 `--built-in` 测三道合成题，可加 `--rounds 2` 检查同进程再次提问。对同一权重、固定启动参数分别测 CPU 以及指定设备和层数。报告中有加载用时、逐题用时、请求和实际层数。只有服务日志确认卸载才记录实测层数。不同机器的 Metal 与 Vulkan 结果分开报告。不得用真实案件题目生成可分享的报告。
 

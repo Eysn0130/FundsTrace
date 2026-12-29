@@ -650,7 +650,8 @@ def _load(connection, case_id, *, scope=_CASE):
         run("create temp table event_labels as select event_id,min(id) member_no from {members} where status='confirmed' group by event_id")
         combined = parts["cards"] == parts["sides"]
         ledger = _POSTING_SQL if scope == _POSTINGS else _COMBINED_LEDGER_SQL if combined else _LEDGER_SQL
-        for bounds in _stretches(connection, f"select id n from {parts['sides']}"):
+        stretches = _stretches(connection, f"select id n from {parts['sides']}")
+        for bounds in stretches:
             run(ledger, [*bounds] * (2 if combined else 3))
         # In the full copy flow_sides also has a primary key on flow_no.
         # Without it verify the same uniqueness explicitly, before publishing.
@@ -691,7 +692,8 @@ def _load(connection, case_id, *, scope=_CASE):
         from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
-    canvas_sums.load(connection, _insert, registered)
+    from .. import native
+    canvas_sums.load(connection, _insert, registered, stretches if native.core else ())
     return revision, registry, documents
 
 

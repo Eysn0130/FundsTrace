@@ -42,7 +42,7 @@ _WRITTEN = {side: f"trim(coalesce(case when {own} then nullif(trim(l.own_name),'
 # Both sides of each record as the canvas draws them, whichever account's ledger it was written in. Who a side is
 # goes by the case's own reading of the accounts (TABLES), what it is called by the record itself. Written out once:
 # every question reads it several times over.
-ROWS = f"""create table sided_rows as with named as (
+ROWS = f"""with named as (
     select l.*, coalesce(nullif(trim(own_name),''),nullif(trim(own_account),''),'本方') own_label,
         coalesce(nullif(trim(peer_name),''),nullif(trim(peer_account),''),'未写对方') peer_label,
         {_WRITTEN['payer']} payer_written, {_WRITTEN['payee']} payee_written,
@@ -55,7 +55,7 @@ ROWS = f"""create table sided_rows as with named as (
         case when s.payee_key is null then '未写对方'
             when b.own then case when (s.payee_key,{_WRITTEN['payee']}) in (select key,written from party_names where other) then {_WRITTEN['payee']} else b.label end
             else coalesce(nullif(trim(l.payee_name),''),case when b.several then b.label||'等多个户名' else b.label end) end one_payee
-    from ledger_rows l left join flow_sides s on s.flow_no=l.flow_no
+    from {{ledger}} l left join {{sides}} s on s.flow_no=l.flow_no
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
@@ -77,7 +77,21 @@ class Edge:
     amount: Decimal | None  # None where a record's own amount could not be read.
 
 
-def load(connection, insert, registered):
+def _sided_rows(connection, stretches):
+    # All keys, names and pending groups are already complete. Only the
+    # one-to-one join and its wide sort can be limited to the ledger pages.
+    start = "create table sided_rows as "
+    if len(stretches) < 2:
+        connection.execute(start + ROWS.format(ledger="ledger_rows", sides="flow_sides"))
+        return
+    page = "(select * from {} where flow_no between ? and ?)"
+    read = ROWS.format(ledger=page.format("ledger_rows"), sides=page.format("flow_sides"))
+    for bounds in stretches:
+        connection.execute(start + read, [*bounds, *bounds])
+        start = "insert into sided_rows "
+
+
+def load(connection, insert, registered, stretches=()):
     """Fill the tables of who the ends are from the snapshot's own rows, and the names the case's accounts are `registered` under."""
     import pandas as pd
     sides = " union all ".join(f"""select s.{side}_key key,trim(coalesce(l.{side}_account,'')) number,{_WRITTEN[side]} name,coalesce({_OWN[side]},false) own
@@ -94,7 +108,7 @@ def load(connection, insert, registered):
                                  ("party_numbers", ["party", "number"], numbers), ("own_alike", ["key"], alike)):
         for start in range(0, len(rows), 8192):
             insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
-    connection.execute(ROWS)
+    _sided_rows(connection, stretches)
     # Every way a side is written, once.
     for side in ("payer", "payee"):
         connection.execute(f"create table {side}_names as select distinct {side}_name,{side}_party,way,own_name,own_card from sided_rows order by all")

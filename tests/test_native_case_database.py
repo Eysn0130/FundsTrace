@@ -335,3 +335,33 @@ def test_payment_columns_on_the_registered_ledger_keep_every_support_and_guard(
     finally:
         records.release(first)
         control.close()
+
+
+def test_wide_canvas_pages_keep_labels_competition_and_physical_order(books, monkeypatch):
+    from app.services import canvas_sums
+    case = books[0]["case_id"]
+    assert account_identity.wait_idle(60)
+    tables = ("sided_rows", "payer_names", "payee_names", *canvas_sums.TABLES, *records.TABLES)
+
+    def read():
+        snap = records.build(case, store="file")
+        try:
+            return ({table: snap.connection.execute(f"select * from {table}").fetchall() for table in tables},
+                    canvas_sums.edges(snap))
+        finally:
+            snap.close()
+
+    with monkeypatch.context() as old:
+        old.setattr(native, "core", None)
+        control = read()
+    assert control[0]["pending_members"] and len(control[0]["sided_rows"]) > 4
+    observed, write = [], canvas_sums._sided_rows
+
+    def pages(connection, stretches):
+        observed.extend(stretches)
+        return write(connection, stretches)
+
+    monkeypatch.setattr(records, "STRETCH", 2)
+    monkeypatch.setattr(canvas_sums, "_sided_rows", pages)
+    assert read() == control
+    assert len(observed) > 2 and all(a[1] + 1 == b[0] for a, b in zip(observed, observed[1:]))
