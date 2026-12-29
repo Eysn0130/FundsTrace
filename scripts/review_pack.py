@@ -129,7 +129,7 @@ def column(client, app, question, folder, judges, played, traces):
     # The attempt keeps codes only. What the review handed in stands at the end of its own trace.
     ends = [json.loads(path.read_text("utf-8").splitlines()[-1]) for path in sorted(set(traces.iterdir()) - before)]
     said = next((end.get("answer") for end in reversed(ends)), None)
-    return {"answer": said, "reason": None if ended else "questions_timeout", "reviewed": bool(ends), "asked": judges.asked, "attempts": attempts,
+    return {"answer": said, "reason": None if ended else "questions_timeout", "asked_review": bool(ends) or any(row["counts_json"].get("review_asked") for row in attempts), "asked": judges.asked, "attempts": attempts,
             "decisions": [{key: item.get(key) for key in ("field", "column", "admission", "basis", "review", "first")} for item in staged]}
 
 
@@ -147,18 +147,22 @@ def summary(answers):
         one = said.pop() if len(orders) == 2 and len(said) == 1 else "ORDER" if len(orders) == 2 else "UNFINISHED"
         grade = ("right" if one == truth else "wrong" if one not in ("OPEN", "ORDER", "REFUSED", "UNFINISHED", None) else "unresolved")
         grades[grade] += 1
-        lines.append(f"{name} {heading}: truth {truth}, review {one}: {grade}")
+        each = ", ".join(f"{run} {entry['answer']}" + (f" (refused: {entry['refused']})" if entry.get("refused") else "") +
+                         ("" if entry["answer"] else f" ({entry.get('stage') or entry.get('reason')})") for run, entry in sorted(orders.items()))
+        lines.append(f"{name} {heading}: truth {truth}, review {one}: {grade} [{each}]")
     if looks:
+        held = sum(bool(entry.get("refused")) and entry["answer"] == entry["truth"] for orders in looks.values() for entry in orders.values())
+        lines.append(f"right answers the program refused: {held}")
         lines.append(f"table: {len(looks)} questions, {dict(grades)}. The review is not shown the judges: right means that split judges are settled "
                      "and judges wrong together are contradicted; wrong means that right judges are contradicted.")
     runs = [entry for entry in answers if entry["part"] == "column"]
     for entry in runs:
         lines.append(f"{entry['id']} judges {entry['run']}: truth {entry['truth']}, review "
-                     f"{entry['answer'] if entry.get('reviewed') else 'not asked'}, "
+                     f"{entry['answer'] if entry.get('asked_review') else 'not asked'}, "
                      f"{[(one['outcome'], one['reason']) for one in entry.get('attempts', [])]}")
     if runs:
         lines.append(f"column: {len(runs)} runs, " + str(dict(Counter(
-            (entry["run"], "not asked" if not entry.get("reviewed") else "right" if entry["answer"] == entry["truth"] else "none" if entry["answer"] in (None, "NONE") else "wrong") for entry in runs))))
+            (entry["run"], "not asked" if not entry.get("asked_review") else "right" if entry["answer"] == entry["truth"] else "none" if entry["answer"] in (None, "NONE") else "wrong") for entry in runs))))
     return "\n".join(lines)
 
 
