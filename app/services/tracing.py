@@ -2276,7 +2276,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
     reach): a proven (or judged) step draws its records again, except those
     the user removed; an undecided one shows its dot; one whose drawn records
     were withdrawn (``gone``) and has nothing now shows a dot saying so
-    (``destination_withdrawn``). The steps' proven records are checked
+    (``destination_withdrawn``), and keeps it as long as it has nothing: a withdrawal decides a step several times. The steps' proven records are checked
     against their originals in one pass. With ``only``, just those
     ``(canvas, anchor, direction)``. More steps than ``limit`` are left to
     the background refresh. Returns how many automatic steps it
@@ -2319,6 +2319,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         mark_stale(case_id)
         refresh_later(case_id)
         return 0
+    emptied = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
+        "select canvas_id,anchor_id,direction from trace_pending where case_id=? and reason='destination_withdrawn'", [case_id])}
     removals = {}
 
     def removed_on(canvas_id):
@@ -2359,7 +2361,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
                 and all(paid.get(flow) == account for flow in drawn)):
             record(case_id, canvas_id, anchor_id, direction, decision, [{"id": flow} for flow in drawn])
             continue
-        if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])) and not automatic:
+        if decision["status"] == "none" and not automatic and (gone & set(drawn) or (canvas_id, anchor_id, direction) in emptied):
             decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         elif automatic and decision["status"] == "none" and not decision.get("rule"):
             # Why an automatic step went is named, never the bare status (Mid 1 of the review of 88545dc).

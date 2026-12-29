@@ -1,4 +1,4 @@
-"""Two known faults of tracing across files, each written as it should be. Strict: whoever corrects one removes its mark.
+"""Tracing across files. A known fault is written as it should be and marked, strictly: whoever corrects it removes the mark.
 
 Synthetic: account A holds nothing, receives 100.00 and pays 100.00. Every balance runs on, across the files too."""
 import pytest
@@ -32,7 +32,6 @@ def test_a_payment_in_the_next_file_of_the_book_is_proved_by_the_balances(client
     assert detail["decision"] == {"status": "proven", "rule": "exact_amount"}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="a second pass of the same withdrawal decides the step again and takes the dot off")
 def test_the_dot_stays_when_the_file_with_the_payment_also_held_the_receipt(client, make_case):
     cid = make_case("SYN overlapping exports")
     imported(client, cid, closed(A, CAME), "first.csv")
