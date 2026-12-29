@@ -366,18 +366,21 @@ def test_a_large_batch_of_long_rows_is_verified_row_for_row(client, database, ma
     assert statuses == {"verified"} and len(set(destinations)) == 70
 
 
-def test_a_two_ended_destination_is_verified_against_its_original(client, make_case):
-    """Low 2: a two-ended table's destination reads its own payee column; never "original unavailable"."""
+def test_a_two_ended_destination_is_verified_against_its_original(client, make_case, monkeypatch):
+    """Low 2: a two-ended table's destination reads its own payee column; never "original unavailable".
+    Such a table has no balances: the payment is one drawn by its amount before v38."""
     from test_two_ended_tracing import A as P, B as Q, C as R, imported as two_imported, two_ended, flow_ids
+    from test_proven_destinations import drawn_by_amount
     cid = make_case("SYN two-ended verification")
     two_imported(client, cid, two_ended())
     client.post("/api/main-accounts", json={"case_id": cid, "account": Q})
     ids = flow_ids(client, cid)
-    detail = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(P, Q)])], "direction": "target",
-                                                   "x": 1}).json()["detail"][0]
-    assert detail["picked_ids"] == [ids[(Q, R)]]
-    written = record(client, cid, ids[(P, Q)], ids[(Q, R)])[0]["verification"]
-    assert (written["business_status"], written["citation"]["column"], written["citation"]["source_row"]) == ("verified", 4, 3)
+    with drawn_by_amount(monkeypatch):
+        detail = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(P, Q)])], "direction": "target",
+                                                       "x": 1}).json()["detail"][0]
+        assert detail["picked_ids"] == [ids[(Q, R)]]
+        written = record(client, cid, ids[(P, Q)], ids[(Q, R)])[0]["verification"]
+        assert (written["business_status"], written["citation"]["column"], written["citation"]["source_row"]) == ("verified", 4, 3)
 
 
 def test_a_malformed_receipt_refuses_the_package(client, make_case, database):
