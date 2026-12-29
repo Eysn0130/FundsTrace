@@ -124,3 +124,39 @@ Offline dependency resolution and formatting passed. Seven
 source checkpoint. Compilation, validation against a real supervisor
 and the outcomes of the four positions are pending. Keep both
 existing dependency crates and their measured targets unchanged.
+
+### Isolated host
+
+The [launcher](intake_box.py) supplies a read-only request and
+ordered descriptors. It mounts the pinned supervisor, new controller,
+one model, verified runtime assets and the six specified Python
+modules in a fresh network and process namespace. No oracle, previous
+result or source generator enters the capsule. The trusted
+[host](intake_live.py) binds all sessions and checks the first live
+worker before presenting the common burst. Readback checks raw
+response identity and every row, count, index and norm. It compares
+the full rankings computed by normalized dot product, cosine
+similarity and normalized Euclidean distance. The output is private.
+
+The host assigns physical IDs at actual submission. It checks
+challenge, scope, request, current clock and remaining milliseconds
+then waits under the earliest outstanding deadline. A busy reply
+must contain only the physical ID and explicit status. No model
+bytes can be attributed to that refusal. Total arrival-to-finish
+includes intake, verification and readback. Queue and worker clocks
+are nested. Hold for import, release all 13 bindings and require
+a clean exit after the last ticket.
+
+Six [host checks](test_intake_host.py) and the original three schedule
+tests passed. The Rust binary, independent public projection and real
+comparison are still pending. After the build identities are committed
+and all earlier campaigns have closed, use the following sequence once.
+Keep the checkout unchanged across the four positions.
+
+```sh
+python3 -B "$P/ft25/test_intake_host.py"
+for name in eager_ab window_ab window_ba eager_ba
+do
+  python3 -B "$P/ft25/intake_box.py" "$R" "$name" "$approved" || break
+done
+```

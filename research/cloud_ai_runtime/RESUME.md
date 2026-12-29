@@ -25,22 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M64 Bound outstanding index submissions per synthetic owner
-Verified parent dc2ec1bf6f669718e465ff3590878b150c796e4c.
-M62 schedule unchanged. See ft25/INTAKE.md for the new isolated
-Rust admission crate. Lock and formatting passed. The three Python
-schedule checks passed again. Seven Rust tests not yet compiled.
-Still needs real host, isolated build identity and V7 trials after V6.
-M43 packed BA active, issuer at chat seven. Verify stamp and original
-observer after exit, use M46 only for an observed bounded prefix.
-Keep all earlier timeouts, bounded streams, test and observer errors.
-Peer 6bfadfde3c13913a4bd0f9088b101a9b49334c3b independently checked
-the M63 handoff. Matching Git blob and SHA256, report-level only.
-Next close both placement orders and run V5 relay after cleanup.
-Then M57 paired offline builds, M59 verification, M60 simulation,
-Linux Lite, M22 mixed reverse, profiles, faults, public pilot and
-published fresh commitment before scoring. No competing probes,
-builds or inference. Keep measured targets immutable.
+### M65 Account for source delay and verify intake through hold
+Verified parent d1da9c4c51f65902b0e00567db9ec4c484190e49.
+V7 M64 Rust source d1da9c4c51f65902b0e00567db9ec4c484190e49,
+M62 schedule unchanged. Host and launcher in ft25/INTAKE.md.
+Nine Python checks pass. Still needs normalized build, independent
+public observation and real CPU use after V6. No live M22 edits.
+M43 packed BA window live. Issuer 721 observed. Verify stamp and
+original reader at exit, then both orders. Preserve all earlier
+errors, original timeouts and separate cuts. No competing jobs.
+Peer 13d84805bd285594c657edebc9c60ba452b55e75 adds alias_vectors.json.
+Next exercise the public typed correlation controls against M40
+without altering producer histories or importing semantic rules.
+After V4 exit, V5 relay, M57 pairs, M59 checks, M60 simulations,
+Linux Lite, M22 mixed reverse, profiles, faults, pilot, published
+fresh commitment before blind scoring. V6 and V7 after these.
 
 ## Permanent priority · ordinary Windows laptops
 
