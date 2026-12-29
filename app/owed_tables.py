@@ -211,7 +211,12 @@ def unshown(facts, outcomes, bases, apart, movements):
         signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
         # An own number beside the other party in each row is a bank's or a lender's print. Where its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        if not held(rows, moved) and not (exported(rows) and not contradicted(rows, {**signs, **moved})):
+        # Where the balance alone named the payment (moved_by), only an account that holds money or the rows' words will do.
+        if rows[0].get("moved_by"):
+            silent = held([{**fact, "money": fact.get("money") if fact.get("money") == "deposit" else None} for fact in rows], moved)
+        else:
+            silent = held(rows, moved) or exported(rows) and not contradicted(rows, {**signs, **moved})
+        if not silent:
             found.append((rows, moved))
     return found
 
