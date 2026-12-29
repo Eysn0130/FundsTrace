@@ -3733,7 +3733,7 @@ def _main_account_place(names, own, region_rows):
             if whole:
                 beside[number].add(whole)
                 differs = differs or number != whole
-    if any(len(mains) > 1 for mains in beside.values()):
+    if any(len(mains - {number}) > 1 for number, mains in beside.items()):
         return None
     return "asked" if differs else "fill"
 
