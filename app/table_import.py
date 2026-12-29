@@ -5004,6 +5004,60 @@ def _total_moves(row, candidates, previous, order=None, below=lambda: None):
     return None
 
 
+def _wider_rows(rows, header_row, headers, candidates, trimmed):
+    """{line: why it waits} of comma-separated rows with more cells than the others of their table, whose cells stand
+    beside their headings: 1,250.50 without quotes is two cells, and the blank cell at the end of the line hides it.
+
+    ``trimmed``: how many blank cells beyond the heading each line had. Where every other row has as many, the row is
+    an ordinary one. Where the rows differ among themselves, or there is no other, a figure that may be cut waits if its
+    second half stands under no heading or one of a sum or remark. A balance that moves by the amount as read settles it.
+    """
+    if not trimmed or max(trimmed) <= header_row:
+        return {}
+    money = {item["index"] for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ()) if item.get("index") is not None}
+    columns = sorted(money | {index for index, heading in enumerate(headers) if _MONEY_WORD.search(_norm(_text(heading)))})
+    loose = money | {item["index"] for field in ("summary", "channel") for item in candidates.get(field, ()) if item.get("index") is not None}
+    unnamed = [index for index, heading in enumerate(headers) if not _text(heading).strip()]
+    heading, lines = [_text(cell) for cell in headers], []
+    for line, row in enumerate(islice(rows, header_row, None), header_row + 1):
+        cells = [_text(cell) for cell in row or ()]
+        if cells == heading or other_heading(cells, headers):
+            break
+        if len(cells) == len(headers) and _row_time(row, candidates) is not None:
+            lines.append((line, row, trimmed.get(line, 0), table_row_doubts.split_figure(cells, columns),
+                          {index for index in unnamed if cells[index].strip()}))
+    if not any(extra and (cut is not None or under) for _line, _row, extra, cut, under in lines):
+        return {}
+    alike = Counter(extra for _line, _row, extra, cut, _under in lines if cut is None)
+    widths, widest = set(alike), max(alike, default=0)
+    written = Counter(index for _line, _row, _extra, cut, under in lines if cut is None for index in under)
+    items = candidates.get("balance", ())
+
+    def balance(row):
+        return _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
+
+    def settled(at):
+        moved, here = abs(_movement(lines[at][1], candidates)[0]), balance(lines[at][1])
+        return bool(moved) and here is not None and any(
+            0 <= beside < len(lines) and (there := balance(lines[beside][1])) is not None and here != there
+            and abs(here - there) in (moved, abs(_movement(lines[beside][1], candidates)[0])) for beside in (at - 1, at + 1))
+    held = {}
+    for at, (line, row, extra, cut, under) in enumerate(lines):
+        if not extra:
+            continue
+        if cut is not None:
+            doubted = extra not in widths if len(widths) == 1 else cut + 1 in loose or cut + 1 in unnamed
+            if doubted and not settled(at):
+                held[line] = (f"本行比表头多出格子，第 {cut + 1} 格「{_text(row[cut])}」和第 {cut + 2} 格「{_text(row[cut + 1])}」"
+                              "可能是一个带千位逗号、没有加引号的数，其后各格可能都错开了一列。本行未计入资金统计，待核。")
+        elif under:
+            # The one row as wide as this, and the one that writes there, among at least two.
+            if extra == widest and alike[extra] == 1 < sum(alike.values()) and all(written[index] == 1 for index in under) and not settled(at):
+                held[line] = (f"本行比其他各行多出格子，并在没有表头的第 {min(under) + 1} 列写有内容，各格可能错开了一列。"
+                              "本行未计入资金统计，待核。")
+    return held
+
+
 def _balance_word_columns(candidates, headers):
     """(remark, type and unnamed columns, the other party's number columns, its name columns) that may say a balance."""
     taken = {item["index"] for field, items in candidates.items() if field not in ("summary", "channel")
@@ -18396,6 +18450,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         statement_own = own_account
         spent, spent_rows = None, deque()
         second_parts, second_heads, printed_again, stands_beside = {}, frozenset(), frozenset(), {}
+        wider_rows = {}
+
+        def wider_below(line, names, columns):
+            return (_wider_rows(raw_rows, line, names, columns, trimmed_cells)
+                    if structure and trimmed_cells and sheet.get("delimiter") == "," and table_structure_reading.clocks_and_parties() else {})
 
         def look_below(line, columns, segments):
             """The rows below the heading at ``line`` that a second table, under a heading nobody reads or none, may hold,
@@ -18432,6 +18491,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
+                wider_rows = wider_below(index, headers, candidates)
                 if posting_evidence is not None:
                     posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True)
                 if use_tiers:
@@ -18724,6 +18784,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
+                wider_rows = wider_below(index, headers, candidates)
                 # Missing in a historical receipt is not proof of an identical heading.
                 document.setdefault("region_columns", {})[str(index)] = (
                     "same_as_first" if labels == document["columns"] else labels)
@@ -18758,6 +18819,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 elif lost_cells == 0:
                     details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
                         {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
+            elif index in wider_rows:
+                disposition, reason = "unresolved", "row_width"
+                details.update(financial_effect="undetermined", reason=wider_rows[index])
             elif region_error:
                 disposition, reason = "unresolved", region_error
                 details.update(financial_effect="undetermined", validation_issues=region_error)

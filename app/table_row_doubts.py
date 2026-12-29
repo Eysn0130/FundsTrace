@@ -166,3 +166,15 @@ def held_factor(number_format, value, factor):
     if divisor == 1:
         return factor if unit == factor else None
     return Decimal(1) if (unit if unit is not None else factor) == divisor else None
+
+
+# A comma inside an amount that no quotes protect ---------------------------------------------------------------------------
+
+_HEAD_FIGURE = re.compile(r"[+-]?[¥￥]?[+-]?[1-9][0-9]{0,2}")
+_REST_FIGURE = re.compile(r"[0-9]{3}(?:\.[0-9]{1,2})?")
+
+
+def split_figure(cells, columns):
+    """The first of these columns whose cell and the next may be one figure cut at its comma (1 and 250.50), else None."""
+    return next((column for column in columns if column + 1 < len(cells) and _HEAD_FIGURE.fullmatch(cells[column].strip())
+                 and _REST_FIGURE.fullmatch(cells[column + 1].strip())), None)

@@ -305,3 +305,61 @@ def test_a_format_at_odds_with_the_heading_waits(book):
         counted, waits, _ = book(scaled(heading, number_format), "a.xlsx")
         assert not counted and sorted(waits) == [2, 3], (heading, number_format)
         assert waits[2][0] == "unknown_unit" and "数字格式" in waits[2][1], (heading, number_format)
+
+
+# A comma inside an amount that no quotes protect ------------------------------------------------------------------------------
+
+SHORT = "交易时间,账号,借贷标志,对方账号,交易金额,"
+
+
+def entry(number, tail, way="进", start=""):
+    return f"{day(number)},{OWN},{way},{PARTY},{tail}"
+
+
+def text_of(*lines):
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_an_amount_cut_at_its_comma_waits(book):
+    counted, waits, _ = book(text_of(SHORT, entry(5, "100.00,"), entry(6, "1,250.50,", "出"), entry(7, "1,250,"), entry(8, "7,")))
+    assert amounts(counted) == {2: "100.00", 5: "7.00"}
+    assert {line: code for line, (code, _) in waits.items()} == {3: "row_width", 4: "row_width"}
+    assert "「1」" in waits[3][1] and "「250.50」" in waits[3][1]
+    # Every amount is one: no other row shows how wide a row is.
+    counted, waits, _ = book(text_of(SHORT, entry(6, "1,250.50,"), entry(7, "3,400.00,")))
+    assert not counted and sorted(waits) == [2, 3]
+
+
+def test_a_figure_cut_before_the_balance_and_the_remark_waits(book):
+    head = "交易时间,账号,借贷标志,对方账号,交易金额,账户余额,摘要"
+    counted, waits, _ = book(text_of(head, entry(5, "100.00,900.00,"), entry(6, "1,250.50,2150.50,"), entry(7, "50.50,2,201.00,"), entry(8, "1.00,2202.00,转账")))
+    assert amounts(counted) == {2: "100.00", 5: "1.00"} and sorted(waits) == [3, 4]
+
+
+def test_quoted_amounts_and_plain_trailing_commas_count(book):
+    counted, waits, _ = book(text_of(SHORT, entry(5, "100.00,"), entry(6, '"1,250.50",', "出"), entry(7, "100.00,,"), entry(8, "1250.50,")))
+    assert amounts(counted) == {2: "100.00", 3: "-1250.50", 4: "100.00", 5: "1250.50"} and not waits
+    # No comma at the end of the heading, one at the end of each row: as wide as they all are.
+    head = "交易时间,账号,借贷标志,对方账号,交易金额,交易代码"
+    counted, waits, _ = book(text_of(head, entry(5, "1,101,"), entry(6, "2,250,"), entry(7, "100.00,250,")))
+    assert amounts(counted) == {2: "1.00", 3: "2.00", 4: "100.00"} and not waits
+    counted, waits, _ = book(text_of(head, entry(5, "1,101,"), entry(6, "2,250,")))
+    assert amounts(counted) == {2: "1.00", 3: "2.00"} and not waits
+
+
+def test_small_sums_whose_balance_goes_on_count(book):
+    head = "交易时间,账号,借贷标志,对方账号,交易金额,账户余额"
+    counted, waits, _ = book(text_of(head, entry(5, "1,101,"), entry(6, "2,103,"), entry(7, "3,100,", "出")))
+    assert amounts(counted) == {2: "1.00", 3: "2.00", 4: "-3.00"} and not waits
+
+
+def test_a_remark_cut_at_its_comma_moves_no_account(book):
+    head = "交易时间,账号,借贷标志,交易金额,摘要,对方账号,"
+    rows = [f"{day(at)},{OWN},进,100.00,{remark},{PARTY}," for at, remark in ((5, "转账"), (6, "货款"), (7, "货款,三月"))]
+    counted, waits, _ = book(text_of(head, *rows))
+    assert sorted(counted) == [2, 3] and list(waits) == [4]
+
+
+def test_a_line_wider_than_its_heading_waits_as_before(book):
+    counted, waits, _ = book(text_of(SHORT, entry(5, "100.00,"), entry(6, "1,250.50,x"), entry(7, "50.00,")))
+    assert sorted(counted) == [2, 4] and waits[3][0] == "row_width"
