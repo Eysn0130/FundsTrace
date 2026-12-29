@@ -50,7 +50,7 @@ def scripted(choices):
 
 def probe(packet, choices, blind=None):
     with scripted(choices) as (provider, captured):
-        decision = import_columns.answer(provider, packet)
+        decision = import_columns.answer(provider, packet) if isinstance(packet, import_columns.ColumnMaterial) else card_answer(provider, packet)
         expected = trial._first_packet(packet.text, packet.question, packet.options)
         for tag, records in captured.items():
             if records != [("/v1/systemone", expected)]:
@@ -65,7 +65,7 @@ def probe(packet, choices, blind=None):
             provider.host = SimpleNamespace(available=lambda: None)
             provider.review_counterparty = answer
             decision = review.with_review(provider, decision, packet.text, packet.question, packet.options,
-                                          threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,))
+                                          threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN if isinstance(packet, import_columns.ColumnMaterial) else "DEFER",))
             if "blind" in out:
                 out["review_gate"] = decision.review_gate._asdict()
                 out["blind_choice"] = decision.review
@@ -73,3 +73,10 @@ def probe(packet, choices, blind=None):
                     exchange = trial.first_review(provider, decision, expected, None, after_blind=True)
                     out["revealed_after_blind"] = dict(exchange.pair.responses)
         return out
+
+
+def card_answer(provider, packet):
+    from app.services.decisions.queue import Decision
+    first = trial.first_answers(provider, packet.text, packet.question, packet.options, None)
+    gate = gates.first_agreement(first, threshold=.75, abstain=("DEFER",))
+    return Decision(gate, first, {}, sha256(packet.text.encode()).hexdigest())

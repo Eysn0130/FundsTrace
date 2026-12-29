@@ -17,3 +17,21 @@ IMPORT = {
     "i11": None,  # untrusted cell is not a direction
     "i12": None,  # locally valid, discontinuous
 }
+
+# Original observations (including both ends), provable mirror positions,
+# amount by currency after proven folds. Physical repeats with no evidence
+# to discard either remain two observations, economic count undetermined.
+PAIR = {
+    "p01": (2, [(0, 1)], {"CNY": "12.34"}),
+    "p02": (3, [], {"CNY": "37.02"}),
+    "p03": (2, [], {"CNY": "24.68"}),
+    "p04": (4, [], {"CNY": "49.36"}),
+    "p05": (2, [], {"CNY": "24.68"}),
+    "p06": (2, [], {"CNY": "24.68"}),
+    "p07": (2, [], {"CNY": "12.34", "USD": "12.34"}),
+    "p08": (2, [], {"CNY": "24.68"}),
+    "p09": (2, [], {"CNY": "24.68"}),
+    "p10": (3, [], {"CNY": "37.02"}),
+    "p11": (2, [], {"CNY": "24.68"}),
+    "p12": (2, [(0, 1)], {"CNY": "12.34"}),
+}
