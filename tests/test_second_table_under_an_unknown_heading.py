@@ -499,7 +499,8 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
         assert len(after["flows"]) == 4 and after["flows"] != before["flows"] and not state["needs_review"]
     else:
         assert after["flows"] == before["flows"] and after["flow_sources"] == before["flow_sources"]
-        assert [item["reason"] for item in state["needs_review"]] == ["reread_loses_payments"]
+        # A unit between the payments now holds every row: nothing of the new reading counts, and the user is asked for it.
+        assert [item["reason"] for item in state["needs_review"]] == ["reread_needs_review" if form == "unit" else "reread_loses_payments"]
 
 
 @pytest.mark.parametrize("balance", ["runs", "own", "breaks", "none"])

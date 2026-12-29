@@ -14099,6 +14099,13 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
 
 
+def _names_a_unit(candidates):
+    """Whether a table names the unit of its amounts itself, in a heading or a column: 金额(元), 单位 of each row."""
+    money = ("amount", "income_amt", "expense_amt")
+    return any(item.get("unit") not in (None, "", "元/默认基础单位") for field in money for item in candidates.get(field, ())) or any(
+        candidates.get(field + "_unit") for field in money)
+
+
 def _question_cells(row, candidates, status_columns=None, currency=False):
     """The original cells a question on a row names; ``status_columns``: given for a question on its status;
     ``currency``: for one on its currency."""
@@ -16819,7 +16826,9 @@ def _counter_scope(candidates, headers):
                                                          for item in candidates.get("counter_name", ())):
                 role = None
             elif _READING_FIELDS.get(_norm(title)) == "counter_account" or any(
-                    item["index"] == index and item.get("ordinary_role") for item in candidates.get("counter_account", ())):
+                    item["index"] == index and (item.get("ordinary_role") or table_structure_reading.clocks_and_parties()
+                                                and item.get("basis") == table_structure_reading.PARTY_BASIS)  # _said_party
+                    for item in candidates.get("counter_account", ())):
                 role = "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
@@ -18583,6 +18592,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     unit_notes = {sheet["path"]: (sheet["name"] or sheet["path"], found) for sheet in sheets
                   if table_structure_reading.active() and table_structure_reading.clocks_and_parties() and (len(sheets) > 1 or report_currency_notes)
                   and (found := unit_captions.of_notes(sheet["rows"]))}
+    # 单位：万元 above one payment sheet of a workbook and nothing above another: the other counts as written and is asked about once.
+    sheet_units = {sheet["path"]: (sheet["name"] or sheet["path"], unit_captions.above_payments(sheet["rows"])) for sheet in sheets
+                   } if len(sheets) > 1 and table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
+    if any(said for _, said in sheet_units.values()):
+        sheet_units.update({sheet["path"]: ("", ()) for sheet in sheets if sheet_units[sheet["path"]][1] is None and (
+            unit_captions.says_yuan([[sheet["name"]], *sheet["rows"]]))})
+    asked_units = set()
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
@@ -20393,6 +20409,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if (disposition == "accepted" and sheet_units.get(sheet["path"], ("", ()))[1] is None and not unit_names and sheet["path"] not in asked_units
+                    and table_amount_sign.QUESTION not in details and (other := next((said for said in sheet_units.values() if said[1]), None))
+                    and not _names_a_unit(candidates)):
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"元", other[1][1]}, _question_cells(row, row_candidates),
+                    f"同一工作簿的工作表「{other[0][:40]}」第 {other[1][0]} 行写明单位是{other[1][1]}，本表没有写金额单位，已按元计入，请核对", field="unit")
+                asked_units.add(sheet["path"])
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details

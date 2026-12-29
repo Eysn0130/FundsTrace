@@ -40,6 +40,8 @@ _SCALE = (r"(?:[十百千万亿萬億]+\s*(?:[元圆圓]|人民[币幣]|美[元�
 # 单位 or unit beside a scale in words nobody here understands: never passed over.
 _VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?:[:=]|[为為是系暂按以用]|\s|$)|(?<![a-z])units?\s*(?:[:=]|$))[^,;。]{0,16}?" + _SCALE
                     + "|" + _SCALE[:-1] + r"|[十百千万亿萬億]+[元圆圓])\s*[为為][单單単]位|(?:expressed|stated|shown|amounts?)\s+in\s+(?:[a-z]{3}\s+)?(?:thousands|millions|billions)", re.I)
+# 数据单位均为万元, 单位“万元”, 单位（人民币）：万元, 金额均为万元: whatever stands between, the line ends in the unit.
+_AT_THE_END = re.compile(r"(?:[单單単]位|金[额額])(?:[^\d,;元圆圓]{0,10}[^\d,;元圆圓十百千万亿萬億一二三四五六七八九两兩几幾数壹贰叁肆伍陆柒捌玖拾])?([十百千万亿萬億]+[元圆圓])[整计計]?(?:\W*(?:人民[币幣]|rmb|cny))?\W*$", re.I)
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
@@ -74,8 +76,8 @@ def _kind(unit, beside):
     return YUAN if source._UNIT.get(unit) == 1 else PLAIN if beside and unit in source._UNIT else ASK
 
 
-def _spoken_in(text, named=False):
-    """(kind, unit) of a title or a line that names a unit among other words, or None."""
+def _words_spoken(text, named=False):
+    """What _spoken_in reads in the words this program knows."""
     for match in (*_IN_TEXT.finditer(text), *_IN_ENGLISH.finditer(text), *_FOR_UNIT.finditer(text)):
         if unit := word(match[1], True):
             return _kind(unit, True), unit
@@ -86,6 +88,14 @@ def _spoken_in(text, named=False):
     if (match := _TAIL.search(text)) and (unit := word(match[1])) and unit not in {"分", "角", "厘"} and not _WHOSE.search(text[:match.start(1)].rstrip(" :,-_—、/|")):
         return _kind(unit, False), unit
     return (ASK, match[0].strip()) if (match := _VAGUE.search(text)) else None
+
+
+def _spoken_in(text, named=False):
+    """(kind, unit) of a title or a line that names a unit among other words, or None."""
+    said = _words_spoken(text, named)
+    if (said is None or said[0] == YUAN) and (end := _AT_THE_END.search(text)) and not _WHOSE.search(text[:end.start(1)].rstrip()):
+        return ASK, end[1]
+    return said
 
 
 def of_name(name):
@@ -170,6 +180,28 @@ def of_notes(rows):
             if claim and claim[1] not in {"手续费", "手续费率", "票据费率"} and claim[2] and source._UNIT.get(source._unit_word(claim[2])) != 1:
                 return number, claim[2]
     return None
+
+
+def above_payments(rows):
+    """What the lines above the first payment of a sheet say of its unit: ``(line, unit, heading line)`` of a unit that
+    is not the yuan, ``()`` where they name none but the yuan, None where they name none at all, or no payment follows.
+    The last line written before the payment is its heading and is read with its columns."""
+    lines = [(number, row) for number, row in enumerate(rows, 1) if row and any(source._text(cell) for cell in row)]
+    first = next((at for at, (_, row) in enumerate(lines) if any(source._time(cell) is not None for cell in row) and any(
+        source._money_cell(cell) for cell in row if source._time(cell) is None)), None)
+    if first is None:
+        return None
+    said = [(number, *found) for at, (number, row) in enumerate(lines[:max(first - 1, 0)])
+            for found in of_row(row, lines[at + 1][1]).values()]
+    return next(((number, unit) for number, kind, unit in said if kind != YUAN), () if said else None)
+
+
+def says_yuan(rows):
+    """Whether any line of a sheet, below its payments too, writes that its unit is the yuan; its name stands first."""
+    named = unicodedata.normalize("NFKC", source._text(rows[0][0]) if rows and rows[0] else "")
+    return (_words_spoken(named) or ("",))[0] == YUAN or any(kind == YUAN for at, row in enumerate(rows) if row and any(
+        isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row)
+        for kind, _ in of_row(row, next((line for line in rows[at + 1:at + 4] if line and any(source._text(cell) for cell in line)), ())).values())
 
 
 # What the other files of the same upload say: ((label, (kind, unit)), ...).

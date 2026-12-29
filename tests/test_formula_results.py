@@ -422,7 +422,7 @@ def test_a_fixed_feedback_layout_never_reads_a_stored_formula_result(client, rou
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"] == []
 
 
-@pytest.mark.parametrize("note", ["本表金额以分计", "本表交易金额单位为元"])
+@pytest.mark.parametrize("note", ["本表金额以分计", "本表交易金额单位为万元"])
 def test_another_reason_keeps_the_formula_basis_beside_it(client, note):
     """Review of 6a27b30 (low 5): a later reason replaced the formula basis on
     a row that had read a formula's stored result (here a scale note the
@@ -437,6 +437,15 @@ def test_another_reason_keeps_the_formula_basis_beside_it(client, note):
     unit_reason = "R4C1 的计量声明未能绑定到本行及其原金额列"
     assert records[2]["details"]["reason"] == f"{unit_reason}。原表第 5 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
     assert records[3]["details"]["reason"] == unit_reason
+
+
+def test_a_note_that_says_plain_yuan_holds_no_row(client):
+    cid = _case(client, "Synthetic formula beside a note in yuan")
+    rows = [HEAD, ["SYN-1", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "=100+20", "1000.00"],
+            ["SYN-2", "2024-01-05 10:00:00", "SYN-A", "SYN-B", "5", "1005.00"], ["本表交易金额单位为元"]]
+    job = _commit(client, cid, _preview(client, cid, _workbook(rows, {"E2": ("", "120")})))
+    assert job["stage"] == "done", job
+    assert [float(row["amount"]) for row in db.q_raw("select amount from flows where case_id=? order by amount", [cid])] == [5, 120]
 
 
 def _fixed_layout(kind, column, formula, cached):
