@@ -814,3 +814,11 @@ Verified 276ae28c834e99c9b66176ec9eb16ddd03d13718. Added opt-in ft2-explicit-pay
 All four blank units withheld. Of the 44 groups, 37 eligible for further checks, including all 18 supported. The other seven remain unresolved here. Source tests covered 124 physical rows, 1,732 changed fields, four stable blanks, 258 wrong headings, 172 tail or encoding defects and 84 invalid sets. Parser verified 52 observations from 36 books and rejected 720 altered bindings or rows. No write credit from these checks. See UNIT_SCOPE.md for binding, revocation and compensation limits.
 
 Original runtime and CLI pins verified. The first local measurement began. Transfer completed all cold and revoked stages, pending the final fresh empty stage. The six-case business campaign continues separately. Next prove real controlled intake and withdrawal on independently generated data, preserving all prior failures and grants.
+
+### Transfer study observations · 19:58 UTC
+
+Verified 86bcbe2dff1ef6698c394199f253d1afa4e663d3. The locked transfer study at 1f3567adcedbe3bc7e72b5981d1c2a930252b951 completed 24 applications, 24 cold reopens, 24 retirements and 24 empty reads. Ran lock --observe. The pinned reader reconstructed the full application archive and bound all four stages. The publishable receipt contains 24 distinct observation commitments and the fixed plan, input, policy, stage and archive digests. No original, case handle, decision, label, lookup value or local execution metadata is included.
+
+Receipt a5a7c68f55d4047da9f705374c44959c55ef77a75cc0ec7983cf5a64dc4f030c. Private archive commitment d294fa315885a17148780ac2c14052948f09703be97aba92ad0cc80d06320dc8. No failure in the four recorded stages. The study is synthetic-only with inference, production and activation disabled. No answer was inspected or scored before this checkpoint.
+
+Next verify this exact remote commit before starting transfer_score --record. Keep the original three-arm and six-case trials separate. Preserve the explicit-unit controls, active jobs and historical discrepancies.
