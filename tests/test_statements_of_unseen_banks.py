@@ -678,3 +678,53 @@ def test_a_reversal_below_a_repeated_heading_that_lost_the_remark_is_asked_about
                                  ("某某", "XQ", "冲正"), ("开户网点", "某某", "冲正")):
         counted, waits, records = upload(*lost_remark(heading, again, said))
         assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, []), (heading, again, said)
+
+
+def reversed_under(headings, said, usual="转账", back="10.00", minus=False):
+    """Four payments in a ledger with a flag; the third gives the second back and says so under the first heading."""
+    head = ["交易日期", "交易时间", "借贷标志", "交易金额", "余额", "对方户名", "对方账号", *headings]
+    money = [("贷", "50.00", "1000.00"), ("借", "10.00", "990.00"), ("借" if minus else "贷", ("-" if minus else "") + back, "1000.00"), ("借", "5.00", "995.00")]
+    return [head, *([f"2025-03-0{at}", f"09:30:0{at}", *sums, "合成乙", PARTY, said if at == 3 else usual, *["01" if "代码" in name else "货款" for name in headings[1:]]]
+                    for at, sums in enumerate(money, 1))]
+
+
+REAL_LAYOUTS = (["资金来源和用途"], ["交易名称"], ["交易描述"], ["交易代码描述", "摘要代码"], ["业务摘要", "技术摘要"], ["技术摘要", "业务摘要"], ["交易码说明"], ["业务类型名称"],
+                ["交易代码名称"], ["附加描述"], ["银行摘要", "信息"], ["客户附言", "信息"])
+
+
+@pytest.mark.parametrize("headings", REAL_LAYOUTS)
+def test_a_reversal_under_the_headings_of_real_layouts_takes_its_pair_out(upload, headings):
+    for said in ("冲正", "反交易"):
+        for minus in (False, True):
+            counted, waits, _ = upload(*reversed_under(headings, said, minus=minus))
+            assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), (said, minus)
+    for said in ("反冲正", "可撤销存款", "未冲正", "非冲正", "非反交易"):
+        counted, waits, records = upload(*reversed_under(headings, said))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), said
+
+
+def test_a_reversal_in_a_column_nobody_reads_marks_its_row(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for headings, usual in ((["信息", "银行摘要", "客户附言"], "转账"), (["XQ"], "转账"), (["交易渠道名称"], "柜台"), (["凭证说明"], ""), (["交易状态"], "成功"), (["交易结果"], "成功"),
+                            (["处理结果描述"], "成功"), (["记录状态"], "正常")):
+        for said in ("冲正", "已冲正", "抹账", "红冲", "反交易"):
+            counted, waits, records = upload(*reversed_under(headings, said, usual))
+            assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (headings, said)
+        # Nothing on the sheet fits it: the row counts and asks alone.
+        counted, waits, records = upload(*reversed_under(headings, "冲正", usual, back="11.00"))
+        assert (len(counted), waits, asked(records)) == (4, {}, [3]), headings
+    for headings, said, usual in ((["XQ"], "反冲正", "转账"), (["XQ"], "可撤销", "转账"), (["XQ"], "未冲正", "转账"), (["XQ"], "非冲正", "转账"), (["XQ"], "冲正", "冲正"),
+                                  (["交易网点名称"], "冲正", "合成"), (["商户名称"], "撤销", "合成"), (["交易地点"], "撤销", "合成"), (["冲正标志"], "否", "否")):
+        counted, waits, records = upload(*reversed_under(headings, said, usual, back="11.00"))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), (headings, said)
+
+
+def test_a_waiting_row_that_writes_a_reversal_bears_the_mark(upload):
+    head = ["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"]
+    one, two = (OWN, "合成甲"), (PARTY, "合成乙")
+    rows = [["2025-03-01 09:00:00", *two, *one, "50.00", ""], ["2025-03-02 09:00:00", *one, *two, "10.00", ""],
+            ["2025-03-03 09:00:00", *one, *two, "-10.00", "冲正"], ["2025-03-04 09:00:00", *one, *two, "5.00", ""]]
+    counted, waits, records = upload([*head, "XQ"], *rows)
+    assert ([*counted], waits, records[3]["details"].get("reversal_note")) == ([1, 2, 4], {3: "negative_amount"}, "冲正行，原交易未定")
+    counted, waits, _ = upload([*head, "交易名称"], *rows)
+    assert ([*counted], waits) == ([1, 4], {})

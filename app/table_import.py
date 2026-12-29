@@ -19701,6 +19701,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if unsaid and disposition == "accepted" and result is not None and len(row) == len(headers):
                 unsaid.counted(record, result, row, unsaid.region(
                     sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows), row_candidates)
+            elif unsaid and disposition == "unresolved" and row and len(row) == len(headers) and (marked := unsaid.waiting(record, row, unsaid.region(
+                    sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows))):
+                record["details"] = {**record["details"], **marked}
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
