@@ -147,7 +147,7 @@ def ask_document(shape, rows, order="forward"):
                DOCUMENT_QUESTION, dict(options))
 
 
-def _expected(shape):
+def expected(shape):
     """{column: the meanings that fit what the arithmetic found}."""
     reading = shape.reading
     said = {reading.balance: {"BEFORE"} if reading.before else {"HELD"}}
@@ -265,8 +265,8 @@ def check(shape, rows, said, *, reviewed=None):
     they say it is; ``reviewed``: the same of the review.
 
     A debt turns every way and shows in no figure, and so do another party's ledger, a card's balance under a neutral
-    heading and a running net. So the review always says as well what the balance is and whose book; a debt needs a printed sign, and
-    anything but plain money on an account needs rows that state their way in words."""
+    heading and a running net. So the review always says as well what the balance is and whose book the table is, and
+    anything but plain money on an account needs rows that state their way in words. A debt is only ever suggested."""
     if not shape or not shape.reading:
         return Checked("suggest", "no_balance_closes", {})
     if shape.header is None:
@@ -278,35 +278,23 @@ def check(shape, rows, said, *, reviewed=None):
         return Checked("open", "dates_out_of_line", {})
     if reason := doubt(shape, rows):
         return Checked("suggest", reason, {})
-    reading, expected = shape.reading, _expected(shape)
-    ledger = {column for column in expected if column != reading.balance and LEDGER.search(shape.headings.get(column, ""))}
+    reading, expected_ = shape.reading, expected(shape)
+    ledger = {column for column in expected_ if column != reading.balance and LEDGER.search(shape.headings.get(column, ""))}
     balance = said.get(reading.balance)
-    debt = balance == "OWED"
-    if not reviewed or reviewed.get(reading.balance) != balance:
+    if balance == "OWED" or shape.owed or DEBT.search(f"{_above(shape, rows)} {' '.join(shape.headings.values())}"):
+        return Checked("suggest", "debt_not_adopted", {})
+    if not reviewed or not balance or reviewed.get(reading.balance) != balance:
         return Checked("suggest", "balance_needs_the_review", {})
     book = said.get(DOCUMENT)
-    if not book or reviewed.get(DOCUMENT) != book or book not in (("CARD", "LOAN") if debt else ("BANK", "CASH") if CASH_BOOK.search(_above(shape, rows)) else ("BANK",)):
-        return Checked("suggest", "document_unsettled" if not book or reviewed.get(DOCUMENT) != book else "not_an_accounts_book", {})
+    if not book or reviewed.get(DOCUMENT) != book:
+        return Checked("suggest", "document_unsettled", {})
+    if book != "BANK" and not (book == "CASH" and CASH_BOOK.search(_above(shape, rows))):
+        return Checked("suggest", "not_an_accounts_book", {})
     # Units with their stock, points, frozen sums and a loan's principal close a chain of their own beside the money.
     for column in figures(shape, rows):
-        # Beside a debt any further figure may be part of the payment (interest beside principal), whatever it is called.
-        if column not in expected and (debt or said.get(column) in (None, "SUM", "IN", "OUT")):
+        if column not in expected_ and said.get(column) in (None, "SUM", "IN", "OUT", "OWED"):
             return Checked("suggest", "another_sum_beside", {})
-    if debt or shape.owed or "OWED" in said.values():
-        words = " ".join(str(text) for row, cells in rows.items() if row <= shape.header for text in cells.values() if text)
-        if balance not in ("OWED", "HELD") or reading.before:
-            return Checked("suggest", "debt_unsettled", {})
-        if debt and not DEBT.search(words):
-            return Checked("suggest", "debt_without_a_printed_sign", {})
-        if not debt and DEBT.search(shape.headings.get(reading.balance, "")):
-            return Checked("open", "words_against_the_printed_sign", {})
-        if debt:
-            expected[reading.balance] = {"OWED"}
-            if reading.kind == "split":
-                expected |= {reading.received: {"OUT"}, reading.paid: {"IN"}}
-            else:
-                expected[reading.amount] = {"SUM"}
-    for column, fits in expected.items():
+    for column, fits in expected_.items():
         if column not in ledger and said.get(column) not in fits:
             return Checked("open" if said.get(column) else "suggest", "words_against_the_balance" if said.get(column) else "heading_unsettled", {})
     if ledger and reading.kind != "split":
@@ -317,11 +305,11 @@ def check(shape, rows, said, *, reviewed=None):
         way = 1 if said[reading.amount] == "IN" else -1
         moved = {row: sum_ if sum_ is not None else way * table_shape.money(rows[row].get(reading.amount)) * reading.scale / 100
                  for row, sum_ in moved.items()}
-    if not debt and not money_held(shape, rows, moved):
+    if not money_held(shape, rows, moved):
         return Checked("suggest", "whose_balance_untold", {})
     if shape.one_way and not opened and not named and (reading.kind != "split" or ledger):
         return Checked("suggest", "one_way_only", {})
-    return Checked("supported", "words_and_balance_agree", {row: sum_ if sum_ is None or not debt else -sum_ for row, sum_ in moved.items()})
+    return Checked("supported", "words_and_balance_agree", moved)
 
 
 def _year_last(text):

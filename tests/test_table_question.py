@@ -47,19 +47,14 @@ def debt(name):
     return rows({"消费": OUT, "还款": IN, name: lambda text, way, before, after, place: str(Decimal("90000.00") - after)})
 
 
-def test_a_debt_needs_both_judges_the_review_and_a_printed_sign():
-    # To the holder a purchase is money out and lowers what they own, while the debt printed here rises.
-    said = {2: "OUT", 3: "IN", 4: "OWED"}
-    assert checked(debt("欠款余额"), said, reviewed=None).state == "suggest"
-    assert checked(debt("欠款余额"), said, reviewed={**said, 4: "HELD"}).state == "suggest"
-    assert checked(debt("现数"), said, reviewed=said).state == "suggest"
-    found = checked(debt("欠款余额"), said, reviewed=said)
-    assert found.state == "supported" and list(found.moved.values()) == MOVED
-
-
-def test_a_debt_taken_for_money_held_by_everybody_is_refused_by_its_printed_sign():
+def test_a_debt_is_only_ever_suggested():
+    """To the holder a purchase is money out and lowers what they own, while the debt printed here rises."""
+    for name in ("欠款余额", "现数"):
+        for said in ({2: "OUT", 3: "IN", 4: "OWED"}, {2: "IN", 3: "OUT", 4: "OWED"}):
+            for reviewed in (said, None, {**said, 4: "HELD"}):
+                assert checked(debt(name), said, reviewed=reviewed).state == "suggest"
     said = {2: "IN", 3: "OUT", 4: "HELD"}
-    assert checked(debt("欠款余额"), said, reviewed=said).state == "open"
+    assert checked(debt("欠款余额"), said, reviewed=said).reason == "debt_not_adopted"
 
 
 def test_debit_and_credit_are_not_asked_and_tell_no_way():

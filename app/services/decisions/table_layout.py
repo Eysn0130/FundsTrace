@@ -24,7 +24,7 @@ FIELDS = (*MONEY, "trade_time")
 _IN, _OUT = re.compile("收入|转入|汇入|存款|存入"), re.compile("支出|转出|汇出|取款|取现|取出")
 
 
-def _uses(shape, profile):
+def uses(shape, profile):
     """{column: the use the rules know its heading for} of the heading row."""
     from . import import_readings
 
@@ -38,7 +38,7 @@ def _read(rows):
     return shape if shape and shape.reading and shape.header is not None and shape.headings and shape.day_orders else None
 
 
-def _alone(shape, rows, profile):
+def alone(shape, rows, profile):
     """Whether the heading's own line names every column once and nothing else in the table is a heading."""
     line = [text for text in map(str.strip, map(str, filter(None, rows[shape.header].values()))) if text]
     if len(set(line)) != len(line) or any(shape.headings.get(column) != str(text).strip()
@@ -51,9 +51,9 @@ def header(rows, profile):
     """The heading row of a member the rules found none in, or None. A table whose time and money the rules both
     know is theirs: what kept them from it is not for this reader to pass over."""
     shape = _read(rows)
-    if shape is None or not _alone(shape, rows, profile):
+    if shape is None or not alone(shape, rows, profile):
         return None
-    known = set(_uses(shape, profile).values())
+    known = set(uses(shape, profile).values())
     if "trade_time" in known and known & table_import._MODEL_COVERS["amount"]:
         return None
     return shape.header
@@ -64,38 +64,55 @@ def columns(rows, profile, at):
 
     Only what the rules left open, and the money whole or not at all: one side without the other counts half."""
     shape = _read(rows)
-    if shape is None or shape.header != at or not _alone(shape, rows, profile):
+    if shape is None or shape.header != at or not alone(shape, rows, profile):
         return {}
     reading = shape.reading
     if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 100 or table_question.doubt(shape, rows) or not table_question.money_held(
             shape, rows, shape.moved) or set(table_question.figures(shape, rows)) - {
             reading.amount, reading.received, reading.paid, reading.balance}:
         return {}
-    chosen = ({"income_amt": reading.received, "expense_amt": reading.paid} if reading.kind == "split"
-              else {"amount": reading.amount})
     if reading.kind == "split" and (_OUT.search(shape.headings.get(reading.received, ""))
                                     or _IN.search(shape.headings.get(reading.paid, ""))):
         return {}
-    uses = _uses(shape, profile)
-    if any(uses.get(column, field) != field for field, column in chosen.items()) or any(
-            field in table_import._MODEL_COVERS["amount"] and column not in chosen.values() for column, field in uses.items()):
+    return _chosen(shape, profile)
+
+
+def _chosen(shape, profile):
+    reading = shape.reading
+    chosen = ({"income_amt": reading.received, "expense_amt": reading.paid} if reading.kind == "split"
+              else {"amount": reading.amount})
+    known = uses(shape, profile)
+    if any(known.get(column, field) != field for field, column in chosen.items()) or any(
+            field in table_import._MODEL_COVERS["amount"] and column not in chosen.values() for column, field in known.items()):
         return {}
-    chosen = {field: column for field, column in {**chosen, "balance": reading.balance}.items() if column not in uses}
-    if not set(chosen) & {"amount", "income_amt", "expense_amt"} or "balance" in chosen and "balance" in uses.values():
+    chosen = {field: column for field, column in {**chosen, **({} if reading.before else {"balance": reading.balance})}.items()
+              if column not in known}
+    if not set(chosen) & {"amount", "income_amt", "expense_amt"} or "balance" in chosen and "balance" in known.values():
         return {}
-    if "trade_time" not in uses.values() and len(shape.dates) == 1:
+    if "trade_time" not in known.values() and len(shape.dates) == 1:
         chosen["trade_time"] = shape.dates[0]
     return chosen
 
 
-def staged(scope, headings, field, column, chosen, encoding, sheet):
+def told(rows, profile, at, said):
+    """The same for a table of which the judges and the review said what its words mean (table_ask): ``said`` {column or
+    "document": meaning}, held against the arithmetic again."""
+    shape = _read(rows)
+    if shape is None or shape.header != at or not alone(shape, rows, profile) or table_question.check(
+            shape, rows, said, reviewed=said).state != "supported":
+        return {}
+    return _chosen(shape, profile)
+
+
+def staged(scope, headings, field, column, chosen, encoding, sheet, said=None):
     """One suggestion as the mapping form reads it: positions and digests, no cell value."""
     from . import import_queue
 
     digest = import_queue._header_digest(headings)
     return {"kind": "column_use_decision", "version": 1, "scope": scope, "field": field, "column": column,
             "heading_sha256": import_queue._heading_digest(headings[column]), "header_sha256": digest, "basis": BASIS,
-            "proof": {"kind": KIND, "version": VERSION, "columns": chosen, "encoding": encoding, "sheet": sheet},
+            "proof": {"kind": KIND, "version": VERSION, "columns": chosen, "encoding": encoding, "sheet": sheet,
+                      **({"said": said} if said else {})},
             "admission": "confirm_required", "agreement": {"admitted": False, "reason": "layout_suggested"},
             "first": [], "review": None, "material_sha256": digest, "material_counts": {}, "runtime_revision": None, "gate": {}}
 
@@ -109,6 +126,12 @@ def holds(source, session, decision, profile):
         return False
     rows = import_queue.member_rows(source, session, scope["member_path"], proof["encoding"], proof["sheet"],
                                     scope["region_last_row"], profile)
-    return bool(rows) and columns(rows, profile, scope["header_row"]) == proof["columns"] and (
+    if not rows:
+        return False
+    if said := proof.get("said"):
+        found = told(rows, profile, scope["header_row"], {int(place) if place.isdigit() else place: meaning for place, meaning in said.items()})
+    else:
+        found = columns(rows, profile, scope["header_row"])
+    return found == proof["columns"] and (
         proof["columns"].get(decision["field"]) == decision["column"]
         and import_queue._header_digest(rows[scope["header_row"]]) == decision["header_sha256"])
