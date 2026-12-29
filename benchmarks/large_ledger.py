@@ -92,7 +92,7 @@ def with_supports(con, cid, n, *, tied=False):
     return batch
 
 
-def _append(client, cid, *, setup=False):
+def _append(client, cid, *, setup=False, stages=None):
     payload = ("交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,币种,交易流水号,交易类型,摘要\n"
                "2044-01-01 12:01:00,SYN-NEW,合成本方,SYN-OTHER,合成对方,借,301.11,,CNY,SYN-E1,转账,合成\n"
                "2044-01-01 12:01:01,SYN-NEW,合成本方,SYN-OTHER,合成对方,贷,10.10,,CNY,SYN-E2,转账,合成\n"
@@ -100,12 +100,21 @@ def _append(client, cid, *, setup=False):
     if setup:
         payload = payload.replace("SYN-E", "SYN-PRIOR-")
     url = f"/api/v1/cases/{cid}/imports"
-    v = client.post(url + "/preview", files={"file": ("SYN-add.csv", payload.encode())}).raise_for_status().json()
+    def preview():
+        return client.post(url + "/preview", files={"file": ("SYN-add.csv", payload.encode())}).raise_for_status().json()
+
+    v = preview() if stages is None else measure(stages, "append_preview", preview)
     body = {"mode": v["mode"], "mapping": v["mapping"], "mark_accounts": []}
     if ready := v.get("ready_evidence") or v.get("layout_review"):
         body["ready_revision"] = ready["revision"]
     url += "/" + v["import_id"]
-    client.post(url + "/commit", json=body).raise_for_status()
+    def commit():
+        client.post(url + "/commit", json=body).raise_for_status()
+
+    if stages is None:
+        commit()
+    else:
+        measure(stages, "append_submit", commit)
     deadline = time.monotonic() + 7200
     while time.monotonic() < deadline:
         receipt = client.get(url).raise_for_status().json()
@@ -199,9 +208,28 @@ def _run(args, root):
             conn.execute(f"set threads={args.threads}")
             return conn
 
+    # Observe completed dispatches, not just extension availability. A
+    # successful module import alone cannot prove that the API used Rust.
+    from app import analysis_book
+    dispatches = []
+    run = analysis_book.Book.run
+
+    def observed(book, algorithm, key, options):
+        answer = run(book, algorithm, key, options)
+        require(isinstance(book.core, native.core.AnalysisBook) and len(book.core) == args.rows,
+                "Unexpected native ledger or row count")
+        dispatches.append("fast_flows" if key == "pairs" else key)
+        return answer
+
+    analysis_book.Book.run = observed
+
     def read():
+        previous = len(dispatches)
         result = client.post("/api/analysis/run", json={"case_id": cid}).raise_for_status().json()
         result.pop("analysis_revision")
+        actual = dispatches[previous:]
+        expected = [] if args.reference else result["algorithms"]
+        require(sorted(actual) == sorted(expected), "Analysis dispatch changed")
         snapshot = result["source_snapshot"]
         require(snapshot["flows"] == args.rows, "Observation count changed")
         require({v["currency"]: v["amount"] for v in snapshot["amount_totals"]} == controls(args.rows),
@@ -217,6 +245,14 @@ def _run(args, root):
         lifecycle.enter_context(client)
         view = client.get("/api/v1/cases", params={"with_counts": "false"}).raise_for_status().json()
         require(any(str(row["id"]) == str(cid) for row in view["items"]), "Case absent at first read")
+
+    def first_page():
+        response = client.get(f"/api/v1/cases/{cid}/flows",
+                              params={"granularity": "observations", "page_size": 20})
+        page = response.raise_for_status().json()
+        require(page["total"] == args.rows and len(page["items"]) == 20, "First ledger page incomplete")
+        require(all(isinstance(item["id"], str) and isinstance(item["amount"], str)
+                    for item in page["items"]), "Ledger precision contract changed")
 
     def background():
         from app.services import tracing, upgrade_reread
@@ -242,13 +278,15 @@ def _run(args, root):
                 db._con.close()
                 db._con = None
             measure(stages, "startup_to_case_list", start_service)
+            measure(stages, "startup_first_page", first_page)
             measure(stages, "startup_background", background)
+            measure(stages, "startup_settled_page", first_page)
         if args.lifecycle:
             measure(stages, "database_open_generated", open_again)
             measure(stages, "database_reopen_unchanged", open_again)
         before = measure(stages, "analysis", read)
         if args.lifecycle:
-            batch, source = measure(stages, "append", lambda: _append(client, cid))
+            batch, source = measure(stages, "append", lambda: _append(client, cid, stages=stages))
             measure(stages, "identity_after_append", finish_identity)
             after = db.q_raw("""select count(*) n,count(l.source_id) linked,count(*) filter(where f.batch_id=?) added
                 from flows f left join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id and l.source_id=?
@@ -270,10 +308,13 @@ def _run(args, root):
                 "journaled_base": args.tied_ledgers, "same_instant_records": simultaneous,
                 "source": identity, "environment": environment(),
                 "native": getattr(native.module, "SOURCES", None), "threads": args.threads,
+                "native_dispatches": dispatches,
+                "database_budget": db.q_raw("select current_setting('memory_limit') as cap")[0]["cap"],
                 "application_lifespan": args.startup,
                 "measurement": "process high-water RSS is cumulative, not a per-step allocation",
                 "results": before, "stages": stages}
     finally:
+        analysis_book.Book.run = run
         lifecycle.close()
         client.close()
         db.close()
