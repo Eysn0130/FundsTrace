@@ -230,7 +230,7 @@ def test_the_name_of_a_folder_through_the_import(client, database, make_case, pa
 
 @pytest.mark.parametrize("again", [False, True])
 @pytest.mark.parametrize("line, asks", [(["合计USD", "", "100.00"], True), (["本页小计", "", "100.00", "美元"], True), (["合计", "", "100.00", "", "", "", "", "HKD"], True),
-                                        (["合计USD", "", "0.00"], False), (["人民币合计：1200.00 美元合计：35.00"], False), (["合计", "", "100.00"], False)])
+                                        (["合计USD", "", "0.00"], False), (["人民币合计：1200.00 美元合计：35.00"], True), (["人民币合计：1200.00 美元合计：0.00"], False), (["合计", "", "100.00"], False)])
 def test_a_sum_in_a_foreign_currency_over_a_blank_column_asks(line, asks, again):
     head = [*HEAD, "币种"]
     lines = [head, *([*row, ""] for row in ROWS), line, *([head] if again else []), *([*row, ""] for row in LATER)]
@@ -289,3 +289,96 @@ def _titled(above, currency):
     csv.writer(out).writerows([*above, ["交易时间", "本方账号", "交易金额", "收付标志", "余额", "币种", "对方账号", "对方户名"], *(
         [f"2026-05-0{n} 08:01:02", "6200990000000000001", "12.50", "收", str(100 + 12.5 * n), currency, "6200880000000000019", "虚构甲"] for n in range(1, 4))])
     return table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+
+
+OWN_WORDS = ["港币(1)", "港币 - 副本", "港币1", "1.港币", "港币账户1", "流水_HKD_2024Q1", "港幣月結單202403", "港幣戶口", "eStatement HKD", "HSBC HKD", "美元账户_张三", "HKD-张三",
+             "美元流水（已核）", "美元资金流水", "台币", "卢布", "虚构银行(香港)有限公司 港币往来账户月结单", "港币支票户口", "美元转账记录", "美元部分", "*** 美元 ***", "仅港币", "冻结美元账户"]
+
+
+@pytest.mark.parametrize("place", ["file", "sheet", "title", "title beside others"])
+@pytest.mark.parametrize("name", OWN_WORDS)
+def test_a_currency_that_stands_as_a_word_of_its_own_asks(name, place):
+    """The review of b50c783d: one word the list did not know let 70 of 138 names through."""
+    if place == "sheet" and "*" in name:
+        pytest.skip("no sheet can have this name")
+    if "title" in place:
+        found = read([[name] if place == "title" else ["虚构资料", name], HEAD, *ROWS])[0]
+    else:
+        found = read([HEAD, *ROWS], **{"sheet": name} if place == "sheet" else {"name": name + ".csv"})[0]
+    assert found == ASKED
+
+
+NO_CURRENCY = ["虚构港币屋便利店交易明细", "虚构美元贸易公司流水", "张美元账户", "欧元明流水", "深圳美元国际贸易有限公司流水", "港币兑换店流水", "香港元朗流水", "李美元 流水", "购美元明细", "平台币流水",
+               "更新元数据", "新币种说明", "每日元气茶饮", "节日元宵活动", "CAD图纸", "虚构美元债券基金流水", "不含美元账户流水", "人民币流水2024Q1", "美元存款利率以公告为准",
+               "温馨提示：美元存款利率以公告为准", "虚构日元料理店流水", "美元路支行流水", "虚构银行流水(1)", "网点 HKD"]
+
+
+@pytest.mark.parametrize("place", ["file", "title"])
+@pytest.mark.parametrize("name", NO_CURRENCY)
+def test_a_name_a_rate_or_a_note_is_no_currency(name, place):
+    """Above a column that writes the yuan, too, where the older notes don't already ask."""
+    column = [[*HEAD, "币种"], *([*row, "CNY"] for row in ROWS)]
+    assert (read([HEAD, *ROWS], name=name + ".csv") if place == "file" else read([[name], *column]))[0] == YUAN
+
+
+SUMS = ["总计：4290.22美元", "總計 HKD 4290.22", "總額：港幣 4290.22", "Sub-total HKD 4,290.22", "累计 HKD 4290.22", "汇总 USD 4290.22", "本页发生额 USD 4290.22", "本期发生额：港币 4290.22",
+        "交易笔数：8 交易总额：USD4290.22", "合计 $4,290.22", "合计 CNY 4255.22 USD 35.00", "期末余额：8439.00美元", "Closing Balance USD 8,439.00", "承前页 USD 5000.00",
+        "人民币合计：1200.00 美元合计：35.00"]
+
+
+@pytest.mark.parametrize("where", ["end", "between"])
+@pytest.mark.parametrize("column", [None, "", "元"])
+@pytest.mark.parametrize("line", SUMS)
+def test_every_kind_of_sum_in_a_foreign_currency_asks(line, column, where):
+    more = [] if column is None else [column]
+    lines = [[*HEAD, *(["币种"] if more else [])], *([*row, *more] for row in ROWS), [line], *([*row, *more] for row in (LATER if where == "between" else ()))]
+    assert "CNY" not in read(lines)[0]
+
+
+@pytest.mark.parametrize("line", ["人民币合计：1200.00 美元合计：0.00", "合计 USD 0.00 CNY 1200.00", "合计 1200.00 元", "总计：1200.00 汇率 USD 7.10", "合计 8 笔 虚构美元贸易公司 3 笔"])
+def test_a_sum_that_holds_no_foreign_money_asks_nothing(line):
+    assert read([[*HEAD, "币种"], *([*row, ""] for row in ROWS), [line]])[0] == YUAN
+
+
+@pytest.mark.parametrize("place", ["file", "sheet"])
+@pytest.mark.parametrize("cell", ["元", "¥", "无", "null", "N/A", "-", ""])
+def test_a_currency_cell_that_names_none_doesnt_answer_the_name(cell, place):
+    lines = [[*HEAD, "币种"], *([*row, cell] for row in ROWS)]
+    assert read(lines, **{"sheet": "港币"} if place == "sheet" else {"name": "港币.csv"})[0] in ({}, ASKED)
+    assert read(lines)[0] == YUAN  # Without such a name 元 stays the yuan.
+
+
+def test_blank_cells_beside_one_that_writes_the_currency_of_the_name_ask():
+    lines = [[*HEAD, "币种"], *([*row, "" if at else "HKD"] for at, row in enumerate(ROWS))]
+    assert "CNY" not in read(lines, name="港币.csv")[0]
+    assert read([[*HEAD, "币种"], *([*row, "" if at else "CNY"] for at, row in enumerate(ROWS))], name="港币.csv")[0] == YUAN
+
+
+@pytest.mark.parametrize("heading, cells", [("子账户", ["港币", "人民币"]), ("科目", ["美元活期", "港币活期"]), ("产品名称", ["人民币活期", "美元活期"]), ("列9", ["USD", "CNY"]), ("产品名称", ["港币活期宝"]),
+                                            ("产品名称", ["美元一本通"]), ("科目名称", ["外汇活期储蓄存款-美元"]), ("子账号", ["001USD"]), ("钞汇标识", ["美元钞户"])])
+def test_an_unused_column_that_names_a_currency_in_every_payment(heading, cells):
+    assert "CNY" not in read([[*HEAD, heading], *([*row, cells[at % len(cells)]] for at, row in enumerate(ROWS))])[0]
+
+
+@pytest.mark.parametrize("heading, cells", [("产品名称", ["人民币活期"]), ("产品名称", ["本外币一本通"]), ("子账户", ["人民币", ""]), ("商品", ["虚构美元贸易公司"])])
+def test_an_unused_column_that_names_none_of_the_payments(heading, cells):
+    assert read([[*HEAD, heading], *([*row, cells[at % len(cells)]] for at, row in enumerate(ROWS))])[0] == YUAN
+
+
+@pytest.mark.parametrize("behind", ["HKD", "-HKD", " USD", "(港币)"])
+def test_the_own_account_that_names_the_currency(behind):
+    at = HEAD.index(next(name for name in HEAD if name in ("账号", "本方账号")))
+    assert "CNY" not in read([HEAD, *([*row[:at], row[at] + behind, *row[at + 1:]] for row in ROWS)])[0]
+
+
+@pytest.mark.parametrize("heading, form, asks", [("账户余额(美元)", "{}", True), ("Balance (HKD)", "{}", True), (None, "USD {}", True), (None, "{}美元", True), (None, "US${}", True),
+                                                 ("账户余额(元)", "{}", False), ("账户余额(人民币)", "{}", False)])
+def test_a_balance_that_names_the_currency(heading, form, asks):
+    at = next(at for at, name in enumerate(HEAD) if "余额" in name)
+    lines = [[*HEAD[:at], heading or HEAD[at], *HEAD[at + 1:]], *([*row[:at], form.format(row[at]), *row[at + 1:]] for row in ROWS)]
+    assert ("CNY" in read(lines)[0]) != asks
+
+
+@pytest.mark.parametrize("line", ["以上为美元交易", "以上均为美元"])
+def test_a_line_that_speaks_of_the_rows_above_it(line):
+    assert "CNY" not in read([[*HEAD, "币种"], *([*row, ""] for row in ROWS), [line], *([*row, ""] for row in LATER)])[0]
