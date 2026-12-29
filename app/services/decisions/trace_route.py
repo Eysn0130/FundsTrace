@@ -36,7 +36,8 @@ _SESSION = uuid4().hex
 _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
              "只能给出条件区间，选区间。不得按金额相似、先入先出或对手列猜测。")
-_PENDING = {"no_exact_amount", "several_exact_amounts", "reverse_ambiguous"}
+_PENDING = {"no_exact_amount", "several_exact_amounts", "reverse_ambiguous",
+            ledger_navigation.SHARED, ledger_navigation.SUM_ALONE}
 # Why a proved share does not name its destination yet: what is open is who the other end is.
 UNVERIFIED, UNREAD, RIVAL = "peer_unverified", "peer_in_unread_column", "peer_record_elsewhere"
 registry.register_reasons({UNVERIFIED, UNREAD, RIVAL}, kind="improvable")

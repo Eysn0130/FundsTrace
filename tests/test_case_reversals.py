@@ -3,7 +3,7 @@ import itertools
 
 import pytest
 
-from app import case_reversals, db, source_ledger
+from app import case_reversals, db, mirror_pairs, same_side_pairs, source_ledger
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows
 
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额", "币种", "摘要", "交易流水号"]
@@ -206,9 +206,9 @@ def test_two_exports_of_one_ledger_hold_one_pair(client, make_case, order):
 @pytest.mark.parametrize("order", ["ab", "ba"])
 @pytest.mark.parametrize("twice", ["payment", "reversal", "both"])
 def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_case, twice, order, turned):
-    """One table repeats a row under another number of the same holder: one posting, so a pair takes both prints back,
-    and neither print answers a reversal of its own. The numbers are of a bank's form: a short one proves no posting
-    under two accounts (money-contract.md), so both prints would count and be asked about."""
+    """One table repeats a row under another own number. Five equal facts do not prove that to be one payment (ruling of
+    2026-12-29): the reversal takes one print back, and the other counts and is asked about, with its dot. Once the user
+    says that the two are one, a pair takes both back. Each of two reversals under the two numbers takes its own payment."""
     issued = dict(zip(("N1", "N2", "N3", "N4", "N5"), (
         "8317264059182736", "5920417736250918", "7743901826450137", "3168825094471206", "9402651738820453")))
     def listed(row, wanted):
@@ -217,7 +217,25 @@ def test_a_row_listed_under_a_second_number_leaves_with_the_pair(client, make_ca
     cid = make_case("两个号码 冲正")
     files = {"a": [*BEFORE, *listed(PAID, "payment")], "b": [*listed(BACK, "reversal"), *AFTER]}
     _load(client, cid, **{name: [[*row[:-1], issued[row[-1]]] for row in files[name]] for name in order})
-    assert _money_flows(client, cid) == LEFT and _dots(client, cid) == 0
+    more = [flow for flow in _money_flows(client, cid) if flow not in LEFT]
+    if twice == "both":
+        assert not more and _dots(client, cid) == 0
+        return
+    # The number the pair was found under is the first one's: only that one's book holds both.
+    assert more == [("0000SYND", "0000SYNB", "300.00") if twice == "payment" else ("0000SYNB", "0000SYND", "300.00")]
+    assert _dots(client, cid) == 1 and same_side_pairs.undecided_count(cid) == 1
+
+    def answer(verdict):
+        [pair] = db.q_raw("select group_key,left_id,right_id from same_side_group_pairs where case_id=?", [int(cid)])
+        assert client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+            "group_key": pair["group_key"], "member_ids": [str(pair["left_id"]), str(pair["right_id"])], "verdict": verdict,
+            "analysis_revision": client.get(f"/api/v1/cases/{cid}/stats").json()["analysis_revision"]}).status_code == 200
+        return _money_flows(client, cid)
+    assert answer("same") == LEFT and _dots(client, cid) == 0
+    if turned:
+        return
+    assert answer("open") == sorted([*LEFT, *more]) and _dots(client, cid) == 1
+    assert answer("separate") == sorted([*LEFT, *more])
 
 
 def _copied(time="10:00:08", word="冲正", number="310020260103100008123", other=B):
@@ -415,6 +433,29 @@ def test_a_restored_case_finds_the_pair_again(client, make_case):
     assert package.status_code == 200, package.text
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)}).json()["case_id"]
     assert _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
+
+
+@pytest.mark.parametrize("folds", [False, True])
+def test_a_finding_of_an_earlier_program_is_made_again_at_the_start_without_the_originals(client, make_case, monkeypatch, folds):
+    """A restored case has no original to read again: what an earlier version found or missed is found anew."""
+    cid = make_case("旧版的冲正结论")
+    _load(client, cid, a=[*BEFORE, PAID], b=[BACK, *AFTER])
+    package = client.get(f"/api/cases/{cid}/export").content
+    restored = int(client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)}).json()["case_id"])
+    found = "select flow_id,role,paired from case_reversals where case_id=? order by all"
+    whole = db.q_raw(found, [restored])
+    assert whole
+    db.x("delete from case_reversals where case_id=?", [restored])
+    db.x("update mirror_state set policy='ledger-mirror-pairs-v64' where case_id=?", [restored])
+    if folds:  # The step before comes to the pairs first where the folds of one ledger changed, as after several versions.
+        db.x("update same_side_state set policy='' where case_id=?", [restored])
+        former = same_side_pairs.rebuild
+        monkeypatch.setattr(same_side_pairs, "rebuild", lambda case_id: former(case_id) or True)
+    same_side_pairs.ensure()
+    assert db.q_raw("select policy from mirror_state where case_id=?", [restored]) == [
+        {"policy": mirror_pairs.POLICY if folds else "ledger-mirror-pairs-v64"}]
+    mirror_pairs.ensure()
+    assert db.q_raw(found, [restored]) == whole and _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
 
 
 def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):

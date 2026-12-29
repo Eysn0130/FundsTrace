@@ -88,13 +88,13 @@ def _read_rankings(cid):
     """One pass over the case for every column the list can be sorted by: each account's number of transactions,
     and per currency what came in and what went out. An account some amount of which is unknown on a side has no
     sum there. The currencies are those of the case's effective transactions, whether or not any is counted."""
-    from app import funds_projection
-    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    from app import confirmed_totals, funds_projection
+    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account", own=True)
     # An account without a transaction has a known count: none.
     counts, amounts = defaultdict(int), {row["currency"]: ({}, {}) for row in db.q_raw(
         "select distinct coalesce(currency,'') currency from effective_flows where case_id=?", [cid])}
     for row in db.q_raw(source + """
-        select _own_account account,coalesce(currency,'') currency,count(*) n,
+        select _own_account account,coalesce(currency,'') currency,count(*) filter (where not fact_joined) n,
                sum(amount) filter (where _own_payee) paid_in,count(*) filter (where _own_payee) in_rows,
                count(amount) filter (where _own_payee) in_known,
                sum(amount) filter (where _own_payer) paid_out,count(*) filter (where _own_payer) out_rows,
@@ -106,7 +106,17 @@ def _read_rankings(cid):
             incoming[row["account"]] = row["paid_in"]
         if row["out_rows"] and row["out_known"] == row["out_rows"]:
             outgoing[row["account"]] = row["paid_out"]
+    # What the list shows first is what is certain, so it is ordered by it.
+    for account, (whole, received, made) in confirmed_totals.open_by_account(cid).items():
+        counts[account] -= sum(number for number, _ in whole.values())
+        for side, part in enumerate((received, made)):
+            for currency, (_, amount) in part.items():
+                if account in amounts.get(currency, _NO_SUMS)[side]:
+                    amounts[currency][side][account] -= amount
     return counts, amounts
+
+
+_NO_SUMS = {}, {}
 
 
 def _ranked(accounts, ranking, descending):
@@ -118,7 +128,7 @@ def _ranked(accounts, ranking, descending):
 
 def _with_activity(cid, rows):
     """Attach each listed account's transactions, counted and summed as its profile does."""
-    from app import funds_projection
+    from app import confirmed_totals, funds_projection
     accounts = [row["account"] for row in rows]
     if not accounts:
         return []
@@ -126,12 +136,13 @@ def _with_activity(cid, rows):
     empty = funds_projection.empty_source_summary()
     idle = {"total": empty, "incoming": empty, "outgoing": empty,
             "tmin": None, "tmax": None, "time_basis": "unqualified", "banks": []}
-    items = []
+    items, certain = [], confirmed_totals.Reading(cid)
     for row in rows:
         own = activity.get(row["account"], idle)
         items.append({**_item(row), "cnt": own["total"]["cnt"],
                       "in_cnt": own["incoming"]["cnt"], "in_totals": own["incoming"]["amount_totals"],
                       "out_cnt": own["outgoing"]["cnt"], "out_totals": own["outgoing"]["amount_totals"],
+                      **confirmed_totals.of_account(certain, row["account"], own["total"], own["incoming"], own["outgoing"]),
                       **{key: own[key] for key in ("tmin", "tmax", "time_basis", "banks")}})
     return items
 
@@ -228,7 +239,7 @@ def account_profile(case_id, account):
             **{key: 0.5 if metadata[key] is None else metadata[key]
                for key in ("crop_cx", "crop_cy", "crop_r")},
         }
-        from app import funds_projection
+        from app import confirmed_totals, funds_projection
         source = """select * from effective_flows where case_id=?
             and (trim(payer_account)=? or trim(payee_account)=? or own_transfer='unknown' and trim(self_account)=?)"""
         selection = [cid, account, account, account]
@@ -241,7 +252,9 @@ def account_profile(case_id, account):
         empty = funds_projection.summarize_rows([])
         result.update(funds_projection.directional_fields(
             rollups.get((14, None), empty), rollups.get((13, None), empty)))
-        result.update(funds_projection.source_directional_fields(sources.get((14, None), source_empty), sources.get((13, None), source_empty)))
+        incoming, outgoing = (sources.get((kind, None), source_empty) for kind in (14, 13))
+        result.update(funds_projection.source_directional_fields(incoming, outgoing))
+        result.update(confirmed_totals.of_account(cid, account, sources[(15, None)], incoming, outgoing))
         # Range and counterparty labels use exactly the same selected facts.
         # Share that selection instead of replaying its source/event joins.
         details = db.q(funds_projection.cte(source) + f"""
@@ -264,6 +277,7 @@ def account_profile(case_id, account):
         # Source observation counts remain available for audit.
         result["top_counterparties"].sort(key=lambda row: (-(row["out_cnt"] or 0), -(row["in_cnt"] or 0), row["acct"]))
         result["top_counterparties"] = result["top_counterparties"][:20]
+        confirmed_totals.of_peers(cid, account, result["top_counterparties"])
         # Resolve labels for the own account and its counterparties in one
         # scoped batch. The temporary alias never enters the response shape.
         metadata["acct"] = metadata["account"]

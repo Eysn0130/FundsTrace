@@ -118,6 +118,7 @@ function fixture() {
   vm.runInContext(readFileSync(new URL('../static/money.js', import.meta.url), 'utf8'), env);
   vm.runInContext(readFileSync(new URL('../static/principal-analysis.js', import.meta.url), 'utf8'), env);
   window.FundsFacts = env.FundsFacts;
+  window.FundsTime = env.FundsTime;
   vm.runInContext(controllerSource, env, { filename: 'canvas-investigation.js' });
   const respond = (index, payload = projection(), status = 200) => calls[index].resolve({ ok: status === 200, status, json: async () => clone(payload) });
   const reject = (index, error = new Error('synthetic unavailable')) => calls[index].reject(error);
@@ -568,6 +569,18 @@ test('strict paths print each compared credit and debit time and count the steps
   assert.doesNotMatch(h.element('pathResults').innerHTML, /入账 /, 'a relation path states no compared times');
   assert.match(h.element('pathResults').innerHTML, /<td>— — —<\/td>/, 'a step without times shows no date note');
   assert.doesNotMatch(h.element('investigationStatus').textContent, /先后未能确定|出账在前|计数/);
+  // Where the original writes that midnight out, the check, the step and the payment state it.
+  h.element('pathMode').value = 'chronological';
+  const again = h.element('pathSearch').click(); await flush();
+  const midnight = { written_midnights: ['2026-01-02'] };
+  h.respond(2, { complete: true, summary: {}, flows: [{ ...flows[0], ...midnight }, flows[1]],
+    paths: [{ accounts: ['A', 'B', 'C'], currency: 'CNY', hop_checks: [{ ...check, credit_written_midnight: true }], steps: [{ ...steps[0], ...midnight }, steps[1]] }] });
+  await again;
+  const stated = h.element('pathResults').innerHTML;
+  assert.match(stated, /：入账 2026-01-02 00:00:00（时间取自对方账簿） → 出账 2026-01-02 00:05:00/);
+  assert.match(stated, /<td>2026-01-02 00:00:00 — 2026-01-02 00:00:00<\/td>/);
+  assert.match(stated, /<b>流水 7<\/b> · 0\.01 CNY · 2026-01-02 00:00:00（时间取自原记录 6）<br>/);
+  assert.doesNotMatch(stated, /仅日期/);
 });
 
 test('ZIP path evidence distinguishes member line from archive record number', async () => {

@@ -461,6 +461,16 @@
             ],
             "title": "Account Count"
           },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -565,6 +575,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency": {
             "anyOf": [
@@ -753,6 +773,108 @@
           "amount_totals"
         ],
         "title": "CaseStats",
+        "type": "object"
+      },
+      "CertainAmount": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "CertainAmount",
+        "type": "object"
+      },
+      "CertainPart": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_totals": {
+            "items": {
+              "$ref": "#/components/schemas/CertainAmount"
+            },
+            "title": "Amount Totals",
+            "type": "array"
+          },
+          "cnt": {
+            "title": "Cnt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cnt",
+          "amount_totals"
+        ],
+        "title": "CertainPart",
+        "type": "object"
+      },
+      "Certainty": {
+        "additionalProperties": false,
+        "description": "What of a counted sum holds whichever way the open questions are answered, and what may still fall away.\nBoth parts add up to it. Neither is stated while the books are being compared, or could not be.",
+        "properties": {
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "pending",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "confirmed",
+          "open"
+        ],
+        "title": "Certainty",
         "type": "object"
       },
       "CleanupRequest": {
@@ -2790,6 +2912,18 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "undecided": {
+            "default": false,
+            "title": "Undecided",
+            "type": "boolean"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -2847,6 +2981,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cnt": {
             "anyOf": [
@@ -3283,6 +3427,70 @@
           "filenames"
         ],
         "title": "ImportAgain",
+        "type": "object"
+      },
+      "ImportAnswer": {
+        "additionalProperties": false,
+        "description": "What the user says of a table at the original row that asks for it; null takes it back.",
+        "properties": {
+          "field": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "field",
+          "value"
+        ],
+        "title": "ImportAnswer",
+        "type": "object"
+      },
+      "ImportAnswersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/ImportAnswer"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "ImportAnswersRequest",
         "type": "object"
       },
       "ImportAssistanceRequest": {
@@ -6737,6 +6945,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6771,6 +6989,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7574,6 +7802,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7601,6 +7839,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -8215,6 +8463,16 @@
           "source_row": {
             "title": "Source Row",
             "type": "integer"
+          },
+          "table_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableAccountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -9022,7 +9280,8 @@
               "mutual_later",
               "serial",
               "card",
-              "number"
+              "number",
+              "named"
             ],
             "title": "Rule",
             "type": "string"
@@ -10601,7 +10860,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -11323,6 +11582,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -12805,6 +13071,31 @@
             ],
             "title": "Amount Difference"
           },
+          "covers_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Accounts"
+          },
+          "covers_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Rows"
+          },
           "judged": {
             "anyOf": [
               {
@@ -13320,6 +13611,32 @@
           "source_row"
         ],
         "title": "SubaccountColumnAction",
+        "type": "object"
+      },
+      "TableAccountChoice": {
+        "additionalProperties": false,
+        "description": "Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks.",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "statement",
+                  "dealings"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "TableAccountChoice",
         "type": "object"
       },
       "TableSummary": {
@@ -18938,6 +19255,130 @@
           }
         },
         "summary": "Verify Ready Import Role",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{source_id}/answers": {
+      "post": {
+        "description": "Answer what an import asks of a table, by field. A direction starts the import that replaces this one.",
+        "operationId": "v1_answer_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportAnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Answer Import",
         "tags": [
           "v1"
         ]

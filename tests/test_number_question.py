@@ -701,17 +701,24 @@ def test_what_the_import_settled_comes_before_the_words_and_the_models(client, m
     assert (_walk(client, cid, ids[A, SHOP, A])[0] == [A, B, C, D]) == (role == "own")
 
 
-def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, local, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("came,answers", [(410, 2), (500, 1)], ids=["the-sum-came-in-before", "settled-by-rule"])
+def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, local, monkeypatch, came, answers):  # noqa: F811
+    """The later files put the first answer to the question again. The second payment needs one as well only where the rule of the
+    one row that names a whole book (mirror_named) does not settle it; if it does, the new answer about the number leaves it so."""
     cid, _ = _route(client, make_case, "本户卡片")
     _models(local, monkeypatch, {})
     assert _ask(client, cid) == [("adopted", None)]
     for at, content in enumerate((
-            _book(A, 1003, ("08:00:00", SHOP, "进", 500), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
+            _book(A, 1003, ("08:00:00", SHOP, "进", came), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
             _book(B, 2003, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
         imported(client, cid, content.replace(DAY.encode(), b"2026-03-09 "), f"later-{at}.csv")
     assert [one.number for one in number_question.candidates(cid, analysis_snapshot.revision(cid))] == [N]
     assert _ask(client, cid) == [("adopted", None)] * 2
-    assert len({frozenset(facts["sides"]) for facts in mirror_pairs._decisions(cid).values()}) == 2
+    assert len({frozenset(facts["sides"]) for facts in mirror_pairs._decisions(cid).values()}) == answers
+    # Either way both payments are counted once, each with B's receipt.
+    joined = db.q_raw("""select f.amount from mirror_pairs p join flows f on f.id=p.flow_id
+        where p.case_id=? and p.flow_id<>p.kept_id and f.self_account in (?,?) and f.payer_account=? order by 1""", [cid, A, B, A])
+    assert [int(row["amount"]) for row in joined] == [300, 410]
     assert number_question.pending(cid) == []
 
 

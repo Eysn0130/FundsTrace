@@ -18,7 +18,7 @@ from app.services.decisions import evidence_import, import_queue, investigate, r
 from app.services.official_review_gateway import OfficialReviewProvider
 from test_automatic_table_import import preview
 from test_decisions_review import runtime  # noqa: F401
-from test_official_review_tools import GROUP, _tool, calls, gate
+from test_official_review_tools import GROUP, _tool, calls, gate, hands_in
 from test_review_failed_call import STATEMENT, Split
 
 PRIVATE = "SYN-private-reasoning-"
@@ -132,7 +132,7 @@ def test_an_import_answer_given_after_its_reasoning_was_cut_off_is_not_adopted(
     # An import review answers on a turn that still offers its tools: that turn's allowance is the tool turns'.
     monkeypatch.setattr(review, "TOOL_TURN_REASONING", ALLOWANCE)
     provider, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
-        SHORT + calls("column_profile", {"column": 5}), thought + gate.says({"answer": "NONE"})])
+        SHORT + calls("column_profile", {"column": 5}), thought + hands_in("NONE")])
     assert (outcome, recorded) == ("undecided", reason)
     assert counts["review_reasoning_turns"] == 2 and counts["review_reasoning_spent"] == int(thought is LONG)
     assert counts["review_terminal_matched"] == 1 and counts["review_tools_executed"] == 1
@@ -144,7 +144,7 @@ def test_reasoning_cut_off_on_an_earlier_turn_is_counted_and_does_not_void_a_lat
         client, make_case, runtime, monkeypatch):  # noqa: F811
     monkeypatch.setattr(review, "TOOL_TURN_REASONING", ALLOWANCE)
     _, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
-        LONG + calls("column_profile", {"column": 5}), SHORT + gate.says({"answer": "NONE"})])
+        LONG + calls("column_profile", {"column": 5}), SHORT + hands_in("NONE")])
     assert (outcome, recorded) == ("undecided", "review_abstained") and counts["review_reasoning_spent"] == 1
 
 
@@ -159,7 +159,7 @@ def test_a_read_that_did_not_come_outweighs_reasoning_that_was_cut_off(client, m
     monkeypatch.setattr(evidence_import, "direction_balance", fail)
     monkeypatch.setattr(review, "TOOL_TURN_REASONING", ALLOWANCE)
     _, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
-        SHORT + calls("direction_balance", {"column": 5}), LONG + gate.says({"answer": answer})])
+        SHORT + calls("direction_balance", {"column": 5}), LONG + hands_in(answer)])
     assert (outcome, recorded) == ("failed", "investigation_tool_failed")
     assert counts["review_stage_locating_tool_unread"] == 1 and counts["review_reasoning_spent"] == 1
 
@@ -179,7 +179,7 @@ def test_an_answer_that_names_a_use_is_withheld_only_when_its_reasoning_was_cut_
 
     monkeypatch.setattr(import_queue.investigate, "agent", seen)
     _, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
-        SHORT + calls("direction_balance", {"column": 5}), thought + gate.says({"answer": "amount"})])
+        SHORT + calls("direction_balance", {"column": 5}), thought + hands_in("amount")])
     [result] = handed
     if thought is LONG:
         assert (result.answer, result.reason) == (None, investigate.REASONING_SPENT)
@@ -306,13 +306,13 @@ def test_a_traced_review_keeps_its_queries_their_results_the_reasoning_and_how_i
     sql = "select count(*) as n from import_rows where c5 is not null"
     provider, (outcome, recorded, counts) = _settle(client, make_case, runtime, [
         SHORT + calls("column_profile", {"column": 5}), calls("case_db_query", {"sql": sql}, "call_2"),
-        LONG + gate.says({"answer": "NONE"})])
+        LONG + hands_in("NONE")])
     assert (outcome, recorded) == ("undecided", investigate.REASONING_SPENT)
     [events] = _lines(traced)
     assert [event["step"] for event in events] == list(range(1, len(events) + 1))
     kinds = [event["event"] for event in events]
-    assert kinds == ["turn", "tool", "turn", "tool", "turn", "end"]
-    first, profile, _, query, last, end = events
+    assert kinds == ["turn", "tool", "turn", "tool", "turn", "tool", "end"]
+    first, profile, _, query, last, handed, end = events
     assert first["reasoning"].startswith(PRIVATE) and first["reasoning_allowance"] == ALLOWANCE
     assert (first["reasoning_tokens"], first["reasoning_spent"]) == (30, False)
     assert profile["tool"] == "column_profile" and profile["arguments"] == {"column": 5}
@@ -320,6 +320,7 @@ def test_a_traced_review_keeps_its_queries_their_results_the_reasoning_and_how_i
     assert profile["result"] == provider.turns[1]["messages"][-1]["content"] and "动账数目" in profile["result"]
     assert query["tool"] == "case_db_query" and query["arguments"] == {"sql": sql} and "12" in query["result"]
     assert last["reasoning_spent"] is True and last["reasoning"].startswith(PRIVATE + "long")
+    assert handed["tool"] == "submit_verdict"
     assert (end["answer"], end["reason"], end["terminal_matched"]) == (None, investigate.REASONING_SPENT, True)
     assert end["counts"]["review_tools_executed"] == 2
     # One file, named by a random id: nothing of the case in its name, and nothing of the trace anywhere else.
@@ -333,9 +334,10 @@ def test_a_failed_call_is_traced_with_its_one_line(client, make_case, runtime, m
         raise RuntimeError("合成原格内容 SYN-CELL-77")
 
     monkeypatch.setattr(evidence_import, "direction_balance", fail)
-    _settle(client, make_case, runtime, [calls("direction_balance", {"column": 5}), gate.says({"answer": "NONE"})])
+    _settle(client, make_case, runtime, [calls("direction_balance", {"column": 5}), hands_in("NONE")])
     [events] = _lines(traced)
-    [told] = [event for event in events if event["event"] == "tool"]
+    told, handed = [event for event in events if event["event"] == "tool"]
+    assert handed["tool"] == "submit_verdict"
     assert told["result"].startswith("direction_balance 这一次没有查成") and told["summary"]["failed"] is True
     assert events[-1]["event"] == "end" and events[-1]["reason"] == "investigation_tool_failed"
 
@@ -346,7 +348,7 @@ def test_without_the_setting_nothing_is_traced_and_no_folder_is_made(client, mak
     monkeypatch.setattr(review_trace, "open", lambda *args, **kwargs: written.append(args) or open(*args, **kwargs),
                         raising=False)
     _, (outcome, recorded, _) = _settle(client, make_case, runtime, [
-        calls("column_profile", {"column": 5}), gate.says({"answer": "NONE"})])
+        calls("column_profile", {"column": 5}), hands_in("NONE")])
     assert (outcome, recorded) == ("undecided", "review_abstained")
     assert review_trace.sink("import", lambda: True) is None and not written
     assert not any("review-trace" in path.name for path in db.DATA_DIR.rglob("*"))

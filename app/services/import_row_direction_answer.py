@@ -99,7 +99,11 @@ def _copies(case_id, source_id, places):
     return found
 
 
-def _original(case_id, source_id):
+def now():
+    return imports._now().isoformat()
+
+
+def original(case_id, source_id):
     rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
         on o.case_id=s.case_id and o.source_id=s.import_id and o.active
         where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""", [case_id, source_id])
@@ -121,9 +125,9 @@ def answer(case_id, source_id, answers):
     if len(given) != len(answers):
         raise ServiceError(422, "row_direction_invalid", "同一原行只能指定一个收付方向")
     with db.transaction():
-        old, _ = _original(case_id, source_id)
+        old, _ = original(case_id, source_id)
     with imports.original_again(old) as new_id, db.transaction():
-        old, request = _original(case_id, source_id)
+        old, request = original(case_id, source_id)
         copied = _copies(case_id, source_id, given)
         for place, way in list(given.items()):
             for copy in copied.get(place, ()):
@@ -153,31 +157,42 @@ def answer(case_id, source_id, answers):
         if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way and place not in confirmed}):
             raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
         kept = {(item["member_path"], item["source_row"]): item["direction"]
-                for item in request.get(import_column_decision.ROWS, ())}
+                for item in request.get(import_column_decision.ROWS, ()) if "direction" in item}
+        others = [item for item in request.get(import_column_decision.ROWS, ()) if "direction" not in item]
         kept = {place: way for place, way in {**kept, **changed}.items() if way}
-        for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
-                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
-                    import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
-            request.pop(key, None)
-        if kept:
-            request[import_column_decision.ROWS] = [
-                {"member_path": path, "source_row": row, "direction": way}
-                for (path, row), way in sorted(kept.items())]
-        now = imports._now()
-        # The first reading of the original: one that no answer replaced yet.
-        request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, source_id)
-                                                         if request.get(import_column_decision.ANSWERING) else source_id)
-        request.update({imports.REREAD_REPLACES_KEY: source_id, imports._CODE_IDENTITY_KEY: imports.code_identity(),
-                        imports._COMMITTED_AT_KEY: now.isoformat(), import_column_decision.ANSWERING: [
-                            [path, row, changed[path, row]] for path, row in sorted(changed)]})
-        imports.require_replacement({**old, "import_id": new_id}, request, bind=True)
-        db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
-                  columns_json,request_json,stage,attempt,owner_token,created_at,updated_at,source_state)
-                values (?,?,?,?,?,?,?,?,?,?,?,'parsing',1,?,?,?,'retained')""",
-             [new_id, *(old[key] for key in ("case_id", "surface", "filename", "suffix", "sha256", "size_bytes", "mode",
-                                             "mapping_json", "columns_json")),
-              imports._json(request), imports.OWNER_TOKEN, now, now])
-        db.x("delete from import_upload_staging where import_id=?", [new_id])
+        replace(old, new_id, request, others + [{"member_path": path, "source_row": row, "direction": way}
+                                                for (path, row), way in sorted(kept.items())],
+                [(path, row, changed[path, row]) for path, row in sorted(changed)])
+    return started(case_id, new_id)
+
+
+def replace(old, new_id, request, rows, given):
+    """Inside a write: the import that reads the original of ``old`` again with the answers ``rows``. ``given``: what was
+    just said, as (member, source row, direction), None where one was taken back and "" where it is no direction."""
+    for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
+                imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
+                import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
+        request.pop(key, None)
+    if rows:
+        request[import_column_decision.ROWS] = rows
+    written_at = imports._now()
+    # The first reading of the original: one that no answer replaced yet.
+    request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, old["import_id"])
+                                                     if request.get(import_column_decision.ANSWERING) else old["import_id"])
+    request.update({imports.REREAD_REPLACES_KEY: old["import_id"], imports._CODE_IDENTITY_KEY: imports.code_identity(),
+                    imports._COMMITTED_AT_KEY: written_at.isoformat(), import_column_decision.ANSWERING: [
+                        list(place) for place in given]})
+    imports.require_replacement({**old, "import_id": new_id}, request, bind=True)
+    db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
+              columns_json,request_json,stage,attempt,owner_token,created_at,updated_at,source_state)
+            values (?,?,?,?,?,?,?,?,?,?,?,'parsing',1,?,?,?,'retained')""",
+         [new_id, *(old[key] for key in ("case_id", "surface", "filename", "suffix", "sha256", "size_bytes", "mode",
+                                         "mapping_json", "columns_json")),
+          imports._json(request), imports.OWNER_TOKEN, written_at, written_at])
+    db.x("delete from import_upload_staging where import_id=?", [new_id])
+
+
+def started(case_id, new_id):
     threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
     return {"import_id": new_id, "started": True, "case_id": str(case_id)}
 

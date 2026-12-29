@@ -181,6 +181,33 @@ def due(text):
     return bool(re.search(r"计费|进货(?!款)|应[交缴](?!款)", text or "")) and not re.search("退|返|冲|沖|撤", text)
 
 
+_TRADE = (("came", re.compile(r"(?:收货|到货|入库)(?!款)")), ("bought", re.compile(r"(?:进货|购货)(?!款)")),
+          ("went", re.compile(r"(?:发货|出货|出库)(?!款)")), ("sold", re.compile(r"(?:销售|销货)(?!款|收入|收款|回款)")),
+          ("paid", re.compile(r"(?:付款|付货款|支付货款)(?!人|方|账|帐|户|行|码)")),
+          ("received", re.compile(r"(?<!代)收款(?!人|方|账|帐|户|行|码)|回款|收货款")))
+
+
+def trade(text):
+    """Whether the row names goods that came or went, or the money for them; None where it names both or a return."""
+    if not text or re.search("退|返|冲|沖|撤", text):
+        return None
+    found = {name for name, words in _TRADE if words.search(text)}
+    return found.pop() if len(found) == 1 else None
+
+
+def traded(rows, moved):
+    """Whether goods stand on one sign and the money for them on the other, each at least twice and nearly always so: a
+    running account with a supplier or a customer. 进货 on money paid and a customer's 付款 on money received are what a
+    bank prints too, so against that way round only words that name the goods themselves count."""
+    told = Counter((fact.get("trade"), moved[fact["row"]] > 0) for fact in rows if fact.get("trade") and moved.get(fact["row"]))
+
+    def stands(names, side):
+        ours, others = sum(told[name, side] for name in names), sum(told[name, not side] for name in names)
+        return ours >= 2 and ours > 4 * others
+    return any(stands(goods, True) and stands((money,), False) or stands(goods[:1], False) and stands((money,), True)
+               for goods, money in ((("came", "bought"), "paid"), (("went", "sold"), "received")))
+
+
 def says(text):
     """What the row's words say of its money: "out" (spent, paid), "in" (wages, a receipt), "lent" (what is owed on a
     loan rises by it), "back" (it falls by it) or None."""
@@ -244,7 +271,9 @@ def agreed(rows, moved):
     read the other way round, the table would deny every one of its classes."""
     told = Counter((fact["kind_way"] == "in") == (moved[fact["row"]] > 0) for fact in rows
                    if fact.get("kind_way") and not fact.get("reversal") and moved.get(fact["row"]))
-    return told[True] >= 2 and not told[False]
+    # A payment (付款) lowers a debt to a supplier as it lowers money held; only spending raises the one and lowers the other.
+    spent = any(fact.get("card_kind") == "spent" and (moved.get(fact["row"]) or 0) < 0 for fact in rows)
+    return spent and told[True] >= 2 and not told[False] and rows[0].get("titled") != PARTY and not rows[0].get("owed")
 
 
 def exported(rows):
@@ -256,8 +285,9 @@ def exported(rows):
 
 
 def unshown(facts, outcomes, bases, apart, movements):
-    """[(rows, {row: how its balance moved})] of the tables whose directions rest on the balance or a sign alone, and
-    that show nowhere that the balance is money held. ``apart``: the tables something else is asked or known of."""
+    """[(rows, those of each own account without proof, {row: how its balance moved})] of the tables whose directions
+    rest on the balance or a sign alone, and that show nowhere that an account's balance is money held: what one account
+    shows proves nothing of another. ``apart``: the tables something else is asked or known of."""
     found, regions = [], defaultdict(list)
     for fact in facts:
         if fact["status"] != "other" and _region(fact) not in apart:
@@ -269,11 +299,16 @@ def unshown(facts, outcomes, bases, apart, movements):
         if not read:
             continue
         moved = _moved(rows, movements(rows))
-        signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
+        resting, both = {fact["row"] for fact in read}, any(fact["sign"] == "-" for fact in rows)
+        signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if both else {}
         # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        if not held(rows, moved) and not agreed(rows, {**signs, **moved}) and not (signs and exported(rows) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(rows, {**signs, **moved})):
-            found.append((rows, moved))
+        books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book)
+                 and not held(book, moved) and not agreed(book, {**signs, **moved})
+                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved})
+                         and not traded(book, {**signs, **moved}))]
+        if books:
+            found.append((rows, books, moved))
     return found
 
 
@@ -316,6 +351,15 @@ def ledger_side(text):
     """Whether a heading or a flag names a side of a ledger (借方, Credit) and not which way money went."""
     text = _plain(text)
     return bool(_LEDGER_SIDE.search(text)) and not _SAYS_WAY.search(text)
+
+
+_KEPT, _TAKEN = (re.compile(rf"{words}(?:$|[)）\]】])") for words in ("存入?", "(?:支取|取出?)"))
+
+
+def says_sides(income, expense):
+    """Whether both money headings add the holder's own word to the ledger's side: 贷方发生额_存 beside 借方发生额_取."""
+    income, expense = _plain(income), _plain(expense)
+    return all(own.search(text) and not other.search(text) for own, other, text in ((_KEPT, _TAKEN, income), (_TAKEN, _KEPT, expense)))
 
 
 def names_credit(cells):
@@ -397,6 +441,14 @@ def _books(facts):
     for fact in facts:
         found[_book(fact)].append(fact)
     return found
+
+
+def _accounts(rows):
+    """The rows of a table by the own account whose balance they move."""
+    found = defaultdict(list)
+    for fact in rows:
+        found[fact["own"], fact["card"]].append(fact)
+    return list(found.values())
 
 
 def _sides(rows):
@@ -527,6 +579,11 @@ def mirrored(facts, movements):
                     told[(moved[fact["row"]] > 0) == (_way(fact) == "in")] += 1
             keys = {(fact["path"], fact["row"]) for fact in rows}
             agree, oppose = told[True], told[False]
+            if all(fact.get("says_sides") for fact in rows):
+                # Its headings say whose side they mean; only balances that move the other way leave that open.
+                if oppose > agree:
+                    waits.append((WAITS[BOOK], rows, moved))
+                continue
             sides, words = _sides(rows), {fact.get("card_word") for fact in rows}
             debt = not own and (titled in {CARD, SHOPS} or rows[0].get("balance_kind") in {"owed", "unclear"} or words >= {"spent", "repaid"}
                                 or titled != DIARY and sides["debit"] >= 2 and sides["debit"] == sides.total())

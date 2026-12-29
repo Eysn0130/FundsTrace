@@ -35,4 +35,27 @@
     return fallback == null ? '—' : currency(fallback, code);
   }
   root.FundsMoney = Object.freeze({ cents, format, count, currency, totals });
+
+  /* A payment's time, or the first or last of several, as every page writes it. A midnight without an offset proves
+   * the day alone (time_precision.day_only): the original writes only a date, or its clock was not read. Of the days
+   * `written_midnights` the original writes the midnight itself (time_precision.written_midnights). */
+  function day(row, field = 'trade_time') {
+    const bare = row?.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row?.[field] || '')?.[1];
+    return bare && !row.written_midnights?.includes(bare) ? bare : null;
+  }
+  function text(row, field = 'trade_time') {
+    return day(row, field) ?? String(row?.[field] || '').replace('T', ' ');
+  }
+  /** From the first to the last. A clock alone stands behind the dash only where both ends of one day have one. */
+  function span(row, first, last) {
+    const from = text(row, first), to = text(row, last);
+    if (!from || !to || from === to) return from || to;
+    return `${from} — ${from.length > 10 && to.length > 10 && from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to}`;
+  }
+  /** The time one side of a hop check compared: `name` is credit or debit. A day compared alone says so, unless the
+   * original writes its midnight out (analytics.show_check_midnights). */
+  function compared(check, name) {
+    return `${check[`${name}_time`] || '未确定'}${check[`${name}_written_midnight`] ? ' 00:00:00' : check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}`;
+  }
+  root.FundsTime = Object.freeze({ day, text, span, compared });
 })(typeof globalThis === 'undefined' ? self : globalThis);

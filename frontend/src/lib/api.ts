@@ -3,7 +3,9 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { CommitStarted, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
+import type { CommitStarted, ImportAnswersRequest, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
+
+import type { Certainty } from './certainty';
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status?: number, public failureKind?: string) { super(message); }
@@ -62,7 +64,7 @@ async function download(path: string, filename: string, signal?: AbortSignal): P
 export const api = {
   cases: (signal?: AbortSignal) => request<CaseList>('/cases', { signal }),
   /** Each case's count of transactions as currently determined. A service without it answers the plain list. */
-  caseCounts: (signal?: AbortSignal) => request<{ items: { id: string; flow_count?: number | null }[] }>('/cases?with_counts=true', { signal }),
+  caseCounts: (signal?: AbortSignal) => request<{ items: { id: string; flow_count?: number | null; certainty?: Certainty | null }[] }>('/cases?with_counts=true', { signal }),
   createCase: (name: string, signal?: AbortSignal) => request<Case>('/cases', { ...json({ name }), signal }),
   stats: (id: string, signal?: AbortSignal) => request<CaseStats>(`${casePath(id)}/stats`, { signal }),
   flows: (id: string, filters: FundsFlowFiltersV1, signal?: AbortSignal) => {
@@ -153,6 +155,8 @@ export const api = {
     request<RowDirectionPage>(`${casePath(id)}/row-directions?page=${page}`, { signal }),
   answerRowDirections: (id: string, sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal) =>
     request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/row-directions`, { ...json(body), signal }),
+  answerImport: (id: string, sourceId: string, body: ImportAnswersRequest, signal?: AbortSignal) =>
+    request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/answers`, { ...json(body), signal }),
   importSignedAmounts: (id: string, sourceId: string, memberPath: string, signal?: AbortSignal) =>
     request<ImportSignedAmountReview | null>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/review/signed-amounts?${new URLSearchParams({member_path:memberPath})}`, {signal}),
   importFundsReport: (id: string, sourceId: string, query: FundsReportQueryV1, signal?: AbortSignal) =>
@@ -205,5 +209,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'caseCounts' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'caseCounts' | 'answerImport' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

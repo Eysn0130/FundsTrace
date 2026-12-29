@@ -38,7 +38,7 @@ from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat, transaction_time
+from app import same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -1962,6 +1962,7 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
             record = positions[row["_source_row"]]
             preview.update(source_member=record["member_path"], source_row=record["source_row"],
                            source_record_no=record["record_no"])
+        _preview_midnights(result["preview"], rows, positions)
     if table_plan is not None or plan is not None:
         active_plan = table_plan or plan
         if active_plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES and not preserve_staging:
@@ -1978,6 +1979,36 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
     # Detach only the response metadata, never the parser's full rows/staging.
     # In-process callers must not mutate a sealed plan through this result.
     return deepcopy(result)
+
+
+def _preview_midnights(previews, rows, positions):
+    """time_precision.show_midnights for the rows of a preview, before their table is in the case.
+
+    Another clock of their column is looked for among the first thousand rows; past them the day stands alone."""
+    def locator(row):
+        details = positions[row["_source_row"]]["details"]
+        return {"time_evidence": details.get("source_time_evidence"),
+                "time_evidence_limited": details.get("source_time_evidence_limited")}
+
+    def table(row):
+        record = positions[row["_source_row"]]
+        return record["member_path"], record["details"].get("sheet")
+
+    def bare(row):
+        stamp = transaction_time.text(row.get("trade_time"))
+        return row.get("trade_time_utc") is None and transaction_time.written(stamp) != stamp
+    waiting = {}
+    for preview, row in zip(previews, rows):
+        for column in time_precision.midnight_columns(locator(row)) if bare(row) else ():
+            waiting.setdefault((*table(row), column), []).append(preview)
+    for row in islice(rows, 1000) if waiting else ():
+        if row.get("trade_time") is None or bare(row):
+            continue
+        for column in time_precision.other_clock_columns(locator(row)):
+            for preview in waiting.pop((*table(row), column), ()):
+                preview["written_midnights"] = [preview["trade_time"][:10]]
+        if not waiting:
+            return
 
 
 def _table_summary(plan, filename=None):
@@ -4388,6 +4419,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     receipt["table_summary"]["export_limit_suspects"] = cut
                 if limits := export_limits.query_limits(session["case_id"], import_id):
                     receipt["table_summary"]["query_limits"] = limits
+            if request.get(import_column_decision.ROWS):
+                from . import import_answers
+                import_answers.write(session["case_id"], import_id, request)
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -4609,7 +4643,9 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+    # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
+    with table_structure_reading.reading(False, days=True):
+        return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
@@ -5803,9 +5839,10 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
     # Only this already bounded page is projected. Original record values and
     # frozen receipt counts remain in their existing provenance contracts.
     flow_ids = list({row["flow_id"] for row in rows if row["flow_id"] is not None}) if include_preview else []
-    previews = ({row["id"]: preview_flow(row) for row in db.q_raw(
-        "select * from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, flow_ids])}
-        if flow_ids and limit is not None else {})
+    flows = db.q_raw("select * from flows where case_id=? and id in (select unnest(?::bigint[]))",
+                     [cid, flow_ids]) if flow_ids and limit is not None else []
+    time_precision.show_midnights(cid, flows)
+    previews = {row["id"]: preview_flow(row) for row in flows}
     return [{**{k: r[k] for k in ("record_no", "member_path", "source_row", "record_key", "disposition", "reason_code")},
              "details": {**json.loads(r["details_json"]),
                  **({bank_single_postings.PROOF_FIELD: r["current_single_proof"]} if r["current_single_proof"] else {}),
@@ -5907,9 +5944,12 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 when self_account=payee_account then 'in' end way from flows
                 where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
                 [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            from . import import_answers
             for item in items:
                 if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
                     item['row_direction'] = choice
+                if (whose := import_answers.account_choice(item['details'])) is not None:
+                    item['table_account'] = whose
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}
