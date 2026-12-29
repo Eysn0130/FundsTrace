@@ -334,8 +334,9 @@ def _read_facts(case_id):
     source, decided = "select * from effective_flows where case_id=?", {}
     with db.raw_rows(funds_projection.totals_cte(source) + """
             select id,_funds_rank,fact_status,fact_event_id,observation_count,fact_time_pending,fact_pair_pending,
-                fact_rep_id,fact_amount,fact_currency from _funds_ranked
-            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending""",
+                coalesce(fact_rep_id,case when fact_status='unresolved' then id end) fact_rep_id,fact_amount,fact_currency,fact_joined,fact_rest from _funds_ranked
+            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending
+                or fact_joined or fact_amount is distinct from amount""",
             [case_id]) as facts:
         for fact in facts:
             decided[fact.pop("id")] = fact if fact["_funds_rank"] == 1 else None
@@ -372,9 +373,13 @@ def _fact_row(record, fact, entities, texts):
            "observation_count": fact["observation_count"] if fact else 1}
     if fact:
         row["observation_amount"] = record["amount"]
-        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending"):
+        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending", "fact_joined", "fact_rest"):
             if fact[field]:
                 row[field] = fact[field]
+        if fact["fact_rest"]:
+            # What a payment's receipts leave uncovered did not reach the account its row names.
+            record = {**record, "payee_account": None, "payee_name": None, "raw_payee_account": None, "payee_display_account": None}
+            row["payee_account"] = row["payee_name"] = None
         if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
             row["fact_rep_id"] = fact["fact_rep_id"]
     for field in (*transaction_time.FIELDS, "own_transfer"):
@@ -1117,8 +1122,10 @@ def _account_outliers(flows, sigma, top, subjects):
             if not acct:
                 continue
             x = feats[acct]
-            x["cnt"] += 1
             x["total"] += a
+            if f.get("fact_joined") and f.get("fact_rest"):
+                continue  # A fee inside a payment is money of the account, no payment more.
+            x["cnt"] += 1
             x["amts"].append(a)
             hour = str(f.get("trade_time_wall", f.get("trade_time")) or "")[11:13]
             # A date-only record has no hour; its stored midnight is not a night trade.

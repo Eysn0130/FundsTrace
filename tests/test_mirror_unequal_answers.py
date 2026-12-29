@@ -7,7 +7,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from app import canvas_totals, confirmed_totals, db, funds_projection
+from app import analytics, canvas_totals, confirmed_totals, db, funds_projection
 from test_mirror_unequal import ASKED, DAY, FEE, FOURTH, MINUTE, PAYEE, PAYER, THIRD, book, got, paid, questions
 
 ALL = "select * from effective_flows where case_id=?"
@@ -26,6 +26,7 @@ def counted(case, ids):
     funds, fields, _ = funds_projection.summaries(source, params, unique=True)
     rows, loaded = funds_projection.from_rows(case, db.q_raw(source, params))
     assert loaded == funds and funds_projection.transaction_fields(rows) == fields
+    assert db.q_raw(funds_projection.cte(source) + "select * from selected_facts order by id", params) == rows
     assert funds_projection.summary(source, params) == funds and funds_projection.summary(source, params, selected=True) == fields
     graph, ledger = funds_projection.graph_summaries(source, params)
     assert graph[3, None, None] == funds and ledger[3, None, None] == fields
@@ -78,6 +79,14 @@ def test_one_payment_counts_by_its_receipts_and_what_they_leave(client, make_cas
     after_out = profile(client, case, PAYER)
     assert D(after_out["out_amt"]) == made <= D(before_out["out_amt"])
     assert after_out["cnt"] == before_out["cnt"] - (before[0] - after[0])
+    snapshot = analytics.run_all(case, {})["source_snapshot"]
+    assert (snapshot["flows"], snapshot["amount_totals"]) == (now["flows"], now["amount_totals"])
+    assert snapshot["certainty"]["open"]["cnt"] == 0 and snapshot["certainty"]["confirmed"]["cnt"] == now["flows"]
+    rows = analytics.load_flows(case)
+    assert funds_projection.transaction_fields(rows) == {
+        "cnt": now["flows"], "total": now["amount_totals"][0]["amount"], "amount_totals": now["amount_totals"]}
+    assert sum(row["amount"] for row in rows if row["payer_account"] == PAYER) == made
+    assert sum(row["amount"] for row in rows if row["payee_account"] == PAYEE) == received
     listing = client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()
     assert listing["amount_totals"] == now["amount_totals"]
 

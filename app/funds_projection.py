@@ -427,7 +427,8 @@ def cte(source_sql, *, include_ids=False, scope=None, unique=False, totals=False
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
-            case when observation_count>=2 then fact_rep_id end fact_rep_id
+            -- A receipt that covers its payment's row is the record kept, though no fold names it.
+            case when observation_count>=2 then coalesce(fact_rep_id,case when fact_status='unresolved' then id end) end fact_rep_id
         from _funds_ranked where _funds_rank=1{theirs}
     ), ordinary_facts as (select * from selected_facts),
     listed_facts as (
