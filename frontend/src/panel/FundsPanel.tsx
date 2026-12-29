@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
-import { formatMoney, displayTime, displayTradeTime } from '../lib/format';
+import { formatMoney, displayTime, displayTimeBound, displayTradeTime } from '../lib/format';
 import { certainPart, comparing, nextLook, OpenPart } from '../lib/certainty';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
@@ -291,7 +291,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
             收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
-        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
+        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
       </section>
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}

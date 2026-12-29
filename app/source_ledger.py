@@ -1689,7 +1689,7 @@ def _answered_rows(case_id):
 
 
 def _open_rows(case_id):
-    from . import table_import, table_structure_reading
+    from . import table_import, table_structure_reading, time_precision
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     # A payment the table prints twice waits once, at its first print.
     asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
@@ -1701,6 +1701,8 @@ def _open_rows(case_id):
             select r.source_id,r.record_no,r.member_path,r.source_row,s.filename,a.currency,
                 json_extract_string(r.details_json,'$.{QUESTION}') question,
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
+                json_extract_string(r.details_json,'$.sheet') sheet,
                 json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
@@ -1710,8 +1712,12 @@ def _open_rows(case_id):
     # A row read before these facts were written, or whose facts do not read, is listed without an amount.
     facts = [open_facts(row["facts"]) or {"amount": None, "account": None} for row in found]
     owners = _stream_owners(case_id, {row["account"] for row in facts} - {None})
+    # Where the row's own cell writes midnight beside other clocks of its column, the file states it.
+    columns = [{(row["source_id"], row["member_path"], row["sheet"], column) for column in time_precision.midnight_columns(
+        {"time_evidence": row["clocks"], "time_evidence_limited": row["clocks_limited"]})} for row in found]
+    clocked = time_precision.clocked_columns(case_id, set().union(*columns))
     items = []
-    for row, stated in zip(found, facts):
+    for row, stated, midnights in zip(found, facts, columns):
         question, clocks = json.loads(row["question"]), json.loads(row["clocks"] or "{}").get("values", ())
         clocks = [clock for clock in clocks if clock["role"] in ("transaction", "unspecified")]
         times = {clock["wall_clock"] or clock["raw"] for clock in clocks}
@@ -1722,8 +1728,8 @@ def _open_rows(case_id):
                       "amount": None if stated["amount"] is None else format(Decimal(stated["amount"]), ".2f"),
                       "account": owners.get(stated["account"]), "trade_time": time,
                       # As a file for a reader states it: an unknown time of day by its day alone.
-                      "written_time": time and transaction_time.written_cell(
-                          time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None)),
+                      "written_time": time and (time if midnights & clocked else transaction_time.written_cell(
+                          time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None))),
                       "note": question["reason"],
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items

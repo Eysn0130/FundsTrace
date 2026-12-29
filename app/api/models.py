@@ -264,6 +264,9 @@ class PreviewFlow(ContractModel):
     trade_time_original: str | None = None
     trade_time_offset: str | None = None
     trade_time_basis: Literal["utc", "unqualified"] = "unqualified"
+    # The day of a midnight the payment's own clock cell writes out beside other clocks of its column: a screen
+    # shows it. Its time of day stays unproved wherever payments are compared (time_precision.written_midnights).
+    written_midnights: list[str] = Field(default_factory=list)
     payer_name: str
     payer_account: str
     payer_bank: str

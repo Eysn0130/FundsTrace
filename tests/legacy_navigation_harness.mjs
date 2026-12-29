@@ -3812,6 +3812,9 @@ test('a payment without a proved clock shows its day and never midnight as a tim
   assert.equal(shown({ trade_time: '2026-01-02T00:00:00' }), '2026-01-02 时刻未证');
   assert.equal(shown({ trade_time: '2026-01-02 09:30:05' }), '2026-01-02 09:30:05');
   assert.doesNotMatch(shown({ trade_time: '2026-01-02T00:00:00+08:00', trade_time_utc: '2026-01-01T16:00:00Z' }), /时刻未证/);
+  // The original writes this midnight beside other clocks of its column; of another day the row says nothing.
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00', written_midnights: ['2026-01-02'] }), '2026-01-02 00:00:00');
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00', written_midnights: ['2026-01-03'] }), '2026-01-02 时刻未证');
   assert.equal(shown({ trade_time: null }), h.run('fmtTime(null)'));
   const cell = h.run("flowTimeCell({ trade_time: '2026-01-02 00:00:00' })");
   assert.match(cell, /2026-01-02<\/span>.*时刻未证/);

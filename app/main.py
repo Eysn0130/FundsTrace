@@ -36,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
-from . import canvas_investigation, case_derivation, counterparty, evidence_resolution, pages_beside
+from . import canvas_investigation, case_derivation, counterparty, evidence_resolution, pages_beside, time_precision
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, photo_files, photo_name, require_case
 from . import license as lic
 from .services import imports as import_service
@@ -705,6 +705,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
         events = event_resolution.summary(case_id)
         source_ledger.decorate(case_id, rows)
+        time_precision.show_midnights(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
@@ -1128,7 +1129,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             clause_params += point_params
             # A point inside a day has reached, but does not prove, its records with no proved time of day;
             # nor does any point those of the day the window ends inside.
-            from . import time_precision
             # Read from the whole canvas: a filter does not decide which records without an account are undrawn.
             unsettled = time_precision.unsettled(
                 case_id, view.until, f"select f.* from ({canvas_source}) f where true" + (" and (" + time_clause + ")" if time_clause else ""),
@@ -1207,6 +1207,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     for row in funds_projection.observation_edges(case_id, source, params):
         elsewhere[(row["payer_account"], row["payee_account"])].append(row["id"])
         counted_on[(row["payer_account"], row["payee_account"])].add((row["rep_payer"], row["rep_payee"]))
+    time_precision.show_edge_midnights(case_id, edges)
     for edge in edges:
         # DISTINCT has no order. Keep multi-line summaries stable on reread
         # (including undo) without sorting the underlying observations.
@@ -2185,6 +2186,8 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
         row["book"] = "self" if row["self_account"] == acct else "counter" if row["self_account"] else ""
         if for_review and (not own or row["book"] != "self") and row.get("context_relation") in {"before", "after"}:
             row["context_relation"] = "unordered"
+    if not for_review:  # The review marks its rows as it decorates them.
+        time_precision.show_midnights(case_id, [f, *rows])
     result = {"anchor": f, "side": side, "account": acct, **window}
     from . import analysis_snapshot
     result["analysis_revision"] = analysis_snapshot.revision(case_id)
@@ -3392,6 +3395,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         _check_canvas_membership(case_id, canvas_id, membership_digest)
         _check_tracing_current(case_id, canvas_id)
         rows, pending = _tracked_export_data(case_id, canvas_id)
+        time_precision.show_midnights(case_id, rows)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
         from . import source_ledger
