@@ -1,15 +1,15 @@
 WEBVTT
 
 00:00:00.000 --> 00:00:05.700
-Right-click the receiving
-account to see transactions.
+Right-click the receiving account
+to see transactions.
 
 00:00:05.700 --> 00:00:11.000
 FT-8046 shows two credits and three debits.
 
 00:00:11.000 --> 00:00:16.800
-Right-click the edge and choose
-去向 for outgoing payments.
+Right-click the edge
+and choose 去向 for outgoing payments.
 
 00:00:16.800 --> 00:00:22.800
 Select the May 7 payment of CNY 12,430.86.
@@ -18,12 +18,12 @@ Select the May 7 payment of CNY 12,430.86.
 Use it as the start of the trace.
 
 00:00:27.200 --> 00:00:32.600
-The path is uncertain. A yellow
-dot opens two items for review.
+The path is uncertain.
+A yellow dot opens two items for review.
 
 00:00:32.600 --> 00:00:38.100
-Open the trace review and
-inspect the original record.
+Open the trace review
+and inspect the original record.
 
 00:00:38.100 --> 00:00:42.000
 The amount matches row 8 in 北仓运费.csv.

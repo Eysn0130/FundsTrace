@@ -37,7 +37,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 - `00:00` O leitor offline abre a nota de abril, com citações de sete documentos fictícios.
 - `00:07` O grafo de conhecimento mostra os itens ligados diretamente à nota.
 - `00:11` De volta à nota, um link leva às regras de cobrança do frete.
-- `00:16` Ao selecionar a cláusula sobre tarifa noturna e manuseio, o trecho original aparece à direita.
+- `00:16` Selecione a cláusula sobre a tarifa noturna e os serviços de carga e descarga. O trecho original aparece à direita.
 - `00:23` A tela passa do trecho à página original e amplia a cláusula.
 - `00:28` Das 22h às 5h do dia seguinte, o valor de 745 CNY por viagem inclui carga e descarga.
 
@@ -92,7 +92,7 @@ Capturas da janela inteira em sequência. O programa de teste salva a nota fict�
 [Ver os cinco cliques duplos · 26 s](assets/meeting.mp4?raw=1) · [Imagem em tamanho real](assets/warehouse-centre.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/meeting.vtt?raw=1)
 
 - `00:00` O grafo de frete começa com 16 contas fictícias e 17 relações direcionadas. Clique duas vezes em FT-3917.
-- `00:03` Ficam a conta e as cinco que negociaram diretamente com ela. FT-3917 pagou 14.291,65 CNY a FT-8046 e 5.100,10 CNY a FT-9381. Clique duas vezes em FT-8046.
+- `00:03` Ficam seis contas ao todo. Cinco delas têm transferências diretas com FT-3917. FT-3917 pagou 14.291,65 CNY a FT-8046 e 5.100,10 CNY a FT-9381. Clique duas vezes em FT-8046.
 - `00:08` A tela mostra quatro contas, com FT-8046 no centro. A linha 16 registra um pagamento de 3.340,96 CNY a FT-8603 em 9 de maio. Clique duas vezes em FT-8603.
 - `00:12` Duas setas chegam a FT-8603 pela esquerda. A segunda vem de FT-9381. A linha 18 registra 4.240,27 CNY em 11 de maio. Volte por essa seta.
 - `00:17` Clique duas vezes em FT-9381. Agora aparecem cinco contas. No alto, à esquerda, FT-3917 também fez um pagamento para essa conta. Clique duas vezes em FT-3917.
