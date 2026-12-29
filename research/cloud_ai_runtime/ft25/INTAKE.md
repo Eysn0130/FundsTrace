@@ -225,3 +225,59 @@ python3 -B "$P/ft25/intake_build.py" verify "$revision" "$receipt" "$expected" "
 The second verification needs both private builds. This check has
 no model or queue results. Wait for the independent reader before
 running the complete comparison.
+
+## V7 observation and public readback
+
+The [private observer](intake_observe.py) reconstructs all burst
+permissions, challenges and credit counts from the closed process
+receipts, including the initial cold lookup, one issue per physical
+submission and revocation of all 13 owners. The Rust controller
+validates the live process ancestry during the trial. Offline readers
+can check its recorded binding and the complete source and executable
+pins. They cannot recreate a live process check. Worker addresses,
+local clock origins, boot values and challenges stay private.
+
+The [public comparator](intake_compare.py) verifies each 133-ticket
+timeline. The cold lookup uses its own origin. Every other duration
+starts at the common burst arrival. An issued permit must precede
+submission. Each deferred permit must fall inside the preceding owner
+callback and its submission must follow completion. Source wait runs
+from arrival to submission, including permit wait. The remaining
+budget is rounded down. Host readback ends at the verified controller
+reply. Supervisor queue, native and preflight durations are nested
+inside elapsed time. Per-request waits can overlap and must never
+be added to the total wall measurement.
+
+A null response means an observed busy refusal. Missing history fails
+validation. Compare every delivered rank, citation, response, normalized
+vector hash and token count against all twelve registered historical
+calls. Compare lexical vector hashes across positions independently.
+Charge drift and keep the denominator. Join by owner and position in
+that owner's queue when reversing order. For each index owner count
+other index completions before its first service or between successive
+returns, even when its next job is still held at source. Report the
+largest such interval and the completion counts separately. A busy
+response earns no successful latency. All times include the actual
+policy waits and all rejected work in the arm cost.
+
+```sh
+set -eC
+for test in spec host build compare
+do
+  python3 -B "$P/ft25/test_intake_${test}.py"
+done
+revision=$(git rev-parse HEAD)
+# Launch the four registered positions in order once, as above.
+out="$R/ft25/intake.public"
+python3 -B "$P/ft25/intake_compare.py" publish "$R" "$revision" "$approved" > "$out"
+expected=$(sha256sum "$out" | cut -d ' ' -f1)
+python3 -B "$P/ft25/intake_compare.py" verify "$out" "$revision" "$approved" "$expected"
+```
+
+For public verification use the published hash, checkout, binary
+and file independently. The command above tests local round trip.
+The first synthetic fixture imported the worker field list from the
+wrong host module. Only the fixture changed. The [eight observer
+checks](test_intake_compare.py) now pass alongside fourteen schedule,
+build and host checks. The eleven producer identities and twelve old
+calls validate. No V7 live trial credit at this checkpoint.

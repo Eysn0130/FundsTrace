@@ -25,18 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M74 Verify reverse queue order and retain ambiguous Lite results
-Verified parent b2d91a6878981101100bf375c2b851bf15489be3.
-M22 four arms, 22/24 correct in each strategy. Same missed pair,
-4.0726 vs 5.1233 correct jobs/min with memory and queue regressions.
-Five controls. See RESULTS.md. V2 Lite six actual embedding batches,
-3/3 target sources present, 0/3 unique. No authority. Fourteen checks.
-Keep first v1 refusal, earlier timeouts, cuts and mixed denials.
-See ft25/KNOWLEDGE.md. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
-Only qwen_profiles active on M22. Wait for closure and check every
-profile including failures. Then current-binary faults and dialogue,
-pilot, commit public freeze before fresh blind collection, V6 and V7.
-Complete independent V7 observer. Retain builds and no hardware runs.
+### M75 Verify V7 admission receipts independently
+Verified parent 4612c700cd75d342b6cdcf5cf463f8beebc100ea.
+M64 controller d1da9c4c51f65902b0e00567db9ec4c484190e49.
+Build and trial commands in ft25/INTAKE.md. Twenty-two checks pass,
+including the corrected synthetic fixture import. Private and public
+observers are offline. No V7 live work yet. M74 mixed and Lite
+evidence preserved, including refusals, misses and ambiguous matches.
+Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787 adds no runtime input.
+Only qwen_profiles active on M22. After exit read all attempts, keep
+failures, run current M22 lifecycle, faults, dialogue and session
+checks. Pilot then publish fresh commitment before blind collection.
+Collect V6 and V7 in order. Preserve original timeouts and cuts,
+mixed denials and all prior builds. No hardware runs.
 
 ## Permanent priority · ordinary Windows laptops
 
