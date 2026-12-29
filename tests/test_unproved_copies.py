@@ -2,12 +2,14 @@
 own numbers in every form, a number on one row beside a counterparty on the other, and an original that cannot be read.
 Each case is a couple of accounts of its own. Synthetic files only."""
 from datetime import timedelta
+from decimal import Decimal
 from itertools import product
 from pathlib import Path
 
 import pytest
 
 from app import account_identity, db, same_side_pairs
+import test_folder_evidence as folder
 from test_near_times import DAY, PEER, account, book, brought, counted, payment
 
 HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,交易流水号,余额"
@@ -202,6 +204,106 @@ def test_one_number_of_the_banks_own_under_two_own_numbers_of_one_table_is_asked
     other = [{**row, "at": f"{row['at']:%Y-%m-%d}" if late is None else row["at"] + late} for row in rows]
     brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), other, "none")})
     assert len(questions(case)) == 5
+
+
+def test_five_equal_facts_alone_never_lose_a_payment(client, make_case):
+    """One run of a bank pays two new accounts of a holder alike, under one number: second, amount, direction, balance and
+    number are one, and the payments are two. Each counts and is asked, unless two rows name two payers."""
+    case, couples, said = make_case("five facts"), {}, []
+    for index, (days, balance, payer) in enumerate(product((1, 6), ("the amount", "running up"), ("one", "none", "two"))):
+        one, other = account(index), twin(index)
+        rows = [payment(DAY + timedelta(days=30 * turn, seconds=11 * turn), 1500 + index, (1500 + index) * (1 if balance == "the amount" else turn + 1),
+                        str(815_000_000_000_000_000 + 7_919_000_033 * (100 * index + turn)), "" if payer == "none" else PEER, "贷") for turn in range(days)]
+        again = [{**row, "peer": "6000990000000999"} if payer == "two" else row for row in rows]
+        listed = (lines(one, rows) + lines(other, again)).split("\n")[1:]
+        couples[one] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
+        said += [(one, (days, 0 if payer == "two" else days)), (other, (days, 0))]
+    brought(client, case, couples)
+    assert counted(case) == dict(said)
+
+
+def dealings(kind, count, index):
+    """The rows two numbers of one table share, for ``test_only_the_holders_own_dealings_prove_one_book``."""
+    held, rows = {"opening": 70123 + index, "both ways": 70123 + index, "swept": 0}.get(kind, 0), []
+    for turn in range(count):
+        out = kind in ("both ways", "own payments", "swept", "one party paid") and turn % 2 == 1
+        amount = rows[-1]["amount"] if out and kind == "swept" else 5000 + index + (turn if kind == "the amount" else 0) if kind in ("wages", "the amount", "still") else 1500 + index + 13 * turn - 700 * out
+        held += -amount if out else amount
+        peer = f"60009900000000{400 + (turn if kind == 'own payments' else 1 if out else 0) % 13:05}"
+        rows.append(payment(DAY + timedelta(days=turn, seconds=11 * turn), amount, amount if kind == "the amount" else 5000 if kind == "still" else held,
+                            str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)), peer, "借" if out else "贷"))
+    return rows
+
+
+# A batch may do all of these to two accounts of one holder; the last two it cannot.
+BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", "one party paid")
+OWN = ("own payments", "both ways")
+
+
+def test_only_the_holders_own_dealings_prove_one_book(client, make_case):
+    """What one table lists under two numbers of one holder, alike in every cell. Two accounts one batch pays alike look so,
+    however many rows there are: each counts, and is asked (ruling of 2026-12-29). Payments to many parties, or balances that do
+    not follow from the amounts, prove one book. The list of accounts and that of transactions say the same."""
+    case, text, said, couples = make_case("batches"), {}, {}, []
+    for index, (kind, count) in enumerate(product(BATCHES + OWN, (12, 40, 110))):
+        one, other, rows = account(index), twin(index), dealings(kind, count, index)
+        listed = "".join(lines(own, rows) for own in (one, other)).split("\n")[1:]
+        text[one] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
+        once = kind == "both ways" or kind == "own payments" and count > 12
+        said[one] = count, 0 if once else count
+        couples.append((one, other, count, once))
+        if not once:
+            said[other] = count, 0
+    brought(client, case, text)
+    told = counted(case)
+    assert {own: told[own] for own in said} == said
+    lists_agree(client, case, [own for couple in couples for own in couple])
+
+
+def lists_agree(client, case, accounts):
+    """The list of accounts gives for each number what its rows in the list of transactions sum to: a row folded into another
+    row of the same number is left out, and one folded into a row of another number stands there with the row it counts as."""
+    items = {}
+    while len(items) < client.get("/api/account-registry", params={"case_id": case}).json()["total"]:
+        items |= {item["account"]: item for item in client.get("/api/account-registry", params={
+            "case_id": case, "with_activity": True, "page": len(items) // 100 + 1, "page_size": 100}).json()["items"]}
+    for own in accounts:
+        rows, page = {}, 0
+        while not page or len(rows) < found["total"]:
+            found = client.get(f"/api/v1/cases/{case}/flows", params={"account": own, "page": (page := page + 1), "page_size": 200}).json()
+            rows |= {row["id"]: row for row in found["items"]}
+        folded = [row for row in rows.values() if row["same_side_role"] == "folded"]
+        assert all(row["same_side_kept_id"] in rows for row in folded), own
+        mine = [row for row in rows.values() if row["self_account"] == own and not (
+            row in folded and rows[row["same_side_kept_id"]]["self_account"] == own)]
+        # A number that is one account with another is listed under that one.
+        told = items.get(own, {"cnt": 0, "in_totals": [], "out_totals": []})
+        sums = [sum(Decimal(row["amount"]) for row in mine if row[side] == own) for side in ("payee_account", "payer_account")]
+        assert told["cnt"] == len(mine), own
+        assert [sum(Decimal(total["amount"]) for total in told[side]) for side in ("in_totals", "out_totals")] == sums, own
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["account table first", "account table last"])
+def test_a_card_and_its_account_are_one_book_by_the_account_table(client, make_case, last):
+    """The account table writes the two numbers as card and account: five equal facts are one payment, few or many."""
+    for kind, count in (("the amount", 1), ("the amount", 3), ("wages", 24), ("own payments", 40)):
+        case, own, card, rows = make_case(f"{kind} {count}"), account(1), "6222021001116245702", dealings(kind, count, 1)
+        def table_of_accounts():
+            stated = folder.table("account", [folder.account(own, card)])
+            sent = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("accounts.zip", folder.archive([
+                ("SYN-R1/Synthetic bank账户信息.csv", stated),
+                ("scope.csv", folder.table("task", [{"请求单号": "SYN-R1", "银行名称": "Synthetic bank"}]))]))})
+            assert folder.complete(client, case, sent.json())["stage"] == "done"
+        if not last:
+            table_of_accounts()
+        text = [line for number in (own, card) for line in lines(number, rows).split("\n")[1:]]
+        brought(client, case, {own: "\n".join([HEAD + ",本方户名", *(line + ",合成户" for line in text)])})
+        if last:
+            table_of_accounts()
+            assert account_identity.wait_idle(60)
+        assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == count, (kind, count)
+        assert same_side_pairs.undecided_count(int(case)) == 0, (kind, count)
+        lists_agree(client, case, (own, card))
 
 
 def two_books(rows, clock, numbers):

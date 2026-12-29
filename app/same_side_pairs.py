@@ -81,7 +81,8 @@ from .services.import_posting_overlap import vector_relation
 # two rows of one moment of which one names the number and the other the counterparty.
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
-POLICY = "same-side-pending-v27"
+# v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
+POLICY = "same-side-pending-v28"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1066,14 +1067,16 @@ def _half_timed(case_id, bank=None):
 def _two_numbers(case_id):
     """``(full, partial, rows)``: one posting that one table lists under several own numbers of one holder.
 
-    Coordinator ruling of 2026-12-24, 18:17: a few rows alike do not make two numbers one account, but a row alike in
-    the second, direction, amount, balance and transaction number is one posting, however few there are; the numbers
-    stay two accounts. ``full``: these. ``partial``: where one of the five is not written (a zero balance says nothing
-    either, nor do leading zeros), the time is no second, the holder is not written, or the balances show two postings
-    (``_moved_in_both``): each counts, and is asked beside one it may be. So does each where the counterparty is not
-    surely one, and two counterparties are two postings nobody asks about (``account_identity.same_party``, 2026-12-26):
-    money may pass through two accounts of a holder in one second. Two holders are never one. Numbers read as one
-    ledger are left to ``account_identity``.
+    Coordinator ruling of 2026-12-29, 12:52Z, in place of that of 2026-12-24: a row alike in the second, direction,
+    amount, balance and transaction number is one posting only where the two numbers are proved to be one book
+    (``same`` or ``account_identity.ONCE``), or the case writes them as card and account (``written_as_one``). One run
+    of a bank may pay two new accounts of a holder one amount under one number, and both then hold that amount.
+    ``full``: the rows of such a book. ``partial``: the others, and where one of the five is not written (a zero
+    balance says nothing either, nor do leading zeros), the time is no second, the holder is not written, or the
+    balances show two postings (``_moved_in_both``): each counts, and is asked beside one it may be. So does each
+    where the counterparty is not surely one, and two counterparties are two postings nobody asks about
+    (``account_identity.same_party``, 2026-12-26): money may pass through two accounts of a holder in one second. Two
+    holders are never one. Numbers read as one ledger are left to ``account_identity``.
     """
     from . import account_identity, table_structure_reading, time_precision
     from .services import import_reprints
@@ -1287,14 +1290,13 @@ def _two_numbers(case_id):
     verdicts = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
         "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])} if groups else {}
 
+    as_one = account_identity.written_as_one(case_id, sorted({legs[flow_id]["own"] for group in groups for flow_id in group.values()})) if groups else set()
+
     def open_pair(one, other):
-        """Whether what the case holds of the two accounts leaves a row they both list open: something speaks against one
-        book, or neither the row names a counterparty nor the books are known for one."""
-        verdict = verdicts.get(tuple(sorted((legs[one]["own"], legs[other]["own"]))))
-        if verdict in ("same", account_identity.ONCE):
-            return False
-        return account_identity.speaks_against(verdict) or not any(
-            counterparty.given(legs[one][field], name=field == "other_name") for field in ("other", "other_name"))
+        """Whether the two accounts are not proved to be one book, nor written as one: five equal facts alone prove nothing."""
+        pair = tuple(sorted((legs[one]["own"], legs[other]["own"])))
+        return (verdict := verdicts.get(pair)) not in ("same", account_identity.ONCE) and (
+            frozenset(pair) not in as_one or account_identity.speaks_against(verdict))
 
     for index, group in enumerate(groups):
         first, *others = sorted(group.values(), key=order.get)

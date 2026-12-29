@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v9``).
+"""Which identifiers name one ledger (``ledger-identity-v10``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -50,7 +50,9 @@ from . import account_keys, balance_chain, counterparty
 # v7 (2026-12-28; v6 was a candidate that did not join): records that stay apart part a leg, they do not keep all its records apart (``ledger_parts``). Midnight is
 #     a day however written, and the balances around a day or a minute tell one posting from two (``_two_within``).
 # v9 (2026-12-29): an original that cannot be read is no proof that two copies of one book differ (``UNREAD_CELLS``).
-POLICY = "ledger-identity-v9"
+# v10 (the same day): what one table lists under two numbers is one book only by what a payer's batch to two accounts does
+#     not explain (``_own_book``), or where the case writes the two as card and account.
+POLICY = "ledger-identity-v10"
 
 
 class Bar(NamedTuple):
@@ -899,7 +901,26 @@ def _alike_stretch(left, right):
     return False
 
 
-def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch):
+def _unexplained(legs):
+    """Those of ``legs``, one book in the order of time, whose balance says more than its amounts. A book that starts from
+    nothing, or was emptied, leaves balances that follow from what came since: two new accounts paid alike have them too."""
+    legs = sorted((leg for leg in legs if leg.balance is not None and leg.amount), key=lambda leg: leg.clock[1])
+    nothing = min((leg.clock[1] for leg in legs if not leg.balance or not _before(leg)), default=None)
+    return [leg for leg in legs if (nothing is None or leg.clock[1] < nothing) and leg.balance != leg.amount]
+
+
+def _own_book(matched, sides):
+    """Whether the rows two listings share are the dealings of one holder, and not what a batch may pay to two accounts
+    alike (ruling of 2026-12-29): many amounts paid to several counterparties (``PAID_AMOUNTS``), or dealings both ways
+    (``_kin_book``) whose balances the amounts alone do not explain in either listing (``_unexplained``)."""
+    paid = [leg for leg in matched if leg.direction < 0 and leg.amount]
+    if _amounts(paid) >= PAID_AMOUNTS and len(_sides(paid)[1]) >= PAID_PARTIES:
+        return True
+    told = [{(leg.clock, leg.direction, leg.amount, leg.balance) for leg in _unexplained(side)} for side in sides]
+    return _kin_book([leg for leg in matched if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
+
+
+def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False):
     """Whether one table lists one book under two own numbers, so that a row both state counts once: the verdict, or
     None where this does not show it. Whether the two numbers are one account as well is another question (``Copies.own``).
 
@@ -915,6 +936,8 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
     both, or without numbers ``STILL_ROWS`` rows at as many seconds (2026-12-26).
     ``proved``: the rule for two files finds one book, so balances of rows without a transaction number, or with a counter, count as well;
     alone they do not, for wages paid in batches move two accounts alike. ``batch``: which numbers the case shows to name one.
+    ``stated``: the case writes the two numbers as card and account of one book (``written_as_one``); without that the rows
+    have to show the holder's own dealings (``_own_book``).
     """
     # The cell as the table writes it, a word too: here it is one table's, and ``posted_apart`` reads it so.
     def written(leg):
@@ -965,7 +988,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
           and all(one.counter == other.counter for one, other in pairs)
           and (same_cells is None or (alike := same_cells()) is not False)):
         bar = "row_for_row"
-    if bar is None:
+    if bar is None or not stated and not _own_book(matched, (left, right)):
         return None
     # A word is no number here: standing once in each list, it makes no two payments one.
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
@@ -1409,6 +1432,31 @@ def _related(one, other):
         return True
     return (long.isdigit() and len(short) >= NUMBER_STEM and 0 < len(long) - len(short) <= NUMBER_TAIL
             and long.startswith(short))
+
+
+def written_as_one(case_id, keys):
+    """The pairs of ``keys`` the case writes as one book: a card and the account a row of a statement, or the account table,
+    writes beside it, or two cards of that account. A card written beside two accounts tells neither."""
+    held = defaultdict(set)
+    for row in _query("""select distinct own_card card,own_account account from flow_source_cards where case_id=? and own_card<>own_account
+            and coalesce(own_account,'')<>'' and (own_card in (select unnest(?::varchar[])) or own_account in (select unnest(?::varchar[])))
+        union select distinct said->>'$.card',said->>'$.account'
+            from (select json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
+                  join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
+                  where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
+            where said->>'$.role'='account'""", [case_id, keys, keys, case_id]):
+        card, account = (account_keys.full_number(row[name] or "") for name in ("card", "account"))
+        if card and account and card != account:
+            held[card].add(account)
+    books = defaultdict(set)
+    for card, accounts in held.items():
+        if len(accounts) == 1:
+            books[account := min(accounts)] |= {card, account}
+    whole = defaultdict(set)
+    for key in keys:
+        whole[account_keys.full_number(key)].add(key)
+    return {frozenset(pair) for numbers in books.values()
+            for pair in combinations(sorted({key for number in numbers for key in whole.get(number, ())}), 2)}
 
 
 def _named_apart(case_id, pairs):
@@ -2051,6 +2099,7 @@ def _joined(case_id, withheld):
     kindred = {pair for pair in pairs if _related(*pair) and tables.get(pair[0], {}).keys().isdisjoint(tables.get(pair[1], {}))}
     kindred -= _named_apart(case_id, kindred)
     in_batches = batches(case_id, _shared_numbers(case_id, keys))
+    one_by_table = written_as_one(case_id, keys)
 
     def batch_of(left, right, legs, numbers, days=None):
         """Those of ``numbers`` that name a batch: what a third own number of the case writes beside them (``names_batch``)."""
@@ -2164,7 +2213,8 @@ def _joined(case_id, withheld):
                 ours, theirs = legs.get(left, ()), legs.get(right, ())
                 batch = partial(batch_of, left, right, ours)
                 listed_as = partial(_listed, ours, theirs, lambda: same_cells(flows, left, right),
-                                    lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch)
+                                    lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch,
+                                    stated=frozenset((left, right)) in one_by_table)
 
                 def in_table(proved=False):
                     if (told := listed_as(proved=proved)) is None or told.status == "same":
