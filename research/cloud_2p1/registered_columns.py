@@ -8,13 +8,13 @@ from .lifecycle import check
 from .verify import require
 
 
-def measure(client):
+def previews(client, tasks):
     from app.services.decisions import import_queue, import_proofs
     from test_decisions_import_proofs import _proof_binding
     from . import mapping
 
     observations = {}
-    for name, original in examples.statements().items():
+    for name, original in tasks.items():
         # Keep a new case for each question to avoid transferring prior suggestions.
         case = check(client.post("/api/cases", json={"name": "direction-"+name}))["id"]
         base = f"/api/v1/cases/{case}"
@@ -40,6 +40,12 @@ def measure(client):
         observations[name] = item
         print(name, item["accepted"], item["direction_mapped"], item["baseline"], item["candidate"],
               file=sys.stderr, flush=True)
+    require(observations.keys() == tasks.keys(), "preview inventory")
+    return observations
+
+
+def measure(client):
+    observations = previews(client, examples.statements())
     require(observations.keys() == oracle.IMPORT.keys(), "preview coverage")
     for name, expected in oracle.IMPORT.items():
         observed = observations[name]

@@ -15,13 +15,18 @@ from .lifecycle import check, snapshot
 from .verify import require
 
 
-def export(window):
+def export(window, *, extra_peers=None):
     from test_proven_destinations import A, B, C, D, E, NAMES
     from test_trace_proof_grades import HEADER
     peers = {"SYN-S": B, "SYN-Y": C, "SYN-Z": D, None: ""}
+    if extra_peers:
+        require(not peers.keys() & extra_peers.keys(), "overwritten peer")
+        peers.update(extra_peers)
     records = [HEADER]
     prior = "" if window.opening is None else money(window.opening)
-    records.append(",".join(["2026-04-13 09:00:00", A, NAMES[A], E, NAMES[E], "出", "1.00",
+    from datetime import date, timedelta
+    previous = date.fromisoformat(window.rows[0].clock[:10]) - timedelta(days=1)
+    records.append(",".join([str(previous)+" 09:00:00", A, NAMES[A], E, NAMES[E], "出", "1.00",
                              window.currency, prior, "转账"]))
     for i, row in enumerate(window.rows):
         peer = peers[row.peer]
@@ -52,7 +57,7 @@ def receipt(client, case, anchor):
     return observed
 
 
-def exercise(client, key, window):
+def exercise(client, key, window, *, extra_peers=None):
     # A duplicated ID also changes the manifest. Test the more specific
     # evidence before the general mismatch. Never silently repair either.
     if len({r.id for r in window.rows}) != len(window.rows):
@@ -64,7 +69,7 @@ def exercise(client, key, window):
     from test_cross_source_support import register, cold_reopen, withdraw
     from test_proven_destinations import graph, trace
 
-    blob, own, peers = export(window)
+    blob, own, peers = export(window, extra_peers=extra_peers)
     case = check(client.post("/api/cases", json={"name": "trace-"+key}))["id"]
     source = register(client, case, ("matching.csv", blob), timeout=180)
     check(client.post("/api/main-accounts", json={"case_id": case, "account": own}))
@@ -106,7 +111,7 @@ def exercise(client, key, window):
         result["visible"] = [links.get(str(ident), "prior") for ident in detail["candidate_ids"]]
         before = receipt(client, case, anchor)
         if not unresolved:
-            request = conditional.request(case, own, window.currency, physical)
+            request = conditional.request(case, own, window.currency, physical, day=window.rows[0].clock[:10])
             measured = conditional.read(client, request)
             bound = {**request, "expected_revision": measured["revision"]}
             result["principal"] = balance_conflict.assess(measured, request, window, links)

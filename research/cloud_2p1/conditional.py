@@ -14,9 +14,9 @@ def units(value):
     return int(major)*100 + int(minor)
 
 
-def request(case, own, currency, physical):
+def request(case, own, currency, physical, *, day="2026-04-14"):
     return {"case_id": str(case), "account": own, "currency": currency,
-            "start": "2026-04-14T00:00:00", "end": "2026-04-14T23:59:59",
+            "start": day+"T00:00:00", "end": day+"T23:59:59",
             "source_flow_id": physical[3]["flow_id"],
             "target_flow_ids": [physical[n]["flow_id"] for n in sorted(physical) if n > 3]}
 
