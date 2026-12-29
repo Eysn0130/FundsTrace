@@ -14633,35 +14633,56 @@ def _party_uses(candidates):
     return next((item["party_uses"] for item in candidates.get("trade_time", ()) if "party_uses" in item), {})
 
 
+def _one_name(name, other):
+    """Whether two names a row writes may be one: alike but for spaces and signs, or what one shows of the other."""
+    left, right = _party_name_key(name), _party_name_key(other)
+    return left == right or len(name) == len(other) and all(one == two or "*" in (one, two) for one, two in zip(name, other))
+
+
 def _with_stated_parties(row, candidates, uses):
     """(the candidates of this row with the columns the user named as the other party's, {column: why the answer leaves
     the row open}). Such a column fills what the columns a rule reads leave blank in the row and never takes their
-    place. A row the answer cannot read for sure keeps its question: another number read beside it, two numbers in one
+    place. A cell the answer cannot read for sure fills nothing and keeps its question: another number or another name
+    read beside it, or in another column answered so, two numbers in one
     cell, words in a column of accounts, or a table that writes payer and payee."""
     from .account_keys import spelling_key
-    added, left = {}, {}
+    stated, added, left = [], {}, {}
     for index, use in uses.items():
         if use == "none" or not _states_someone(text := _text(_value(row, {"index": index}))):
             continue
-        number, name = ("", text) if use == "name" else _party_parts(text) or ("", "")
+        parts = _party_parts(text)
+        number, name = parts or ("", "")
         if use == "account" and name and not number and re.fullmatch(r"[A-Za-z*_./@\- ]*\d[\w*./@\- ]*", name, re.A):
             number, name = name, ""  # In a column of accounts a short one or a letter code is a number too.
-        if not number and (use == "account" or not name) or any(
-                candidates.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name")):
+        if use == "name":
+            number, name = "", name or text  # Filled as it stands; only the name in it is compared.
+        if (not (number or use != "account" and name)
+                or any(candidates.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name"))):
             left[index] = None
             continue
-        read = [value for field in ("counter_account", "counter_card") for item in candidates.get(field, ())
-                if _states_someone(value := _text(_value(row, item)))]
-        if number and read and all((spelling_key(value) or value) != (spelling_key(number) or number) for value in read):
+        # A part is read from the cell where the cell writes more than it.
+        stated.append((index, number, "" if use == "account" else name, {} if use == "name" else {
+            field: {"party_part": place} for place, field in enumerate(("counter_account", "counter_name")) if parts[place] and parts[place] != text}))
+
+    def written(fields):
+        return [value for field in fields for item in candidates.get(field, ()) if _states_someone(value := _text(_value(row, item)))]
+    numbers, names = written(("counter_account", "counter_card")), written(("counter_name",))
+
+    def one_number(number, other):
+        return (spelling_key(number) or number) == (spelling_key(other) or other)
+    for index, number, name, _part in stated:
+        beside = [item for item in stated if item[0] != index]
+        if (number and (numbers and not any(one_number(number, value) for value in numbers)
+                        or any(item[1] and not one_number(number, item[1]) for item in beside))
+                or name and (names and not any(_one_name(name, value) for value in names)
+                             or any(item[2] and not _one_name(name, item[2]) for item in beside))):
             left[index] = table_amount_sign.PARTY_REASON
-            continue
-        for field, value in (("counter_account", number), ("counter_name", name if use != "account" else "")):
-            if value and not any(_states_someone(_text(_value(row, item)))
-                                 for taken in _LATE_TAKEN[field] for item in candidates.get(taken, ())):
+    for index, number, name, part in stated:
+        for field, value in (("counter_account", number), ("counter_name", name)):
+            if value and index not in left and not written(_LATE_TAKEN[field]):
                 added.setdefault(field, {
                     "index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
-                    "identity_kind": "account", "basis": table_structure_reading.PARTY_BASIS,
-                    **({"party_part": field == "counter_name"} if number and _party_parts(text)[1] else {})})
+                    "identity_kind": "account", "basis": table_structure_reading.PARTY_BASIS, **part.get(field, {})})
     if added:
         candidates = {**candidates, **{field: [*(entry for entry in candidates.get(field, ()) if not _identity_placeholder(_value(row, entry))), item]
                                        for field, item in added.items()}}
@@ -14675,6 +14696,11 @@ def _party_question(row, candidates, unnamed, uses, left):
     cells, reason = [], None
     for index, heading, places in _open_parties(unnamed):
         if index >= len(row) or not _states_someone(text := _text(row[index])) or index in uses and index not in left:
+            continue
+        if left.get(index):
+            # What the answer says of this cell and the row's other cells contradict each other.
+            cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
+            reason = reason or left[index]
             continue
         beside = unnamed if index in uses else candidates
         told = [{_spelling_key(value) or value for field in fields for item in beside.get(field, ())
@@ -14697,7 +14723,7 @@ def _party_question(row, candidates, unnamed, uses, left):
             why = (table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places
                    else table_amount_sign.OPEN_PARTY_REASON)
         cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
-        reason = reason or left.get(index) or why
+        reason = reason or why
     return table_amount_sign.question({f"column_{cell['column']}" for cell in cells[:8]}, cells[:8], reason, field="party") if cells else None
 
 

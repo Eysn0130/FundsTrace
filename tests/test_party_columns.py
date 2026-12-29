@@ -110,6 +110,31 @@ def test_the_answer_fills_and_never_replaces_what_a_rule_reads(client, make_case
     assert booked(client, case, 5) == [(A, "", False), ("", "", False), (A, "", False), (C, "", False), ("无", "", False)]
 
 
+@pytest.mark.parametrize("headings, cells, answers, expected", [
+    # A short number or one that shows its end is an account in a column of accounts, as under 对方账号.
+    (["对方"], [["1234"], ["*0011"], ["账号:" + A], ["虚构店2号"]], {5: "account"}, [("1234", "", 0), ("*0011", "", 0), (A, "", 0), ("", "", 1)]),
+    (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {5: "account", 6: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
+    (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {6: "account", 5: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
+    (["对方单位账号", "往来方信息"], [["虚构甲", "虚构甲"], ["虚构甲", "虚构乙"], ["", "虚构丙"]], {5: "name", 6: "name"},
+     [("", "虚构甲", 0), ("", "", 1), ("", "虚构丙", 0)]),
+    (["对方单位账号", "往来方信息"], [[A, B + " 虚构乙"], [A, "虚构乙"], [A + " 虚构甲", "虚构乙"]], {5: "both", 6: "both"},
+     [("", "", 1), (A, "虚构乙", 0), ("", "", 1)]),
+    (["对方户名", "对方"], [["虚构甲", "虚构乙"], ["虚构甲", A], ["虚构甲", A + " 虚构乙"], ["虚构甲", A + " 虚构甲"], ["虚*甲", A + " 虚构甲"]], {6: "both"},
+     [("", "虚构甲", 1), (A, "虚构甲", 0), ("", "虚构甲", 1), (A, "虚构甲", 0), (A, "虚*甲", 0)]),
+    (["对方账号", "对方"], [[A, B + " 虚构乙"], [A, A + " 虚构甲"], [A, B], ["", B + " 虚构乙"]], {6: "both"},
+     [(A, "", 1), (A, "虚构甲", 0), (A, "", 1), (B, "虚构乙", 0)]),
+    (["对方账号", "对方户名", "对方"], [[A, "虚构甲", B], [A, "虚构甲", "虚构乙"], ["", "虚构甲", A], [A, "", "虚构甲"]], {7: "both"},
+     [(A, "虚构甲", 1), (A, "虚构甲", 1), (A, "虚构甲", 0), (A, "虚构甲", 0)]),
+])
+def test_a_cell_that_contradicts_the_row_fills_nothing_and_asks(client, make_case, headings, cells, answers, expected):
+    case = make_case()
+    view = preview(client, case, as_csv(table(headings, cells)))
+    second = reread(client, case, view, party_columns=[item for column, use in answers.items() for item in says(use, column=column)])
+    assert second.status_code == 200, second.text
+    complete(client, case, second.json(), ready=True)
+    assert booked(client, case, len(cells)) == [(number, who, bool(mark)) for number, who, mark in expected]
+
+
 def test_a_thousand_rows_take_one_answer(client, make_case):
     cells = [[f"60009900000{n:08d}"] if n % 3 == 0 else [f"虚构{'甲乙丙丁戊己庚辛壬癸'[n % 10]}公司"] if n % 3 == 1 else [""] for n in range(1000)]
     case = make_case()
