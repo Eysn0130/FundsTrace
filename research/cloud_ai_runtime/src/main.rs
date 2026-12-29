@@ -157,6 +157,8 @@ struct Runtime {
     workers: HashMap<Role, Worker>,
     next: u64,
     paired: bool,
+    split: u8,
+    joint: bool,
     threads: u8,
     held: bool,
     grace: Instant,
@@ -181,7 +183,8 @@ fn mem() -> Option<(u64, u64)> {
     };
     let anon = field("anon ")?;
     let kernel = field("kernel ")?;
-    Some((total, (anon + kernel) >> 20))
+    let shared = field("shmem ")?;
+    Some((total, (anon + kernel + shared) >> 20))
 }
 fn cpu_ok() -> bool {
     let Ok(c) = fs::read_to_string("/sys/fs/cgroup/cpu.max") else {
@@ -455,6 +458,26 @@ impl Runtime {
             );
         }
     }
+    fn other_mib(&self, used: u64) -> u64 {
+        let charged = self
+            .workers
+            .values()
+            .filter_map(|w| {
+                let pid = w.info.as_ref()?["pid"].as_u64()?;
+                let s = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                s.lines()
+                    .find(|l| l.starts_with("RssAnon:"))?
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum::<u64>()
+            / 1024;
+        used.saturating_sub(charged)
+            .saturating_add(self.reserve_mib)
+    }
+
     fn step(&mut self) {
         self.sweep(None);
         if self.held {
@@ -462,6 +485,12 @@ impl Runtime {
         }
         if self.active.is_none() {
             self.workers.retain(|_, w| w.since.elapsed() < self.idle);
+            if !self.workers.is_empty() {
+                let current: Vec<_> = self.workers.keys().copied().collect();
+                if mem().is_none_or(|(total, used)| !admit(total, self.other_mib(used), &current)) {
+                    self.workers.clear();
+                }
+            }
             if let Some(j) = self.queue.pop(self.grace > Instant::now()) {
                 if self.failures >= 2 {
                     fail(j.id, "circuit_open");
@@ -490,27 +519,34 @@ impl Runtime {
             self.workers.clear();
             return;
         }
-        // No overlap between the two memory groups. Charge a full cold estimate
-        // whenever replacing the group. Unrelated role eviction also limits idle RSS.
-        self.workers.retain(|r, _| roles.contains(r));
+        // Retain at most one additional server, never across the first/review
+        // split. Reserve full cold memory for each, including the physical KV.
+        let joint = self.joint
+            && matches!(roles, [Q] | [E])
+            && self.workers.values().all(|w| w.info.is_some())
+            && admit(total, self.other_mib(used), &[E, Q]);
+        self.workers.retain(|r, w| {
+            if !roles.contains(r) {
+                w.prefix = None;
+            }
+            roles.contains(r) || (joint && [E, Q].contains(r) && w.since.elapsed() < self.idle)
+        });
         if roles.iter().any(|r| !self.workers.contains_key(r)) {
-            let current: u64 = self
-                .workers
-                .values()
-                .filter_map(|w| {
-                    let pid = w.info.as_ref()?["pid"].as_u64()?;
-                    let s = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-                    s.lines()
-                        .find(|l| l.starts_with("RssAnon:"))?
-                        .split_whitespace()
-                        .nth(1)?
-                        .parse::<u64>()
-                        .ok()
-                })
-                .sum::<u64>()
-                / 1024;
-            let other = mem().map(|m| m.1).unwrap_or(total).saturating_sub(current);
-            if !admit(total, other.saturating_add(self.reserve_mib), roles) {
+            if !self.paired && self.workers.values().any(|w| w.info.is_none()) {
+                if self
+                    .workers
+                    .values()
+                    .any(|w| w.info.is_none() && w.since.elapsed() > Duration::from_secs(120))
+                {
+                    self.end("load_timeout");
+                }
+                return;
+            }
+            let Some((limit, now)) = mem() else {
+                self.end("unknown_limit");
+                return;
+            };
+            if !admit(limit, self.other_mib(now), roles) {
                 self.end("insufficient_memory");
                 return;
             }
@@ -520,13 +556,20 @@ impl Runtime {
                 }
                 self.next += 1;
                 let threads = if a.job.lane == Lane::Pair && self.paired {
-                    2
+                    if r == D1 {
+                        self.split
+                    } else {
+                        4 - self.split
+                    }
                 } else {
                     self.threads
                 };
                 match Worker::start(&self.root, r, threads, self.next, self.tx.clone()) {
                     Ok(w) => {
                         self.workers.insert(r, w);
+                        if !self.paired {
+                            break;
+                        }
                     }
                     Err(_) => {
                         self.failures += 1;
@@ -535,6 +578,9 @@ impl Runtime {
                     }
                 }
             }
+        }
+        if roles.iter().any(|r| !self.workers.contains_key(r)) {
+            return;
         }
         if roles.iter().any(|r| self.workers[r].info.is_none()) {
             if roles.iter().any(|r| {
@@ -636,9 +682,12 @@ fn main() {
     let root = PathBuf::from(args.next().expect("external artifact directory"))
         .canonicalize()
         .expect("artifact root");
-    let (paired, threads) = match args.next().as_deref().unwrap_or("serial") {
-        "serial" => (false, 4),
-        "paired" => (true, 4),
+    let mode = args.next().unwrap_or_else(|| "serial".into());
+    let split = if mode == "paired13" { 1 } else { 2 };
+    let joint = mode == "resident";
+    let (paired, threads) = match mode.as_str() {
+        "serial" | "resident" => (false, 4),
+        "paired" | "paired13" => (true, 4),
         "serial2" => (false, 2),
         "serial1" => (false, 1),
         _ => panic!("unsupported CPU mode"),
@@ -681,6 +730,8 @@ fn main() {
         active: None,
         next: 0,
         paired,
+        split,
+        joint,
         threads,
         held: false,
         grace: Instant::now(),

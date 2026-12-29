@@ -103,7 +103,8 @@ def terminal(raw):
 
 
 class Gate:
-    def __init__(self,prompt,source=None,options=None,front=False,active=lambda:True):
+    def __init__(self,prompt,source=None,options=None,front=False,active=lambda:True,final_schema=None):
+        self.final_schema=final_schema
         self.prompt=prompt
         self.source=source
         self.options=options
@@ -116,6 +117,7 @@ class Gate:
         self.events=[]
         self.methods=[]
         self.tools=[]
+        self.exchange=[]
         self.first_ns=None
         self.history=[]
 
@@ -166,7 +168,14 @@ class Gate:
         check(x==expected,'unapproved DSH wire')
         x['messages'][0]=dict(role='user',content=self.prompt)
         x.update(temperature=0,seed=20261122,cache_prompt=False,chat_template_kwargs={'enable_thinking':False})
-        if self.source:
+        withdrawn=bool(self.delivered and self.final_schema is not None)
+        if withdrawn:
+            # Verify the original CLI request first, then remove the exhausted
+            # catalog for the one tool-free final turn. No history is removed.
+            check(self.source and self.pending and len(self.history)==2 and not self.front,'bad withdrawal')
+            del x['tools']
+            x['json_schema']=self.final_schema
+        elif self.source:
             x['parallel_tool_calls']=False
         if self.options:
             x['json_schema']=dict(type='object',properties=dict(choice=dict(type='string',enum=self.options)),
@@ -182,7 +191,7 @@ class Gate:
             self.first_ns=resp['start_ns']+int(min(resp['first_ms'].values())*1e6)
         check(self.active(),'revoked on return')
         text,call,usage=terminal(resp['raw'])
-        self.events.append(dict(native=sha(body.encode()),comparison=sha(encode(compared).encode()),usage=usage,**{k:v for k,v in resp.items() if k not in ('raw','answer','usage')}))
+        self.events.append(dict(native=sha(body.encode()),withdrawn=withdrawn,comparison=sha(encode(compared).encode()),usage=usage,**{k:v for k,v in resp.items() if k not in ('raw','answer','usage')}))
         check(usage['prompt_tokens']+x['max_tokens'] <= (32768 if self.front else 16384),'context')
         if call:
             check(self.source and not self.pending,'unexpected tool')
@@ -212,8 +221,9 @@ class Gate:
                     check(self.active() and self.answer and self.answer==msg['answer'],'terminal mismatch')
                     check((0 if not self.delivered else 1)==len(self.tools),'tool count')
                     return dict(answer=self.answer,ms=(CLOCK()-start)/1e6,events=self.events,
-                                tools=self.tools,first_upstream_ms=(self.first_ns-start)/1e6 if self.first_ns else None,
+                                tools=self.tools,exchange=self.exchange,first_upstream_ms=(self.first_ns-start)/1e6 if self.first_ns else None,
                                 methods=self.methods,delivered=self.delivered)
+                start_request=CLOCK()
                 if msg['path']=='/mcp':
                     status,body=self.mcp(decode(msg['body']),msg['versions'])
                     mime='application/json'
@@ -221,6 +231,7 @@ class Gate:
                     check(msg['path']=='/v1/chat/completions','unknown route')
                     status,body,mime=200,self.chat(msg['body'],ask),'text/event-stream'
                 send(dict(status=status,mime=mime,body=body))
+                self.exchange.append(dict(path=msg['path'],elapsed_ms=(CLOCK()-start_request)/1e6))
         finally:
             if proc.poll() is None:
                 proc.kill()

@@ -107,10 +107,10 @@ def read_run(path,packets,labels):
         interval=min(x['end_ns'] for x in pair)-max(x['start_ns'] for x in pair)
         overlap.append(max(0,interval)/1e6)
         calls.append((max(x['end_ns'] for x in pair)-min(x['start_ns'] for x in pair))/1e6)
-    paired=foot.get('mode')=='paired'
+    paired=foot.get('mode') in ('paired','paired13')
     check(all((v>0)==paired for v in overlap),'overlap mismatch')
-    check(all(v['threads']==dict(paired=2,serial2=2,serial1=1).get(foot.get('mode'),4)
-              for v in workers.values()), 'thread budget')
+    expected={'paired':[2,2],'paired13':[1,3],'serial2':[2,2],'serial1':[1,1]}.get(foot.get('mode'),[4,4])
+    check([workers[r]['threads'] for r in FIRST]==expected, 'thread budget')
     votes=list(zip(*(decisions[r] for r in FIRST)))
     both=sum(a['ok'] and b['ok'] for a,b in votes)
     routed=[gate(a,b) for a,b in votes]

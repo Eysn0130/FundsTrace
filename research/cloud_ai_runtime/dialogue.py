@@ -26,8 +26,9 @@ def payload(history):
         cache_prompt=False,chat_template_kwargs=dict(enable_thinking=False)))
 
 
-def run(root,out,policy,turns=14):
+def run(root,out,policy,turns=14,continuations=1):
     check(policy in ('scoped','uncached'),'policy')
+    check(1<=continuations<=16 and 0<=turns<=64,'test shape')
     enabled=policy=='scoped'
     with Path(out).open('x') as f, Client(root,cache=enabled,stream=True) as c:
         def log(**x):
@@ -77,7 +78,8 @@ def run(root,out,policy,turns=14):
         ha,ca=opening(1,turns)
         hb,cb=opening(2,2)
         ok=ask(a,ha,ca)
-        ok=ask(a,ha,ca,ok)
+        for _ in range(continuations):
+            ok=ask(a,ha,ca,ok)
         ask(b,hb,cb)
         # A-B-A on one server. No prefix can survive execution for B.
         ask(a,ha,ca)
@@ -90,4 +92,4 @@ def run(root,out,policy,turns=14):
 
 
 if __name__=='__main__':
-    run(*sys.argv[1:4],int(sys.argv[4]) if len(sys.argv)>4 else 14)
+    run(*sys.argv[1:4],int(sys.argv[4]) if len(sys.argv)>4 else 14, int(sys.argv[5]) if len(sys.argv)>5 else 1)

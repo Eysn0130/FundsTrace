@@ -30,9 +30,12 @@ def report(root,names):
                   and u['completion_tokens']==t['predicted_n'],'token counts')
             check(b['reuse'] or t['cache_n']==0,'unapproved reuse')
         times=[r['host_ms'] for r in rows]
+        eligible=rows[1:-3]
         correct=sum(r['correct'] for r in rows)
         out[name]=dict(sha256=sha(data),host_first_ms=dist(r['host_first_ms'] for r in rows),
-            host_ms=dist(times),sum_host_ms=round(sum(times),2),turns=len(rows),
+            host_ms=dist(times),continuations=len(eligible),
+            continuation_first_ms=dist(r['host_first_ms'] for r in eligible),
+            continuation_host_ms=dist(r['host_ms'] for r in eligible),sum_host_ms=round(sum(times),2),turns=len(rows),
             correct=correct,correct_chat_turns_per_service_minute=round(60000*correct/sum(times),3),
             answer_diff=[r['job'] for r,b in zip(rows,ref) if r['answer_sha']!=b['answer_sha']],
             cached_tokens=sum(r['timings']['cache_n'] for r in rows),worker=rows[0]['worker'],

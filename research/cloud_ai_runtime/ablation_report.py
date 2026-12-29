@@ -47,7 +47,10 @@ def summarize(root,name):
                 a=choice(role,packets[i],e['raw'])
                 check(e['pid']==w['pid'] and e['request']==ref['request']
                       and e['response']==sha(e['raw'].encode()),'provenance')
+                prior=choice(role,packets[i],ref['raw'])
                 row['events'].append(dict(index=i,response=e['response'],byte_match=ref['response']==e['response'],
+                    choice_match=a['choice']==prior['choice'],confidence_change=a['confidence']-prior['confidence'],
+                    max_probability_change=max(abs(a['probabilities'][k]-prior['probabilities'][k]) for k in a['probabilities']),
                     correct=a['choice']==labels[i]['answer'],ms=round(e['ms'],3),peak_kib=e['peak_kib'],
                     tokens=decode(e['raw'])['usage']))
             row['native_ms']=dist(e['ms'] for e in data)

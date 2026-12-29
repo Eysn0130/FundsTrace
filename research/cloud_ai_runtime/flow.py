@@ -31,7 +31,13 @@ def investigation(packet,first,blind_answer,witness=False):
                 'citation equal to R1, and receipt copied from the page.\n')
         prompt=prefix+encode(dict(options=q['criteria'],first=first,blind=blind_answer))
         source=encode(dict(receipt=stamp(source),original=decode(source)))
-    return Gate(prompt,source=source)
+    final_schema=None
+    if witness=='budget':
+        fields=dict(choice=dict(type='string',enum=list(q['criteria'])),
+                    confidence=dict(type='number',minimum=0,maximum=1),
+                    citation=dict(type='string',enum=['R1']),receipt=dict(type='string'))
+        final_schema=dict(type='object',properties=fields,required=list(fields),additionalProperties=False)
+    return Gate(prompt,source=source,final_schema=final_schema)
 
 
 def stamp(source):
@@ -53,7 +59,7 @@ def run(root,inputs,output,mode,index=2,witness=False):
     packet=decode(Path(inputs).read_bytes())[index]
     src=decode(packet)
     options=src['questions']['choice']['criteria']
-    check(mode in ('direct','serial','paired'),'mode')
+    check(mode in ('direct','serial','paired') and witness in (False,'witness','budget'),'mode')
     with Path(output).open('x') as f, closing(Evidence()) as ledger, ExitStack() as stack:
         def log(**data):
             print(encode(data),file=f,flush=True)
@@ -134,4 +140,4 @@ def run(root,inputs,output,mode,index=2,witness=False):
 
 
 if __name__=='__main__':
-    run(Path(sys.argv[1]),*sys.argv[2:5],int(sys.argv[5]) if len(sys.argv)>5 else 2,sys.argv[6:]==['witness'])
+    run(Path(sys.argv[1]),*sys.argv[2:5],int(sys.argv[5]) if len(sys.argv)>5 else 2,sys.argv[6] if len(sys.argv)>6 else False)

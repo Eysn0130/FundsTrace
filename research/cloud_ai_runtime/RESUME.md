@@ -5,20 +5,24 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M10 Stream verified chat continuations and exercise laptop simulations
-Parent 448f682f21b6f254420fa87e084992c1e8f60f7d. Verify this candidate with git rev-parse HEAD and remote.
-M9 binary plus stream support adee8f62fde08917af807ec948a3bab299d1573318e29e6383d9698d636aea69.
-Native A-B-A and rebind 5/5 correct per arm. One eligible continuation
-hit 630/659 tokens, host first content 28.15 to 2.55 s. All other hits
-zero. Total host service 146.97 vs 120.17 s, TTFT median slightly worse.
-See evidence/dialogue.json. Repeat before generalizing. 13 Rust and 14
-Python tests, Clippy clean. Offline laptop-policy exercised on synthetic
-4 GiB sample only. No Windows, CUDA or Vulkan validation.
-Both dev/flow_direct and flow_serial refused missing source after blind
-abstention. No writes. Separate diagnostic with witness-only receipt
-running dev/witness_direct then witness_serial (session 63873).
-Next capture both failures and new results, compare repeated cache and
-CPU profiles, run long DSH tools and frozen fresh blinded tests.
+### M11 Isolate fresh trials and compare thread and memory profiles
+Parent 9f074a437add68d9d508d5419d5dc6e8bceb6a8f. Verify this candidate with git rev-parse HEAD and remote.
+All 10 judge profiles in evidence/judge_profiles.json. Stock, threads,
+mmap, read, two slots, no continuous batching and forced flash matched
+native bytes. Disabling flash shifted confidence up to 0.047, all eight
+replies differed. No promotion. Slot performance mixed. New paired13
+and joint Q+embedding resident modes require real trials.
+13 Rust, 21 Python tests and Clippy passed. 40 synthetic development
+seeds checked. Capsule probe passed with loopback only. Real Cordis
+registry disposal passed after using plugin fibers instead of ctx.start.
+Second evidence diagnostic witness_direct and witness_serial denied
+a repeated call. Active dev/budget_direct then budget_serial session
+77197 tests tool withdrawal without changing original evidence. Binary
+2c7c47e9c2dbd45c3b34790913db8eb98467e8a3fa2757c68dca4509ef4fe0f8.
+Next run isolated first pilot and paired13, mixed sessions, repeated
+chat, Qwen ablations and ik/mistral CPU probes (verified sources in
+/workspace/ft5/upstream). Freeze final holdout only after the code is
+stable. Finish validation, evidence, limits, recovery and handoff.
 
 ## Permanent priority · ordinary Windows laptops
 
