@@ -461,6 +461,16 @@
             ],
             "title": "Account Count"
           },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -565,6 +575,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency": {
             "anyOf": [
@@ -753,6 +773,108 @@
           "amount_totals"
         ],
         "title": "CaseStats",
+        "type": "object"
+      },
+      "CertainAmount": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "CertainAmount",
+        "type": "object"
+      },
+      "CertainPart": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_totals": {
+            "items": {
+              "$ref": "#/components/schemas/CertainAmount"
+            },
+            "title": "Amount Totals",
+            "type": "array"
+          },
+          "cnt": {
+            "title": "Cnt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cnt",
+          "amount_totals"
+        ],
+        "title": "CertainPart",
+        "type": "object"
+      },
+      "Certainty": {
+        "additionalProperties": false,
+        "description": "What of a counted sum holds whichever way the open questions are answered, and what may still fall away.\nBoth parts add up to it. Neither is stated while the books are being compared, or could not be.",
+        "properties": {
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "pending",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "confirmed",
+          "open"
+        ],
+        "title": "Certainty",
         "type": "object"
       },
       "CleanupRequest": {
@@ -2790,6 +2912,11 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "undecided": {
+            "default": false,
+            "title": "Undecided",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2847,6 +2974,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cnt": {
             "anyOf": [
@@ -6737,6 +6874,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6771,6 +6918,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7574,6 +7731,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7601,6 +7768,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",

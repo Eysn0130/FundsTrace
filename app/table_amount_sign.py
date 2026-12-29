@@ -657,6 +657,8 @@ BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了�
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
 UNREACHED = "unreached_direction"
+# In a counted row's details: the source row of its member whose question decides this row's direction as well.
+DIRECTION_ASKED_BY = "direction_asked_by"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"

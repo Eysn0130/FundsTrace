@@ -38,7 +38,28 @@ class OpenRowTotal(ContractModel):
     amount: Amount | None
 
 
+class CertainAmount(ContractModel):
+    currency: str
+    amount: Amount | None
+    # Its payments, where the sum beside it states them by currency too.
+    count: int | None = None
+
+
+class CertainPart(ContractModel):
+    cnt: int
+    amount_totals: list[CertainAmount]
+
+
+class Certainty(ContractModel):
+    """What of a counted sum holds whichever way the open questions are answered, and what may still fall away.
+    Both parts add up to it. Neither is stated while the books are being compared, or could not be."""
+    state: Literal["settled", "pending", "failed"]
+    confirmed: CertainPart | None
+    open: CertainPart | None
+
+
 class CaseListItem(Case):
+    certainty: Certainty | None = None
     # Present only when asked for (with_counts).
     flow_count: int | None = None
     account_count: int | None = None
@@ -193,6 +214,7 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    certainty: Certainty | None = None
     # The rows among them that count nowhere because their direction is open.
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
@@ -261,6 +283,8 @@ class PreviewFlow(ContractModel):
 
 
 class Flow(PreviewFlow):
+    # Whether it and another payment may be one, or its own row asks something: the question is open.
+    undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -304,6 +328,7 @@ class FlowPage(ContractModel):
     # The filtered range's transactions as currently decided; total counts listed rows.
     cnt: int | None = None
     amount_totals: list[ProjectedCurrencyAmount] | None = None
+    certainty: Certainty | None = None
     total: int
     page: int
     page_size: int
@@ -2184,12 +2209,17 @@ class ImportReportDirectional(ContractModel):
     net_amount: Amount | None
 
 
-class ImportReportSummary(ImportReportDirectional):
+class ImportReportCertain(ImportReportDirectional):
+    in_certainty: Certainty | None = None
+    out_certainty: Certainty | None = None
+
+
+class ImportReportSummary(ImportReportCertain):
     transaction_count: int
     amount: Amount | None
 
 
-class ImportReportAccount(ImportReportDirectional):
+class ImportReportAccount(ImportReportCertain):
     account: str
     account_number: str
     account_numbers: list[str]

@@ -4168,6 +4168,14 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
     return len(undecided_groups(case_id, flow_ids))
 
 
+def waiting_members(case_id, canvas_id):
+    """The records on this canvas that stand in a group nobody has decided."""
+    return {row["flow_id"] for row in db.q_raw("""select m.flow_id from same_side_group_members m
+        join same_side_groups g on g.case_id=m.case_id and g.group_key=m.group_key and not coalesce(g.settled,false)
+        join tracked_flows t on t.case_id=m.case_id and t.flow_id=m.flow_id and t.canvas_id=?
+        where m.case_id=?""", [canvas_id, case_id])}
+
+
 def undecided_groups(case_id, flow_ids=None):
     """The case's groups with an open pair, or those with one among the records an export shows."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})

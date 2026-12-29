@@ -678,8 +678,12 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         from . import analysis_snapshot, event_resolution
         revision = analysis_snapshot.revision(case_id)
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
+        from . import confirmed_totals
+        certain = confirmed_totals.Reading(case_id)
         for row in rows:
             member = memberships.get(str(row["id"]), {})
+            if confirmed_totals.is_open(certain, row["id"]):
+                row["undecided"] = True
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
             for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule"):
@@ -783,9 +787,15 @@ def _profile(case_id: int, account: str):
     for counter in r["top_counterparties"]:
         counter.update(_funds_directional(rollups.get((0, counter["acct"], account), empty),
                                           rollups.get((0, account, counter["acct"]), empty)))
-    r.update(funds_projection.source_directional_fields(sources.get((2, None, account), source_empty), sources.get((1, account, None), source_empty)))
+    incoming, outgoing = sources.get((2, None, account), source_empty), sources.get((1, account, None), source_empty)
+    r.update(funds_projection.source_directional_fields(incoming, outgoing))
+    from . import confirmed_totals
+    whole = sources[(3, None, None)]
+    r.update(confirmed_totals.of_leaf(case_id, account, source, selection, whole, incoming, outgoing) if leaf
+             else confirmed_totals.of_account(case_id, account, whole, incoming, outgoing))
     for counter in r["top_counterparties"]:
         counter.update(funds_projection.source_directional_fields(sources.get((0, counter["acct"], account), source_empty), sources.get((0, account, counter["acct"]), source_empty)))
+    confirmed_totals.of_peers(case_id, account, r["top_counterparties"])
     r["analysis_revision"] = analysis_snapshot.revision(case_id)
     r["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
@@ -1228,7 +1238,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # A partial (delta) read never has one: graph_transfer keeps a frame's
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
-    from . import mirror_pairs
+    from . import confirmed_totals, mirror_pairs, same_side_pairs
     one_sided = delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
     if one_sided:
         traced = {item["anchor_id"] for item in trace_pending}
@@ -1238,9 +1248,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
         # In a time window too: a line marks only the rows this drawing counts.
-        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id))
+        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id)
+                                 | same_side_pairs.waiting_members(case_id, canvas_id))
         _decorate_terminals(case_id, nodes, source, params, dots, traced, waiting)
     _decorate_open_rows(case_id, nodes)
+    confirmed_totals.of_nodes(case_id, source, params, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1294,7 +1306,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
         result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
         # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
-        from . import same_side_pairs
         result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         result["trace_pending"] = trace_pending
         # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
@@ -3000,7 +3011,8 @@ class GraphPdfIn(BaseModel):
 # The facts the canvas copies under a G6 model's ``data`` (collectGraphSnapshot
 # in static/app.js); /api/graph rows carry the same keys on the row itself.
 _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_totals", "out_funds", "in_funds",
-                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
+                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger",
+                    "in_certainty", "out_certainty", "questions_elsewhere")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
                     "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
@@ -3236,7 +3248,24 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
-            source_ledger.question_export_note(case_id, canvas_id, flow_ids)) if text)
+            source_ledger.question_export_note(case_id, canvas_id, flow_ids),
+            _open_money_note(case_id, canvas_id, flow_ids)) if text)
+
+
+def _open_money_note(case_id, canvas_id, flow_ids):
+    """How much of an export's sums is not certain, or that nothing of them is (confirmed_totals)."""
+    from . import confirmed_totals
+    chosen = flow_ids
+    if canvas_id is not None:
+        tracked = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        chosen = tracked if flow_ids is None else tracked.intersection(map(int, flow_ids))
+    if not chosen:
+        return ""
+    state, part = confirmed_totals.open_among(case_id, chosen)
+    if state != "settled":
+        return "各份流水的比对没有完成，笔数和金额尚未确认"
+    return "图中合计含待认定的 " + "、".join(f"{count:,} 笔 {_html_money(None if amount is None else money_string(amount), currency)}"
+                                     for currency, (count, amount) in part.items()) if part else ""
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -3377,6 +3406,14 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         for currency, count in source_ledger.question_counts(
                 source_ledger.open_questions(case_id, [row["id"] for row in original_rows])).items():
             undecided[currency] = undecided.get(currency, 0) + count
+        # What of each currency's sum is certain, and what an open question may take away.
+        from . import confirmed_totals
+        shown = [row["id"] for row in original_rows if not row.get("source_ledger")]
+        certain = confirmed_totals.Reading(case_id)
+        certainty = confirmed_totals.of_records(certain, shown, transactions)
+        if certain.state == "settled" and any(confirmed_totals.is_open(certain, flow_id) for flow_id in shown):
+            for row in rows:
+                row["undecided"] = "待认定" if confirmed_totals.is_open(certain, row["id"]) else ""
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
@@ -3394,9 +3431,21 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": undecided, "open_rows": open_rows}
+                "transactions": transactions, "undecided": undecided, "open_rows": open_rows, "certainty": certainty}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note, question_note=question_note)
+
+
+_CERTAINTY_COLUMNS = ("已确认笔数", "已确认金额", "待认定笔数", "待认定金额")
+
+
+def _certainty_cells(certainty, currency):
+    """A currency's cells of 「资金统计」: what is certain, and beside it what an open question may take away."""
+    if certainty["confirmed"] is None:
+        return dict.fromkeys(_CERTAINTY_COLUMNS, "比对未完成")
+    sure, waiting = ({item["currency"]: item for item in certainty[part]["amount_totals"]}.get(
+        currency, {"count": 0, "amount": "0.00"}) for part in ("confirmed", "open"))
+    return dict(zip(_CERTAINTY_COLUMNS, (sure["count"], sure["amount"], waiting["count"], waiting["amount"])))
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3447,6 +3496,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols["own_transfer"] = "本人账户内划转"
     if snapshot:
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")
+    if any(row.get("undecided") for row in rows):
+        cols["undecided"] = "同笔认定"
     if any(row.get("fact_pair_pending") for row in rows):
         rows = [{**row,
                  "pending_note": "来源记录金额；经济事件结论见分析修订的统一资金投影" if row.get("fact_pair_pending") else ""}
@@ -3487,12 +3538,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             # A currency may hold nothing but rows that wait: no money, still something to decide.
             totals = snapshot["transactions"]
             waiting = sorted(set(snapshot["undecided"]) - {item["currency"] for item in totals})
-            pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
+            pd.DataFrame([{"币种": item["currency"] or "币种待定", **_certainty_cells(snapshot["certainty"], item["currency"]),
+                           "交易笔数": item["count"], "交易金额": item["amount"],
                            "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
                           for item in [*totals, *({"currency": currency, "count": 0, "amount": "0.00", "observations": 0}
                                                   for currency in waiting)]],
-                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
+                         columns=["币种", *_CERTAINTY_COLUMNS, "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).pipe(w.add, "资金统计")
             if snapshot["open_rows"]:
                 pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
@@ -3568,7 +3620,9 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("已导入来源资金语义是否完整", "是" if coverage["financial_interpretation_complete"] else "否"),
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
-            ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
+            ] + ([("已确认与待认定", "已确认是无论待认定的答案如何都成立的笔数和金额；待认定是可能与别的同一笔、答案定下后可能减去的部分。两者相加即交易笔数和交易金额。")]
+                 if (snapshot or {}).get("certainty") else [])
+              + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("原行待判定", question_note)] if question_note else [])
               + ([("解析修订", current_resolution["revision"]),
@@ -3578,6 +3632,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(fname)}"})
+
+
+_ACCOUNT_CERTAINTY_COLUMNS = ("已确认总额", "待认定转出笔数", "待认定转出金额", "待认定转入笔数", "待认定转入金额")
+
+
+def _known_money(value):
+    return None if value is None else money_string(value)
 
 
 def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
@@ -3616,6 +3677,21 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         ) x where coalesce(x.account,'')<>''
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
+    from . import confirmed_totals
+    certain_now = confirmed_totals.Reading(case_id)
+    settled = certain_now.state == "settled"
+    waiting = confirmed_totals.open_by_drawn_account(certain_now, source, [case_id, canvas_id, case_id])
+
+    def certain(node):
+        """What of the two sums is certain, and what an open question may take away of each."""
+        if not settled:
+            return dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS, "比对未完成")
+        got, paid = (part.get(node["currency"], (0, 0)) for part in waiting.get(node["account"], ({}, {})))
+        sums = [node["out_amt"], paid[1], node["in_amt"], got[1]]
+        whole = None if None in sums else sum(map(money_decimal, sums[::2])) - sum(map(money_decimal, sums[1::2]))
+        return dict(zip(_ACCOUNT_CERTAINTY_COLUMNS, (None if whole is None else money_string(whole), str(paid[0]), _known_money(paid[1]),
+                                                     str(got[0]), _known_money(got[1]))))
+
     # An account whose own ledger stops at an export's limit is to be asked for again.
     from .services import export_limits
     incomplete, files = export_limits.incomplete_ledgers(case_id)
@@ -3669,6 +3745,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "转入金额": None if n["in_amt"] is None else money_string(n["in_amt"]),
             "交易总额": None if n["out_amt"] is None or n["in_amt"] is None
                        else money_string(money_decimal(n["out_amt"]) + money_decimal(n["in_amt"])),
+            **certain(n),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
             "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
@@ -3682,7 +3759,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             # No effective transaction and so no currency: the amounts are
             # absent (empty cells, like other missing values), not zero money.
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
-            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
             "首次交易": None, "末次交易": None,
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
@@ -3690,7 +3767,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     for (source_id, member, said), _entry in sorted(files.items()):
         name = originals[source_id] + ("" if member == "table.csv" else f"／{member}")
         out.append({"序号": len(out) + 1, "户名": "", "账号": "（原件未写明账号）", "币种": "",
-                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
                     "首次交易": None, "末次交易": None, "备注": f"{said}（原件 {name}）"})
     return pd.DataFrame(out)
 

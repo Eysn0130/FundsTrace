@@ -3,6 +3,8 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntityPicker, type EntityPickerItem, type EntityPickerSearch } from '../components/EntityPicker';
 import { displayTime, formatMoney } from '../lib/format';
+import { certainPart, comparing, nextLook, OpenPart, type Certainty } from '../lib/certainty';
+import { waitForNextPoll } from '../panel/cancellation';
 import { accountRegistryApi, isAccountPage, isAccountProfile, isAccountSuggestions } from './api';
 import { orderOf } from './types';
 import type { AccountContext, AccountOrder, AccountMutation, AccountPage, AccountProfile, AccountRegistryApi, AccountSource, AccountWorkspaceActions, CurrencyTotal, PhotoCrop, UnresolvedAccountOperation } from './types';
@@ -170,6 +172,26 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
       .finally(() => { if (current && !controller.signal.aborted && !selection.signal.aborted) setProfileLoading(false); });
     return () => { current = false; controller.abort(); };
   }, [api, context.caseId, selectedAccount, selection, revision, reload, key, drafts, active]);
+  // Nothing is confirmed while the books are compared. The list and the account are read again once they are, not under
+  // an action or an open dialog.
+  const compares = active && source === 'flows' && !busy && !cropPreview && !clearIdentity && !clearPhoto && !discardCaseDrafts
+    && (comparing(profile?.certainty) || !!page?.items.some(item => comparing(item.certainty)));
+  useEffect(() => {
+    if (!compares || !api.activity) return;
+    const controller = new AbortController();
+    const watch = async () => {
+      for (let turn = 0; ; turn++) {
+        await waitForNextPoll(nextLook(turn), controller.signal);
+        try {
+          const next = await api.activity!(context.caseId, { source, ...query, pageSize: 30 }, controller.signal);
+          if (controller.signal.aborted) return;
+          if (!next.items.some(item => comparing(item.certainty))) { setReload(value => value + 1); return; }
+        } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
+      }
+    };
+    void watch().catch(() => { /* The page or the case was left. */ });
+    return () => controller.abort();
+  }, [compares, api, context.caseId, source, query]);
 
   useLayoutEffect(() => {
     if (listViewport.current) listViewport.current.scrollTop = 0;
@@ -371,7 +393,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
                   aria-pressed={selected} aria-controls={sourceId + '-details'} disabled={!!busy}
                   title={item.name || undefined} onClick={() => openDetails(item.account)}><strong>{item.name || '未提供户名'}</strong></button></td>
                 <td className="mono">{item.display_account || item.account}</td>
-                {showTotals && <><td className="aw-number">{item.cnt ?? ''}</td><td className="aw-number mono">{moneyList(item.in_totals ?? [])}</td><td className="aw-number mono">{moneyList(item.out_totals ?? [])}</td></>}
+                {showTotals && <><td className="aw-number">{certainPart(item.certainty)?.cnt ?? item.cnt ?? ''}<OpenPart certainty={item.cnt ? item.certainty : undefined} amounts={false} className="aw-open" />{!!item.questions_elsewhere && <small className="aw-open">{elsewhere(item.questions_elsewhere)}</small>}</td><td className="aw-number mono">{sums(item.in_totals ?? [], item.in_certainty, item.in_cnt)}</td><td className="aw-number mono">{sums(item.out_totals ?? [], item.out_certainty, item.out_cnt)}</td></>}
                 <td>{modified ? <span className="aw-modified">有未提交修改</span> : item.id_no ? <span className="mono">{item.id_no}</span> : source === 'identity' && !item.has_flows ? <span className="aw-missing">仅身份对照记录</span> : null}</td>
                 <td>{item.is_main && <span className="aw-main-label">{item.main_source === 'auto' ? '自动' : '手动'}</span>}</td>
                 {showTotals && <td className="mono">{item.tmin || item.tmax ? `${displayTime(item.tmin ?? null).slice(0, 10)} – ${displayTime(item.tmax ?? null).slice(0, 10)}` : ''}</td>}
@@ -403,18 +425,19 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         <section className="aw-identity-editor"><h3><label htmlFor="aw-identity-input">身份证号</label></h3><div><input id="aw-identity-input" aria-label="身份证号" className="mono" maxLength={32} value={identity} disabled={writeBlocked} onChange={event => changeIdentity(event.target.value)} placeholder="15 或 18 位身份证号" /><button className="aw-button" aria-busy={busy === 'identity-set'} disabled={writeBlocked || !dirty || !identityValid(normalizedIdentity(identity))} onClick={() => void mutate({ kind: 'identity-set', account: profile.account, idNo: normalizedIdentity(identity) })}>保存</button></div>{dirty && <p className="aw-editor-note">未提交的修改会随账户保留。<button className="aw-text-button" disabled={writeBlocked} onClick={abandonIdentity}>放弃修改</button></p>}{identity && !identityValid(normalizedIdentity(identity)) && <p className="aw-editor-note">请输入 15 位数字，或 17 位数字加数字 / X。</p>}{profile.id_no && <button className="aw-text-button danger" disabled={writeBlocked} onClick={() => setClearIdentity(true)}>清除身份证号…</button>}</section>
         <section className="aw-main-section"><div><h3>主账号标识</h3>{profile.is_main && <span className="aw-main-badge active">{profile.main_source === 'auto' ? '自动' : '手动'}</span>}</div><div className="aw-main-buttons">{profile.main_source === 'auto' && <button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: true })}>改为手动</button>}<button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked || (!profile.has_flows && !profile.is_main)} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: !profile.is_main })}>{profile.is_main ? '取消主账号' : '设为主账号'}</button></div></section>
         <section className="aw-transactions"><h3>本案交易</h3>
-          <dl className="aw-facts"><div><dt>{profile.cnt == null ? '来源观察' : '交易笔数'}</dt><dd>{profile.cnt ?? profile.funds?.observation_count ?? '—'}</dd></div><div><dt>收入笔数</dt><dd>{profile.in_cnt ?? '—'}</dd></div><div><dt>支出笔数</dt><dd>{profile.out_cnt ?? '—'}</dd></div><div><dt>最早交易时间</dt><dd className="mono">{displayTime(profile.tmin)}</dd></div><div><dt>最晚交易时间</dt><dd className="mono">{displayTime(profile.tmax)}</dd></div></dl>
+          <dl className="aw-facts"><div><dt>{profile.cnt == null ? '来源观察' : '交易笔数'}</dt><dd>{certainPart(profile.certainty)?.cnt ?? profile.cnt ?? profile.funds?.observation_count ?? '—'}<OpenPart certainty={profile.cnt ? profile.certainty : undefined} amounts={false} className="aw-open" /></dd></div><div><dt>收入笔数</dt><dd>{certainPart(profile.in_certainty)?.cnt ?? profile.in_cnt ?? '—'}</dd></div><div><dt>支出笔数</dt><dd>{certainPart(profile.out_certainty)?.cnt ?? profile.out_cnt ?? '—'}</dd></div><div><dt>最早交易时间</dt><dd className="mono">{displayTime(profile.tmin)}</dd></div><div><dt>最晚交易时间</dt><dd className="mono">{displayTime(profile.tmax)}</dd></div></dl>
           <table className="aw-money-table" aria-label="收支合计"><tbody>
-            <tr><th scope="row">收入合计</th><td className="mono">{moneyLines(profile.in_totals, profile.in_cnt)}</td></tr>
-            <tr><th scope="row">支出合计</th><td className="mono">{moneyLines(profile.out_totals, profile.out_cnt)}</td></tr>
+            <tr><th scope="row">收入合计</th><td className="mono">{moneyLines(profile.in_totals, profile.in_cnt, profile.in_certainty)}</td></tr>
+            <tr><th scope="row">支出合计</th><td className="mono">{moneyLines(profile.out_totals, profile.out_cnt, profile.out_certainty)}</td></tr>
           </tbody></table>
+          {!!profile.questions_elsewhere && <p>{elsewhere(profile.questions_elsewhere)}</p>}
           {profile.source_ledger?.count ? <p>另有来源记账 {profile.source_ledger.count} 条：资金影响未确定 {profile.source_ledger.unknown_effect_count} 条，零额 {profile.source_ledger.zero_count} 条，有据抵销 {profile.source_ledger.paired_count} 条。点击查看流水核对原值与来源方向。</p> : null}
         </section>
         {profile.top_counterparties.length > 0 && <section className="aw-transactions"><h3>主要交易对手</h3>
           <table className="aw-money-table aw-peer-table">{profile.top_counterparties.map(item => <tbody key={item.acct}>
             <tr><th scope="rowgroup" colSpan={3}>{item.name || '未提供户名'}<span className="mono">{item.display_account || item.acct}</span></th></tr>
-            <tr><th scope="row">收入</th><td>{item.in_cnt == null ? '—' : `${item.in_cnt} 笔`}</td><td className="mono">{moneyList(item.in_totals)}</td></tr>
-            <tr><th scope="row">支出</th><td>{item.out_cnt == null ? '—' : `${item.out_cnt} 笔`}</td><td className="mono">{moneyList(item.out_totals)}</td></tr>
+            <tr><th scope="row">收入</th><td>{item.in_cnt == null ? '—' : `${certainPart(item.in_certainty)?.cnt ?? item.in_cnt} 笔`}</td><td className="mono">{sums(item.in_totals, item.in_certainty, item.in_cnt)}</td></tr>
+            <tr><th scope="row">支出</th><td>{item.out_cnt == null ? '—' : `${certainPart(item.out_certainty)?.cnt ?? item.out_cnt} 笔`}</td><td className="mono">{sums(item.out_totals, item.out_certainty, item.out_cnt)}</td></tr>
           </tbody>)}</table>
         </section>}
       </>}</aside>
@@ -430,9 +453,13 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
 }
 
 /** Each currency's own total as the service gave it: never added up, and unknown stays unknown. */
-function moneyLines(totals: CurrencyTotal[], count: number | null) {
-  return totals.length ? moneyList(totals) : count === 0 ? '0.00' : '—';
+function moneyLines(totals: CurrencyTotal[], count: number | null, certainty?: Certainty) {
+  return totals.length ? sums(totals, certainty, count) : count === 0 ? '0.00' : '—';
 }
+/** What is certain of a sum, and beside it what a question may take away. */
+const sums = (totals: CurrencyTotal[], certainty: Certainty | undefined, count: number | null | undefined) =>
+  <>{moneyList(certainPart(certainty)?.amount_totals as CurrencyTotal[] | undefined ?? totals)}{!!count && <OpenPart certainty={certainty} className="aw-open" />}</>;
+const elsewhere = (count: number) => `${count.toLocaleString('zh-CN')} 笔可能与其他账户的同一笔，待认定`;
 const moneyList = (totals: CurrencyTotal[]) => totals.map(total => <span key={total.currency}>{total.amount == null ? '—' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>);
 
 function useAbortLifetime(key: string) {

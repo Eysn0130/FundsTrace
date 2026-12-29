@@ -89,8 +89,14 @@ def _case_counts(cid):
             revision = analysis_snapshot.revision(cid)
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
-                                             "undecided_groups": undecided_groups(cid)}
-        return held[1]
+                                             "undecided_groups": undecided_groups(cid)}, fields
+        return _with_certainty(cid, held)
+
+
+def _with_certainty(cid, held):
+    # Whether the comparison of the books stands is not part of a revision.
+    from app import confirmed_totals
+    return {**held[1], "certainty": confirmed_totals.whole_case(cid, held[2])}
 
 
 def list_cases(with_counts=False):
@@ -102,7 +108,7 @@ def list_cases(with_counts=False):
     if with_counts:
         def counts_of(cid):
             held = _COUNTS.get((str(db.DB_PATH), cid))
-            return held[1] if held is not None and held[0] == current.get(cid) else _case_counts(cid)
+            return _with_certainty(cid, held) if held is not None and held[0] == current.get(cid) else _case_counts(cid)
 
         def counts_now(cid):
             try:
@@ -156,7 +162,7 @@ def account_count(case_id):
 
 @analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
-    from app import account_identity, case_derivation, evidence_resolution, event_resolution, funds_projection
+    from app import account_identity, case_derivation, confirmed_totals, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
@@ -189,7 +195,8 @@ def stats(case_id):
                 or waiting > 0 and account_identity.unread(cid) == "pending",
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
-                "amount_totals": fields["amount_totals"], "import_coverage": coverage}
+                "amount_totals": fields["amount_totals"], "import_coverage": coverage,
+                "certainty": confirmed_totals.whole_case(cid, fields, {item["currency"]: item["count"] for item in currency_counts})}
 
 
 TEXT_FIELDS = ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
@@ -269,7 +276,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
-        from app import funds_projection, source_ledger
+        from app import confirmed_totals, funds_projection, source_ledger
         if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
             raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
         conditions += filters
@@ -289,9 +296,13 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
         source_ledger.decorate(cid, rows)
+        certain = confirmed_totals.Reading(cid)
+        certainty = (confirmed_totals.whole_case(certain, selected) if len(conditions) == 1
+                     else confirmed_totals.selected(certain, financial.selection, chosen_params, selected))
+        waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
-            "cnt": selected["cnt"], "amount_totals": selected["amount_totals"],
-            "items": [{**preview_flow(row), "id": str(row["id"]), "case_id": str(row["case_id"]),
+            "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], "certainty": certainty,
+            "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
                        "observation_ids": row.get("observation_ids", [str(row["id"])]),
                        "source_ledger": row.get("source_ledger"),

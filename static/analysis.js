@@ -6,12 +6,22 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const money = (value, currency) => esc(FundsMoney.currency(value, currency));
 const count = value => FundsMoney.count(value);
 // One count and one amount per currency, as currently decided: the same as the case page, canvas and Excel.
-const sourceSummary = stats => [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
-  ...(stats?.amount_totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency))].join(' · ');
+// What is certain comes first; what an open question may take away stands beside it with its number and amount.
+const amountSummary = totals => (totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency));
+const sourceSummary = stats => {
+  const { state = 'settled', confirmed, open } = stats?.certainty || {}, sure = confirmed && open?.cnt;
+  return [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${sure ? '已确认 ' : ''}${count(sure ? confirmed.cnt : stats.flows)} 笔`,
+    ...amountSummary(sure ? confirmed.amount_totals : stats?.amount_totals),
+    ...(sure ? [`待认定 ${count(open.cnt)} 笔`, ...amountSummary(open.amount_totals)] : []),
+    ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
+};
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
-const undecidedNote = item => item.undecided_groups ? `<span class="hint">待认定 ${count(item.undecided_groups)} 组</span>` : '';
+const undecidedNote = item => {
+  const parts = [[item.undecided_groups, '组'], [item.undecided_payments, '笔']].filter(([number]) => number).map(([number, unit]) => `${count(number)} ${unit}`);
+  return parts.length ? `<span class="hint">待认定 ${parts.join('、')}</span>` : '';
+};
 const dimensionValue = row => {
   const dimension = row.dim || row.dimension;
   if (['total', 'avg_amount'].includes(dimension)) return settledMoney(row.value, row.currency) + undecidedNote(row);
