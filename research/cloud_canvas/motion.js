@@ -10,6 +10,12 @@ window.canvasMotion=(()=>{
     return v.length?{count:v.length,median:(v[(v.length-1)>>1]+v[v.length>>1])/2,
       p95:v[Math.ceil(.95*v.length)-1],worst:v.at(-1)}:{count:0};
   };
+  const trace=new MutationObserver(()=>{
+    if (!current?.running) return;
+    const view=state.graphView;
+    current.visits.push([view.hoveredAccount,view.hoveredEdge]);
+  });
+  trace.observe(document.getElementById('graphContainer'),{attributes:true,attributeFilter:['data-graph-hit']});
   const real=window.fetch;
   window.fetch=function(input,...args) {
     if (current && String(input).includes('/api/graph?')) current.query=now();
@@ -43,7 +49,7 @@ window.canvasMotion=(()=>{
   }
   function arm() {
     if (current) throw Error('motion still active');
-    current={canvas:state.graph.get('canvas').get('el'),moves:[],long:[]};
+    current={canvas:state.graph.get('canvas').get('el'),moves:[],long:[],visits:[]};
     lab.begin();
   }
   function drive(id,added) {
@@ -74,7 +80,7 @@ window.canvasMotion=(()=>{
         const long=session.long.filter(t=>t.startTime>=query && t.startTime<finish).map(t=>t.duration);
         const targets={};
         for (const entry of during) targets[entry.target]=(targets[entry.target]||0)+1;
-        measured.motion={span:finish-start,moves:moves.length,targets,initialGuard:session.initialGuard,
+        measured.motion={span:finish-start,moves:moves.length,targets,visits:session.visits,initialGuard:session.initialGuard,
           queryUntilEnabled:session.reenabled!=null?Math.max(0,session.reenabled-query):null,
           range:[Math.min(...moves.map(m=>m.x)),Math.max(...moves.map(m=>m.x))],
           queue:dist(during.map(m=>m.handler-m.start)),twoFrames:dist(during.map(m=>m.end-m.start)),

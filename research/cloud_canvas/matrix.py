@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_wire):
+def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_wire, reuse):
     for i, n in enumerate(sizes):
         arms = ['base','rust'] if i%2==0 else ['rust','base']
         for arm in arms:
@@ -24,6 +24,8 @@ def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_
                 command.extend(['--wasm',str(module)])
                 if served:
                     command.append('--served')
+                    if reuse:
+                        command.append('--reuse')
             with (folder/f'{arm}-{n}.log').open('x') as out:
                 subprocess.run(command,check=True,stdout=out,stderr=subprocess.STDOUT)
 
@@ -38,7 +40,10 @@ if __name__=='__main__':
     cli.add_argument('--motion',action='store_true')
     cli.add_argument('--capture',action='store_true',help='add first-pair diagnostics outside performance runs')
     cli.add_argument('--stable-wire',action='store_true',help='sort every projection for a separate visual control')
+    cli.add_argument('--reuse',action='store_true')
     args=cli.parse_args()
+    if args.reuse and not args.served:
+        cli.error('--reuse requires --served')
     folder=Path(tempfile.mkdtemp(prefix='ft-matched-'))
     print(folder,flush=True)
-    run(folder,args.wasm,args.rounds,args.sizes,args.browser,args.served,args.motion,args.capture,args.stable_wire)
+    run(folder,args.wasm,args.rounds,args.sizes,args.browser,args.served,args.motion,args.capture,args.stable_wire,args.reuse)

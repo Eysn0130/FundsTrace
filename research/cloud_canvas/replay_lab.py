@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import zlib
 
 from PIL import Image,ImageChops
 from playwright.sync_api import sync_playwright
@@ -56,7 +57,7 @@ class Permutations:
         return value
 
 
-def snapshot(page):
+def snapshot(page,surface=False):
     visual=page.evaluate((HERE/'pixels.js').read_text())
     image=Image.open(io.BytesIO(base64.b64decode(visual.pop('png').split(',',1)[1]))).convert('RGBA')
     model=page.evaluate('sceneDigest()')
@@ -66,7 +67,11 @@ def snapshot(page):
       paint:state.graph.get('edgeGroup').get('children').map(c=>edgeKey(c.get('item').getModel())),
       edges:state.graph.getEdges().map(item=>edgeKey(item.getModel()))
     })""")
-    return visual,image,model,order,page.evaluate("sceneDigest(true)")
+    drawing=None
+    if surface:
+        raw=page.evaluate((HERE/'surface.js').read_text())
+        drawing=zlib.compress(raw.encode(),level=1)
+    return visual,image,model,order,page.evaluate("sceneDigest(true)"),drawing
 
 
 def run_arm(browser,args,url,controller,candidate):
@@ -87,26 +92,54 @@ def run_arm(browser,args,url,controller,candidate):
     page.evaluate('()=>{gestures.layout(false);lab.camera();}')
     page.wait_for_timeout(350)
     page.evaluate('n=>auditCanvas(n,false)',args.n)
-    samples={'opening':snapshot(page)}
+    samples={'opening':snapshot(page,args.surface)}
     for phase,added in [('add',True),('remove',False)]:
         controller.arm(phase,candidate)
         receipt=page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)',[args.n+1,added])
         assert receipt['ok'] and controller.selected is None
         page.wait_for_function('([id,a])=>lab.settled(id,a)',arg=[args.n+1,added])
         page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
-        samples[phase]=snapshot(page)
+        samples[phase]=snapshot(page,args.surface)
         page.evaluate('([n,a])=>auditCanvas(n,a)',[args.n,added])
+    if args.roam:
+        for i in [4,args.n//2,args.n-1,0]:
+            account='A'+str(i)
+            page.evaluate('''id=>{
+              const g=state.graph;
+              g.focusItem(g.findById(id),false);
+              applyGraphViewport(true);
+              g.paint();
+            }''',account)
+            page.evaluate('()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
+            assert page.evaluate('id=>gestures.pickNode(id)',account),account
+            samples['focus '+account]=snapshot(page)
     if candidate:
         stats=page.evaluate('canvasDelta')
         assert stats['patches']==2 and not stats['fallbacks'],stats
+        if args.reuse and args.n<8000:
+            print('refresh',stats.get('reuse'),flush=True)
+            assert stats.get('reuse',{}).get('partial'),stats
     assert not errors,errors
     page.close()
     return samples
 
 
 def compare(phase,base,candidate):
-    a,p,m,order,before=base
-    b,q,n,current,after=candidate
+    a,p,m,order,before,raw_before=base
+    b,q,n,current,after,raw_after=candidate
+    drawn=[]
+    if raw_before!=raw_after:
+        left=json.loads(zlib.decompress(raw_before))
+        right=json.loads(zlib.decompress(raw_after))
+        for kind,prev,updated in zip(['node','edge'],left,right,strict=True):
+            for x,y in zip(prev,updated,strict=True):
+                if x==y:
+                    continue
+                changed=[k for k in sorted(x.keys()|y.keys()) if k not in x or k not in y or x[k]!=y[k]]
+                if len(drawn)<3:
+                    key=changed[0]
+                    print(phase,kind,x['id'],changed,str([x.get(key),y.get(key)])[:650],flush=True)
+                drawn.append(x['id'])
     if before!=after:
         names=['key','x','y','size','type','label','fundsLabel','controls','lane','curve','style','labelStyle']
         for kind,left,right in zip(['node','edge'],json.loads(before),json.loads(after),strict=True):
@@ -121,13 +154,14 @@ def compare(phase,base,candidate):
     permutations={k:sum(i!=j for i,j in zip(order[k],current[k],strict=True)) for k in order}
     print(json.dumps(dict(phase=phase,pixels=changed,bounds=diff.getbbox(alpha_only=False),
                           fields=mismatched,modelFields=models,reordered=permutations,
+                          differentDrawables=len(drawn) if raw_before else None,
                           crossings=a['crossings'],candidateCrossings=b['crossings'])),flush=True)
-    return not changed and not mismatched and not models and not any(permutations.values())
+    return not drawn and not changed and not mismatched and not models and not any(permutations.values())
 
 
 def run(args):
     from app import main
-    mount(main.app)
+    mount(main.app,reuse=args.reuse)
     server,thread,url,_=serve(args.n,args.wasm)
     original=main._graph
     controller=Permutations(original,args.reverse)
@@ -151,6 +185,9 @@ if __name__=='__main__':
     cli.add_argument('--n',type=int,default=7999)
     cli.add_argument('--dpr',type=int,default=1,choices=[1,2])
     cli.add_argument('--reverse',action='store_true')
+    cli.add_argument('--surface',action='store_true',help='compare every drawing including offscreen labels')
+    cli.add_argument('--roam',action='store_true',help='also navigate to four regions after the inverse edit')
+    cli.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--browser',default='/usr/bin/chromium')
     args=cli.parse_args()

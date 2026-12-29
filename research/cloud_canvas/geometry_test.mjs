@@ -28,10 +28,17 @@ function touches([l,t,r,b],[owner,x,y,u,v,pad]) {
   return t0<=t1;
 }
 // Independent exhaustive collision search, no spatial hash.
-for (let round=0;round<200;round++) {
+let savedSeed;
+const fine=wasm.placement_choices?.()>=32;
+for (let round=0;round<(fine?240:200);round++) {
+  if (round===200) savedSeed=seed;
   const fixed=Array.from({length:15},()=>rect(random(13000)-2000,random(13000)-2000,400,400));
   const movable=Array.from({length:96},()=>{
     const w=100+random(2800),h=100+random(500),x=random(13000)-2000,y=random(13000)-2000;
+    if (round>=200) return Array.from({length:32},(_,j)=>{
+      const d=j%2===0?j/2:-(j+1)/2;
+      return rect(x+d*125,y+d*65,w,h);
+    });
     return [0,-1,1,-2,2,-3,3].map(d=>rect(x+d*540,y+d*275,w,h));
   });
   const routes=Array.from({length:round>=100?50:0},()=>[
@@ -49,7 +56,7 @@ for (let round=0;round<200;round++) {
     live[i]=group[next];
     return next;
   });
-  const words=[...viewport,fixed.length,movable.length,7,...fixed.flat(),...movable.flat(2),...routes.flat()];
+  const words=[...viewport,fixed.length,movable.length,movable[0].length,...fixed.flat(),...movable.flat(2),...routes.flat()];
   const ptr=wasm.reserve(words.length);
   new Int32Array(wasm.memory.buffer,ptr,words.length).set(words);
   const out=wasm.place();
@@ -57,6 +64,7 @@ for (let round=0;round<200;round++) {
   assert.deepEqual([...new Uint32Array(wasm.memory.buffer,out,choices.length)],choices);
 }
 
+if (fine) seed=savedSeed;
 globalThis.window=globalThis;
 vm.runInThisContext(readFileSync('static/graph-viewport.js','utf8'));
 const nodes=Array.from({length:220},(_,i)=>({id:'A'+i,x:random(5000),y:random(5000),size:32}));
@@ -87,4 +95,4 @@ const cross=FundsGraphViewport.build({nodes:[{id:'left',x:-2000,y:0},{id:'right'
   edges:[{source:'left',target:'right'}]}).query({minX:-1,minY:-1,maxX:1,maxY:1});
 assert.equal(cross.nodeIds.size,0);
 assert.deepEqual([...cross.edgeKeys],['left=>right']);
-console.log('19,200 label decisions including stroke clearance, 360 patched viewport queries and endpoint-free crossing passed');
+console.log((fine?'23,040':'19,200')+' label decisions including stroke clearance, 360 patched viewport queries and endpoint-free crossing passed');

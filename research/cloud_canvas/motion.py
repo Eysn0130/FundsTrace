@@ -54,3 +54,26 @@ class Motion:
         page.wait_for_function('!state.graphView.hoveredAccount && !state.graphView.hoveredEdge')
         page.evaluate('()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
         return {**page.evaluate('sceneDigest()'),**page.evaluate('clarity()')}
+
+
+    def matched(self):
+        # Revisit both targets in the same order *after* retaining the live
+        # and neutral results. The number of trusted in-flight moves varies.
+        page=self.page
+        start=time.monotonic()
+        for kind in ('node','edge'):
+            target=page.evaluate('''kind=>{
+              const g=state.graph,c=g.get('canvas'),r=c.get('el').getBoundingClientRect();
+              const item=kind==='edge'?state.graphView.edgeItems.get('A0=>A1'):g.findById('A0');
+              const shape=kind==='edge'?labelShapes(item).find(s=>s.get('name')==='text-shape'):item.getKeyShape();
+              const b=shape.getCanvasBBox(),x=(b.minX+b.maxX)/2,y=(b.minY+b.maxY)/2;
+              const hit=c.getShape(x,y,{type:'mousemove',buttons:0});
+              if (hit?.get('parent')?.get('item')!==item) throw Error('wrong '+kind+' target');
+              return [x+r.left,y+r.top];
+            }''',kind)
+            page.mouse.move(*target)
+            page.wait_for_function("kind=>kind==='node'?state.graphView.hoveredAccount==='A0':state.graphView.hoveredEdge==='A0=>A1'",
+                                   arg=kind,timeout=10000)
+        result=self.neutral()
+        result['visitMs']=1000*(time.monotonic()-start)
+        return result

@@ -52,6 +52,7 @@ def table(headers,rows):
 def summarize(folder,sizes,rounds):
     latency,stages,tail,visual,motion=[],[],[],[],[]
     neutral=[]
+    matched=[]
     for n in sizes:
         arms={arm:read(folder/f'{arm}-{n}.log') for arm in ('base','rust')}
         for arm,rows in arms.items():
@@ -90,6 +91,12 @@ def summarize(folder,sizes,rounds):
                 sum(a['motion']['hover']==b['motion']['hover'] for a,b in pairs),
                 settled('nodeHash','edgeHash'),settled('camera'),settled('bitmap'),
                 settled('nodes','edges','clipped','small','collisions')])
+        if 'matched' in pairs[0][0]:
+            def visits(*fields):
+                return sum(all(a['matched'][k]==b['matched'][k] for k in fields) for a,b in pairs)
+            matched.append([n,len(pairs),visits('nodeHash','edgeHash'),visits('camera'),
+                visits('bitmap'),visits('nodes','edges','clipped','small','collisions'),
+                sum(a['motion']['visits']==b['motion']['visits'] for a,b in pairs)])
         visual.append([n,len(pairs),count(['nodeHash','edgeHash']),count(['camera']),
                        count(['bitmap']),count(['nodes','edges','clipped','small','collisions']),
                        max(v['collisions'] for v in arms['rust']),max(v['clipped'] for v in arms['rust'])])
@@ -99,6 +106,8 @@ def summarize(folder,sizes,rounds):
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(),visual)
     if neutral:
         table('Accounts Pairs SameLiveHover NeutralModels Camera Bitmap Clarity'.split(),neutral)
+    if matched:
+        table('Accounts Pairs RevisitModels Camera Bitmap Clarity IdenticalLiveVisits'.split(),matched)
     if motion:
         assert len(motion)==2*len(sizes)
         table('Accounts Arm Moves Direct Pane Guarded UntilEnabled Queue95 Worst FramePair95 Worst Gap95 Worst Host95 Worst'.split(),motion)

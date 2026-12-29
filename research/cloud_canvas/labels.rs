@@ -4,6 +4,13 @@
 use super::STATE;
 use std::collections::{HashMap, HashSet};
 
+const MAX_CHOICES: usize = 32;
+
+#[no_mangle]
+pub extern "C" fn placement_choices() -> u32 {
+    MAX_CHOICES as u32
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Rect(i32, i32, i32, i32);
 
@@ -91,7 +98,10 @@ fn plan(input: &[u32]) -> Option<Vec<u32>> {
     }
     let viewport = Rect::read(input)?;
     let (fixed, n, k) = (input[4] as usize, input[5] as usize, input[6] as usize);
-    if !(1..=16).contains(&k) || n > 16384 || fixed > 65536 || input.len() < 7 + (fixed + n * k) * 4
+    if !(1..=MAX_CHOICES).contains(&k)
+        || n > 16384
+        || fixed > 65536
+        || input.len() < 7 + (fixed + n * k) * 4
     {
         return None;
     }

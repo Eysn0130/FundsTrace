@@ -204,7 +204,10 @@ def verify_pixels(file,format_name,body,n,binding):
                 if 'A' in original.getbands():
                     assert original.getchannel('A').getextrema()==(255,255)
                 assert image.convert('RGB').tobytes()==original.convert('RGB').tobytes()
-                bitmap.close()
+                # The PIL view can borrow the native PDFium bitmap. Let the
+                # view go first and let the wrapper release its own storage.
+                image.close()
+                del image,bitmap
                 sheet.close()
         assert body['description'] in description
         return [original.width,original.height]
@@ -367,7 +370,7 @@ def run(args):
     if not args.base:
         from app import main
         from workbench import mount
-        mount(main.app)
+        mount(main.app,reuse=args.reuse)
     server,thread,url,_=serve(args.n,args.wasm,True)
     if not args.base:
         url+='/lab/'
@@ -415,6 +418,7 @@ def run(args):
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser()
+    cli.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--n',type=int,default=72)
     cli.add_argument('--exports',action='store_true')

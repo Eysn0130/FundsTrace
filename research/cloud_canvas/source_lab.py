@@ -134,6 +134,13 @@ def run(args):
             assert result['count']==(args.events if args.fan else 1)
             assert result['events']==args.events and result['observations']==len(expected)
             assert result['funds']==[dict(t,lower=t['amount'],upper=t['amount']) for t in totals]
+            if not args.fan and len(expected)>1024:
+                requests=[]
+                page.on('request',lambda req:requests.append(req.url) if req.url.endswith('/api/context/edge') else None)
+                page.click('#edgeReview')
+                page.wait_for_function("document.body.innerText.includes('该关系超过单次核对上限')")
+                assert not requests
+                print('server limit respected, no partial review',len(expected),flush=True)
             if not args.fan and len(expected)<=1024:
                 with page.expect_response(lambda r:r.url.endswith('/api/context/edge')) as response:
                     page.click('#edgeReview')

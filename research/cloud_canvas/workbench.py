@@ -7,11 +7,13 @@ import tempfile
 from lab import HERE, serve
 
 
-def mount(app, *, probes=False, base=False):
+def mount(app, *, probes=False, base=False, reuse=False):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
     scripts=('exact.js','camera.js','adapter.js','drill.js','geometry.js','start.js')
 
+    if reuse:
+        scripts=('reuse.js',)+scripts
     scripts=() if base else scripts
     observers=('probe.js','check.js') if probes else ()
 
@@ -65,7 +67,7 @@ def main(args):
     with tempfile.TemporaryDirectory(prefix='canvas-workbench-') as tmp:
         os.environ['FUND_DATA_DIR']=tmp
         from app.main import app
-        mount(app)
+        mount(app,reuse=args.reuse)
         server,thread,url,_=serve(args.n,args.wasm)
         try:
             url+='/lab/'
@@ -83,6 +85,7 @@ def main(args):
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser()
+    cli.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--n',type=int,default=8000)
     cli.add_argument('--smoke',action='store_true')

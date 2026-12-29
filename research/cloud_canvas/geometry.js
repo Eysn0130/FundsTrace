@@ -4,6 +4,11 @@
 window.installClearance = async url => {
   const {instance:{exports:kernel}}=await WebAssembly.instantiateStreaming(fetch(url));
   const ratios=[.5,.45,.55,.4,.6,.35,.65,.3,.7,.25,.75,.2,.8,.15,.85,.5];
+  // Preserve the first pass and its preference order. Offer intermediate
+  // positions on the original path when the first grid missed a narrow gap.
+  if (kernel.placement_choices?.()>=32) {
+    for (let i=1;i<16;i+=2) ratios.push((20-i)/40,(20+i)/40);
+  }
   const text=item=>labelShapes(item).find(shape=>shape.get('name')==='text-shape' &&
     shape.get('visible')!==false && shape.attr('text'));
   const box=(b,dx=0,dy=0,pad=2)=>[b.minX+dx-pad,b.minY+dy-pad,b.maxX+dx+pad,b.maxY+dy+pad];

@@ -124,7 +124,7 @@ def run(args):
     if args.served:
         from app.main import app
         from workbench import mount
-        mount(app)
+        mount(app,reuse=args.reuse)
     server, thread, url, spans = serve(args.n,args.wasm,args.ordered,args.stable_wire)
     if args.served:
         url+='/lab/'
@@ -189,6 +189,8 @@ def run(args):
                     sample['rust']=page.evaluate('canvasDelta')
                     if args.served:
                         sample['served']=page.evaluate('canvasExact')
+                    if args.reuse and args.n<8000:
+                        assert sample['rust'].get('reuse',{}).get('partial'),sample['rust']
                     if args.n<8000:
                         assert sample['rust'].get('fullDraws')==i+1,sample['rust']
                     assert sample['rust']['patches']==i+1 and not sample['rust']['fallbacks'], sample
@@ -206,6 +208,10 @@ def run(args):
                     sample['neutral']=motion.neutral()
                     if args.capture and i<2:
                         path.with_suffix('.neutral').write_text(page.evaluate('sceneDigest(true)'))
+                    sample['matched']=motion.matched()
+                    if args.capture and i<2:
+                        path.with_suffix('.matched').write_text(page.evaluate('sceneDigest(true)'))
+                        path.with_suffix('.visits').write_text(json.dumps(page.evaluate((HERE/'pixels.js').read_text())))
                 sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
                 if args.capture and i<2:
                     # Force a clean whole-canvas draw only after measuring the
@@ -214,6 +220,8 @@ def run(args):
                       const c=state.graph.get('canvas');
                       c._clearFrame();c._drawAll();
                     }""")
+                    if motion:
+                        sample['matched']['repaint']=page.evaluate('async()=>(await sceneDigest()).bitmap')
                     path.with_suffix(".repaint").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
                 print(json.dumps(dict(n=args.n,add=included,server=requests,**sample)),flush=True)
             assert not errors,errors
@@ -229,6 +237,7 @@ if __name__ == '__main__':
     parser.add_argument('--browser',default='/usr/bin/chromium')
     parser.add_argument('--rounds',type=int,default=1)
     parser.add_argument('--grid',action='store_true')
+    parser.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
     parser.add_argument('--wasm',type=Path)
     parser.add_argument('--capture')
     parser.add_argument('--motion',action='store_true',help='move a trusted pointer during each edit')

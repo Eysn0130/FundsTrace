@@ -157,6 +157,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     const change=g.changeData, oldNodes=v.nodeItems, oldEdges=v.edgeItems;
     // Small scenes otherwise take changeData, even for a single value edit.
     // Keep production layout, labels, clipping, selection and camera handling.
+    const reuse=window.prepareCanvasReuse?.(g,v,plan);
     let retained=false;
     g.changeData=function(data,...rest) {
       // G6 4.8.19 diffItems keeps existing node containers in place but
@@ -196,7 +197,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       const defaults=g.get('defaultEdge')?.style || {};
       const configured=g.get('edgeStateStyles') || {};
       const supplied=data.edges.map(e=>e.style);
-      patch(g,data.nodes,data.edges,oldNodes,oldEdges);
+      patch(g,data.nodes,data.edges,oldNodes,oldEdges,reuse?.changed);
       for (let i=0;i<edges.length;i++) {
         const item=edges[i], model=item.getModel();
         for (const k in item.get('styles')) {
@@ -212,6 +213,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       }
       for (const [node,list] of adj) node.set('edges',list);
       g.emit('afterchangedata');
+      reuse?.install();
       return g;
     };
     try {
@@ -224,7 +226,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       }
       return result;
     }
-    finally {active=null;g.changeData=change;}
+    finally {reuse?.restore();active=null;g.changeData=change;}
   };
   window.appendGraphItems=patch;
   window.FundsGraphView=Object.freeze({...FundsGraphView,createIndex});
