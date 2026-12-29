@@ -12,7 +12,15 @@ def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_ho
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
 
-    scripts = ('exact.js', 'camera.js', 'adapter.js', 'drill.js', 'geometry.js', 'start.js')
+    scripts = (
+        'exact.js',
+        'camera.js',
+        'adapter.js',
+        'drill.js',
+        'placement_repaint.js',
+        'geometry.js',
+        'start.js',
+    )
 
     if settle_hover:
         scripts += ('hover.js',)

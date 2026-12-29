@@ -86,6 +86,49 @@ def check_record(page, key, expected):
     print('verified source row', row_number, 'for', key, flush=True)
 
 
+def verify_all(page, expected):
+    """Read every member under the active aggregate review, without copying its ticket."""
+    keys = list(expected)
+    seen = set()
+    for offset in range(0, len(keys), 25):
+        batch = keys[offset : offset + 25]
+        records = page.evaluate(
+            """async ids=>{
+          const s=state.ctx, load=s.load, out=[];
+          const current=()=>s.phase==='ready'&&s.load===load&&contextIsCurrent(s,s.context)&&contextEdgeIsCurrent(s);
+          for(const id of ids){
+            if(!current()) throw Error('stale before record');
+            const record=await readContextRecord(s,id,undefined,{open:true});
+            if(!current()) throw Error('stale after record');
+            out.push([id,record.originals.map(o=>[o.filename,o.member_path,o.source_row,o.cells.map(c=>[c.header,c.value])])]);
+          }
+          return out;
+        }""",
+            batch,
+        )
+        assert [key for key, _ in records] == batch
+        for key, originals in records:
+            assert key not in seen and len(originals) == 1, key
+            filename, member, position, cells = originals[0]
+            row, source = expected[key]
+            assert (filename, member, position) == ('目录原件.zip', 'synthetic-pairs.csv', row), (
+                filename,
+                member,
+                position,
+                row,
+            )
+            assert cells == [list(item) for item in source.items()], (
+                key,
+                len(cells),
+                list(source),
+                [c[0] for c in cells],
+            )
+            seen.add(key)
+        if len(seen) % 25 == 0 or len(seen) == len(expected):
+            print('checked every original field through', len(seen), flush=True)
+    assert seen == set(expected)
+
+
 def pages(page, expected, kind, count, fan):
     seen = set()
     refs = set()
@@ -125,6 +168,8 @@ def pages(page, expected, kind, count, fan):
 def run(args):
     from app import main
 
+    if args.all_originals and (args.fan or args.events > 512):
+        raise ValueError('all-originals needs one edge within the native 1024-member cap')
     mount(main.app)
     server, thread, url, _ = serve(0, args.wasm)
     try:
@@ -179,6 +224,8 @@ def run(args):
                 assert money['count'] == dict(lower=args.events, upper=args.events)
                 page.wait_for_function("state.ctx?.phase==='ready'")
                 assert page.evaluate("state.ctx.data.rows.length") == len(expected)
+                if args.all_originals:
+                    verify_all(page, expected)
                 page.click('#ctxClose')
                 print('complete aggregate edge review', len(expected), flush=True)
             pages(page, expected, 'events', args.events, args.fan)
@@ -194,6 +241,7 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     cli.add_argument('--events', type=int, default=501)
     cli.add_argument('--fan', action='store_true')
+    cli.add_argument('--all-originals', action='store_true')
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--wasm', type=Path, required=True)
     with tempfile.TemporaryDirectory(prefix='canvas-source-') as tmp:

@@ -100,3 +100,23 @@ All runs in this section were functional checks with other isolated trials on th
 - With a held response body, two replacements per drawer and mode produced eight aborted fetches and eight server disconnects. Each of the four combinations reached both the 50-row middle page and one-row final page. No delayed page published. On the eight-edit 72-account history run, the final two requested garbage collections left zero retired graph and index references accessible. The heap grew by 1234200 bytes including history growth. There were no transfer frames at this size.
 
 The initial V4 8000-account sweep across 15 cameras and edit states checked 189 node centers and 228 paths. There were 417 visible text instances, 54 intersecting viewport boundaries and none below 10 px. All 189 body centers and 384 eligible text centers were successfully picked. No omitted, invisible or misindexed target was detected. This first sweep had no path with both endpoints outside. Use the separate through-edge test for that case.
+
+## Visible path and text controls after M14
+
+The 8000-account closing relationship crosses the viewport while both endpoint bodies are entirely outside it. In both production and V5, 10 interior samples at equal path fractions were on the actual canvas stroke according to the browser's Path2D test. Four resolved to the edge, four to account circles and two to account labels. All competing shapes were visible, their canvas bounds included the sample and their native local hit tests were positive. The two results agreed on every coordinate and owner. Preserve those account targets. Clicking an exposed stretch selected the edge. Escape cleared it. Clicking its label then pressing Enter returned the sole expected observation, ID 8000. The 144-account DPR 2 camera had 12/12 edge hits with no competitor. Coverage beyond these samples remains unverified.
+
+The optional `--ink` diagnostic instruments fillText during a synchronous whole redraw. For each line it saves the pixel backdrop immediately before the fill, including the renderer's own glyph outline, and the foreground just afterward. A temporary canvas draws a mask with the same font, origin, subpixel transform, baseline and alignment. Sample positions have at least 192/255 glyph coverage. "Shared" counts repeated visits to these positions. "Altered" counts samples whose immediate and final luminance differ by more than 0.05. "Weak" counts final contrast below 4.5 against the immediate backdrop, compositing the bitmap over the resolved CSS background. "Minimum" is the lowest line median. The test also measures differences against the live bitmap, then removes the observer and requires zero changes in a new whole repaint. No additional timing evidence is inferred.
+
+| 72-account camera | Stage | Samples | Weak | Shared | Altered | Minimum | Live pixels changed by repaint |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dark DPR 1, original regional draw | placed | 4221 | 0 | 0 | 0 | 11.644 | 195 |
+| Dark DPR 1, guarded draw | before | 4268 | 19 | 1 | 49 | 10.855 | 0 |
+| Dark DPR 1, guarded draw | placed | 4221 | 0 | 0 | 0 | 11.644 | 0 |
+| Dark DPR 1, guarded draw | undo | 4268 | 15 | 1 | 46 | 10.855 | 0 |
+| Dark DPR 1, guarded draw | redo | 4221 | 0 | 0 | 0 | 11.644 | 0 |
+| Light DPR 2, before the travel guard | before | 23235 | 988 | 15 | 258 | 18.423 | 0 |
+| Light DPR 2, before the travel guard | placed | 23364 | 752 | 0 | 0 | 18.423 | 0 |
+| Light DPR 2, before the travel guard | undo | 23235 | 982 | 15 | 254 | 11.522 | 128 |
+| Light DPR 2, before the travel guard | redo | 23364 | 752 | 0 | 0 | 18.423 | 128 |
+
+All four stages retained the same sorted line content, with 80 sampled fills and two marginal draws without core samples at the right edge. The dark pre-guard travel comparison differed at 42 pixels in the last two columns. The guard observes completed travel through the existing membership subscription, checks case, canvas, generations, revision and live publication before requesting one app-owned full paint. Geometry commands remain subject to the existing history controller. The 72-account result still has one unresolved sampled crossing. Overlapping routes, CSS overlays, antialiasing, fragmented shapes and the observed differences in overlapping samples after history replay limit interpretation. These measurements do not establish accessibility compliance or legibility at every scale.

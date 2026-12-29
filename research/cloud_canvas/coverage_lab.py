@@ -21,6 +21,18 @@ def observe(page, phase):
     return evidence
 
 
+def raster(page, args, phase):
+    if not args.ink:
+        return None
+    if args.shots:
+        page.screenshot(path=args.shots / f'{phase}.png')
+    metrics = page.evaluate((HERE / 'ink.js').read_text())
+    lines = metrics.pop('words')
+    report(phase=phase, ink=metrics)
+    assert metrics['observerDifference'] == 0 and metrics['samples'] and metrics['lines'], metrics
+    return lines
+
+
 def sweep(page, args):
     n = args.n
     errors = []
@@ -30,13 +42,15 @@ def sweep(page, args):
         before = observe(page, 'dense')
         ink = page.evaluate('gestures.clearance()')
         report(beforeStrokes=ink['hits'])
+        lines = raster(page, args, 'dense')
         if not args.base:
             labels = page.evaluate('gestures.inspect().labels')
-            moves = page.evaluate('arrangeCanvasLabels()')
+            moves = page.evaluate('regional=>arrangeCanvasLabels({regional})', args.regional)
             idle(page)
             after = observe(page, 'placed')
             placed = page.evaluate('gestures.clearance()')
             report(planner=moves, afterStrokes=placed['hits'])
+            assert lines == raster(page, args, 'placed')
             assert ink['texts'] == placed['texts']
             assert set(placed['hits']).issubset(ink['hits'])
             assert after['overlap'] <= before['overlap'] and after['bodyOverlap'] <= before['bodyOverlap']
@@ -49,6 +63,11 @@ def sweep(page, args):
                     assert page.evaluate('FundsCanvasEditor.history.' + action + '()')
                     idle(page)
                     assert page.evaluate('gestures.inspect().labels') == expected
+                    assert lines == raster(page, args, action)
+                    if args.ink and not args.regional:
+                        stats = page.evaluate('window.placementTravel')
+                        report(action=action, travel=stats)
+                        assert stats['drawn'] == (1 if action == 'undo' else 2), stats
                 page.evaluate('keys=>gestures.verifyPlacement(keys)', moves['moved'])
             for key in ['missing', 'invisible', 'outOfIndex', 'misplaced', 'missed']:
                 if after[key]:
@@ -117,23 +136,60 @@ def crossing(page, args):
           throw Error('endpoint still visible');
       }
       const box=text.getCanvasBBox(),x=(box.minX+box.maxX)/2,y=(box.minY+box.maxY)/2;
-      const hit=(x,y)=>c.getShape(x,y,{type:'mousemove',buttons:0})?.get('parent')?.get('item');
+      const pick=(x,y)=>c.getShape(x,y,{type:'mousemove',buttons:0});
+      const owner=shape=>shape?.get('parent')?.get('item');
+      const hit=(x,y)=>owner(pick(x,y));
       if (hit(x,y)!==item || document.elementFromPoint(x+r.left,y+r.top)!==c.get('el'))
         throw Error('closing edge is not accessible');
-      let ink=0,owned=0;
-      const path=edgePts(item);
+      let ink=0,owned=0,strokePoint;
+      const path=edgePts(item),shape=item.getKeyShape(),misses=[],other=[];
+      const test=document.createElement('canvas').getContext('2d');
+      const curve=new Path2D();
+      for (const [op,...v] of shape.attr('path')) {
+        const fn={M:'moveTo',L:'lineTo',Q:'quadraticCurveTo',C:'bezierCurveTo'}[op];
+        if (!fn) throw Error('unmeasured command '+op);
+        curve[fn](...v);
+      }
+      test.lineWidth=Math.max(1,Number(shape.attr('lineWidth'))||1);
       for(let i=1;i<200;i++) {
         const p=ptAtRatio(path,i/200),q=g.getCanvasByPoint(p.x,p.y);
         if (q.x<2 || q.y<2 || q.x>g.getWidth()-2 || q.y>g.getHeight()-2 ||
             (q.x>=box.minX-3 && q.x<=box.maxX+3 && q.y>=box.minY-3 && q.y<=box.maxY+3)) continue;
         ink++;
-        if (hit(q.x,q.y)===item) owned++;
+        const winner=pick(q.x,q.y),actual=owner(winner);
+        if (!test.isPointInStroke(curve,p.x,p.y)) throw Error('sample not on stroke '+i);
+        if (actual===item) {
+          owned++;
+          // The physical press can be rounded by compatibility mouse events.
+          // Require a free 1px neighborhood and canvas DOM ownership as well.
+          const near=[[-1,-1],[-1,1],[1,-1],[1,1]];
+          if (!strokePoint && winner===shape && near.every(([dx,dy])=>pick(q.x+dx,q.y+dy)===shape)
+              && document.elementFromPoint(r.left+q.x,r.top+q.y)===c.get('el'))
+            strokePoint=[r.left+q.x,r.top+q.y];
+          continue;
+        }
+        const m=actual?.getModel(),record={i,x:q.x,y:q.y,direct:shape.isHit?.(p.x,p.y)};
+        if (!actual) misses.push(record);
+        else {
+          const b=winner.getCanvasBBox(),node=m.source===undefined;
+          const bounded=q.x>=b.minX && q.y>=b.minY && q.x<=b.maxX && q.y<=b.maxY;
+          const direct=!!winner.isHit?.(p.x-(node?m.x:0),p.y-(node?m.y:0));
+          const visible=winner.get('visible')!==false && actual.getContainer().get('visible')!==false;
+          other.push({...record,id:node?m.id:edgeKey(m),shape:winner.get('name'),bounded,
+            confirmed:visible && direct && bounded});
+        }
       }
-      return {point:[x+r.left,y+r.top],pathSamples:ink,owned,visibleText:text.attr('text')};
+      return {point:[x+r.left,y+r.top],pathSamples:ink,owned,misses,other,strokePoint,visibleText:text.attr('text')};
     }""",
         key,
     )
     report(edge=key, **target)
+    assert all(o['confirmed'] for o in target['other']), target
+    assert target.get('strokePoint'), 'no open path target'
+    page.mouse.click(*target['strokePoint'])
+    page.wait_for_function('key=>state.graphView.selectedEdge===key', arg=key, timeout=15000)
+    page.keyboard.press('Escape')
+    page.wait_for_function('!state.graphView.selectedEdge', timeout=15000)
     page.mouse.click(*target['point'])
     page.wait_for_function('key=>state.graphView.selectedEdge===key', arg=key, timeout=15000)
     page.keyboard.press('Enter')
@@ -146,7 +202,7 @@ def crossing(page, args):
     assert keys == [str(args.n)], keys
     report(drill=key, ids=keys)
     page.evaluate('closeDrawer()')
-    assert target['owned'] > 0, target
+    assert target['owned'] > 0 and not target['misses'], target
 
 
 def run(args):
@@ -166,6 +222,9 @@ def run(args):
             page.on('pageerror', lambda error: errors.append(str(error)))
             for file in ['probe.js', 'gesture.js', 'check.js', 'coverage.js']:
                 page.add_init_script(path=HERE / file)
+            if args.light:
+                page.add_init_script("""if(location.protocol==='http:')localStorage.setItem('fund_appearance',
+                  JSON.stringify({version:1,theme:'light',accent:'blue',translucency:false}));""")
             page.goto(url + ('/' if args.base else '/lab/'))
             page.wait_for_function(
                 'n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob', arg=args.n
@@ -175,8 +234,14 @@ def run(args):
             else:
                 page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
             idle(page)
-            failures = sweep(page, args)
-            if args.through:
+            assert page.evaluate('graphTheme()') == ('light' if args.light else 'dark')
+            if args.through_only:
+                failures = []
+                page.evaluate('dense=>gestures.layout(dense)', args.dense)
+                idle(page)
+            else:
+                failures = sweep(page, args)
+            if args.through or args.through_only:
                 crossing(page, args)
             page.evaluate('n=>auditCanvas(n,false)', args.n)
             assert not errors, errors
@@ -193,17 +258,34 @@ if __name__ == '__main__':
     cli.add_argument('--n', type=int, default=8000)
     cli.add_argument('--base', action='store_true')
     cli.add_argument(
+        '--through-only', action='store_true', help='focus just the closing edge on the opening graph'
+    )
+    cli.add_argument(
         '--through',
         action='store_true',
         help='check and drill a crossing with both endpoints outside the viewport',
     )
     cli.add_argument('--dense', action='store_true')
+    cli.add_argument('--light', action='store_true')
+    cli.add_argument(
+        '--regional', action='store_true', help='retain the original G6 regional redraw for placement'
+    )
+    cli.add_argument(
+        '--ink', action='store_true', help='compare filled glyphs with their backdrops, dense only'
+    )
+    cli.add_argument('--capture', action='store_true', help='keep dense screenshots in temporary storage')
     cli.add_argument('--reuse', action='store_true')
     cli.add_argument('--width', type=int, default=1600)
     cli.add_argument('--height', type=int, default=1000)
     cli.add_argument('--dpr', type=int, choices=(1, 2), default=1)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
+    args.ink = args.ink or args.capture
+    if args.ink and (not args.dense or args.through_only):
+        cli.error('Use --dense to measure glyphs.')
+    args.shots = Path(tempfile.mkdtemp(prefix='canvas-ink-')) if args.capture else None
+    if args.shots:
+        report(shots=str(args.shots))
     if args.n < (32 if args.dense else 104):
         cli.error('Use at least 32 accounts in dense mode or 104 for the sweep.')
     with tempfile.TemporaryDirectory(prefix='canvas-coverage-') as tmp:

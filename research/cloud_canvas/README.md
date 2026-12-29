@@ -37,6 +37,7 @@ node "$R/adapter_test.mjs" "$W"
 node "$R/publication_test.mjs" "$W"
 node "$R/camera_test.mjs"
 node "$R/hover_test.mjs"
+node "$R/placement_repaint_test.mjs"
 node "$R/geometry_test.mjs" "$W"
 python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
@@ -48,6 +49,7 @@ python -B "$R/reader_lab.py" --wasm "$W" --n 8000
 python -B "$R/precision_lab.py" --wasm "$W" --reader
 python -B "$R/source_lab.py" --wasm "$W"
 python -B "$R/source_lab.py" --wasm "$W" --fan
+python -B "$R/source_lab.py" --wasm "$W" --events 501 --all-originals
 python -B "$R/source_lab.py" --wasm "$W" --events 513
 python -B "$R/precision_lab.py" --wasm "$W"
 python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
@@ -98,7 +100,10 @@ The workbench's optional `--reuse` flag applies only to supported, noncompact, u
 
 ```bash
 python -B "$R/coverage_lab.py" --wasm "$W" --n 72 --dense
-python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --dense
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --dense --capture
+python -B "$R/coverage_lab.py" --wasm "$W" --n 72 --dense --ink --light --dpr 2
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --through-only
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --through-only --base
 python -B "$R/coverage_lab.py" --wasm "$W" --n 7999 --reuse
 python -B "$R/replay_lab.py" --wasm "$W" --n 7999 --reverse --surface --roam --reuse
 python -B "$R/replay_lab.py" --wasm "$W" --n 8000 --reverse --move --surface --roam
@@ -108,7 +113,11 @@ python -B "$R/runtime_matrix.py" --electron "$ELECTRON" --wasm "$W" --reuse --ro
 
 In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen coordinates, styles, transforms, arrowheads and text bounds on the opening and both edits. `--roam` then checks another four cameras. `--move` additionally shifts an unrelated endpoint at publication to test the ordering of dependent route updates. The separate coverage sweep uses actual G6 shape commands and independently subdivides curves to find viewport crossings. Its checks for omitted or invisible elements, label placement and unambiguous hit owners are separate from its reported overlaps, tiny type and boundary clipping.
 
-For the explicit endpoint-free crossing, append `--through` to the coverage sweep. The final camera moves onto the long closing relationship. The probe verifies its label owner and samples the path. A browser click followed by Enter must reach the original observation through the drawer. In the publication lifetime test a cycle is add, undo, redo, remove. Each step compares the full graph after publication. The probe holds weak references to old graph, index and frame objects. The optional strict check fails if any remain after two requested garbage collections at the final observation. Pass `--base` to the lifetime or gesture test for the production control.
+For a dense camera, `--ink` measures pixel contrast, shared glyphs and paint differences before placement, after placement, on undo and on redo. `--capture` includes the same checks plus temporary screenshots. Use `--regional` to reproduce the older partial redraw. See [the pixel method and limitations](DIAGNOSTICS.md#visible-path-and-text-controls-after-m14).
+
+For the source import test, `--all-originals` uses the current aggregate review to read every original in sequence from the server, then verifies archive, member path, source row and every column in order. Use one relationship with at most 512 paired events. The separate 513-event check exercises the server limit and the individual pages without requesting a partial aggregate. The exhaustive run can take a long time.
+
+For the explicit endpoint-free crossing, append `--through` to the coverage sweep. The final camera moves onto the long closing relationship. The probe tests sampled points against the actual stroke, competing owners and the G6 picker. A browser click on a free stretch must select the edge. Another click on its label followed by Enter must reach the original observation through the drawer. In the publication lifetime test a cycle is add, undo, redo, remove. Each step compares the full graph after publication. The probe holds weak references to old graph, index and frame objects. The optional strict check fails if any remain after two requested garbage collections at the final observation. Pass `--base` to the lifetime or gesture test for the production control.
 
 For the cancellation test an ASGI wrapper pauses one real response body after its headers. Each replacement must abort the old fetch, reach a server disconnect and present the correct middle or final page. The reported server wait includes orchestration. The database query has already completed when the hold starts.
 

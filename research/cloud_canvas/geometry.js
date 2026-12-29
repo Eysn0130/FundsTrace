@@ -122,9 +122,9 @@ window.installClearance = async url => {
     const result=kernel.place();
     return result?new Uint32Array(kernel.memory.buffer,result,movable.length).slice():null;
   }
-  async function arrange() {
-    const report={moved:[],considered:0};
-    const accepted=await FundsCanvasEditor.command('避让重叠金额',context=>{
+  async function arrange({regional=false}={}) {
+    const report={moved:[],considered:0},caption='避让重叠金额';
+    const accepted=await FundsCanvasEditor.command(caption,context=>{
       const g=state.graph, view=state.graphView;
       if (!isCurrentCase(context) || view.exportDepth || view.surfacePan || view.previewAccounts?.size) return;
       const snapshot=collect(g,view);
@@ -167,8 +167,18 @@ window.installClearance = async url => {
         }
         report.moved=[...pending.keys()];
       } catch (error) {restore();throw error;}
-      finally {g.setAutoPaint(auto);g.paint();}
+      finally {
+        g.setAutoPaint(auto);
+        // A moved amount also moves the gap in its route. A local clear can
+        // strand old antialiasing outside the change box. Use the workspace's
+        // G6-version-checked whole paint once for a completed placement edit.
+        report.fullDraw=!!(report.moved.length && !regional && isCurrentCase(context)
+          && view===state.graphView && !view.surfacePan && !view.exportDepth
+          && typeof paintWorkspaceResize==='function' && paintWorkspaceResize(g));
+        if (!report.fullDraw) g.paint();
+      }
     });
+    if (accepted && report.moved.length && !regional) window.watchPlacementTravel?.(caption);
     return {...report,accepted};
   }
   window.arrangeCanvasLabels=arrange;
