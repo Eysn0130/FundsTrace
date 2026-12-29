@@ -21,7 +21,7 @@ import threading
 import time
 
 from .runner import require
-from . import upgrade_books as fixture
+from . import upgrade_books as fixture, upgrade_dense
 
 KIND = "synthetic-upgrade-021-v1"
 
@@ -68,9 +68,9 @@ class Recorder:
                 self.write("progress", active=+self.active, steps=self.steps,
                            waiting=len(self.next), retries=self.retries, locks=self.waits)
 
-    def cut(self, where):
-        if self.interrupt == where:
-            self.write("interruption", stage=where)
+    def cut(self, where, visit):
+        if self.interrupt in (where, f"{where}@{visit}"):
+            self.write("interruption", stage=where, attempt=visit)
             os._exit(84)  # this benchmark child alone, leaving the actual journal for recovery
 
     @contextmanager
@@ -78,8 +78,9 @@ class Recorder:
         with self.lock:
             self.active[label] += 1
             self.visits[label] += 1
-            self.write("enter", stage=label, attempt=self.visits[label])
-        self.cut("enter-"+label)
+            visit = self.visits[label]
+            self.write("enter", stage=label, attempt=visit)
+        self.cut("enter-"+label, visit)
         began = _values()
         error = None
         try:
@@ -93,7 +94,7 @@ class Recorder:
                 self.active[label] -= 1
                 self.write("exit", stage=label, seconds=elapsed, error=error)
             if error is None:
-                self.cut("exit-"+label)
+                self.cut("exit-"+label, visit)
 
     def observe(self, target, name, stage, *, once=False, shape=None):
         fn = getattr(target, name, None)
@@ -178,10 +179,18 @@ class Recorder:
             if isinstance(result, (dict, list, set)):
                 return len(result)
 
-        for name in ("_candidates", "_groups", "_alike_in_two_books", "_number_or_party", "_numbered", "_two_numbers"):
+        for name in ("_candidates", "_groups", "_alike_in_two_books", "_number_or_party", "_numbered", "_two_numbers",
+                     "_links", "_shared_numbers", "_numbers_apart", "_halves", "_dated", "_two_ended",
+                     "_one_account", "_half_timed", "_marked_otherwise", "_run_alike", "_copied_rows",
+                     "_one_number_under_two", "_one_number_written_two_ways", "_resolve"):
             self.observe(same_side_pairs, name, "side"+name, shape=sizes)
-        for name in ("_coinciding", "_joined", "_leg_folds"):
+        for name in ("_coinciding", "_joined", "_leg_folds", "_references"):
             self.observe(ledger, name, "ledger"+name, shape=sizes)
+        from importlib.util import find_spec
+        if find_spec("app.booking_clocks"):
+            from app import booking_clocks
+            self.observe(booking_clocks, "compare", "booking_clocks", shape=sizes)
+            self.observe(booking_clocks, "_slots", "booking_slots", shape=lambda slots: [len(slots), sum(map(len, slots))])
         if hasattr(ledger, "_step"):
             step = ledger._step
 
@@ -231,7 +240,9 @@ class Recorder:
                 self.observe(case_derivation, name, "derived_"+name)
 
 
-def _fixtures(variant):
+def _fixtures(variant, width=0):
+    if variant in upgrade_dense.MODES:
+        return upgrade_dense.tables(variant, width)
     if variant == "range":
         return []
     rows = fixture.extended() if variant == "long" else fixture._statement()
@@ -298,7 +309,7 @@ def _make(client, spec, log):
     with log.stage("create"):
         con = db.con()
         case = con.execute("insert into cases(name) values ('SYN upgrade 021') returning id").fetchone()[0]
-        for pair in _fixtures(spec["variant"]):
+        for pair in _fixtures(spec["variant"], spec.get("width", 0)):
             if _register(client, case, pair) == "late":
                 spec["late"] = True
                 log.write("missed", seconds=30)
@@ -311,7 +322,8 @@ def _make(client, spec, log):
             spec["batch"] = batch
         spec["case"] = case
         db.x("checkpoint")
-    log.write("created", rows=spec["background"]+len(_fixtures(spec["variant"]))*88)
+    log.write("created", rows=spec["background"] + (2*spec["width"] if spec["variant"] in upgrade_dense.MODES
+                                                      else len(_fixtures(spec["variant"]))*88))
 
 
 def _verify(case, client, spec, log):
@@ -320,6 +332,8 @@ def _verify(case, client, spec, log):
     with log.stage("verify"):
         count = spec["background"]
         stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+        if spec["variant"] in upgrade_dense.MODES:
+            return upgrade_dense.verify(case, client, spec, log, stats)
         totals = {r["currency"]: Decimal(r["amount"]) for r in stats["amount_totals"]}
         base = controls(count)
         extras = stats["flows"] - count
@@ -399,7 +413,30 @@ def _background(case, spec, log):
         require(check["n"]==spec["background"] and not check["bad"], "Unrelated source links changed")
 
 
-def _open(client, spec, log):
+def _statement(case, variant):
+    """The exact original, identified by its synthetic bytes, never by a filename."""
+    from hashlib import sha256
+    from app import db
+    [(_, payload)] = _fixtures(variant)
+    return db.q_raw("""select s.source_id,o.batch_id from import_sources s
+            join import_source_operations o using(case_id,source_id)
+            where s.case_id=? and s.sha256=? and o.active""", [case, sha256(payload).hexdigest()])
+
+
+def _recovered(case, spec, log):
+    """On a crash the old or new statement must be present in its entirety.
+    Select the independently specified expected rows after P6 has drained.
+    """
+    operation, variant = spec["intent"]
+    active = _statement(case, variant)
+    require(len(active) <= 1, "An interrupted operation repeated")
+    spec["variant"] = variant if active else "range"
+    committed = bool(active) == (operation == "append")
+    log.write("recovery", operation=operation, committed=committed)
+    del spec["intent"]
+
+
+def _open(client, spec, log, *, edit=None, mark=None):
     from app import db, account_identity
     from app.services import imports
     case = spec["case"]
@@ -441,7 +478,39 @@ def _open(client, spec, log):
             params = db.q_raw("""select current_setting('memory_limit') budget,
                        current_setting('threads') threads, current_setting('temp_directory')='' no_spill""")[0]
             log.write("settled", steps=log.steps, locks=log.waits, retries=log.retries, **params)
-        return _verify(case,client,spec,log)
+        if edit is None and spec.get("intent"):
+            _recovered(case, spec, log)
+        payments = _verify(case, client, spec, log)
+        if edit is not None:
+            operation, variant = edit
+            require(not spec.get("intent"), "Reopen the interrupted copy first")
+            require(spec["background"] > 0 and variant in ("short", "long"), "Expected a mixed range")
+            before = _statement(case, variant)
+            if operation == "append":
+                require(not before and payments == 0 and spec["variant"] == "range", "Expected the old range alone")
+            else:
+                require(len(before) == 1 and spec["variant"] == variant and payments == 44,
+                        "Refuse withdrawal of an unverified statement")
+            spec["intent"] = edit
+            mark(spec)
+            with log.lock:
+                log.comparisons.clear()
+                log.write("new_write", operation=operation)
+            with log.stage(operation+"_statement"):
+                if operation == "append":
+                    if _register(client, case, _fixtures(variant)[0]) == "late":
+                        spec["late"] = True
+                        log.write("missed", seconds=30)
+                    spec["variant"] = variant
+                else:
+                    client.delete(f"/api/batches/{before[0]['batch_id']}", params={"case_id":case}).raise_for_status()
+                    spec["variant"] = "range"
+            _finish(case, log)
+            with db.read_lock():
+                require(len(_statement(case, variant)) == int(operation=="append"), "Unexpected support count")
+            payments = _verify(case, client, spec, log)
+            del spec["intent"]
+        return payments
     finally:
         client.__exit__(None,None,None)
 
@@ -454,9 +523,13 @@ def _args():
     mode.add_argument("--make", action="store_true")
     mode.add_argument("--from-seed", type=Path)
     mode.add_argument("--resume", action="store_true")
-    p.add_argument("--variant", choices=["short","long","range"], default="short")
+    p.add_argument("--variant", choices=["short", "long", "range", *upgrade_dense.MODES], default="short")
+    p.add_argument("--width", type=int, default=0)
     p.add_argument("--background", type=int, default=0)
     p.add_argument("--tied", action="store_true")
+    edit = p.add_mutually_exclusive_group()
+    edit.add_argument("--append", choices=["short", "long"])
+    edit.add_argument("--withdraw", action="store_true")
     p.add_argument("--reference", action="store_true")
     p.add_argument("--interrupt")
     return p.parse_args()
@@ -468,8 +541,10 @@ def _store(opts):
     if opts.make:
         require(0<=opts.background<=1_600_000 and (opts.variant=="range") == bool(opts.background),
                 "Choose one statement or a nonempty range")
+        require((opts.variant in upgrade_dense.MODES) == bool(opts.width) and 0 <= opts.width <= 390000,
+                "Dense cases require a width")
         path.mkdir(mode=0o700)
-        return path, dict(kind=KIND, background=opts.background, variant=opts.variant, tied=opts.tied)
+        return path, dict(kind=KIND, background=opts.background, variant=opts.variant, tied=opts.tied, width=opts.width)
     src = path if opts.resume else opts.from_seed.resolve()
     spec = json.loads((src/marker).read_text(encoding="utf-8"))
     require(spec.get("kind")==KIND and (src/"data").is_dir() and not any(p.is_symlink() for p in src.rglob("*")),
@@ -484,7 +559,17 @@ def _store(opts):
 
 def main():
     opts = _args()
+    require(not (opts.append or opts.withdraw) or opts.from_seed, "Writes require a new, disposable copy")
     root,spec = _store(opts)
+    edit = (("append",opts.append) if opts.append else ("withdraw",spec["variant"]) if opts.withdraw else None)
+    recovering = bool(spec.get("intent"))
+
+    def mark(current):
+        temp = root/"next.json"
+        with temp.open("x",encoding="utf-8") as fp:
+            json.dump(current,fp)
+        temp.replace(root/"upgrade-021.json")
+
     for key in tuple(os.environ):
         if key.startswith(("FUNDS_TRACE_", "FUND_")):
             del os.environ[key]
@@ -505,7 +590,7 @@ def main():
     log.write("revision", identity=account_identity.POLICY, side=same_side_pairs.POLICY,
               generation=upgrade_reread.REREAD_GENERATION, native=core is not None,
               digest=core.SOURCES if core else None,
-              size=spec["background"], tied=spec["tied"], variant=spec["variant"],
+              size=spec["background"], tied=spec["tied"], variant=spec["variant"], width=spec.get("width",0),
               late_seed=spec.get("late", False))
     log.attach()
     monitor = threading.Thread(target=log.follow,daemon=True)
@@ -520,15 +605,16 @@ def main():
             else:
                 _make(client, spec, log)
         else:
-            excess = _open(client,spec,log)
+            excess = _open(client, spec, log, edit=edit, mark=mark)
         client.close()
         db.close()
-        if opts.make:
-            (root/"upgrade-021.json").write_text(json.dumps(spec),encoding="utf-8")
+        if opts.make or edit or recovering:
+            mark(spec)
+        require(not opts.interrupt, "Requested interruption point was never reached")
         log.write("closed", calls=log.visits, locks=log.waits)
-        if opts.make:
+        if opts.make or edit:
             require(not spec.get("late"), "Synthetic registration still pending after 30s")
-        else:
+        if not opts.make and spec["variant"] not in upgrade_dense.MODES:
             require(excess==(0 if spec["variant"]=="range" else 44), "Disputed effective count")
     except BaseException as exc:
         log.write("failure", error=type(exc).__name__)
