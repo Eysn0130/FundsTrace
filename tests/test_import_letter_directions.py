@@ -263,3 +263,21 @@ def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make
     sheets.save(book)
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
     assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "80.00" if ledger else "70.00"}}
+
+
+@pytest.mark.parametrize("second", [",,,(D/J),账号", "Account No,Date,Amount,D/J,Counterparty Account", "Account No,Date,Amount,Type,Counterparty Account",
+                                    "Account No,Date,Amount,DC Flag,Counterparty Account", "必填,交易日期,交易金额,填D或J,账号", "上期余额,,,-,"])
+def test_a_second_heading_row_hides_no_pair(client, make_case, second):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        lines = flagged(flags, balances=False)
+        for line in [lines[0], *([second] if len(flags) == 4 else []), *lines[1:]]:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert summary["currency_direction_totals"]["CNY"]["in"] in ("60.00", "100.00") and summary["currency_direction_totals"]["CNY"].get("out", "0.00") in ("0.00", "60.00")

@@ -3931,7 +3931,7 @@ _NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取�
                               r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense|refund|receive|return)")
 # A running total says nothing beside itself (日累计); 利息累计 and 代发累计额 may be what was paid. 本次数 is this time's sum.
 _A_TOTAL = re.compile(r"(?:截[至止]?|至今|[当本每]?[日周月季年期]度?|历史|全部)*累计(?:金额|数额?|额)?")
-_THIS_TIME = re.compile(r"本[次期笔]数额?")
+_THIS_TIME = re.compile(r"[本当该此上同][次期笔]数额?")
 # A serial's heading says nothing else; 贷方流水 may be what a side received.
 _A_SERIAL = re.compile(r"(?:交易|业务|柜员|核心|系统|银行|平台|主机|前置|会计|记账|账务|操作|原|全局|渠道)*(?:流水|日志|传票|凭证|票据|支票)")
 # Where and with what device somebody logged in; the heading may go on in any words.
@@ -3942,18 +3942,38 @@ _SUM_WITHIN = re.compile(r"(?<![\da-zA-Z.])\d[\d,]*\.\d{2}(?![\d.])")
 _A_FIGURE = re.compile(
     r"[(]?[-+]?(?:[a-z]{0,3}[¥￥$€£]|[a-z]{3}|人民币|美元|港币|欧元)?:?[-+]?(\d[\d,]*)?(\.\d+)?[-+]?"
     r"([百千万亿]*(?:元|圆|整|块|美元|港币|欧元|rmb|cny|usd)*)[)]?(?:cr|dr|[dc借贷])?")
-_CURRENCY_NAMES = (r"人民币|新?台币|[港澳加新日马纽]币|澳门[币元]|[美日港欧澳加新韩][元圆]|美金|欧|英镑|[泰]?铢|瑞郎|法郎|卢布|卢比|比索|越南盾|林吉特|yuan|"
-                   + "|".join(sorted(code.lower() for code in _CURRENCY_CODES)))
-_PAID = (r"金额|款项?|收入|支出|转[入出账]|[入出到进]账|存[入款]|支取|支付|消费|充值|提现|取现|汇[款入出]|退[款回]|还款|缴[费款]|扣[款费]|合计|共计?|总计|小计|"
-         r"工资|奖金|[付收支存取扣退还汇转入出进缴借贷]|(?<![a-z])(?:out|in|paid|pay|debit|credit)(?![a-z])")
-_FIGURE = r"\d[\d,]*(?:\.\d+)?"
-_SAYS_MONEY = re.compile(
-    rf"(?:{_CURRENCY_NAMES}|(?<![a-z])(?:rm|rp|rs|kr|fr|us|hk|nt)|{_PAID})[:=为计]?[-+]?{_FIGURE}(?![\d.])"
-    rf"|{_FIGURE}[百千万亿]*(?:{_CURRENCY_NAMES}|元(?![旦月店])|圆|块|角(?!区)|{_PAID}|[a-z]{{3}}$)")
 _WORD_FIGURES = "零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿"
-# A number of ten or more in words, alone or after a word for a payment (四十, 支出肆拾); any before 元.
-_WORDED_SUM = re.compile(rf"(?:{_PAID}|{_CURRENCY_NAMES})?(?=.*[十拾百佰千仟万亿])[{_WORD_FIGURES}]{{2,}}|[^\d]*[{_WORD_FIGURES}](?:元(?![旦月店])|圆|块|角(?!区)).*")
-_WRITTEN_SUM = re.compile(r"(?:人民币)?[零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿]+[元圆][零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖角分整正]*")
+_YUAN = "(?:元(?![旦月店户桥])|圆|块|角(?!区))"
+# A number of ten or more in words, alone or after other words of a payment (四十, 支出肆拾); any before 元.
+_WORDED_SUM = re.compile(
+    rf"(?!万一$)(?:[付收支存取扣退还汇转借贷]|收入|支出|支付|消费|人民币|合计|金额)?(?=.*[十拾百佰千仟万亿])[{_WORD_FIGURES}]{{2,}}整?"
+    rf"|[^\d]*[{_WORD_FIGURES[2:]}]{_YUAN}.*")
+_ONE_FIGURE = re.compile(r"\d(?:[\d,.']*\d)?")
+# Letters that touch a figure and still leave it a sum: a currency or a word of a payment. Any others make it a code (A40, T6222).
+_LETTERS_OF_MONEY = frozenset((*(code.lower() for code in _CURRENCY_CODES), "yuan", "rm", "rp", "rs", "kr", "fr", "us", "hk", "nt", "dr", "cr",
+                               "in", "out", "paid", "pay", "debit", "credit"))
+# A figure that numbers or counts something.
+_COUNTED = re.compile(r"(?!日[元币圆]|人民币)[笔人个次期号月日天年岁张份件户楼栋室路街层级类代%‰折倍]|元[店]")
+_NUMBERED = re.compile(r"(?:第|尾号|末四位|编号|no\.?|#)$")
+
+
+def _figure_beside_words(text):
+    """Whether a short text holds a figure that may be a sum, whatever words, brackets or signs stand around it: under a
+    heading nobody knows only a code, a number of something, a count and a day are none."""
+    text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip().lower()
+    for found in _ONE_FIGURE.finditer(text):
+        figure, before, after = found[0], text[:found.start()], text[found.end():]
+        if (not re.search("[1-9]", figure) or figure.isdigit() and (len(figure) >= 13 or figure[0] == "0")
+                or figure.count(".") > 1 and not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", figure)
+                or re.search(r"\d[-/:]$", before) or re.match(r"[-/:]\d", after) or _NUMBERED.search(before) or _COUNTED.match(after)):
+            continue
+        letters = [part[0] for part in (re.search("[a-z]+$", before), re.match("[a-z]+", after)) if part]
+        if all(part in _LETTERS_OF_MONEY for part in letters):
+            return True
+    return False
+
+
+_WRITTEN_SUM = re.compile(r"(?=.*[^零〇元圆角分整正人民币])(?:人民币)?[零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿]+[元圆][零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖角分整正]*")
 
 
 def _names_no_money(heading):
@@ -3979,13 +3999,13 @@ def _writes_a_sum(text):
     """Whether a cell may write a sum other than zero: whatever an amount column would read, and other ways to write one."""
     if _money(text, {"factor": Decimal(1)})[0]:
         return True
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
+    written, text = text, re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
     if _WRITTEN_SUM.fullmatch(text):
         return True
-    # A figure beside a sign of currency, a unit of money or a word for a payment is a sum, whether or not it can be read;
     # 二维码收款 and 第三方收款 write none.
-    if len(text) <= 24 and (_WORDED_SUM.fullmatch(text) or re.fullmatch(r"[dcj]:?[-+]?(?=.*[1-9])\d[\d,]*\.\d+", text) or any(re.search("[1-9]", found[0]) for found in _SAYS_MONEY.finditer(text))
-                            or re.search("[1-9]", text) and any(unicodedata.category(char) == "Sc" for char in text)):
+    if len(text) <= 24 and (_WORDED_SUM.fullmatch(text) or re.fullmatch(r"[dcj]:?[-+]?(?=.*[1-9])\d[\d,]*\.\d+", text)
+                            or re.search("[1-9]", text) and any(unicodedata.category(char) == "Sc" for char in text)
+                            or not _A_FIGURE.fullmatch(text) and _figure_beside_words(written)):
         return True
     if not (found := _A_FIGURE.fullmatch(text)):
         # Longer texts are remarks.
@@ -12200,6 +12220,8 @@ def _open_flags(seen, plan):
 def _heads_a_table(row, profile):
     """Whether a row stands over the columns of a table: it names two fields, or one and writes no digit at all."""
     texts = [_text(cell) for cell in row]
+    if any(re.search(r"\d{8}|\d[-/:.]\d", text) for text in texts):
+        return False  # An account, a day or a sum: a row of the table.
     named = sum(map(bool, _candidates(texts, profile).values()))
     return named > 1 or named == 1 and not any(char.isdigit() for text in texts for char in text)
 

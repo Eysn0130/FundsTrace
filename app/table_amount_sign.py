@@ -750,9 +750,28 @@ def pinyin_facts(sheets, directs, heads_table):
 
     letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
     for rows in sheets:
+        rows, headings = rows if isinstance(rows, (list, tuple)) else list(rows), {}
+
+        def is_heading(at):
+            if at not in headings:
+                headings[at] = heads_table(rows[at] or ())
+            return headings[at]
+
+        def named_above(at, index):
+            """Whether a heading in two or three rows (借贷标志 over D/J or Type) names the direction in an upper one."""
+            if any(isinstance(cell, str) and cell and directs(cell) for cell in rows[at]):
+                return False
+            for up in range(at - 1, max(at - 3, -1), -1):
+                row = rows[up] or ()
+                if index < len(row) and isinstance(row[index], str) and row[index] and directs(row[index]):
+                    return True
+                if not is_heading(up):
+                    return False
+            return False
+
         # The other texts above a letter with their rows, nearest last, and what the last heading said, for each column.
         above, heads, found = defaultdict(dict), {}, defaultdict(set)
-        for row in rows:
+        for at, row in enumerate(rows):
             for index, cell in enumerate(row or ()):
                 if not isinstance(cell, str) or not cell:
                     continue
@@ -761,14 +780,14 @@ def pinyin_facts(sheets, directs, heads_table):
                     if len(cell) <= 60 and not cell.isspace():
                         texts = above[index]
                         texts.pop(cell, None)
-                        texts[cell] = row
+                        texts[cell] = at
                         if len(texts) > 32:  # A direction column writes no more than a few words.
                             del texts[next(iter(texts))]
                     continue
                 for text, place in reversed(above.pop(index, {}).items()):
                     # An opening row (-, 期初) or a note under the heading (D/J) is neither; any text in the heading row of
                     # a later table (渠道, 现转标志) begins another column.
-                    if (named := directs(text)) or heads_table(place):
+                    if (named := directs(text)) or is_heading(place) and ((named := named_above(place, index)) or True):
                         closed(found.pop(index, ()))
                         heads[index] = named
                         break
