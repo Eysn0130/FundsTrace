@@ -128,6 +128,29 @@ def _header_resolution_pairs(case_id):
     return resolved
 
 
+_SHEET = r"regexp_matches(m.member_path,'(^|/)worksheets/[0-9]{4}$')"
+
+
+def _unread(records, attachment):
+    """2 for the one record that stands for a file that could not be read, 1 for a row of a table under unknown headings."""
+    return (f"case when {records}.disposition<>'unresolved' then 0 when {attachment} then 2 "
+            f"when {records}.reason_code='unknown_table' then 1 else 0 end")
+
+
+def unread_by_batch(case_id):
+    """{batch: (files not read, sheets not read, how many of the files its skipped rows count as one)} where there are any."""
+    return {row["batch_id"]: (row["files"], row["sheets"], row["kept"]) for row in db.q_raw(f"""
+        with unread as (
+          select r.source_id,r.member_path,min({_unread('r', "m.role='attachment'")}) kind,min(r.reason_code) reason,bool_or({_SHEET}) sheet
+          from import_records r join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+          where r.case_id=? and (m.role='attachment' or exists (select 1 from import_records f where f.case_id=r.case_id
+            and f.source_id=r.source_id and f.member_path=r.member_path and f.reason_code='unknown_table'))
+          group by all having kind>0)
+        select o.batch_id,count(*) filter (where not u.sheet) files,count(*) filter (where u.sheet) sheets,count(*) filter (where u.kind=2 and u.reason in ('{table_archive.UNREADABLE_REASON}','unsupported_attachment')) kept
+        from unread u join import_source_operations o on o.case_id=? and o.source_id=u.source_id and o.active
+        group by o.batch_id""", [case_id] * 2)}
+
+
 def import_coverage(case_id, *, known_excluded=None):
     """Count each physical source occurrence once using its strongest evaluation.
 
@@ -384,7 +407,7 @@ def import_coverage(case_id, *, known_excluded=None):
                     when 'funds-trace-bank-feedback-v1' then 1 else 9 end as priority
               from import_sources s where s.case_id=? and s.row_kind in ('archive_record','table_record'))
             ), places as materialized (
-              select m.source_id,m.member_path,m.sha256,dense_rank() over (order by m.member_path,m.sha256) place
+              select m.source_id,m.member_path,m.sha256,dense_rank() over (order by m.member_path,m.sha256) place,m.role='attachment' attachment,{_SHEET} sheet
               from import_members m join sources s on s.source_id=m.source_id where m.case_id=?
             ), conflicting as (
               select distinct p.place,c.source_row from conflicts c join places p on p.member_path=c.member_path and p.sha256=c.sha256
@@ -396,6 +419,7 @@ def import_coverage(case_id, *, known_excluded=None):
               where r.case_id=? and r.disposition='unresolved'
             ), source_classifications as (
               select p.place,r.source_row,r.record_no,r.source_id,r.disposition,s.standing,
+                {_unread('r', 'p.attachment')} as unread,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
                                                   'funds-trace-bank-feedback-v2',
                                                   'funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12')
@@ -419,7 +443,7 @@ def import_coverage(case_id, *, known_excluded=None):
               left join unresolved u on u.source_id=r.source_id and u.record_no=r.record_no
               where r.case_id=?
             ), classified as (
-              select r.place,r.source_row,r.record_no,r.standing,
+              select r.place,r.source_row,r.record_no,r.standing,r.unread,
                 case when n.record_no is not null then 'resolved_cancellation' else r.disposition end disposition,
                 case when r.direct_conflict=1 or r.header_conflict=1 and h.record_no is null
                           or c.source_row is not null then 1 else 0 end row_conflict
@@ -428,10 +452,17 @@ def import_coverage(case_id, *, known_excluded=None):
               left join resolved h on h.source_id=r.source_id and h.record_no=r.record_no
               left join a02_resolved_negative n on n.case_id=? and n.source_id=r.source_id and n.record_no=r.record_no
             ), assessed as (
-              select max(row_conflict) identity_conflict,arg_min(disposition,(standing,record_no)) disposition,min(standing) standing
+              select max(row_conflict) identity_conflict,arg_min(disposition,(standing,record_no)) disposition,min(standing) standing,
+                place,arg_min(unread,(standing,record_no)) unread
               from classified group by place,source_row
             ), evaluations as (
-              select a.disposition,a.identity_conflict,s.parser_version,s.unsupported_rule from assessed a join sources s using(standing)
+              select a.disposition,a.identity_conflict,a.place,a.unread,s.parser_version,s.unsupported_rule from assessed a join sources s using(standing)
+            ), missing as (
+              -- What a withdrawn import left out is no longer missing from the case.
+              select p.place,bool_or(p.sheet) sheet from places p
+              semi join (select place from evaluations group by place having min(unread)>0) u using(place)
+              left join import_source_operations o on o.case_id=? and o.source_id=p.source_id
+              group by p.place having bool_or(coalesce(o.active,true))
             )
             select count(*) filter (where parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)}) and disposition='cancelled') table_proofs,
                    count(*) filter (where unsupported_rule or identity_conflict=1
@@ -440,12 +471,14 @@ def import_coverage(case_id, *, known_excluded=None):
                                           and disposition='non_monetary') non_monetary_records,
                    count(*) filter (where not unsupported_rule and identity_conflict=0
                                           and disposition='cancelled') cancelled_records,
+                   count(*) filter (where unread=2) unread_file_records,
+                   (select count(*) from missing where not sheet) unread_files,(select count(*) from missing where sheet) unread_sheets,
                    ? excluded_flows
             from evaluations
         """, [case_id] + [value for key in conflicts for value in key] + [value for key in resolution_pairs for value in key]
               + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
-              table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, excluded])[0]
+              table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, excluded])[0]
     from . import source_ledger
     with db.read_lock():
         # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
@@ -462,4 +495,6 @@ def import_coverage(case_id, *, known_excluded=None):
             "unresolved_records": row["unresolved_records"],
             "non_monetary_records": row["non_monetary_records"],
             "cancelled_records": row["cancelled_records"], "excluded_flows": row["excluded_flows"],
+            # Files and sheets that were not read; a file kept as one unresolved record is among those too.
+            **{key: row[key] for key in ("unread_files", "unread_sheets", "unread_file_records") if row[key]},
             "financial_interpretation_complete": row["unresolved_records"] == 0 and event_conflicts == 0}

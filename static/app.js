@@ -10100,10 +10100,11 @@ function resetBatchView({ refresh = false } = {}) {
 
 function renderBatchRows(context) {
   const nonzero = value => /^\d+$/.test(String(value)) && !/^0+$/.test(String(value));
+  const unread = batch => [[batch.files_unread, '文件'], [batch.sheets_unread, '工作表']].filter(([count]) => nonzero(count)).map(([count, name]) => `${fmtCount(count)} 个${name}`).join('、');
   $('#batchCount').textContent = `${fmtCount(batchView.rows.length)} 个批次`;
   $('#batchListScroll').hidden = !batchView.rows.length; $('#batchHorizontalScroll').hidden = !batchView.rows.length;
   $('#batchList').innerHTML = batchView.rows.map((batch, index) => `<tr data-batch-id="${esc(batch.id)}">
-    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
+    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span>${unread(batch) ? `<span class="batch-unread">${esc(unread(batch))}未导入</span>` : ''}</div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
     <td class="batch-number${nonzero(batch.rows_imported) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_imported ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_skipped) ? ' has-skipped' : ' is-zero'}">${esc(fmtCount(batch.rows_skipped ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_dup) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_dup ?? 0))}</td>

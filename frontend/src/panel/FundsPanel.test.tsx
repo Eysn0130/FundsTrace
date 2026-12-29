@@ -128,6 +128,21 @@ describe('FundsPanel host isolation', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '收付待定 0' })));
   });
 
+  it('says how many files were not read apart from undecided rows, and nothing when all were read', async () => {
+    const facts = async (id: string, cover: object) => {
+      const view = render(<FundsPanel host={host(session('1', id, 0, { stats: async () => ({ ...stats('1'), import_coverage: { scope: 'source_reported_flows', non_monetary_records: 0,
+        financial_interpretation_complete: false, ...cover } }) as CaseStats }).value)} />);
+      await screen.findByRole('button', { name: '核对流水 HOST-1' });
+      const text = within(view.container.querySelector('.case-facts') as HTMLElement).getByText('导入批次').parentElement!.querySelector('small')?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await facts('file', { unresolved_records: 1, unread_files: 1, unread_file_records: 1 })).toBe('1 个文件未导入');
+    expect(await facts('both', { unresolved_records: 4, unread_files: 2, unread_sheets: 1, unread_file_records: 1 })).toBe('2 个文件、1 个工作表未导入 · 未解读 3');
+    expect(await facts('rows', { unresolved_records: 3 })).toBe('未解读 3');
+    expect(await facts('none', { unresolved_records: 0 })).toBeUndefined();
+  });
+
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
     const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };

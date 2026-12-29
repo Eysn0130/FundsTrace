@@ -153,9 +153,18 @@ export const memberFigures = (summary: TableSummaryData | null | undefined, memb
   summary && summary.members.length === 1 && summary.members[0].member_path === memberPath
     ? <ReconcileFigures summary={summary} duplicates={duplicates} /> : undefined;
 
+/** 「2 个文件、1 个工作表未导入」, or '' where everything was read. */
+export const unreadText = (files = 0, sheets = 0) => {
+  const parts = [[files, '文件'], [sheets, '工作表']].filter(([count]) => count).map(([count, name]) => `${count.toLocaleString('zh-CN')} 个${name}`);
+  return parts.length ? `${parts.join('、')}未导入` : '';
+};
+const isSheet = (memberPath: string) => /(^|\/)worksheets\/\d{4}$/.test(memberPath);
+/** How many of these members are sheets of a workbook that was read. */
+export const sheetsAmong = (members: { member_path: string }[]) => members.filter(member => isSheet(member.member_path)).length;
+
 /** A file or sheet that was not imported and why, as the receipt and the list of imports name it. */
 export const refusedMember = (summary: TableSummaryData, failure: NonNullable<TableSummaryData['member_failures']>[number]) =>
-  `未导入：${/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason
+  `未导入：${isSheet(failure.member_path) ? failure.reason
     : `${summary.member_names?.[failure.member_path] ?? failure.member_path}（${failure.reason}）`}`;
 
 export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;

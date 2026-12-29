@@ -423,9 +423,16 @@ def gen_sample(body: CaseIdIn):
 
 @app.get("/api/batches")
 def batches(case_id: int = 1):
+    from .import_coverage import unread_by_batch
     with db.read_snapshot():
-        return db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
+        unread = unread_by_batch(case_id)
+        rows = db.q("select id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup, imported_at "
                     "from batches where case_id = ? order by id desc", [case_id])
+        for row in rows:
+            row["files_unread"], row["sheets_unread"], kept = unread.get(row["id"], (0, 0, 0))
+            if kept:  # A whole file is no skipped row.
+                row["rows_skipped"] = max(0, int(row["rows_skipped"] or 0) - kept)
+        return rows
 
 
 @app.delete("/api/batches/{batch_id}")
@@ -3521,7 +3528,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             pd.DataFrame([
                 ("流水口径", "当前画布的有效追踪流水；已匹配的冲正／撤销双方退出统计，普通退款仍保留，不代表结算净额或完整清算结果。"),
                 ("覆盖范围", "以下完整性仅限本案已导入反馈来源的资金语义，不表示银行提供的数据齐全。"),
-                ("资金效果未确定记录数", coverage["unresolved_records"]),
+                *((name, coverage[key]) for name, key in (("未导入的文件数", "unread_files"), ("未导入的工作表数", "unread_sheets")) if coverage.get(key)),
+                ("资金效果未确定记录数", coverage["unresolved_records"] - coverage.get("unread_file_records", 0)),
                 ("非资金事件记录数", coverage["non_monetary_records"]),
                 ("已匹配冲正撤销事件数", coverage.get("cancelled_records", 0)),
                 ("保留原始流水中退出分析的笔数", coverage.get("excluded_flows", 0)),
