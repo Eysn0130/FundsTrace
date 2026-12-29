@@ -912,3 +912,9 @@ Next verify the remote source, prepare the new commitments, inspect the plan bef
 Verified 22d84fdcddc1c3c3ff22508dd9b16e682c9f8775 before running flag_trial --prepare. Exit zero. The enrollment SHA-256 is 0942f21cb9ed1843c134775a3199f272ceefaabe4aa140cc6d341d635df9eb39. Checked all 16 implementation digests against the published source as well as the original product, Rust, experiment and resource bindings. Ten positions, four application stages, synthetic only. No individual inputs, labels or runtime observations are disclosed.
 
 Next verify this plan on the remote before flag_trial --run apply. Preserve each stage and any failure. Require a second publication check after flag_trial --observe before flag_review --record. The original comparison and old verifier are unchanged.
+
+### Completed public placement report · 21:20 UTC
+
+Verified 58725bf31394aabba552bc112a8415a52c972c62. Checked the public runtime report at c0b38d56626bdfb8a743655de7a84b64f01fabd0 by Git blob and SHA-256. See DSH_REPLAY.md for its final two request hashes and outcomes. Eight investigations and 50 delivered results establish no new verified settlement. No placement recommended. Preserve the separate original two timeouts, v2 byte proof and four reference comparisons. Make the registered protocol decision only after its own measurements.
+
+The direction study started once with flag_trial --run apply after exact remote plan verification. Four positions have apply checkpoints. The original comparison finished 17 of 24 positions. The unchanged verifier reached window 24. No hidden evidence inspected. Next finish all live jobs, close eligible evidence, keep the original raw results local, and complete the two original comparison arms, fourth reads and locked native protocol.

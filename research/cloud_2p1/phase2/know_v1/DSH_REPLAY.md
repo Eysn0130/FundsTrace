@@ -367,3 +367,11 @@ All four positive outputs match the prior receipt. The test reproduces 16 histor
 [Public safety exercise](flag_public.json) · [reproduction and independent study](FLAG_TRIAL.md) · [stock preview evidence](FLAG_SCOPE.md)
 
 In four disposable public cases, one cancelled permission and one contradiction stopped before registration. The two unchanged native decisions selected opposite physical columns and registered 52 exact payments. Both withdrawal rollbacks restored all rows. Both cold reads, repeated commits, stale denials and removals verified. All four cases were empty on the final restart. The separate reader rejected 57 changes to the saved observations. This open check cannot certify a new layout or contribute a model gain.
+
+### V4 final public report
+
+[Public runtime handoff](https://github.com/Eysn0130/FundsTrace/blob/c0b38d56626bdfb8a743655de7a84b64f01fabd0/research/cloud_ai_runtime/DSH_RUNTIME.md) at `c0b38d56626bdfb8a743655de7a84b64f01fabd0`, Git blob `0235f764bbac69c6c09de594d8daf7d4cd9e72f2`, SHA-256 `7f3eaddcf998278744cf42788875029b79444014219573f41a56a8298072c8f1`. Business source at inspection was `58725bf31394aabba552bc112a8415a52c972c62`.
+
+Across the two placements and two orders the peer reports eight investigations and 50 result deliveries. Four issuer replies were rejected. Two window streams reached the cap. Two window terminals matched. There is no demonstrated settlement. Final packed BA reports a 991,879 ns parser refusal for issuer request `67582fb9b6425f21068431af1211de3b60f16ddab32228cd4f0f1fa764f08c4d`. Window request `6abb9691125ab3be7d87e126f85e9cbbf42aebd896021eae5526eb82226f559b` was bounded upstream with 1,204.857 s remaining.
+
+No change of placement qualifies on this evidence. This review used the public report only. It neither reran the peer's investigation nor attributed a new cause to the original two deadlines. Do not pool these attempts with the registered review, the four historical alias joins or a financial adoption.
