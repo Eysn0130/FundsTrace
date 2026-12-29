@@ -450,6 +450,37 @@ _LATER_ORIGINAL_NUMBER = re.compile(
     r"原(?:交易|业务|核心|凭证)?(?:流水|编号|序号|单号)号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 
 
+# 票已红冲，退款: an invoice is taken back, no payment. 传票 is the bank's own slip.
+_TICKET_TAKEN_BACK = re.compile("(?<!传)(?<!傳)票[^，,；;。\\s]{0,6}(?:红冲|紅沖|冲红|沖紅|红字冲销?)")
+
+
+# A sentence that speaks of an order, a ticket or a debt called off, and of no payment (撤销婚礼预订的违约金, 冲销旧账用这笔):
+# what it calls off is named next to the word, no payment stands between or before them, and it says something besides.
+# 订单撤销 by itself may be a shop's own mark on the payment and stays one.
+_CALLS_OFF = "(?:" + "|".join((*REVERSAL_WORDS, "冲销", "沖銷", "冲抵", "冲账", "冲帐", "冲回", "回冲", "取消", "作废")) + ")"
+_A_DEBT = "旧[账帐]|舊賬|欠款|欠[账帐]|借款|债务?|債務?|坏[账帐]|借条|欠条|发票|發票"
+_AN_ORDER = _A_DEBT + ("|订单|訂單|预订|預訂|预定|预约|預約|行程|航班|机票|機票|车票|船票|门票|戏票|票务|酒店|客房|房间|包间|座位|婚礼|婚宴|宴席|酒席|会议|活动|演出|展位|课程|报名"
+                       "|合同|协议|约定|会员|租约|保单|保险|安装|快递|物流")
+_ELSE_CALLED_OFF = re.compile(
+    rf"(?:撤[销銷]|取消)险|(?<!交易)(?<!支付)(?<!付款)(?<!消费)(?<!转[账帐])(?<!扣款)(?<!汇款){_CALLS_OFF}(?:[了过的掉]|(?!{_AN_ORDER}|交易|支付|付款|消费|转[账帐]|扣|汇|款)[^，,；;。.、/\s\d]){{0,6}}(?:{_AN_ORDER})"
+    rf"(?!的?(?:交易|支付|付款|消费|转[账帐]|扣款|扣费|汇款|代扣|收款|缴费|预授权|[费費款金号號编編]))"
+    rf"|(?:{_AN_ORDER})(?:(?!交易|支付|付款|消费|转[账帐]|扣|汇|款|[费費金号號编編])[^，,；;。.、/\s\d]){{0,4}}{_CALLS_OFF}(?!交易|支付|付款)")
+_BY_ITSELF = re.compile(rf"(?:冲销|沖銷|冲抵)[了过的]?(?:{_A_DEBT})|(?:发票|發票)已?{_CALLS_OFF}")
+
+
+def without_else_called_off(text):
+    """``text`` without what it says of an order, a ticket or a debt called off, each of its cells read by itself."""
+    if not text or not _ELSE_CALLED_OFF.search(text):
+        return text
+    return "；".join(left if (left := _ELSE_CALLED_OFF.sub(" ", cell)) != cell and (
+        _NEUTRAL.sub(" ", left).strip() or _BY_ITSELF.fullmatch(cell.strip())) else cell for cell in text.split("；"))
+
+
+def speaks_of_else(text):
+    """Whether a cell calls off an order, a ticket or a debt and no payment."""
+    return bool(text) and _later_words() and without_else_called_off(text) != text and not reversal(text) and not offset(text)
+
+
 # As these were read before v25: an earlier reading is repeated as it was.
 _FORMER = (
     re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE)),
@@ -481,7 +512,8 @@ def reversal(text):
     from . import table_status
     words, not_revoked, failed, negated = _words()
     if _later_words():
-        text = _NO_REVERSAL.sub(" ", _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", _SPREAD.sub(r"\1\2", text or ""))))
+        text = without_else_called_off(text)
+        text = _NO_REVERSAL.sub(" ", _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", _TICKET_TAKEN_BACK.sub(" ", _SPREAD.sub(r"\1\2", text or "")))))
     text = failed.sub(" ", negated.sub(" ", text or ""))
     if table_status.action(text) in {"hold", "unclear"}:
         return False
@@ -495,6 +527,27 @@ def charge_of_reversal(text):
     return _later_words() and bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
 
 
+# Whose words these columns hold: the payer's, not the bank's.
+_CUSTOMERS = re.compile("附言|附注|附註|附记|用途|留言|事由|客户|客戶|用户|用戶")
+# What may stand beside the word where a cell says nothing but that its row is a reversal (该笔交易已冲正, 转账撤销 原流水号 0012).
+_NEUTRAL = re.compile("货款|貨款|手续费|手續費|利息|工资|交易|业务|業務|消费|消費|转[账帐]|轉賬|汇款|匯款|支付|付款|收款|存款|取款|代发|代付|代收|代扣|跨行|行内|快捷|网银|柜面|柜台|柜员|银行|"
+                      "系统|自动|人工|手工|手动|错[账帐]|錯賬|差错|平台|发起|处理|[当隔]日|同日|被|已经?|该|本|此|原|[的笔条]|流水|凭证|编号|序号|单号|号码?|日期|金额|标志|成功|"
+                      r"[\d\W_]|(?<![a-z])(?:transaction|trans|txn|payment|transfer|of|the|ref|no|id|original|orig|auto|system)(?![a-z])|(?<=\d)[a-z]+|[a-z]+(?=\d)", re.I)
+
+
+def customers_sentence(heading, text):
+    """Whether a cell of the payer's own words writes a reversal among other things (用途：归还，冲销借款): it says nothing
+    certain of the row's own payment, which counts and asks; nor does a remark first read since v25. The bank's word alone (冲正, 转账撤销) says so there too."""
+    from . import table_structure_reading
+    if not text or not (_CUSTOMERS.search(heading) or table_structure_reading.newly_read_remark(heading)) or not (reversal(text) or offset(text)):
+        return False
+    words, *_rest = _words()
+    left = _SPREAD.sub(r"\1\2", text)
+    for pattern in (words, _REVOKED, _OFFSET, _LATER_REVERSAL, _LATER_OFFSET, _NEUTRAL):
+        left = pattern.sub(" ", left)
+    return bool(left.strip())
+
+
 def denies_reversal(text):
     """Whether a cell says that its row is no reversal (未冲正, 非冲正) and nothing else of one."""
     return bool(_DENIED_REVERSAL.search(text or "")) and not reversal(text)
@@ -504,6 +557,8 @@ def offset(text):
     """Whether text says 冲账, which names a reversal only where its original is proven (_reversal_pairs)."""
     from . import table_status
     _reversal, _not_revoked, failed, negated = _words()
+    if _later_words():
+        text = without_else_called_off(text)
     text = failed.sub(" ", negated.sub(" ", text or ""))
     return bool(_OFFSET.search(text) or _later_words() and _LATER_OFFSET.search(_LATER_DENIED.sub(" ", text))) and table_status.action(text) not in {"hold", "unclear"}
 

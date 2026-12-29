@@ -4,6 +4,7 @@ below the table, sides named above the heading, reversals in other words.
 Every file goes through the upload. All rows are invented; what each is worth was written down before the program read
 it. Each rule has its near misses: what must be read, and what must be left to the user."""
 import asyncio
+from decimal import Decimal
 import io
 
 from fastapi import UploadFile
@@ -256,9 +257,54 @@ def coded(codes, *legend, heading="应答"):
 def test_a_failing_code_of_a_legend_moves_nothing(upload):
     for codes, legend in ((("A", "D", "A"), ["说明：A=交易成功；D=交易未成功，资金未划转"]), (("0000", "E102", "0000"), ["0000：成功，E102：失败"]),
                           (("Y", "N", "Y"), ["注：“N”表示交易失败"]), (("1", "0", "1"), ["1-交易成功 0-交易失败"])):
-        counted, waits, records = upload(*coded(codes, legend))
+        lines = coded(codes, legend)
+        for line, balance in zip(lines[1:4], ("990.00", "990.00", "985.00")):
+            line[3] = balance
+        counted, waits, records = upload(*lines)
         assert (sums(counted), waits) == ({1: "-10.00", 3: "-5.00"}, {}), legend
         assert records[2]["reason_code"] == "failed_transaction", legend
+
+
+LEGEND = ["说明：0=交易成功；1=交易失败"]
+
+
+def coded_book(heading, codes, legend, balance=True, moves=True):
+    """Four payments with a code beside each; without ``moves`` the payments coded 1 leave the balance as it is."""
+    head, sums, left = ["交易日期", "支出金额", "收入金额", "余额", "对方户名", "对方账号", "摘要", heading], (("10.00", ""), ("", "25.00"), ("5.00", ""), ("7.00", "")), Decimal("1000.00")
+    rows = []
+    for at, ((out, into), code) in enumerate(zip(sums, codes), 1):
+        left += 0 if code == "1" and not moves else Decimal(into or 0) - Decimal(out or 0)
+        rows.append([f"2025-03-0{at}", out, into, str(left), "合成乙", PARTY, "货款", code])
+    return [row if balance else row[:3] + row[4:] for row in (head, *rows)] + [[], legend]
+
+
+FOUR = {1: "-10.00", 2: "25.00", 3: "-5.00", 4: "-7.00"}
+
+
+@pytest.mark.parametrize("heading", ["现转标志", "是否本行", "类别"])
+def test_a_legend_takes_nothing_out_under_a_heading_of_something_else(upload, heading):
+    counted, waits, records = upload(*coded_book(heading, "0110", LEGEND))
+    assert (sums(counted), waits, asked(records)) == (FOUR, {}, [])
+    # Nothing but the legend tells: the rows count, and those it may mean ask.
+    counted, waits, records = upload(*coded_book(heading, "0110", LEGEND, balance=False))
+    assert (sums(counted), waits, asked(records)) == (FOUR, {}, [2, 3])
+
+
+@pytest.mark.parametrize("heading,legend", [("交易状态", LEGEND), ("应答", LEGEND), ("处理结果", LEGEND), ("记录标识", ["记录标识：0=交易成功；1=交易失败"])])
+def test_a_legend_stands_for_the_column_of_the_outcome_or_the_one_it_names(upload, heading, legend):
+    for balance in (True, False):
+        counted, waits, records = upload(*coded_book(heading, "0110", legend, balance=balance, moves=False))
+        assert (sums(counted), waits) == ({1: "-10.00", 4: "-7.00"}, {}), balance
+        assert {records[line]["reason_code"] for line in (2, 3)} == {"failed_transaction"}
+    # The balance moved by both: no code takes them out.
+    counted, waits, _records = upload(*coded_book(heading, "0110", legend))
+    assert (sums(counted), waits) == (FOUR, {})
+
+
+def test_beside_a_column_of_the_outcome_no_other_one_asks(upload):
+    lines = coded_book("交易状态", "0110", LEGEND, moves=False)
+    counted, waits, records = upload([*lines[0], "现转标志"], *([*row, code] for row, code in zip(lines[1:5], "1001")), *lines[5:])
+    assert (sums(counted), waits, asked(records)) == ({1: "-10.00", 4: "-7.00"}, {}, [])
 
 
 def test_a_code_the_legend_leaves_out_asks_unless_the_balance_tells(upload):
@@ -311,9 +357,12 @@ def reversed_book(remark, second="", heading="补充信息", back=("", "10.00", 
 
 def test_a_reversal_in_other_words_takes_both_rows_out(upload):
     for remark, second in (("错账冲回 原业务编号2025030100001", ""), ("红冲", ""), ("REVERSAL REF 2025030100001", ""),
-                           ("转账", "更正记账差错，冲回2025030100001"), ("转账", "REVERSAL REF 2025030100001"), ("转账", "冲正")):
+                           ("转账", "冲回2025030100001"), ("转账", "REVERSAL REF 2025030100001"), ("转账", "冲正")):
         counted, waits, _ = upload(*reversed_book(remark, second))
         assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), (remark, second)
+    # A sentence in a remark only read since v25 may speak of something else: both count, and it asks.
+    counted, waits, records = upload(*reversed_book("转账", "更正记账差错，冲回2025030100001"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}, {}) and 3 in asked(records)
     counted, waits, _ = upload(*reversed_book("红字冲销", back=("-10.00", "", "1000.00"), number="2025030100001"))
     assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {})
 
@@ -570,9 +619,10 @@ def test_a_cancellation_in_a_remark_is_asked_about_whoever_the_remark_belongs_to
         for said in ("该笔2025030100001已取消", "客户撤单", "作废", "cancelled"):
             counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
             assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (heading, said)
-    # The words the rules know take a proven pair out there too.
+    # The words the rules know take nothing out in a column no rule reads: they ask.
     for heading in ("柜员说明", "网点备注", "商户附言"):
-        assert upload(*reversed_book("转账", "冲正", heading=heading))[0].keys() == {1, 4}, heading
+        counted, waits, records = upload(*reversed_book("转账", "冲正", heading=heading))
+        assert (sums(counted), waits) == (whole, {}) and 3 in asked(records), heading
     # Who or where alone; money that really came back; a cancellation that did not happen; no payment that fits it.
     for heading, said, back in (("柜员", "已取消", None), ("网点名称", "已取消", None), ("商户名称", "取消", None), ("备注", "订单取消退款", None),
                                 ("备注", "退汇", None), ("柜员备注", "未取消", None), ("备注", "取消失败", None), ("备注", "已取消", ("", "10.01", "1000.01"))):
@@ -673,9 +723,12 @@ def test_a_reversal_below_a_repeated_heading_that_lost_the_remark_is_asked_about
                 counted, waits, records = upload(*lost_remark(heading, again, said, others))
                 # Without PR 876 the rows below a heading that lost a word the rules read wait together.
                 assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, [6]), (heading, again, said)
-    # A word that names something else, a text that takes nothing back, and a column that never held a remark.
-    for heading, again, said in (("摘要", "商户名称", "冲正"), ("摘要", "交易地点", "撤销"), ("摘要", "某某", "未冲正"), ("摘要", "某某", "运费"),
-                                 ("某某", "XQ", "冲正"), ("开户网点", "某某", "冲正")):
+    # A column nobody can name asks as well where its cell writes a reversal.
+    for heading, again in (("某某", "XQ"), ("开户网点", "某某")):
+        counted, waits, records = upload(*lost_remark(heading, again, "冲正"))
+        assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, [6]), heading
+    # A word that names something else, and a text that takes nothing back.
+    for heading, again, said in (("摘要", "商户名称", "冲正"), ("摘要", "交易地点", "撤销"), ("摘要", "某某", "未冲正"), ("摘要", "某某", "运费")):
         counted, waits, records = upload(*lost_remark(heading, again, said))
         assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, []), (heading, again, said)
 
@@ -886,3 +939,207 @@ def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
     # A bank's own statement of the same company: its debit side is money out.
     counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
     assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+
+
+# The review of 2026-12-29 ---------------------------------------------------
+
+def two_ways(heading, said):
+    """5,000.00 paid, and 5,000.00 received a week later from the same party with these words."""
+    head = ["交易日期", "支出金额", "收入金额", "余额", "对方户名", "对方账号", *(["摘要"] if heading != "摘要" else []), heading]
+    middle = ["货款"] if heading != "摘要" else []
+    return [head, ["2025-03-01", "5000.00", "", "5000.00", "合成乙", PARTY, *middle, "一"], ["2025-03-07", "", "5000.00", "10000.00", "合成乙", PARTY, *middle, said],
+            ["2025-03-10", "10.00", "", "9990.00", "合成乙", PARTY, *middle, "二"]]
+
+
+BOTH = {1: "-5000.00", 2: "5000.00", 3: "-10.00"}
+
+
+@pytest.mark.parametrize("heading,said", [("案由", "诉讼撤销退费"), ("项目", "冲销坏账收回"), ("XQ", "冲正"), ("网点附言", "冲正")])
+def test_a_column_nobody_reads_as_a_remark_pairs_nothing_and_asks(upload, heading, said):
+    counted, waits, records = upload(*two_ways(heading, said))
+    assert (sums(counted), waits) == (BOTH, {}) and 2 in asked(records)
+
+
+@pytest.mark.parametrize("heading", ["客户附言", "客户留言", "资金用途", "附言", "用途", "业务附注"])
+def test_a_payers_own_sentence_takes_no_payment_out(upload, heading):
+    for said in ("归还，冲销借款", "撤销订单，定金退还", "撤销采购，退保证金"):
+        counted, waits, records = upload(*two_ways(heading, said))
+        assert (sums(counted), waits) == (BOTH, {}) and 2 in asked(records), said
+    # The word by itself is the bank's, whoever's column it stands in.
+    for said in ("冲正", "该笔交易已冲正", "转账撤销", "冲正 20250301000012"):
+        counted, waits, _records = upload(*two_ways(heading, said))
+        assert (sums(counted), waits) == ({3: "-10.00"}, {}), said
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注", "附言", "用途", "客户附言"])
+def test_an_invoice_taken_back_is_no_payment_taken_back(upload, heading):
+    for said in ("票已红冲，退款", "发票红冲"):
+        counted, waits, _records = upload(*two_ways(heading, said))
+        assert (sums(counted), waits) == (BOTH, {}), said
+    counted, waits, _records = upload(*two_ways(heading, "红冲"))
+    assert (sums(counted), waits) == ({3: "-10.00"}, {})
+
+
+@pytest.mark.parametrize("name,number", [("虚构商业银行云岭支行", "102100099996"), ("云岭公司营业部", "301290000007"), ("虚构商业银行云岭支行", OWN), ("合成甲", "102100099996")])
+def test_what_stands_beside_a_bank_and_twelve_digits_are_no_own_account(upload, name, number):
+    counted, waits, _records = upload(*two_ways("摘要", "货款"), above=[["账户交易明细"], [name, number]])
+    assert not counted and {1, 2, 3} <= waits.keys()
+
+
+def test_a_holder_beside_a_number_still_names_the_book(upload):
+    counted, waits, _records = upload(*two_ways("摘要", "货款"), above=[["账户交易明细"], ["合成甲", OWN]])
+    assert (sums(counted), waits) == (BOTH, {}) and {row["self_account"] for row in counted.values()} == {OWN}
+
+
+def grouped_days(days, more=None):
+    sums_, left, rows = (("10.00", ""), ("", "25.00"), ("5.00", ""), ("7.00", ""), ("3.00", ""), ("1.00", ""), ("9.00", "")), Decimal("1000.00"), []
+    for day, (out, into), other in zip(days, sums_, more or [None] * 7):
+        left += Decimal(into or 0) - Decimal(out or 0)
+        rows.append([day, out, into, str(left), "货款", *([other] if more else [])])
+    return [["交易日期", "支出金额", "收入金额", "余额", "摘要", *(["起息日"] if more else [])], *rows]
+
+
+def test_a_day_on_the_last_row_of_its_group_is_carried_nowhere(upload):
+    days = ["", "2025-03-01", "", "", "2025-03-05", "", "2025-03-08"]
+    counted, waits, _records = upload(*grouped_days(days))
+    assert sorted(counted) == [2, 5, 7] and sorted(waits) == [1, 3, 4, 6]
+    # Written on the first row of each group it goes on, as before.
+    days = ["2025-03-01", "", "2025-03-05", "", "", "2025-03-08", ""]
+    counted, waits, _records = upload(*grouped_days(days))
+    assert not waits and [str(row["trade_time"])[8:10] for _line, row in sorted(counted.items())] == ["01", "01", "05", "05", "05", "08", "08"]
+
+
+def test_no_day_is_carried_past_another_day_of_the_row(upload):
+    days = ["2025-03-01", "", "", "2025-03-05", "", "2025-03-08", ""]
+    counted, waits, _records = upload(*grouped_days(days, ["2025-03-01", "2025-03-03", "2025-03-04", "2025-03-05", "2025-03-06", "2025-03-08", "2025-03-08"]))
+    assert sorted(counted) == [1, 4, 6] and sorted(waits) == [2, 3, 5, 7]
+    counted, waits, _records = upload(*grouped_days(days, ["2025-03-01"] * 3 + ["2025-03-05"] * 2 + ["2025-03-08"] * 2))
+    assert len(counted) == 7 and not waits
+
+
+def clocked(heading, cells=("17:30:01", "09:31:02", "11:32:09")):
+    head, *rows = two_ways("摘要", "货款")
+    return [[*head, heading], *([*row, cell] for row, cell in zip(rows, cells))]
+
+
+@pytest.mark.parametrize("heading", ["审批时间", "审核时间", "录入时间", "制单时间", "复核时间", "打印时间", "上传时间", "同步时间", "确认时间", "修改时间", "时点"])
+def test_a_clock_of_other_work_is_no_time_of_the_payment(upload, heading):
+    counted, waits, _records = upload(*clocked(heading))
+    assert (sums(counted), waits) == (BOTH, {}) and {str(row["trade_time"])[11:19] for row in counted.values()} <= {"", "00:00:00"}
+
+
+@pytest.mark.parametrize("heading", ["交易时间", "时间", "发生时间", "时刻", "交易时刻", "Transaction Time", "Time"])
+def test_a_clock_the_bank_writes_for_the_payment_is_read(upload, heading):
+    counted, waits, _records = upload(*clocked(heading))
+    assert not waits and [str(row["trade_time"])[11:19] for _line, row in sorted(counted.items())] == ["17:30:01", "09:31:02", "11:32:09"]
+
+
+@pytest.mark.parametrize("heading", ["在途时间资金", "定时款", "时间存款", "时间金额"])
+def test_no_sum_becomes_a_clock(upload, heading):
+    counted, waits, _records = upload(*clocked(heading, ("100000", "120000", "093000")))
+    assert {str(row["trade_time"])[11:19] for row in counted.values()} <= {"", "00:00:00"}
+
+
+@pytest.mark.parametrize("cells,read", [
+    (("17时30分01秒", "9时31分02秒", "11时32分09秒"), ["17:30:01", "09:31:02", "11:32:09"]),
+    (("05:30:01 PM", "09:31:02 AM", "11:32:09 AM"), ["17:30:01", "09:31:02", "11:32:09"]),
+    (("下午", "", "晚间"), None), (("25:71:00", "99:99", "??"), None)])
+def test_a_clock_in_other_words_is_read_and_an_unreadable_one_holds_no_row_back(upload, cells, read):
+    counted, waits, _records = upload(*clocked("交易时间", cells))
+    assert (sums(counted), waits) == (BOTH, {})
+    assert [str(row["trade_time"])[:10] for _line, row in sorted(counted.items())] == ["2025-03-01", "2025-03-07", "2025-03-10"]
+    clocks = [str(row["trade_time"])[11:19] for _line, row in sorted(counted.items())]
+    assert clocks == read if read else {*clocks} <= {"", "00:00:00"}
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注", "附言", "用途", "客户附言"])
+def test_a_sentence_on_an_order_a_ticket_or_a_debt_asks_only_beside_an_equal_payment(upload, heading):
+    for said in ("撤销婚礼预订的违约金", "已取消订单的仓储费", "老王说冲销旧账用这笔", "请把发票冲正后寄来，货款先付", "冲销旧账"):
+        rows = two_ways(heading, said)
+        counted, waits, records = upload(*rows)
+        assert (sums(counted), waits) == (BOTH, {}) and {1, 2} <= {*asked(records)}, said
+        # Of any other party it may be the one as well.
+        rows[2][5] = "6217000000000000999"
+        assert {1, 2} <= {*asked(upload(*rows)[2])}, said
+        # Another amount, the same way, or more than a week before: nothing it could take back.
+        rows = two_ways(heading, said)
+        rows[2][2:4] = "5000.01", "10000.01"
+        rows[3][3] = "9990.01"
+        counted, waits, records = upload(*rows)
+        assert (len(counted), waits, asked(records)) == (3, {}, []) and "possible_reversal_reason" not in str(records), said
+        rows = two_ways(heading, said)
+        rows[2][0], rows[3][0] = "2025-03-09", "2025-03-10"
+        assert asked(upload(*rows)[2]) == [], said
+    if heading in ("摘要", "备注"):  # The payment itself taken back is no such sentence.
+        for said in ("订单支付撤销", "冲正机票款", "交易撤销 订单退回"):
+            counted, waits, records = upload(*two_ways(heading, said))
+            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or "possible_reversal_reason" in str(records[2]["details"])), said
+
+
+def ended(days, clocks, apart=True):
+    """Seven payments whose days and clocks stand as given."""
+    head, *rows = grouped_days([""] * 7)
+    if apart:
+        return [[head[0], "交易时间", *head[1:]], *([day, clock, *row[1:]] for day, clock, row in zip(days, clocks, rows))]
+    return [["交易时间", *head[1:]], *([clock, *row[1:]] for clock, row in zip(clocks, rows))]
+
+
+ENDS = ["", "2025-03-01", "", "", "2025-03-05", "", "2025-03-08"]
+RUNS = ["10:01:00", "14:02:00", "09:03:00", "11:04:00", "15:05:00", "08:06:00", "09:07:00"]
+
+
+def test_a_day_at_the_end_of_its_group_is_proved_by_the_clocks(upload):
+    counted, waits, records = upload(*ended(ENDS, RUNS))
+    assert not waits and [str(row["trade_time"])[8:19] for _line, row in sorted(counted.items())] == [
+        f"{day} {clock}" for day, clock in zip(("01", "01", "05", "05", "05", "08", "08"), RUNS)]
+    assert "原表把日期写在同一天交易的末尾" in str(dict(records[1]["details"]))
+    fails = {"a clock falls inside a group": (ENDS, [*RUNS[:2], "12:03:00", *RUNS[3:]]),
+             "the clocks say nothing of the place": (ENDS, ["10:01:00", "14:02:00", "14:03:00", "14:04:00", "15:05:00", "16:06:00", "17:07:00"]),
+             "rows after the last day": (["", "2025-03-01", "", "2025-03-05", "", "2025-03-08", ""], RUNS),
+             "a day that goes back": (["", "2025-03-05", "", "", "2025-03-01", "", "2025-03-08"], RUNS)}
+    for why, (days, clocks) in fails.items():
+        counted, waits, _records = upload(*ended(days, clocks))
+        assert sorted(waits) == [at for at, day in enumerate(days, 1) if not day], why
+    broken = ended(ENDS, RUNS)
+    broken[3][4] = "990.00"
+    assert 1 in upload(*broken)[1]
+
+
+def test_a_line_below_a_group_that_names_its_day_dates_the_rows_above(upload):
+    head, *rows = ended(ENDS, RUNS, apart=False)
+    line = lambda text: [text, "", "", "", ""]
+    table = [head, *rows[:2], line("以上为 2025-03-01 交易"), *rows[2:5], line("以上为 2025-03-05 交易"), *rows[5:]]
+    counted, waits, _records = upload(*table, line("以上为 2025-03-08 交易"))
+    assert not waits and [str(row["trade_time"])[8:19] for _line, row in sorted(counted.items())] == [
+        f"{day} {clock}" for day, clock in zip(("01", "01", "05", "05", "05", "08", "08"), RUNS)]
+    # The rows below the last such line have no day; a line that says something else dates nothing.
+    assert sorted(upload(*table)[1]) == [8, 9]
+    counted, waits, _records = upload(*[line(row[0].replace("以上为", "打印于")) if "以上" in row[0] else row for row in table])
+    assert not counted
+
+
+@pytest.mark.parametrize("taken,reads", [("手续费", True), ("佣金", True), ("代扣税", True), ("Fee", True), ("MDR Fee", True), ("Commission", True), ("Tax", True),
+                                         ("利息", False), ("本金", False), ("Interest", False), ("Principal", False), ("优惠", False), ("消费", False), ("Coffee", False)])
+def test_only_a_charge_taken_off_proves_the_net(upload, taken, reads):
+    head = ["交易日期", "收付标志", "Total" if taken.isascii() else "合计数", taken, "甲", "余额", "对方账号", "摘要"]
+    rows, left = [], Decimal("1000.00")
+    for at, (way, whole, off) in enumerate((("收", "50.00", "1.00"), ("付", "20.00", "0.00"), ("收", "80.00", "2.00"), ("收", "30.00", "0.50")), 1):
+        net = Decimal(whole) - Decimal(off)
+        left += net if way == "收" else -net
+        rows.append([f"2025-03-0{at}", way, whole, off, str(net), str(left), PARTY, "货款"])
+    counted, waits, _records = upload(head, *rows)
+    whole = {1: "49.00", 2: "-20.00", 3: "78.00", 4: "29.50"}, {}
+    assert (sums(counted), waits) == whole if reads else not counted and {1, 2, 3, 4} <= waits.keys()
+
+
+@pytest.mark.parametrize("above", ["状态说明：1 成功　0 失败", "状态说明：1=成功；0=失败"])
+def test_a_legend_reports_on_no_payment_itself(upload, above):
+    head, *rows = two_ways("摘要", "货款")
+    rows[1][3], rows[2][3] = "5000.00", "4990.00"  # The second one failed: the balance did not move.
+    table = [[*head, "状态"], *([*row, code] for row, code in zip(rows, "101"))]
+    title = [["账户交易明细"], [f"账号：{OWN}"]]
+    counted, waits, _records = upload(*table, above=[*title, [above]])
+    assert (sums(counted), waits) == ({1: "-5000.00", 3: "-10.00"}, {})
+    # What the line says besides still holds.
+    counted, waits, _records = upload(*table, above=[*title, [above + "。本表所列均为申请，未入账"]])
+    assert not counted
