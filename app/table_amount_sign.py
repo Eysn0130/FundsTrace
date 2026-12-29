@@ -249,6 +249,7 @@ UNMATCHED_NOTE = "冲正行，原交易未定"
 MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计入"
 MARK_NOTE = "写明已冲正，冲正行未找到"
 MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
+MARK_NUMBERED = "冲正标志列写“1”，没有说明本行是冲正还是被冲正，也没有找到唯一对应的另一行"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
 RETURNED_PARTY = "余额正好退回该行付款之前，但冲正写的对方不同"
 NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
@@ -510,6 +511,56 @@ def marked(heading, value):
     if text in REVERSAL_MARK_VALUES or _MARK_REVERSAL.fullmatch(text):
         return "reversal" if heading in REVERSAL_MARK_HEADINGS else "reversed"
     return "reversed" if _MARK_REVERSED.fullmatch(text) else None
+
+
+def numbered(value):
+    """Whether a cell of a reversal mark writes a yes that says nothing of which row of the two it stands on: 1, true, √."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower().lstrip("'")
+    return bool(re.fullmatch(r"0*1(?:\.0+)?|true|t|[√✓✔]", text))
+
+
+def _tell_numbered(facts, majorities):
+    """The facts, a row marked 1 under 冲正标志 told apart with the one row it can belong to (ruling of 2026-12-29).
+
+    The heading says what the mark is about, not whether 1 stands on the reversal or on the payment taken back. So the
+    other row must be proven: the amount, moved the other way or with the other sign, the same counterparty or number,
+    of one day or the next, and exactly one such row either way. The later of the two is the reversal. How many rows
+    write 1 decides nothing; where every row of the table writes it, it tells no row apart. An unproven row keeps
+    ``numbered``: it counts and is asked about (_unmatched_marks)."""
+    marked = [fact for fact in facts if fact.get("numbered")]
+    if not marked:
+        return facts
+    telling = {(fact["path"], fact["header"]) for fact in facts if not fact.get("numbered")}
+    books = defaultdict(list)
+    for fact in facts:
+        if _pairable(fact) and fact["amount"] and Decimal(fact["amount"]) and (not _says(fact) or fact.get("numbered")):
+            books[_book(fact), fact["amount"]].append(fact)
+
+    def against(fact, other):
+        """Whether one of the two gives back what the other moved: 出 and 进, or 出 and 出 with a minus; not 出 and 进 with a minus."""
+        ways = [(_read(item, majorities), item["sign"]) for item in (fact, other)]
+        if any(item["column"] or item["held"] for item in (fact, other)):
+            return ways[0][0] != ways[1][0]  # The sign is read in the way already.
+        if ways[0][0] == ways[1][0]:
+            return ways[0][1] != ways[1][1]
+        return ways[0][1] == ways[1][1] or ("out", "-") in ways
+
+    def partners(fact):
+        found = []
+        for other in books[_book(fact), fact["amount"]]:
+            if (other is not fact and against(fact, other)
+                    and abs(_days(fact, other)) <= 1 and (_same_party(fact, other) or _one_number(fact, other))):
+                found.append(other)
+        return found
+    told = {}
+    for fact in marked:
+        if not _pairable(fact) or _says(fact) or (fact["path"], fact["header"]) not in telling:
+            continue
+        found = partners(fact)
+        if len(found) == 1 and [item for item in partners(found[0]) if item.get("numbered")] == [fact]:
+            first, last = sorted((fact, found[0]), key=_order)
+            told[id(first)], told[id(last)] = {"reversed": True, "numbered": False}, {"reversal": True, "marked": True, "numbered": False}
+    return [{**fact, **told[id(fact)]} if id(fact) in told else fact for fact in facts]
 
 
 def action(text):
@@ -3269,6 +3320,10 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
                                                 "posting": posting(fact)}
                   for fact in facts if fact.get("reversed") and fact["amount"] and Decimal(fact["amount"]) and (fact["path"], fact["row"]) not in paired and included(fact)})
 
+    marks.update({(fact["path"], fact["row"]): {"role": "possibly_reversed", "note": MARK_NOTE, "suspect": (None, MARK_NUMBERED)}
+                  for fact in facts if fact.get("numbered") and not fact.get("reversal") and fact["amount"] and Decimal(fact["amount"])
+                  and (fact["path"], fact["row"]) not in paired and included(fact)})
+
     def undirected(fact):
         outcome = outcomes.get((fact["path"], fact["row"]))
         return outcome[0] == "question" if outcome else fact["status"] != DECIDED
@@ -4907,6 +4962,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         cards, seen = {(fact["path"], fact["header"]) for fact in facts if fact.get("card_ledger")}, _chain_movements(facts, (), chain_breaks(facts))
         majorities, mixed = _column_majorities(facts, lambda fact: chain_direction(
             fact, seen, liability=(fact["path"], fact["header"]) in cards)[0])
+    facts = _tell_numbered(facts, majorities)
     # A registered strict-pairing format pairs the rows it reads (held or
     # coded rows) itself; D6 never pairs those again, so a pair it refuses is
     # not formed here; a refusal made before any original was read (an

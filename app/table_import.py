@@ -13518,7 +13518,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False), book=reading.get("book") or {},
-                          mark=reading.get("mark"),
+                          mark=reading.get("mark"), numbered=bool(reading.get("numbered")),
                           doubt=doubt, state=state, success=success, standing=status_override == "pending", limit_type=bool(hold_type),
                           status_columns=status_places)
     if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
@@ -14274,7 +14274,7 @@ def _card_heading(name):
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, open_currency="", card=False, book, mark=None, status_columns=(),
+                      before, text, negative, coded, open_currency="", card=False, book, mark=None, numbered=False, status_columns=(),
                       declared=False, doubt=None, state=None, success=None, standing=False, limit_type=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     from . import counterparty
@@ -14294,6 +14294,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         # F69: the one reversal recognition and the original its text names.
         "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
+        "numbered": numbered and not mark and not table_amount_sign.reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
@@ -19934,7 +19935,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
                                                             for column in _reversal_mark_columns(headers) if column < len(row))),
-                                              _flag_mark(row, row_money_candidates))}
+                                              _flag_mark(row, row_money_candidates)),
+                                 "numbered": table_structure_reading.clocks_and_parties() and any(
+                                     column < len(row) and table_amount_sign.numbered(_text(row[column])) for column in _reversal_mark_columns(headers))}
                                 if sign_reading else None)
 
                 # F92: the currency column names 原币金额, not this row's own amount.
