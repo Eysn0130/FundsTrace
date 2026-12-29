@@ -1,3 +1,5 @@
+> **ACTIVE PHASE TWO** · Read [phase2/RESUME.md](phase2/RESUME.md) and Git state first, then continue the next action. The Phase One stopping point below is superseded.
+
 # FundsTrace 0.2.1 independent 2+1 investigation
 
 ## Goal and operating boundaries
@@ -326,3 +328,9 @@ Check resources, pinned sources, digests and authentic inference early. Freeze i
 Confirmed the dedicated remote and all 48 commits. The SHA256 of evidence.json and both prior private replay outputs is 61d53e53377479a7edbba3ed8b763f6b5f98273f1c5d7df5f0dfad528a6b8977. Original verify.py SHA256 ac23506ed547d462f6f0add5d99fefe3da98ced011242c2598bda156df65d80a. No previous tests live. No native goal tool is exposed. The new evaluation inventory from python -B -m research.cloud_2p1.phase2.freeze has 20 prior completions, 33 supported gaps and 74 negatives. SHA256 db99b41e00672d48641c61892c8b176b06f3208fa1031eeb3ac42ed1c2ec3e58. Only the evaluator may read these keys.
 
 The VM offers 28 GiB free disk and a 16 GiB cgroup memory limit. Staged Rust 1.97.0 privately in .local/phase2 and verified the b12548 Ubuntu x64 official CPU archive SHA256 e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4. llama-server reports build 12548 f8caa5ea3. The Windows pin remains untouched. Logs under .local/phase2/logs. All nine authorized model URLs returned 206 to initial probes. The first 8 MiB d1 sample carried GGUF magic. Check complete bytes and digests before loading. Next acquire models serially, inspect application write and rollback contracts, implement Rust and begin differential checks.
+
+### Continuation and serial model acquisition · 08:59 UTC
+
+Remote confirmed at 688c00dbbd6d60847ed632abe0ee9beb8cfd312b. Read phase2/RESUME.md first, PROGRESS.md and Git state before continuing. Clarification on the initial freeze, 74 withheld positions include genuinely unresolved and untested entries. t08 and t15 were unrepresentable in CSV. They remain in all denominators. The candidate never receives these keys or scoring labels. The short record lists all priority positions.
+
+46656 is running python -B -m research.cloud_2p1.phase2.acquire. Its .local/phase2/logs/acquire-1.log shows accepted 32 MiB responses, with 570425344 bytes of d1 at the last check. The launcher takes URLs only from the hash-pinned repository manifest. A matching total length and SHA256 are required to finalize an artifact. No model output yet. Next implement Rust and differential tests while staging the weights, then check the private product composition root.
