@@ -20,7 +20,10 @@ What must hold, each by the records and never by a remark:
   back, from A or from anyone who has no book here (``back``). Nor did what B's book paid come back to it soon after, where the one that
   names is the payer (``returned``, v74): the row that fits may be a stranger's. No other row claims it, in any book (``claim``).
 - The number the row writes belongs to nobody the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
-- No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
+- No name, reference, bank number, balance or other row speaks against the two. Where nobody knows
+  the holder of B's book, the name A's row writes for it is missing knowledge and no contradiction (v74), and it teaches nothing else. But
+  it speaks against the two where the case knows it as the holder of another account or of A's own book, where other rows call that
+  account otherwise, or where the rows this rule looks at call that book by two names (``_named_twice``).
 
 What the balances cannot show: a payment and an equal sum the other way that are both missing. Such a hole is seen only through
 what else speaks of it: a row of another book that names A, a list of payers and payees, the amount coming back.
@@ -33,7 +36,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import account_keys, balance_chain, counterparty, db, mirror_blank_end, mirror_cards, mirror_doubts, mirror_mutual, mirror_pairs, mirror_relations, mirror_same_number, mirror_sums, number_proof
+from . import account_identity, account_keys, balance_chain, counterparty, db, mirror_blank_end, mirror_cards, mirror_doubts, mirror_mutual, mirror_pairs, mirror_relations, mirror_same_number, mirror_sums, number_proof
 
 RULE = "named"
 REACH = mirror_mutual.REACH
@@ -194,8 +197,21 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
             census[why] += 1
             continue
         found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references, "card": case.card(namer),
-                      "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1})
-    return found
+                      "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1, "learned": case.learned(namer, silent)})
+    return _named_twice(found, case, census)
+
+
+def _named_twice(pairs, case, census):
+    """The pairs less those of a book whose holder nobody knows and that two of them call by the names of two holders: one book has one
+    holder, so all of them wait, whatever else holds one back later. A name in part or with marks is no second one."""
+    names = defaultdict(set)
+    for pair in pairs:
+        names[case.book(pair["rows"][1 - pair["at"]]["self_account"])] |= pair["learned"]
+    twice = {book for book, called in names.items() if any(mirror_cards._apart(one, {other}) for one in called for other in called)}
+    kept = [pair for pair in pairs if not pair["learned"] or case.book(pair["rows"][1 - pair["at"]]["self_account"]) not in twice]
+    if len(kept) < len(pairs):
+        census["book named twice"] += len(pairs) - len(kept)
+    return kept
 
 
 class _Case:
@@ -203,6 +219,36 @@ class _Case:
 
     def __init__(self, links, classes, names, keyed, left_out, cards):
         self.links, self.classes, self.names, self.keyed, self.left_out, self.cards = links, classes, names, keyed, left_out, cards
+        self.holders, self.read = defaultdict(set), {}
+        for account, name in links.named():
+            self.holders[name].add(self.book(account))
+
+    def _unheld(self, row, name, other):
+        """Whether nobody knows the holder of the other's book, whom this row calls so."""
+        return not mirror_cards._holders((other["self_name"], other[row["far"] + "_name"], *self.links.holders(other["self_account"])))
+
+    def learned(self, namer, silent):
+        """The names the unnamed row's prints give the other book's holder where nobody knows him."""
+        side = silent["far"]
+        return {name for name in {one[side + "_name"] for one in silent["prints"]} if counterparty.given(name, name=True) and self._unheld(silent, name, namer)}
+
+    def _elsewhere(self, name, book):
+        """Whether the case knows this name, as far as it is written, as the holder of an account of another book."""
+        if name not in self.read:
+            han = lambda one: set(one) if all(map(account_identity._HAN.search, one)) else None
+            ours = han(name)
+            # Two names in Han without one character in common are two people's: most need no closer look.
+            self.read[name] = set().union(*(books for holder, books in self.holders.items() if not (ours and (theirs := han(holder)) and ours.isdisjoint(theirs))
+                                            and not mirror_cards._apart(name, {holder})))
+        return bool(self.read[name] - {book})
+
+    def _somebody(self, row, name, other):
+        """Whether the case knows this name as the holder of another account, or its rows call the other's holder otherwise
+        (``mirror_cards._Links.called``): then he is known after all, and the name must be his."""
+        book = self.book(other["self_account"])
+        called = self.links.called(other["self_account"], {flow_id for one in (row, other) for flow_id in self.classes.of(one["id"])})
+        return (self._elsewhere(name, book)
+                or bool(called) and not mirror_cards._agrees(name, called))
 
     def book(self, number):
         return self.classes.one_book.get(number, number)
@@ -229,8 +275,8 @@ class _Case:
             for name in {one[side + "_name"] for one in row["prints"] if counterparty.given(one[side + "_name"], name=True)}:
                 if self.names(name, other) or self.names.another(name, other) or not mirror_cards._holders({name}):
                     return "another name"
-                if row is silent and not mirror_cards._holders((other["self_name"], other[side + "_name"], *self.links.holders(other["self_account"]))):
-                    return "holder unknown"
+                if row is silent and self._unheld(row, name, other) and self._somebody(row, name, other):
+                    return "holder of another"
         return None
 
     def _names(self, row, other):

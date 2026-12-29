@@ -73,10 +73,14 @@ def _facts(client, cid):
     [_a(PAY, ("12:00:00", "出", D, "300.00")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "进", SHOP, "2.00"))],
     # The name A writes is the holder of B's book.
     [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
+    # Nobody knows the holder of B's book: the name A writes is no contradiction. Nor where D calls him alike.
+    [_a(_name(PAY, "合成乙")), _book(B, "", GOT)],
+    [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "出", B, "2.00", {"对手户名": "合成乙"}))],
     # An equal payment to an account the table gives to somebody else, on another day; one to a private person's card, larger, beside it.
     [_a(BLANK, ("2041-03-17 10:00:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
     [_a(BLANK, ("10:00:20", "出", PRIVATE, "4000.00", {"对手户名": "合成丁"})), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
-    ], ids=["number", "blank", "received-number", "received-blank", "far-payment", "names-a-third-book", "holder", "equal-to-another", "larger-to-a-person"])
+    ], ids=["number", "blank", "received-number", "received-blank", "far-payment", "names-a-third-book", "holder", "holder-unknown", "called-alike",
+            "equal-to-another", "larger-to-a-person"])
 def test_the_only_row_of_a_whole_book_is_the_one_named(client, make_case, members):
     cid = _case(client, make_case, *members)
     rules, count, waiting = _facts(client, cid)
@@ -123,9 +127,15 @@ NEAR = {
     # Somebody else is meant.
     "another-name": [_a(_name(PAY, "合成戊己")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
     "longer-name": [_a(_name(PAY, "张三丰")), _book(B, "", GOT), _holders((B, "", "张三"))],
+    # Nobody knows B's holder; but the case knows the name as another's or as A's own, or D calls B's holder otherwise, or in letters that agree with nothing.
     "payment-house": [_a(_name(PAY, "合成财付通支付科技有限公司")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
+    "holder-of-another": [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _holders((SHOP, "", "合成乙"))],
+    "holder-of-its-own": [_a(_name(PAY, "合成甲")), _book(B, "", GOT), _holders((A, CA, "合成甲"))],
+    "called-otherwise": [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "出", B, "2.00", {"对手户名": "欧阳戊己"}))],
+    "called-in-letters": [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "出", B, "2.00", {"对手户名": "OUYANG WUJI"}))],
+    # Two transfers, and A calls B's holder by two names.
+    "two-names-for-one": [_a(_name(PAY, "合成乙"), ("11:00:00", "出", "", "70.00", {"对手户名": "欧阳戊己"})), _book(B, "", GOT, ("11:00:03", "进", A, "70.00"))],
     # A stranger pays A as much in the same minute, and what B paid went back.
-    "holder-unknown": [_a(_name(PAY, "合成乙")), _book(B, "", GOT)],
     "stranger-and-returned": [_a(("10:00:02", "进", NOTE, "300.00", {"对手户名": "合成戊己"})), _book(B, "", ("10:00:00", "出", A, "300.00"), ("10:20:00", "进", "", "300.00"))],
     # An equal payment to somebody else's card, a few minutes away; or one to a card two books may own.
     "equal-close-by": [_a(BLANK, ("10:10:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
@@ -176,7 +186,11 @@ WHY = {
     "longer-name": {"another name": 1},
     "receipt-names-another": {"another name": 1},
     "payment-house": {"another name": 1},
-    "holder-unknown": {"holder unknown": 1},
+    "holder-of-another": {"holder of another": 1},
+    "holder-of-its-own": {"holder of another": 1},
+    "called-otherwise": {"holder of another": 1},
+    "called-in-letters": {"holder of another": 1},
+    "two-names-for-one": {"book named twice": 2},
     "stranger-and-returned": {"returned": 1},
     "equal-close-by": {"rival": 1},
     "equal-to-its-other-card": {"rival": 1},
