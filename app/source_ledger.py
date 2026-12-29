@@ -1368,20 +1368,27 @@ def summary(case_id, *, account=None, include_rows=False):
     # Keep selection, current cancellation authority and optional full details
     # in one lock or the caller's existing committed private snapshot.
     with db.read_lock():
-        indexed = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from source_ledger_index where case_id=?", [case_id])]
+        indexed = {row["flow_id"] for row in db.q_raw(
+            "select flow_id from source_ledger_index where case_id=?", [case_id])}
+        # The listing names the records a pair of two files takes out as it does these (information).
+        across = {row["flow_id"] for row in db.q_raw(
+            "select distinct flow_id from case_reversals where case_id=? and paired", [case_id])} - indexed
         query = "select f.id from visible_flow_rows(?,?::bigint[]) f where true"
-        params = [case_id, indexed]
+        params = [case_id, sorted(indexed | across)]
         if account is not None:
             query += " and (f.payer_account=? or f.payee_account=? or f.self_account=? or f.source_counter_id=?)"
             params += [account] * 4
-        ids = [row["id"] for row in db.q_raw(query + " order by f.trade_time,f.id", params)] if indexed else []
+        ids = [row["id"] for row in db.q_raw(query + " order by f.trade_time,f.id", params)] if params[1] else []
         # Retain the original independent effective-flow read boundary: joining
         # both expanded views here can fail DuckDB's column-binding rewrite.
         financial = {row["id"] for row in db.q_raw("""select id from source_effective_flows
             where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
         ids = [value for value in ids if value not in financial]
-        result, retained = _summary_counts(case_id, ids)
+        result, retained = _summary_counts(case_id, [value for value in ids if value in indexed])
+        across.intersection_update(ids)
+        retained |= across
+        for name in ("count", "paired_count"):
+            result[name] += len(across)
         if include_rows:
             tail = [value for value in ids if value in retained][-50:]
             rows = db.q_raw("select f.* from visible_flow_rows(?,?::bigint[]) f order by f.trade_time,f.id",
