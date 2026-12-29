@@ -1,5 +1,6 @@
 """Synthetic loopback conversations while an upgrade owns the database write."""
 import json
+import os
 import threading
 
 import pytest
@@ -269,21 +270,34 @@ def test_the_second_probe_cannot_redirect_a_retry_to_another_adapter(lab, monkey
 
 
 def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_chat(
-        client, database, make_case, channel, monkeypatch, former_amount_sign_reading):
+        client, database, make_case, channel, desktop, monkeypatch, former_amount_sign_reading):
     """Exercise the actual P5 writer, not only its loan. The single retained
     original changes interpretation. All unrelated package rows must survive."""
     from app import analysis_snapshot
-    from benchmarks.large_ledger import with_supports
+    from app.services import case_database
+    from benchmarks.large_ledger import _accepted_identity, with_supports
+    from test_canvas_query import binding, call, register, send
+    from test_registered_question_scale import _timing
 
-    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "off")
+    # The default case runs automatically; the scale run additionally
+    # crosses the real confirmation threshold with identity enabled.
+    total = int(os.environ.get("FT_BENCH_REREAD_ROWS", "0"))
+    assert total == 0 or 900_000 < total <= 10_000_000
+    monkeypatch.setenv("FUND_LEDGER_IDENTITY", "on" if total else "off")
     cid = make_case("SYN large journal with one earlier retained upload")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    with db.import_transaction(single_thread=True) as con:
-        background = with_supports(con, cid, 420_001)
+    if total:
+        _accepted_identity(cid)
+    initial = upgrade_reread._record_count(cid)
+    generated = total - initial if total else 420_001
+    with _timing("reread_seed"), db.import_transaction(single_thread=True) as con:
+        background = with_supports(con, cid, generated)
         analysis_snapshot.invalidate(cid, refresh_source_index=False)
     # Count the actual journal and exercise the unchanged large-write test.
-    assert upgrade_reread._record_count(cid) >= 420_001 and upgrade_reread.large_write(cid)
-    assert not upgrade_reread._large(cid)
+    actual = upgrade_reread._record_count(cid)
+    assert actual == generated + initial and actual >= 420_001 and upgrade_reread.large_write(cid)
+    assert upgrade_reread._large(cid) == bool(total)
+    print("synthetic reread journal rows", actual, flush=True)
 
     def retained():
         return database.q_raw("""select id, amount, currency, trade_time, payer_account, payee_account
@@ -297,7 +311,7 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
             where f.case_id=? and f.batch_id=?""", [cid, background])
 
     earlier, control = retained(), linked()
-    assert control[0]["n"] == 420_001
+    assert control[0]["n"] == generated
     def amounts(rows):
         return sorted((format(r["amount"], ".2f"), r["currency"], r["payer_account"], r["payee_account"])
                       for r in rows)
@@ -313,19 +327,78 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
     def while_rebuilding(*args):
         assert runtime.background_wait() == "write"
         assert database._transaction_state.depth and db._active_headroom
-        connection, answer = request(channel, "POST", "/v1/chat/completions", chat())
-        try:
-            assert answer.status == 200
-            replies.append(json.loads(answer.read())["choices"][0]["message"]["content"])
-        finally:
-            connection.close()
-        return original(*args)
+        with _timing("snapshot_chat"):
+            connection, answer = request(channel, "POST", "/v1/chat/completions", chat())
+            try:
+                assert answer.status == 200
+                replies.append(json.loads(answer.read())["choices"][0]["message"]["content"])
+            finally:
+                connection.close()
+        with _timing("snapshot"):
+            return original(*args)
 
     monkeypatch.setattr(upgrade_reread, "_snapshot", while_rebuilding)
-    upgrade_reread.run_pending()
+    with _timing("run_pending"):
+        upgrade_reread.run_pending()
+    if total:
+        assert status(client, cid)["state"] == "deferred"
+        assert retained() == earlier and linked() == control and not replies
+        target = f"/api/v1/cases/{cid}/reread/apply"
+        refused = client.post(target)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "reread_deferred"
+        owner = binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
+        case_database.release(cid)
+        grants, probe_errors = [], []
+        sql = "select amount from ledger_rows where own_account='000101' order by amount"
+        withdraw = upgrade_reread._withdraw_originals
+
+        def during_withdrawal(*args, **kwargs):
+            result = withdraw(*args, **kwargs)
+            # The writer now sees neither the old rows nor their replacements.
+            assert database._transaction_state.depth and not retained()
+
+            def read_committed():
+                try:
+                    with _timing("foreground_grant"):
+                        grant = register(desktop, owner)
+                    with _timing("foreground_cold_query"):
+                        lines = call(desktop, grant, "query", sql=sql).splitlines()[1:-1]
+                        assert lines == ["30.00", "100.00"]
+                    assert send(desktop, {"method": "verify", "grant": grant}) == {"current": True}
+                    grants.append(grant)
+                except BaseException as error:
+                    probe_errors.append(error)
+
+            reader = threading.Thread(target=read_committed, daemon=True)
+            reader.start()
+            reader.join(30)
+            if reader.is_alive():
+                probe_errors.append(AssertionError("desktop waited for the P5 writer"))
+            if probe_errors:
+                raise probe_errors[0]
+            return result
+
+        monkeypatch.setattr(upgrade_reread, "_withdraw_originals", during_withdrawal)
+        with _timing("confirmed_reread"):
+            assert client.post(target, json={"force_large": True}).status_code == 200
+            upgrade_reread.wait_idle()
+        # The worker records a failure and returns; preserve its original
+        # assertion for diagnosis as well as checking the final state.
+        if probe_errors:
+            raise probe_errors[0]
+        assert len(grants) == 1, status(client, cid)["state"]
+        send(desktop, {"method": "verify", "grant": grants[0]}, 409)
+        call(desktop, grants[0], "query", 409, sql=sql)
+        with _timing("reread_identity"):
+            _accepted_identity(cid)
     result = status(client, cid)
     assert result["state"] == "current" and replies == ["合成回答"]
     assert amounts(retained()) == sorted([*endpoints, ("20.00", "CNY", "000101", "000303")])
     assert linked() == control and runtime._rereads == 0
-    assert upgrade_reread.revert(cid, expected_revision=result["revert_revision"])["state"] == "reverted"
+    with _timing("reread_revert"):
+        assert upgrade_reread.revert(cid, expected_revision=result["revert_revision"])["state"] == "reverted"
+    if total:
+        with _timing("revert_identity"):
+            _accepted_identity(cid)
+        send(desktop, {"method": "verify", "grant": grants[0]}, 409)
     assert retained() == earlier and linked() == control
