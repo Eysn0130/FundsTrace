@@ -210,3 +210,74 @@ def test_a_period_is_read_by_the_books():
     assert canvas_limits.read("五月份收了多少", *long) is None  # The books have two.
     assert canvas_limits.read("2025年五月份收了多少", *long)[0] == (date(2025, 5, 1), date(2025, 5, 31))
     assert canvas_limits.read("12月到1月收了多少", date(2025, 12, 5), date(2026, 6, 30))[0] == (date(2025, 12, 1), date(2026, 1, 31))
+
+
+NOT_NAMED, ALL = "问题没有说金额", "没有确认按问到的所有金额查全"
+
+
+def test_a_limit_nobody_named_is_sent_back(answer):  # noqa: F811
+    for question, right, has in (("5月付出几笔？", MONTHS[1], "54,875.75"), ("付款有哪几笔？", OUT, "106,727.70"), ("5月晚上十点到凌晨一点付出几笔？", {**OUT, **WHOLE, "when": "5月"}, "3,000.00")):
+        for limit in ({"over": "4000"}, {"at_most": "700"}, {"at_least": "1000", "at_most": "2000"}):
+            shown = answer(question, {**right, **limit}, again=[right])
+            assert has in shown and MARKED not in shown and NOT_NAMED not in shown and "金额" not in results(shown)[0], shown
+            # What it does not put right is named, and what it had found stands.
+            shown = answer(question, {**right, **limit}, again=[{**right, **limit}])
+            assert ALL in shown and NOT_NAMED not in shown
+            assert ALL in answer(question, {**right, **limit}, again=[]) and ALL in answer(question, {**right, **limit}, again=[{"trade_no": "SYN0007"}])
+
+
+def test_all_that_one_person_was_paid_is_shown_whatever_limit_is_added(answer):  # noqa: F811
+    limited = {**OUT, "payee": "测试周二", "over": "4000"}
+    for again in ([limited], [], [{**OUT, "payee": "测试周二"}]):
+        shown = answer("付给测试周二几笔？", limited, again=again)
+        assert "8,450.75" in shown and NOT_NAMED not in shown and MARKED not in shown, shown
+
+
+def test_a_limit_nobody_named_loses_nothing_where_the_rest_was_searched(answer):  # noqa: F811
+    for question, searches, count in (
+            ("5月付出几笔？", [{**MONTHS[1], "over": "10000"}, MONTHS[1]], 1), ("付款有哪几笔？", [{**OUT, "over": "2000"}, {**OUT, "at_most": "2000"}], 2),
+            ("5月付出几笔？", [{**MONTHS[1], "at_least": "0"}], 1)):
+        shown = answer(question, *searches)
+        assert MARKED not in shown and NOT_NAMED not in shown and len(results(shown)) == count, shown
+
+
+@pytest.mark.parametrize("question, marked", [
+    ("买房的首付是哪笔？", True), ("他有没有可疑的付款？", True), ("最近的付款有哪些？", True), ("5月的呢？", True), ("6月有几笔？", True),
+    *((one, False) for one in ("大额付款有哪些？", "有没有小额付款？", "大笔的付款有哪些？", "几万的付款有哪些？", "一万多的付款有哪些？", "金额比较高的付款有哪些？", "三五千的付款有哪些？",
+                               "４０００以上的付款有哪些？", "付出最多的是哪笔？", "买车付的5000是哪笔？", "整数付款有哪些？"))])
+def test_a_limit_that_may_be_meant_stands_and_is_named(answer, question, marked):  # noqa: F811
+    month = {"when": question[:2]} if question[1] == "月" else {}
+    shown = answer(question, {**OUT, **month, "over": "4000"})
+    assert len(results(shown)) == 1 and "超过 4,000" in results(shown)[0] and ALL not in shown
+    assert ("问题没有说金额，以上有结果只查了金额超过 4,000的流水，其他金额的没有列出。" in shown) is marked, shown
+
+
+@pytest.mark.parametrize("before, kept", [
+    ("超过三万的付款有哪几笔？", True), ("大额付款有哪些？", True), ("以后只看三万以上的", True), ("5月付出几笔？", False), ("付给测试周二的有几笔？", False), ("尾号6222的付款有几笔？", False)])
+@pytest.mark.parametrize("searched", [True, False])
+def test_a_follow_up_keeps_the_amount_named_before(books, client, desktop, before, kept, searched):  # noqa: F811
+    owner = binding(client, books)
+
+    def ask(question, *searches):
+        grant = register(desktop, owner)
+
+        def call(name, arguments):
+            return send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})
+        call("case_db_answer", {"text": "", "first": True})
+        for one in searches:
+            if call("case_db_summary", one)["content"][0]["text"].startswith("核对条件"):
+                call("case_db_summary", one)
+        return call("case_db_answer", {"text": "[[R1]]"})
+    ask(before, *([OUT] if searched else []))
+    ask("谢谢")
+    shown = ask("5月付出几笔？", {**MONTHS[1], "over": "30000"})
+    assert ("again" in shown) is not kept
+    if kept:
+        assert ALL not in (text := shown["content"][0]["text"]) and NOT_NAMED not in text and "超过 30,000" in text
+
+
+def test_a_file_says_that_a_limit_was_not_asked_for():
+    from app.services.canvas_flows import Facts
+    from app.services.canvas_hours import search
+    facts = Facts(question="把付款导出成 Excel", books=("2026-03-01", "2026-06-30"))
+    assert ALL in canvas_limits.told(facts, search({**OUT, "over": Decimal(4000)}, facts.books)) and not canvas_limits.told(facts, search(OUT, facts.books))

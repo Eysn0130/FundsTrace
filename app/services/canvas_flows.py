@@ -178,6 +178,7 @@ class Facts:
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     books: tuple = ()  # The first and last day of the ledgers.
+    spoken: bool = False  # Whether an amount was named earlier in the session (canvas_limits).
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.

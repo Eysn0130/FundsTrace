@@ -4,13 +4,18 @@ Only a question that is read to its last word is held to: one ask, with at most 
 plain limit on the single payment and one stretch of hours. Every word must be one of a short list (`_WORDS`). Any other question is left as it was.
 A search that misses the condition is told to the model once, together with the hours (canvas_hours), and what is still
 missed then is named in the answer.
+
+An amount the model limits a search by, though nobody named one, leaves payments out as well. Where the question is read to its last
+word and stands by itself, that is sent back like a wrong day. Elsewhere, and where a limit may be the model's way to find
+what is meant (买房的首付), the answer says that nobody asked for it. A session in which an amount was named keeps it.
 """
 from calendar import monthrange
 from dataclasses import dataclass
 from decimal import Decimal
 import re
+import unicodedata
 
-from . import canvas_dates, canvas_hours
+from . import canvas_dates, canvas_hours, canvas_named
 
 _LIMITS = ("over", "at_least", "under", "at_most")
 _UNIT = {"千": 1000, "万": 10_000, "亿": 100_000_000}
@@ -40,6 +45,26 @@ class Asked:
     words: str
     fill: str
     held: frozenset = frozenset()
+    open: bool = False  # No limit was named, and none may be there.
+
+
+# 5月的呢 goes on from the question before it, and its limit with it.
+_ALONE = re.compile(rf"{_WAY}|流水|交易|转账|发生")
+_FOLLOWS = re.compile("呢|那天|当天|当日|这天|期间|之间")
+_SMALL = re.compile("一[共下起直样些笔次个定般]|多少|多久|小时|小计|[大多]概|大约|第一")
+# An account, a card or a payment's own number.
+_NUMBER = re.compile(r"(?:尾号|账号|卡号|流水号|编号)[是为:]?[\dA-Za-z*-]+|(?<!\d)\d{10,}(?!\d)|[A-Za-z][A-Za-z-]*\d[\dA-Za-z-]*")
+# 三 alone may be of a name: 吴三.
+_SPOKEN = re.compile("[0-9十百千万亿半大小高低多少巨贵]|[一二两三四五六七八九零]{2}|[一二两三四五六七八九][元块]|超过|以[上下内]|不[到足]|整数|金额|数额|[￥¥$€£]")
+
+
+def speaks(question, names=()):
+    """Whether it may name an amount in any form, 大额 included. Dates, hours and the names of the books are none."""
+    plain = re.sub(r"\s+", "", unicodedata.normalize("NFKC", question))
+    for name in sorted({one for one in names if one and len(one) > 1}, key=len, reverse=True):
+        plain = plain.replace(name, "N")
+    plain = re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号点时])", lambda one: canvas_dates._digits(one[0]), plain)
+    return bool(_SPOKEN.search(_SMALL.sub("", canvas_dates._CLOCKS.sub("", _PERIOD.sub("", _NUMBER.sub("", plain))))))
 
 
 def _value(text):
@@ -68,6 +93,12 @@ def _value(text):
     return Decimal(total + section + number) or None
 
 
+def stands(question):
+    """Whether it says by itself what is asked for, and does not go on from the question before it."""
+    plain = re.sub(r"\s+", "", question)
+    return bool(_ALONE.search(plain)) and not _FOLLOWS.search(_PERIOD.sub("", re.sub("[到至].{1,12}之间|日(?:那|这)天", "", plain)))
+
+
 def read(question, first, last, names=()):
     """(period as (first day, last day), limit as {condition: amount}, ways of the hours), None for each that is not there, or
     None where the question is not read to its last word. `names`: the people it may speak of."""
@@ -83,7 +114,9 @@ def read(question, first, last, names=()):
     hours = canvas_dates.hours(question)
     stretches, plain = [one[0] for one in canvas_dates._CLOCKS.finditer(plain)], canvas_dates._CLOCKS.sub("H", plain)
     limits, plain = [one.groupdict() for one in _LIMIT.finditer(plain)], _LIMIT.sub("A", plain)
-    if max(len(periods), len(limits)) > 1 or len(stretches) > 1 or len(hours) != len(stretches) or not (periods or limits or hours):
+    if max(len(periods), len(limits)) > 1 or len(stretches) > 1 or len(hours) != len(stretches):
+        return None
+    if not (periods or limits or hours) and not stands(question):
         return None
     if re.search("过了?D", plain):
         return None  # 过了5月 is after it.
@@ -122,7 +155,7 @@ def _points(marks, given, exact):
     low = [(Decimal(given[name]), edge) for name, edge in (("over", 1), ("at_least", 0)) if name in given]
     high = [(Decimal(given[name]), edge) for name, edge in (("under", -1), ("at_most", 0)) if name in given]
     return frozenset((mark, edge) for mark in marks for edge in (-1, 0, 1)
-                     if (edge or mark in exact) and all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
+                     if (edge or mark in exact) and (mark, edge) >= (0, 0) and all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
 
 
 def _said(limit):
@@ -144,6 +177,8 @@ def _asked(facts, searches):
                            frozenset(range(max(start, low).toordinal(), min(stop, high).toordinal() + 1))))
     if limit:
         asked.append(Asked("amount", _said(limit), "，".join(f"{name} 填 {value:f}" for name, value in limit.items()), _points(marks, limit, facts.exact)))
+    elif stands(facts.question) and not facts.spoken:
+        asked.append(Asked("amount", "所有金额", "不填 over、at_least、under、at_most", _points(marks, {}, facts.exact), True))
     if ways:
         # Hours cut short are the business of canvas_hours. Here is only whether there were any.
         asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]])))
@@ -191,6 +226,8 @@ def _look(facts, searches):
 
     def kept(ask):
         """Whether one search, or several together under no more conditions than it, went through the whole of it."""
+        if ask.open and not any({*_LIMITS} & one.given.keys() for one in looked.values()):
+            return True
         return any(ask.kind == "hours" or ask.held <= frozenset().union(*(
             _held(facts, other, ask.kind, scale) for other in right if _rest(other, ask.kind) <= _rest(one, ask.kind))) for one in right)
     missing = [ask for ask in asked if not kept(ask)]
@@ -257,4 +294,27 @@ def told(facts, alone=None):
     if wrong and len(wrong) == len(searches):
         nearest = min(wrong.values(), key=len)
         missing = [one for one in missing if one.kind in nearest]
-    return f"没有确认按问到的{'、'.join(one.words for one in missing)}查全，以上结果可能不全，或含有不符合的流水。" if missing else ""
+    if missing:
+        return f"没有确认按问到的{'、'.join(one.words for one in missing)}查全，以上结果可能不全，或含有不符合的流水。"
+    return _added(facts, searches)
+
+
+def _added(facts, searches):
+    """What to say of a limit the question names in no way, where no other search has the payments beyond it."""
+    from .canvas_answer import of_documents
+    if not facts.question or facts.spoken or facts.pieces or of_documents(facts) or speaks(facts.question, {*facts.own, *facts.parties}):
+        return ""
+    if canvas_named.first(facts):
+        return ""  # All that this person was paid stands first.
+    marks = {Decimal(one.given[name]) for one in searches for name in _LIMITS if name in one.given}
+    every, found = _points(marks, {}, facts.exact), []
+
+    def wider(other, one):
+        return (_rest(other, "amount") <= _rest(one, "amount") and (other.days is None or one.days is not None and one.days <= other.days)
+                and (not other.timed or (other.start, other.stop) == (one.start, one.stop)))
+    for one in searches:
+        limit = {name: Decimal(one.given[name]) for name in _LIMITS if name in one.given}
+        if limit and "trade_no" not in one.given and frozenset().union(*(
+                _points(marks, other.given, facts.exact) for other in searches if wider(other, one))) != every:
+            found.append(_said(limit))
+    return f"问题没有说金额，以上有结果只查了{'、'.join(dict.fromkeys(found))}的流水，其他金额的没有列出。" if found else ""
