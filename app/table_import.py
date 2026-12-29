@@ -3438,7 +3438,10 @@ def _not_the_own_account(headers, found, region_rows):
     if not own or not found.get("trade_time") or not found.get("balance"):
         return False
     # The first few thousand payments tell it; a column of one number tells it at once.
-    numbers, alone, across = _runs_on(islice(_region_payments(*region_rows[:2], len(headers)), 5000), found, own)
+    paid = list(islice(_region_payments(*region_rows[:2], len(headers)), 5000))
+    numbers, alone, across = _runs_on(paid, found, own)
+    if len(numbers) * 2 <= len(paid):
+        return False  # An account and its cards share one balance too, and come back; those who are paid change.
     steps = [step for found_steps in alone.values() for step in found_steps]
     return len(numbers) > 1 and len(across) >= 3 and sum(across) * 5 >= len(across) * 4 and not (steps and sum(steps) * 5 >= len(steps) * 4)
 
@@ -3898,6 +3901,9 @@ def _shop_statement(headers, found, region_rows):
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
     if not own or not found.get("trade_time") or any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for item in own):
         return False
+    others = [text for row in _region_payments(*region_rows[:2], len(headers)) for item in found.get("counter_account", ()) if (text := _text(_value(row, item)))]
+    if len(set(others)) > 1 or len(others) == 1 and sum(1 for _ in _region_payments(*region_rows[:2], len(headers))) == 1:
+        return False  # The customers would stand there: this is a bank's statement of its card (交易卡号 beside 交易对手账卡号).
     shops = [index for index, header in enumerate(headers) if _SHOP_HEADING.fullmatch(_norm(_text(header)))]
     holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in _HOLDER_HEADINGS]
     if not shops:

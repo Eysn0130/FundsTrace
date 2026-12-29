@@ -161,3 +161,17 @@ def test_two_accounts_with_a_balance_each_are_both_own():
 def test_a_name_under_the_heading_account_is_the_holders():
     plan = read(table([DAY, CLOCK, SELF, ("账户", lambda n: "虚构甲"), OTHER, WAY, SUM]))
     assert ways(plan) == 6 and "虚构甲" in {plan["rows"][0]["payer_name"], plan["rows"][0]["payee_name"]}
+
+
+def test_an_account_and_its_card_that_come_back_on_one_balance_are_the_own_account():
+    """Those who are paid change from row to row; an account and its card take turns."""
+    import csv
+    left, out = 5000, io.StringIO()
+    rows = []
+    for at in range(10):
+        left += 100 + at if at % 3 else -(40 + at)
+        rows.append([("6200990000000000001", "6228000000000000777")[at % 2], f"2026-05-{at + 1:02d} 08:01:02", str(100 + at if at % 3 else 40 + at),
+                     "收" if at % 3 else "付", f"60009900000000005{at:02d}", str(left)])
+    csv.writer(out).writerows([["账号", "交易时间", "交易金额", "收付标志", "对方账号", "账户余额"], *rows])
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert len(plan["rows"]) == 10

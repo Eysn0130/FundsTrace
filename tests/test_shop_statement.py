@@ -70,3 +70,15 @@ def test_the_column_of_the_shop_alone_holds_nothing_back(heads, rows, above):
 def test_the_shops_own_account_above_the_table_is_the_book():
     plan = _plan(above=[[f"账号：{ACCOUNT}"]])
     assert [(row["self_account"], row["payee_account"]) for row in plan["rows"]] == [(ACCOUNT, ACCOUNT)] * 6
+
+
+def test_a_card_beside_the_other_partys_number_is_the_statements_own():
+    """The banks' query template has 交易卡号, 交易对手账卡号 and 商户名称: one payment at a shop is read as before."""
+    heads = ["交易时间", "交易卡号", "交易户名", "交易对手账卡号", "交易金额", "收付标志", "商户名称"]
+    plan = _plan(heads, [["2026-05-01 08:01:02", "6200880000000001001", "虚构甲", "6000990000000000511", "10.00", "出", "虚构商店"]])
+    assert [record["disposition"] for record in plan["records"]][-1] == "accepted"
+
+
+def test_one_other_number_on_every_row_may_be_the_shops_own_account():
+    rows = [[*row, "6000990000000000511"] for row in ROWS]
+    assert _waits(_plan([*HEADS, "对方账号"], rows))
