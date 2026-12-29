@@ -7903,14 +7903,22 @@ function mirrorGapText(seconds) {
  * summaries only lower the score. */
 function mirrorSameUnavailable(group) {
   const facts = group?.facts || {}, count = Number(facts.pair_count);
+  // One payment in unlike amounts is one row against one, or against all the parts of it.
+  if (facts.lead?.payer) {
+    const [paid, got] = [facts.payer_count, facts.payee_count];
+    return !!group?.oversize || (mirrorOneToOne(facts.lead) ? paid !== 1 || got !== 1 : paid !== 1 && got !== 1);
+  }
   return !!group?.oversize || !(count > 0) || (group?.payer_ids?.length ?? facts.payer_count) !== count
     || (group?.payee_ids?.length ?? facts.payee_count) !== count;
 }
 
+/* A fee or an exchange stands between two rows; parts and a payroll between one row and several. */
+function mirrorOneToOne(lead) { return ['fee', 'exchange'].includes(lead?.kind); }
+
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
   if (group.facts?.ambiguous_accounts) return `${group.facts.unnamed || group.facts.met ? '这些记录可能对应几条' : '号码可能对应多个本方账户'}，不给建议配对，请在下方逐对认定`;
-  if (group.facts?.lead?.payer) return '两侧金额不同，暂不能认定为同一笔';
+  if (group.facts?.lead?.payer) return mirrorOneToOne(group.facts.lead) ? '有几种可能的对应，请在下方逐对认定' : '几条记录合不成一笔，不能整组认定';
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
@@ -7940,7 +7948,7 @@ function mirrorPairsMarkup(group) {
       data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}">${label}</button>`;
     return `<li class="sg-pair${suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
       ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
-      <span class="sg-pair-actions">${group.facts?.lead?.payer ? '' : answer('same', '同一笔')}${
+      <span class="sg-pair-actions">${group.facts?.lead?.payer && !mirrorOneToOne(group.facts.lead) ? '' : answer('same', '同一笔')}${
         item.judged === 'separate' ? answer('open', '撤回认定') : answer('separate', '两笔')}</span></li>`;
   }).join('');
   const shown = (page.items || []).length, last = page.offset + shown;

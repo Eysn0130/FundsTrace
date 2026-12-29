@@ -259,20 +259,11 @@ def test_the_open_amount_is_what_both_books_state(client, make_case, form, part,
 
 @pytest.mark.parametrize("form", ["fee in its own column", "exchange, dollars to yuan", "parts that add up", "payroll, every receipt held",
                                   "a payment company between", "remarks name the holders"])
-def test_two_payments_closes_the_question_and_one_payment_is_refused_while_the_amounts_differ(client, make_case, form):
-    kind, books = ASKED[form]
-    case, [question] = questions(client, make_case, *books)
+def test_two_payments_closes_the_question(client, make_case, form):
+    case, [question] = questions(client, make_case, *ASKED[form][1])
     revision = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["analysis_revision"]
-
-    def answer(verdict, revision):
-        return client.post(f"/api/v1/cases/{case}/mirror-decisions", json={
-            "group_key": question["key"], "member_ids": [str(value) for value in question["ids"]], "verdict": verdict, "analysis_revision": revision})
-
-    if kind in mirror_unequal.UNLIKE:
-        refused = answer("same", revision)
-        assert refused.status_code == 409 and "mirror_unequal_amounts" in refused.text, refused.text
-        assert joined(case) == 0
-    done = answer("separate", revision)
+    done = client.post(f"/api/v1/cases/{case}/mirror-decisions", json={
+        "group_key": question["key"], "member_ids": [str(value) for value in question["ids"]], "verdict": "separate", "analysis_revision": revision})
     assert done.status_code == 200, done.text
     assert db.q_raw("select verdict from mirror_groups where case_id=?", [case]) == [{"verdict": "separate"}] and joined(case) == 0
     assert not any(confirmed_totals.is_open(case, flow_id) for flow_id in question["ids"])

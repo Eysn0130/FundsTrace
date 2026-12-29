@@ -271,7 +271,7 @@ def _load(body, *, drawing=False):
     dated = [row["trade_time"] for row in scope_rows if row["trade_time"] is not None]
     summary = {
         "tracked_effective_count": len(rows), "scope_raw_count": len(graphable),
-        "scope_count": len(scope_rows), "selected_count": len(selected),
+        "scope_count": funds_projection.payments(scope_rows), "selected_count": funds_projection.payments(selected),
         # Each original observation without a zone, not each folded fact, stays out of a UTC window.
         "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
@@ -537,12 +537,14 @@ def paths(body):
     if body.currency is not None:
         summary["excluded_by_currency_count"] = sum(row["currency"] != body.currency for row in selected)
         selected = [row for row in selected if row["currency"] == body.currency]
+    # What a payment's receipts leave uncovered (a fee) stays with the payer: it is no step to the other account.
+    selected = [row for row in selected if not row.get("fact_rest")]
     if body.mode == "chronological":
         summary["excluded_undated_for_chronology_count"] = sum(row["trade_time"] is None for row in selected)
         summary["excluded_unknown_currency_for_chronology_count"] = sum(row["currency"] not in _ISO_CURRENCIES for row in selected)
         summary["excluded_nonpositive_for_chronology_count"] = sum(row["amount"] is None or row["amount"] <= 0 for row in selected)
         selected = [row for row in selected if row["trade_time"] is not None and row["currency"] in _ISO_CURRENCIES and row["amount"] is not None and row["amount"] > 0]
-    summary["selected_count"] = len(selected)
+    summary["selected_count"] = funds_projection.payments(selected)
     summary["funds"] = funds_projection.summarize_rows(selected)
     summary["transactions"] = funds_projection.transaction_fields(selected)
     summary["amount_totals"] = summary["transactions"]["amount_totals"]
@@ -659,7 +661,7 @@ def paths(body):
                                   "source_display_account": _display_account(source, metadata),
                                   "target_display_account": _display_account(target, metadata),
                                   "funds": funds_projection.summarize_rows(values),
-                                  "count": len(values), "undecided_groups": next(undecided),
+                                  "count": funds_projection.payments(values), "undecided_groups": next(undecided),
                                   "amount": funds_projection.transaction_fields(values)["amount_totals"][0]["amount"],
                                   "flow_ids": [str(row["id"]) for row in values],
                                   # Folded observations keep their own clock: mixed bases give no range.

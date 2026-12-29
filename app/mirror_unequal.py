@@ -470,6 +470,37 @@ def with_leads(case_id, classes, settled, apart, groups):
     return groups + more
 
 
+def answered(case_id, classes, parts):
+    """``(groups, {(record, unit, side, single, named)})`` of the payments answered one though the two books write unlike amounts.
+
+    ``parts``: ``{pair: what its answer was asked for}``. What the records then count is funds_projection's (covered_payments)."""
+    from . import event_resolution, mirror_pairs
+    if not parts:
+        return [], set()
+    ids = {flow_id for pair in parts for flow_id in pair}
+    joined = mirror_pairs._Union(ids)
+    for one, other in map(tuple, parts):
+        joined.union(one, other)
+    rows = [{**row, "id": flow_id} for flow_id, row in mirror_pairs._present(case_id, ids).items()]
+    dated, keys = mirror_pairs._precision(case_id, rows), classes.stable(ids)
+    references, sides, said = event_resolution.declared_references(case_id, sorted(ids)), defaultdict(lambda: ([], [])), {}
+    for row in rows:
+        sides[joined.find(row["id"])][0 if row["self_account"] == row["payer_account"] else 1].append(row)
+    for pair, lead in parts.items():
+        said[joined.find(min(pair))] = lead
+    groups, covered = [], set()
+    for root, (payers, payees) in sorted(sides.items()):
+        group = mirror_pairs._waiting_group(payers, payees, dated, {}, references, {}, keys, True)
+        del group["facts"]["ambiguous_accounts"]
+        lead = said[root]
+        group.update(verdict="same", score=100)
+        group["facts"]["lead"] = {**{key: lead[key] for key in ("kind", "figure") if key in lead}, "payer": _sums(payers), "payee": _sums(payees)}
+        groups.append(group)
+        covered |= {(row["id"], group["key"], side, lead["kind"] in ("fee", "exchange"), lead["kind"] != "payroll")
+                    for side, members in (("payer", payers), ("payee", payees)) for row in members}
+    return groups, covered
+
+
 def _sums(rows):
     totals = defaultdict(Decimal)
     for row in rows:

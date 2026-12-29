@@ -740,7 +740,9 @@ def _profile(case_id: int, account: str):
         source = (f"select * from ({counterparty.leaf_source('select * from effective_flows where case_id=?')}) f"
                   " where payer_account=? or payee_account=?")
         selection = [case_id, account, account]
-    prefix = funds_projection.cte(source)
+    source, selection = (f"select f.*,payer_account=? _own_payer,payee_account=? _own_payee from ({source}) f",
+                         [account, account, *selection])
+    prefix = funds_projection.cte(source, own=True)
     def _query(sql, params):
         return db.q(prefix + sql, [*selection, *params])
     if not account:
@@ -764,21 +766,21 @@ def _profile(case_id: int, account: str):
     r["name"] = nm[0]["name"] if nm else ""
     r["top_counterparties"] = _query("""
         select acct, max(nm) as name,
-          sum(case when dir = 'out' then 1 else 0 end) as out_cnt,
+          count(*) filter (where dir = 'out' and not fact_joined) as out_cnt,
           coalesce(sum(case when dir = 'out' then amt else 0 end), 0) as out_amt,
-          sum(case when dir = 'in' then 1 else 0 end) as in_cnt,
+          count(*) filter (where dir = 'in' and not fact_joined) as in_cnt,
           coalesce(sum(case when dir = 'in' then amt else 0 end), 0) as in_amt
         from (
-          select payee_account as acct, payee_name as nm, 'out' as dir, amount as amt
+          select payee_account as acct, payee_name as nm, 'out' as dir, amount as amt, fact_joined
             from ordinary_facts where case_id = ? and payer_account = ?
           union all
-          select payer_account, payer_name, 'in', amount
+          select payer_account, payer_name, 'in', amount, fact_joined
             from ordinary_facts where case_id = ? and payee_account = ?
         ) where coalesce(acct,'')<>'' group by acct order by out_cnt desc, in_cnt desc, acct limit 20
     """, [case_id, account, case_id, account])
-    rollups = funds_projection.account_summaries(source, selection)
+    rollups = funds_projection.account_summaries(source, selection, own=True)
     empty = funds_projection.summarize_rows([])
-    sources = funds_projection.account_summaries(source, selection, selected=True)
+    sources = funds_projection.account_summaries(source, selection, selected=True, own=True)
     source_empty = funds_projection.empty_source_summary()
     r["funds"] = rollups[(3, None, None)]
     r["cnt"] = sources[(3, None, None)]["cnt"]
@@ -979,7 +981,8 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), wa
     ``waiting``: where the rows of open pair questions stand; the canvas decides which of them it asks about."""
     from . import funds_projection
     every = counterparty.terminal_records(source)
-    elsewhere = funds_projection.terminals_counted_elsewhere(case_id, source, params)
+    rests = funds_projection.rests(case_id, source, params)
+    elsewhere = sorted({*funds_projection.terminals_counted_elsewhere(case_id, source, params), *(row["id"] for row in rests)})
     terminals = every if not elsewhere else f"select * from ({every}) t where id not in (select unnest(?::bigint[]))"
     keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
     groups = defaultdict(list)
@@ -991,11 +994,18 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), wa
             own, direction, kind = (row[key] for key in keys)
             if direction == "unknown" or (own, counterparty.TERMINAL_LABELS[(kind, direction)]) in dotted:
                 groups.setdefault((own, direction, kind), [])
+    # What a payment's receipts leave uncovered goes to nobody the case knows: a printed fee, or parts still to be found.
+    left = defaultdict(list)
+    for row in rests:
+        left[row["payer_account"], "out", "fee" if row["single"] else "other"].append(
+            {"currency": row["currency"], "amount": row["amount"], "fact_joined": row["single"], "fact_rest": row["single"]})
+        groups.setdefault((row["payer_account"], "out", "fee" if row["single"] else "other"), [])
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
         label = counterparty.TERMINAL_LABELS[(kind, direction)]
         lines[own].append({"kind": kind, "direction": direction, "label": label,
-                           **(funds_projection.decode_source_summary(rows) if rows else funds_projection.empty_source_summary())})
+                           **funds_projection.together(funds_projection.decode_source_summary(rows) if rows else funds_projection.empty_source_summary(),
+                                                       left.get((own, direction, kind)))})
         if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
                               if (dot["account"], dot["label"]) == (own, label)),
                              key=lambda anchor: (anchor not in traced, int(anchor))):
@@ -1238,7 +1248,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
     from . import confirmed_totals, mirror_pairs, same_side_pairs
-    one_sided = delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
+    one_sided = (delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
+                 or funds_projection.any_covered(case_id, [flow_id for edge in edges for flow_id in edge["ids"]]))
     if one_sided:
         traced = {item["anchor_id"] for item in trace_pending}
         from . import counterparty_copies
@@ -3662,19 +3673,19 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
 
     source = """select f.* exclude(currency),coalesce(f.currency,'') currency from effective_flows f join tracked_flows tf on tf.flow_id=f.id
         where tf.case_id=? and tf.canvas_id=? and f.case_id=?"""
-    nodes = db.q_raw(funds_projection.cte(source) + f""", t as (select * from selected_facts)
+    nodes = db.q_raw(funds_projection.cte(source, ends=True) + f""", t as (select * from selected_facts)
         select x.account as account, coalesce(x.currency, '') currency, list(distinct x.name) as names,
-               sum(case when x.ispay = 1 then 1 else 0 end) as out_cnt,
+               count(*) filter (where x.ispay = 1 and not x.fact_joined) as out_cnt,
                {total(1)} as out_amt,
-               sum(case when x.ispay = 0 then 1 else 0 end) as in_cnt,
+               count(*) filter (where x.ispay = 0 and not x.fact_joined) as in_cnt,
                {total(0)} as in_amt,
                {transaction_time.sql_bounds("x")},
                max(case when exists(select 1 from effective_main_accounts ma where ma.case_id=? and ma.account=x.account) then 1 else 0 end) as is_main,
                max(case when exists(select 1 from effective_main_accounts ma where ma.case_id=? and ma.account<>x.account and ma.name<>'' and ma.name=x.name) then 1 else 0 end) as is_same_name
         from (
-            select payer_account as account, payer_name as name, 1 as ispay, amount, trade_time, trade_time_utc, currency from t
+            select payer_account as account, payer_name as name, 1 as ispay, amount, trade_time, trade_time_utc, currency, fact_joined from t
             union all
-            select payee_account, payee_name, 0, amount, trade_time, trade_time_utc, currency from t
+            select payee_account, payee_name, 0, amount, trade_time, trade_time_utc, currency, fact_joined from t
         ) x where coalesce(x.account,'')<>''
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
