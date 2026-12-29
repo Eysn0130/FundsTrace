@@ -125,7 +125,9 @@ from .table_import import _ISO_CURRENCIES
 # v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
 # by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
 # sum (mirror_sums). v65 and v66 belong to other changes.
-POLICY = "ledger-mirror-pairs-v67"
+# v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
+# (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
+POLICY = "ledger-mirror-pairs-v71"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5423,6 +5425,9 @@ def rebuild(case_id):
     # Last, records that no account ties together are asked about: no rule reads these questions.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held | classes.retired
     groups = _with_meetings(case_id, classes, settled, frozenset(apart), groups)
+    # Of what is still open, one payment the two books write in unlike amounts, or with neither naming the other.
+    from . import mirror_unequal
+    groups = mirror_unequal.with_leads(case_id, classes, settled, frozenset(apart), groups)
     _note_serials(case_id, groups, serials)
     _note_unnamed(case_id, groups, classes)
     for group in groups:
@@ -5863,6 +5868,9 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     facts = json.loads(rows[0]["facts_json"])
     standing, _ = _standing_facts(case_id)
     opens, kept = [], []
+    if verdict == "same" and (facts.get("lead") or {}).get("payer"):
+        # One payment written in two amounts: which of them would count is not settled by folding a record.
+        raise ServiceError(409, "mirror_unequal_amounts", "两侧金额不同，暂不能认定为同一笔；如核实为两笔，可答“两笔”")
     if verdict == "open":
         opens, kept = _taken_back(case_id, named, members)
         if not opens:

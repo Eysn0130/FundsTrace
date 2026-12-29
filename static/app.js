@@ -7859,7 +7859,11 @@ function mirrorGroupBasis(group) {
     facts.ambiguous_accounts && (facts.unnamed || facts.met ? '这些记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
     facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
-    facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
+    facts.same_serial && '流水号相同', mirrorLeadText(facts.lead)].filter(Boolean).map(text => ` · ${text}`).join('');
+  // Two books that write one payment in unlike amounts: each side states its own sum.
+  const sums = side => (facts.lead?.[side] || []).map(item => moneyHtml(item.amount, item.currency)).join('＋');
+  if (facts.lead?.payer) return `付 ${multi ? `${fmtCount(facts.payer_count)} 条共 ` : ''}${sums('payer')} · 收 ${
+    multi ? `${fmtCount(facts.payee_count)} 条共 ` : ''}${sums('payee')}${conflicts}`;
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
@@ -7870,6 +7874,16 @@ function mirrorGroupBasis(group) {
   if (clocks) return clocks + (pair?.gap_seconds != null ? `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ` : '') + money + conflicts;
   if (pair?.gap_seconds != null) return `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ${money}${conflicts}`;
   return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${conflicts}`;
+}
+
+/* What the originals print that lets two differently written records be one
+ * payment (mirror_unequal). */
+function mirrorLeadText(lead) {
+  if (!lead) return '';
+  const figure = lead.figure ? ` ${esc(lead.figure)}` : '';
+  return { fee: `金额相差原件所印手续费${figure}`, exchange: `按原件所印汇率${figure}折算相符`,
+    parts: `同一批次号${figure}`, payroll: lead.figure ? `付款摘要写明共${figure} 笔` : '付款摘要写明多笔', order: `两侧写有同一订单号${figure}`,
+    remark: '两侧摘要互写对方户名或尾号' }[lead.kind] || '';
 }
 
 function mirrorGapText(seconds) {
@@ -7896,6 +7910,7 @@ function mirrorSameUnavailable(group) {
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
   if (group.facts?.ambiguous_accounts) return `${group.facts.unnamed || group.facts.met ? '这些记录可能对应几条' : '号码可能对应多个本方账户'}，不给建议配对，请在下方逐对认定`;
+  if (group.facts?.lead?.payer) return '两侧金额不同，暂不能认定为同一笔';
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
@@ -7925,7 +7940,7 @@ function mirrorPairsMarkup(group) {
       data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}">${label}</button>`;
     return `<li class="sg-pair${suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
       ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
-      <span class="sg-pair-actions">${answer('same', '同一笔')}${
+      <span class="sg-pair-actions">${group.facts?.lead?.payer ? '' : answer('same', '同一笔')}${
         item.judged === 'separate' ? answer('open', '撤回认定') : answer('separate', '两笔')}</span></li>`;
   }).join('');
   const shown = (page.items || []).length, last = page.offset + shown;
