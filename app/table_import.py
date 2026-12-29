@@ -15752,7 +15752,7 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
             whole = False
         captions = of_row(row, rows[number] or () if number < len(rows) else ()) if captioned and not whole else {}
         for index, cell in enumerate(row):
-            if index + 1 in captions:
+            if index + 1 in captions and not (number > first and outweighed(row, index, candidates, named)):
                 found.add(_UNIT.get(captions[index + 1][1]))  # 单位 | 万元, 交易明细（万元）
                 continue
             text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
