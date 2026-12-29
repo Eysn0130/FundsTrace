@@ -1,0 +1,334 @@
+"""A single registered table that prints two entire running statements.
+
+Use the committed, validated per-row evidence, never a preview, inferred
+account spellings or a second parse. This is only an additional positive
+witness for account_identity. The ordinary conflict checks still apply.
+"""
+from collections import Counter, defaultdict
+from datetime import datetime, time
+from decimal import Decimal
+import json
+from typing import NamedTuple
+
+from . import counterparty, source_ledger, table_contracts, time_precision
+from .money import money_cents
+
+
+def _entry(item, owner, row_number, packaged):
+    """One physical source row, with only its own account factored out."""
+    from .account_identity import _transaction_serial
+    from .services.import_posting_overlap import is_placeholder
+
+    if item["k"] != owner or item["source_row"] != row_number:
+        return
+    # A package carries the mapped column and its registered role, not
+    # import_identity_cells. Do not infer a column for a missing upload.
+    if not packaged or item["identity_record"] is not None:
+        if (item["key_from"] != "account" or item["account_value"] != owner or not item["account_column"]
+                or item["card_value"] or item["joined_value"] or item["others_json"] not in (None, "", "[]")):
+            return
+    details = json.loads(item["details_json"])
+    if (details.get("source_account_column") != "mapped_self_account"
+            or not table_contracts.validate_details(details, item["disposition"])):
+        return
+    if (not details.get(source_ledger.FIELD) or details.get("direction_basis") != "explicit_direction"
+            or details.get("source_field_evidence_limited") or details.get("source_time_evidence_limited")
+            or details.get("cancellation_role") or details.get("trade_no_basis") not in (None, "source_transaction_id")):
+        return
+    value = source_ledger.validate(details[source_ledger.FIELD])
+    row = value["row"]
+    if (value["kind"] != "financial" or value["header_scope"] != 1 or value["own_card"]
+            or not value["source_currency"] or value["balance_before"] is not None
+            or value["reported_status"] not in ("unknown", "success") or value["issues"]
+            or row["balance"] is None or row["trade_time_utc"] or row["trade_time_offset"]
+            or row["self_account"] != owner or not row["self_name"]
+            or any(word in row["summary"] or word in row["channel"] for word in ("撤销", "冲正", "退回", "退款"))):
+        return
+    outgoing = value["direction"] == "out"
+    own, other = ("payer", "payee") if outgoing else ("payee", "payer")
+    peer = row[other + "_account"]
+    if (row[own + "_account"] != owner or not counterparty.given(peer) or peer == owner
+            or row[own + "_name"] != row["self_name"]):
+        return
+
+    serial = row["trade_no"].strip()
+    cells = json.loads(details.get("source_field_evidence", "[]"))
+    if not is_placeholder(serial) and not _transaction_serial(cells, serial):
+        return
+    clock = details.get("source_time_evidence")
+    at = datetime.fromisoformat(row["trade_time"])
+    if not clock or at.time() != time.min and not time_precision.writes_seconds({"time_evidence": clock}, stamp=at):
+        return
+    direction = -1 if outgoing else 1
+    key = (at, direction, Decimal(row["amount"]), Decimal(row["balance"]), row["currency"], peer, serial)
+    # All declared fields, including parties, status, time role, optional
+    # references and descriptions, must agree within the same table.
+    row[own + "_account"] = row["self_account"] = ""
+    return key, (item["account_column"], value, clock, cells)
+
+
+def _physical(case_id, info, query, step, claims):
+    """Compare a page of the left block with its corresponding page on the right."""
+    from .services import imports
+    if info["origin"] == "upload":
+        if not imports.source_is_available(case_id, info["source_id"]):
+            return
+    elif info["origin"] != "package":
+        return
+    packaged = info["origin"] == "package"
+    if packaged:
+        from . import table_import
+        mapping = json.loads(info["mapping_json"])
+        if (not isinstance(mapping, dict) or not isinstance(mapping.get("self_account"), str)
+                or table_import._norm(mapping["self_account"]) not in {"本方账号", "本方帐号", "交易账号"}
+                or mapping.get("self_card")):
+            return
+    n = info["n"] // 2
+    sequence = []
+    for start in range(1, n + 1, 512):
+        step()
+        end = min(start + 511, n)
+        page = query("""select l.k,l.id,l.source_row number_,r.source_row,r.disposition,r.details_json,i.record_no identity_record,
+                          i.account_column,i.account_value,i.card_value,i.joined_value,i.key_from,i.others_json
+            from import_records r
+            join ledger_identity_rows l on l.source_id=r.source_id and l.source_row=r.record_no
+            left join import_identity_cells i on i.case_id=r.case_id and i.source_id=r.source_id
+                 and i.record_no=r.record_no and i.side='self'
+            where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate')
+              and (r.record_no between ? and ? or r.record_no between ? and ?)
+            order by r.record_no""", [case_id, info["source_id"], info["member_path"], start, end, n+start, n+end])
+        width = end - start + 1
+        if len(page) != 2 * width:
+            return
+        for number, (first, second) in enumerate(zip(page, page[width:]), start):
+            if (first["number_"], second["number_"]) != (number, number+n):
+                return
+            a = _entry(first, info["a"], number+1, packaged)
+            if not a or a != _entry(second, info["b"], n+number+1, packaged):
+                return
+            for item in (first, second):
+                # One source may support an existing observation. A change
+                # of description can instead create another observation.
+                # Neither can add a second occurrence to the printed run.
+                claim = (item["k"], a[0])
+                if claims.setdefault(item["id"], claim) != claim:
+                    return
+            sequence.append(a[0])
+    return sequence
+
+
+def _runs(rows):
+    """Whether each balance follows exactly, with a feasible clock order."""
+    end = low = None
+    for at, way, amount, balance, *_ in rows:
+        high = at.replace(hour=23, minute=59, second=59, microsecond=999999) if at.time() == time.min else at
+        if low is not None and low > high:
+            return False
+        low = at if low is None else max(low, at)
+        after = money_cents(balance)
+        if end is not None and end != after - way * money_cents(amount):
+            return False
+        end = after
+    return True
+
+
+def _complete(ordered):
+    """An active two-sided book, excluding shared wages, batches and cycles.
+
+    No single short number proves a posting. Require both lists to carry
+    the same varied references, cash movements, distinct customers on
+    both sides and a single continuous, oriented balance chain.
+    """
+    from . import account_identity as ledger
+    from .services.import_posting_overlap import is_placeholder
+
+    if not ordered or len(set(ordered)) != len(ordered) or len({row[4] for row in ordered}) != 1:
+        return False
+    numbered = [serial for *_, serial in ordered if not is_placeholder(serial)]
+    if len(numbered) != len(set(numbered)) or len(numbered) < ledger.BAR.amounts:
+        return False
+    timed = [row for row in ordered if row[0].time() != time.min]
+    if (len({row[0] for row in timed}) < ledger.WHOLE.moments
+            or len({row[2] for row in timed}) < ledger.BAR.amounts
+            or len({row[0].date() for row in timed}) < ledger.BAR.days
+            or len({row[5] for row in timed}) < ledger.BAR.counters
+            or any(len({row[5] for row in timed if row[1] == way}) < ledger.WHOLE_SHORT.sides
+                   for way in (-1, 1))
+            or min(Counter(row[1] for row in timed).get(way, 0) for way in (-1, 1)) < ledger.BAR.each_way):
+        return False
+    carried = {min(money_cents(end), money_cents(end) - way * money_cents(price))
+               for _, way, price, end, *_ in ordered}
+    return len(carried - {0}) >= ledger.BAR.carried and _runs(ordered) != _runs(reversed(ordered))
+
+
+class Listing(NamedTuple):
+    claims: dict
+    review: bool
+
+
+def _serial(text):
+    """Even a possible spelling elsewhere weakens a short identifier."""
+    from .services import import_posting_overlap as overlap
+    return overlap._merged(overlap._number_reading(text))
+
+
+def _disputed(case_id, books, step):
+    """Additional evidence can only veto a proof, never supply one.
+
+    A reference under any other number may be shared. A receipt on the
+    actual opposite side at the same clock and amount is consistent. Do
+    not form a cross product of payments with a common reference.
+    """
+    from . import comparison_keys
+    from .account_identity import _OWN
+
+    indexed = {}
+    disputed = set()
+    for pair, entries in books.items():
+        for entry in entries:
+            number = _serial(entry[-1])
+            if not number:
+                continue
+            if number in indexed:
+                disputed.update((indexed[number][0], pair))
+            else:
+                indexed[number] = pair, entry
+    if not indexed:
+        return disputed
+    # Use the same key projection and precision as the rest of the read.
+    # A third key need not be one of the ledger pairs being compared.
+    with comparison_keys.rows(f"""select k,serial,dir,counter,trade_time,trade_time_utc,amount,currency
+            from ({_OWN}) where serial<>''""", [case_id]) as other:
+        for i, row in enumerate(other):
+            if i % 2048 == 0:
+                step()
+            word = indexed.get(_serial(row["serial"]))
+            if not word:
+                continue
+            pair, (at, way, price, _, unit, peer, _) = word
+            if row["k"] in pair:
+                continue
+            if (row["k"] != peer or row["counter"] not in pair or row["trade_time_utc"] is not None
+                    or (row["trade_time"], row["dir"], row["amount"], row["currency"]) != (at, -way, price, unit)):
+                disputed.add(pair)
+    return disputed
+
+
+def _answered(case_id, claims):
+    """Do not make a previous answer dormant by removing its question."""
+    from . import db, same_side_pairs
+    with db.read_lock():
+        if not db.q_raw("select 1 from same_side_decisions where case_id=? limit 1", [case_id]):
+            return False
+        rows = same_side_pairs._rows(case_id, claims)
+        standing, cliques, _ = same_side_pairs._standing(case_id, rows)
+    return bool(standing or cliques)
+
+
+def fingerprint(case_id):
+    """Statement proofs also depend on uses under entirely different keys.
+
+    A new, changed or withdrawn reference must retire the old result
+    before the changing write commits. Include unresolved books too.
+    """
+    from . import db
+    if not db.q_raw("""select 1 from ledger_identity_pairs where case_id=?
+            and ends_with(detail,'=statement') limit 1""", [case_id]):
+        return ""
+    result, = db.q_raw("""select count(*) n,sum(hash(id,trade_no,self_account,payer_account,payee_account,
+              trade_time,trade_time_utc,amount,currency)::hugeint) signature
+            from flows where case_id=? and coalesce(trim(trade_no),'')<>''""", [case_id])
+    return f":statement:{result['n']}:{result['signature']}"
+
+
+def questions(case_id):
+    """One question per shared movement. Keep all competing observations
+    on each side as blocks, never a materialized product of the copies.
+    """
+    from . import db
+    from .account_identity import _OWN
+    pairs = db.q_raw("""select left_key,right_key from standing_ledger_identity_pairs where case_id=?
+            and ends_with(detail,' review=statement')""", [case_id])
+    if not pairs:
+        return []
+    keys = sorted({k for pair in pairs for k in pair.values()})
+    sides = defaultdict(lambda: defaultdict(list))
+    for row in db.q_raw(f"""select id,k,trade_time,trade_time_utc,amount,currency,balance,dir,counter,serial
+            from ({_OWN}) where k in (select unnest(?::varchar[])) order by id""", [case_id, keys]):
+        flow, owner = row.pop("id"), row.pop("k")
+        sides[owner][tuple(row.values())].append(flow)
+    found = []
+    for pair in pairs:
+        a, b = sides[pair["left_key"]], sides[pair["right_key"]]
+        for key in a.keys() & b.keys():
+            found.append((a[key], b[key]))
+    return found
+
+
+def registered(case_id, pairs, query, step):
+    """Complete witnesses only, inside the lifetime of ledger_identity_rows.
+
+    The two blocks exhaust the registered table. It is insufficient to
+    find them by first filtering to a pair or by excluding rejected rows.
+    A third owner, a single extra source with partial coverage, or a
+    posting claimed elsewhere makes this witness unavailable.
+    """
+    from .account_identity import WHOLE
+
+    possible = {pair for pair, common in pairs.items() if common >= WHOLE.moments}
+    if not possible:
+        return {}
+    members = query("""with sources as (
+                select source_id, count(*) n, min(source_row) lo, max(source_row) hi,
+                       min(k) a, max(k) b, count(distinct k) owners, count(distinct source_row) positions,
+                       first(k order by source_row) leading_
+                from ledger_identity_rows group by source_id)
+            select t.*,s.origin,s.mapping_json,m.member_path,m.row_count,m.role from sources t
+            join import_sources s on s.source_id=t.source_id and s.case_id=?
+            left join import_members m on m.case_id=s.case_id and m.source_id=s.source_id""", [case_id])
+    sources = Counter(item["source_id"] for item in members)
+    used = defaultdict(set)
+    for row in query("select distinct k,source_id from ledger_identity_rows"):
+        used[row["k"]].add(row["source_id"])
+    found, excluded, claims = {}, set(), defaultdict(dict)
+    for info in members:
+        pair = info["a"], info["b"]
+        if pair not in possible or pair in excluded:
+            continue
+        n = info["n"]
+        if (info["owners"] != 2 or sources[info["source_id"]] != 1 or info["role"] != "table"
+                or n % 2 or info["lo"] != 1 or info["hi"] != n or info["positions"] != n
+                or info["row_count"] != n or used[pair[0]] != used[pair[1]]):
+            excluded.add(pair)
+            continue
+        if info["leading_"] != info["a"]:
+            info["a"], info["b"] = info["b"], info["a"]
+        ordered = _physical(case_id, info, query, step, claims[pair])
+        if not _complete(ordered):
+            excluded.add(pair)
+            continue
+        keys = frozenset(ordered)
+        if found.setdefault(pair, keys) != keys:
+            excluded.add(pair)
+    clean = {pair: entries for pair, entries in found.items() if pair not in excluded}
+    disputed = _disputed(case_id, clean, step)
+    return {pair: Listing(claims[pair], pair in disputed or _answered(case_id, claims[pair]))
+            for pair in clean}
+
+
+def matches(claims, pair, flows):
+    """Every observation, including later copies, must belong to an original
+    and every printed movement must still have all its observations.
+    """
+    if not claims:
+        return False
+    seen = 0
+    for owner in pair:
+        for leg, records in flows.get(owner, {}).items():
+            key = (leg.clock[1], leg.direction, leg.amount, leg.balance, leg.currency,
+                   leg.counter, (leg.serial or "").strip())
+            for flow in records:
+                if claims.get(flow) != (owner, key):
+                    return False
+                seen += 1
+    return seen == len(claims)

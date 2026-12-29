@@ -44,7 +44,7 @@ from . import balance_chain, comparison_keys, counterparty, native
 # same_side_folds; a case read under v1 (stored only) is read again.
 # A derived policy, deliberately distinct from later upstream ledger identities.
 # Recheck earlier folds at cold open even when their original facts have not changed.
-POLICY = "ledger-identity-v2+62d3-clock-2"
+POLICY = "ledger-identity-v2+62d3-listing-3"
 
 
 class Bar(NamedTuple):
@@ -1261,13 +1261,13 @@ def _vouchers(cells):
             and (reading := import_posting_overlap._number_reading(cell.get("raw") or ""))}
 
 
-def _references(case_id, keys):
+def _references(case_id, keys, pairs):
     """Registered transaction serials on both sides, independent numbers and declared issuers.
 
     The mapped trade_no also carries vouchers, order numbers and legacy fallbacks.
     Use the physical row, including its reference role, never the file-wide mapping.
     """
-    from . import same_side_pairs
+    from . import listed_books, same_side_pairs
     from .services import import_posting_overlap
     issued, references, numbered, issuers = set(), {}, set(), {}
     has_numbers = bool(_query("select 1 from source_number_cells where case_id=? and kind='issued' limit 1",
@@ -1280,6 +1280,7 @@ def _references(case_id, keys):
         join (select id,k,serial from ({_OWN}) where k in (select unnest(?::varchar[]))) o on o.id=fs.flow_id
         where fs.case_id=? order by fs.source_id,fs.source_row""", [case_id, keys, case_id])
     try:
+        listings = listed_books.registered(case_id, pairs, _query, _step)
         for source in _query("""select source_id,min(source_row) low,max(source_row) high
                 from ledger_identity_rows group by 1 order by 1"""):
             for low in range(int(source["low"]), int(source["high"]) + 1, REFERENCE_STRETCH):
@@ -1318,7 +1319,7 @@ def _references(case_id, keys):
             for record in records:
                 if record["issued"]:
                     references.setdefault(flow, set()).update(record["issued"].items())
-    return issued, references, issuers
+    return issued, references, issuers, listings
 
 
 def _number_conflict(references, records, renumbered=False):
@@ -1374,7 +1375,8 @@ def _joined(case_id, withheld):
     for left, right in pairs:
         parent[find(left)] = find(right)
     keys = sorted(parent)
-    issued, references, issuers = _references(case_id, keys)
+    from . import listed_books
+    issued, references, issuers, listings = _references(case_id, keys, pairs)
     entities = {row["entity_id"]: row for row in _query("""
         select entity_id,kind,bank,json_extract_string(details_json,'$.status') status
         from resolution_entities where case_id=? and entity_id in (select unnest(?::varchar[]))""", [case_id, keys])}
@@ -1485,6 +1487,16 @@ def _joined(case_id, withheld):
                     detail = verdict.detail.partition(" bar=")[0] if verdict else ""
                     verdicts[(left, right)] = (reason, pairs[left, right], detail)
                 continue
+            # A table may supply its own ordered proof even when the
+            # independent two-export test lacks enough timed rows.
+            if (verdict.reason == "copy_short_rows" and not verdict.parted and not verdict.renumbered
+                    and not verdict.only_left and not verdict.only_right
+                    and (listing := listings.get((left, right)))
+                    and listed_books.matches(listing.claims, (left, right), flows)):
+                if listing.review:
+                    verdict = verdict._replace(detail=verdict.detail + " review=statement")
+                else:
+                    verdict = verdict._replace(status="same", reason=None, detail=verdict.detail + " bar=statement")
             reason = verdict.reason
             for one, other, _ in verdict.paired:
                 if reason := _number_conflict(references, flows[left][one.posting()] + flows[right][other.posting()],
@@ -2371,12 +2383,13 @@ def _print(case_id):
     column or a precise clock can disappear without removing its flow.
     A statement can change a balance proof without changing any links.
     Hash which marked rows it covers, so unrelated notes leave them standing."""
-    from . import db
+    from . import db, listed_books
+    books = listed_books.fingerprint(case_id)
     if not db.q_raw("""select 1 from ledger_identities where case_id=?
             union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
                     [case_id, case_id]):
         # Nothing joined or counted as one leg: no record names such a number (the digest of none).
-        return _NOTHING
+        return _NOTHING + books
     rows = db.q_raw(f"""with marked as (
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
@@ -2396,7 +2409,7 @@ def _print(case_id):
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
         [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
-    return f"{rows[0]['records']}:{rows[0]['digest']}"
+    return f"{rows[0]['records']}:{rows[0]['digest']}" + books
 
 
 # A case is read after each write that changes its records, in a transaction of its own: the
@@ -2564,13 +2577,15 @@ def _taking_up(case_id):
 
 def _marked(case_id):
     """The numbers the case's identities and repeated legs name: joined keys, their ledgers, and the
-    ledgers whose legs count once."""
+    ledgers whose legs count once, and pairs with a statement review."""
     from . import db
     return {row["number"] for row in db.q_raw("""
         select member number from ledger_identities where case_id=?
         union select ledger from ledger_identities where case_id=?
-        union select ledger from ledger_leg_folds where case_id=? and ledger is not null""",
-        [case_id, case_id, case_id])}
+        union select ledger from ledger_leg_folds where case_id=? and ledger is not null
+        union select unnest([left_key,right_key]) from ledger_identity_pairs
+              where case_id=? and ends_with(detail,' review=statement')""",
+        [case_id, case_id, case_id, case_id])}
 
 
 def _sources(case_id, numbers):

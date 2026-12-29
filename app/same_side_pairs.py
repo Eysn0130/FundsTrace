@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10+62d3-clock-2"
+POLICY = "same-side-pending-v10+62d3-print-1"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -77,6 +77,7 @@ VERDICTS = ("same", "separate", "open")
 # v10: one unused optional description cannot hide a B1 number question.
 RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行",
+             "statement": "两段明细的本方账号不同，逐行相符，仍需核对是否为同一笔",
              "clock": "不同原件的记账时刻有差异，请核对流水号、余额和交易对方"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -620,6 +621,8 @@ class _Classes:
         self.linked = set()
         self.runs = {}
         self.comparisons = set()
+        self.prints = {}
+        self.movements = set()
         # Uncontested automatic matches have no pending group. Any
         # pair affected by a person's verdict stays visible for withdrawal.
         self.automatic = set()
@@ -675,7 +678,13 @@ def _groups(case_id):
         rows.setdefault(flow_id, found)
     # Different clocks never enter the exact-moment index. Use the full
     # bank books here, keeping the original identity view of every leg.
-    from . import booking_clocks
+    from . import booking_clocks, listed_books
+    prints = listed_books.questions(case_id)
+    if prints:
+        copies = {flow for pair in prints for side in pair for flow in side}
+        if missing := copies - rows.keys():
+            rows.update(_rows(case_id, missing))
+        involved.update(copies)
     clocks, runs = booking_clocks.compare(case_id)
     synchronized, repeated = set(), []
     if clocks:
@@ -746,8 +755,8 @@ def _groups(case_id):
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
-    if full or partial or repeated:
-        groups = _with_links(groups, full, partial, rows, repeated)
+    if full or partial or repeated or prints:
+        groups = _with_links(groups, full, partial, rows, repeated, prints)
         if proved:
             for group in groups:
                 pair = tuple(group["members"])
@@ -758,14 +767,14 @@ def _groups(case_id):
             # must agree directly and no competing row may be left aside.
             for group in groups:
                 members = tuple(group["members"])
-                if (not group["rule"] and not group["relation"] and not group.get("runs")
+                if (not group["rule"] and not group["relation"] and not group.get("runs") and not group.get("prints")
                         and all(pair in synchronized for pair in combinations(members, 2))):
                     group["automatic"] = members
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
-def _with_links(groups, full, partial, rows, repeated=()):
+def _with_links(groups, full, partial, rows, repeated=(), prints=()):
     """Groups joined by related-number links (F47): each connected set of flows is one group.
 
     Signatures keep the fact group they came from, so two flows of two fact
@@ -782,12 +791,16 @@ def _with_links(groups, full, partial, rows, repeated=()):
     # Repeated identical clocks use a second, independent signature
     # index. A cell relation always joins the same instant. A clock
     # relation always joins two different instants, so they cannot overlap.
-    blocks = {block[0]: block for pair in repeated for block in pair}
-    for key, members in blocks.items():
-        for flow in members[1:]:
-            joined.union(key, flow)
-    for left, right in repeated:
-        joined.union(left[0], right[0])
+    # Equal clocks on different own keys form a third, disjoint axis.
+    axes = []
+    for sets, reason in ((repeated, "clock"), (prints, "statement")):
+        blocks = {block[0]: block for pair in sets for block in pair}
+        for key, members in blocks.items():
+            for flow in members[1:]:
+                joined.union(key, flow)
+        for left, right in sets:
+            joined.union(left[0], right[0])
+        axes.append((sets, blocks, reason))
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
@@ -796,14 +809,18 @@ def _with_links(groups, full, partial, rows, repeated=()):
         linked[joined.find(pair[0])][frozenset(pair)] = relation
     for pair in full:
         ruled[joined.find(pair[0])].add(pair)
-    runs, comparisons = defaultdict(dict), defaultdict(dict)
-    for key, members in blocks.items():
-        runs[joined.find(key)].update(dict.fromkeys(members, key))
-    for left, right in repeated:
-        a, b = left[0], right[0]
-        compare = comparisons[joined.find(a)]
-        compare[a, b] = compare[b, a] = "clock"
-    for root in (*linked, *ruled, *runs):
+    def index(sets, blocks, reason):
+        labels, relations = defaultdict(dict), defaultdict(dict)
+        for key, members in blocks.items():
+            labels[joined.find(key)].update(dict.fromkeys(members, key))
+        for left, right in sets:
+            a, b = left[0], right[0]
+            compare = relations[joined.find(a)]
+            compare[a, b] = compare[b, a] = reason
+        return labels, relations
+
+    (runs, comparisons), (books, movements) = (index(*axis) for axis in axes)
+    for root in (*linked, *ruled, *runs, *books):
         parts.setdefault(root, [])
     merged = []
     for root, found in parts.items():
@@ -818,6 +835,7 @@ def _with_links(groups, full, partial, rows, repeated=()):
         merged.append({"members": members, "signature": signature, "relation": relation,
                        "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                        "links": linked.get(root, {}), "rule": ruled.get(root, set()),
+                       "prints": books.get(root, {}), "movements": movements.get(root, {}),
                        "runs": runs.get(root, {}), "comparisons": comparisons.get(root, {})})
     return merged
 
@@ -827,7 +845,9 @@ def _pair_relation(group, left, right, rows=None):
     return (group["links"].get(frozenset((left, right))) or
             group["relation"].get((group["signature"][left], group["signature"][right])) or
             (group["comparisons"].get((group["runs"].get(left), group["runs"].get(right)))
-             if group.get("runs") else None))
+             if group.get("runs") else None) or
+            (group["movements"].get((group["prints"].get(left), group["prints"].get(right)))
+             if group.get("prints") else None))
 
 
 def _decisions(case_id):
@@ -990,6 +1010,7 @@ def _conflicts(rows, classes, left, right, apart):
                 return "separate", [decision_id]
             if (frozenset((x, y)) not in classes.linked
                     and (classes.runs.get(x), classes.runs.get(y)) not in classes.comparisons
+                    and (classes.prints.get(x), classes.prints.get(y)) not in classes.movements
                     and _flow_relation(rows[x], rows[y]) == "distinct"):
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
@@ -1014,6 +1035,8 @@ def _resolve(case_id, groups, rows):
         classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
         classes.runs.update(group.get("runs", {}))
         classes.comparisons.update(group.get("comparisons", {}))
+        classes.prints.update(group.get("prints", {}))
+        classes.movements.update(group.get("movements", {}))
         for left, right in sorted(group.get("rule", ())):
             classes.union(left, right)
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
@@ -1235,7 +1258,7 @@ def rebuild(case_id):
                 folds += [(flow_id, kept) for flow_id in found]
         if group["key"] in classes.automatic:
             continue
-        if not group["relation"] and not group["links"] and not group.get("runs"):
+        if not group["relation"] and not group["links"] and not group.get("runs") and not group.get("prints"):
             # Only observations a related number links by rule (F47): counted
             # once, nothing to ask, no group stored.
             continue
@@ -1559,6 +1582,8 @@ def _axes(group):
         yield group["signature"], group["relation"]
     if group.get("runs"):
         yield group["runs"], group["comparisons"]
+    if group.get("prints"):
+        yield group["prints"], group["movements"]
 
 
 def _oversize_page(group, anchor, offset, limit):
@@ -1864,8 +1889,15 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        rebuild(case_id)
-        mirror_pairs.rebuild(case_id)
+        if verdict == "open" and group.get("prints"):
+            # Withdrawing the last judgment may restore an independent
+            # whole-book proof. Retire the old questions atomically.
+            from . import account_identity, event_resolution
+            account_identity.readings_changed(case_id)
+            event_resolution.rebuild(case_id, ledgers_read=True)
+        else:
+            rebuild(case_id)
+            mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}
