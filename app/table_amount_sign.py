@@ -737,6 +737,10 @@ _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|�
 PINYIN_ELSEWHERE = ContextVar("pinyin_elsewhere", default=frozenset())
 
 
+_DATA_CELL = re.compile(r"\d{8}|\d[-/:.]\d")
+_MAY_NAME_DIRECTION = re.compile(r"[借贷收付支进出入存取]|方向|标[志识记]|dc|cd|jd|dr|cr|debit|credit|flag|sign|direct|type|类", re.I)
+
+
 def pinyin_facts(sheets, directs, heads_table):
     """What the direction columns of these tables write: "pair" where one has D and J and no C, "debit" where one has C
     and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction, ``heads_table`` whether a row is
@@ -749,31 +753,47 @@ def pinyin_facts(sheets, directs, heads_table):
                       else "debit" if "j" not in letters else "")
 
     letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
+
+    def letter(cell):
+        return isinstance(cell, str) and cell and (letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())) or None
+
     for rows in sheets:
-        # The other texts above a letter with their rows, nearest last, and what the last heading said, for each column.
-        above, heads, found = defaultdict(dict), {}, defaultdict(set)
-        for row in rows:
-            for index, cell in enumerate(row or ()):
-                if not isinstance(cell, str) or not cell:
+        rows = rows if isinstance(rows, (list, tuple)) else list(rows)
+        columns = sorted({index for row in rows for index, cell in enumerate(row or ()) if letter(cell)})
+        if not columns:
+            continue
+        # The columns whose heading names the direction, the letters found under it, and the last heading row.
+        heads, found, headed = set(), defaultdict(set), -9
+        for at, row in enumerate(rows):
+            if not row:
+                continue
+            texts = [cell for cell in row if isinstance(cell, str) and cell and not cell.isspace()]
+            # A row with an account, a day or a sum is one of the table.
+            data = any(cell is not None and not isinstance(cell, str) for cell in row) or any(map(_DATA_CELL.search, texts))
+            if not data and texts:
+                # Headings nobody knows (甲, 乙, 丙, 类别) stand over a table too, where they are no letters or signs.
+                heading = heads_table(row) or len(texts) >= 4 and all(
+                    len(text) <= 60 and re.search(r"[^\W\d_]", text) and not letter(text) and not re.search(r"\d", text) for text in texts)
+                if heading:
+                    named = {index for index, cell in enumerate(row) if isinstance(cell, str) and cell and directs(cell)}
+                    # A heading in two or three rows (借贷标志 over D/J or Type) names it in an upper one.
+                    if named or at - headed > 1:
+                        for letters in found.values():
+                            closed(letters)
+                        found.clear()
+                        heads = named
+                    headed = at
                     continue
-                code = letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())
-                if not code:
-                    if len(cell) <= 60 and not cell.isspace():
-                        texts = above[index]
-                        texts.pop(cell, None)
-                        texts[cell] = row
-                        if len(texts) > 32:  # A direction column writes no more than a few words.
-                            del texts[next(iter(texts))]
+            for index in columns:
+                if index >= len(row) or not isinstance(cell := row[index], str) or not cell:
                     continue
-                for text, place in reversed(above.pop(index, {}).items()):
-                    # An opening row (-, 期初) or a note under the heading (D/J) is neither; any text in the heading row of
-                    # a later table (渠道, 现转标志) begins another column.
-                    if (named := directs(text)) or heads_table(place):
-                        closed(found.pop(index, ()))
-                        heads[index] = named
-                        break
-                if heads.get(index):
-                    found[index].add(code)
+                if code := letter(cell):
+                    if index in heads:
+                        found[index].add(code)
+                elif len(cell) <= 60 and _MAY_NAME_DIRECTION.search(cell) and directs(cell):
+                    # Its heading in a row that is not known as one.
+                    closed(found.pop(index, ()))
+                    heads = heads | {index}
         for letters in found.values():
             closed(letters)
     return frozenset(facts - {""})

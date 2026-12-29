@@ -37,15 +37,6 @@ def questions(plan):
     return [json.loads(record["details"].get("party_account_question") or "null") for record in plan["records"]]
 
 
-@pytest.mark.parametrize("headings", [["账号", "主账号"], ["主账号", "账号"]])
-def test_the_account_leads_the_main_account_it_belongs_to(headings):
-    cells = {"账号": OWN, "主账号": "1100990000000000077"}
-    plan = read([*headings, "对方账号"], [[*(cells[name] for name in headings), A], [*(cells[name] for name in headings), B]])
-    assert ends(plan) == [(OWN, A, ""), (OWN, B, "")]
-    # The other number is not hidden: the row keeps the mark that it writes one.
-    assert all("主账号" in record["details"]["identity_conflict"] for record in plan["records"])
-
-
 def test_a_main_account_alone_is_the_own_account_and_fills_a_blank():
     assert ends(read(["主账号", "对方账号"], [[OWN, A], [OWN, B]])) == [(OWN, A, ""), (OWN, B, "")]
     assert ends(read(["账号", "主账号", "对方账号"], [[OWN, OWN, A], ["", OWN, B]])) == [(OWN, A, ""), (OWN, B, "")]
@@ -165,42 +156,14 @@ def test_two_accounts_cut_to_one_decimal_are_no_whole_account():
     assert {own for own, *_rest in ends(read(["账号", "对方账号"], [["6212261234567890000.0", A]] * 2))} == {"6.21226123456789E+18"}
 
 
-def test_a_short_number_beside_the_main_account_joins_no_two_customers():
-    other = "6200990000000000002"
-    plan = read(["主账号", "账号", "对方账号"], [[OWN, "001", A], [other, "001", B]])
-    assert [own for own, *_rest in ends(plan)] == [OWN, other]
-    # Nor does a longer one that stands beside two main accounts.
-    plan = read(["主账号", "账号", "对方账号"], [[OWN, "1000000001", A], [other, "1000000001", B]])
-    assert [own for own, *_rest in ends(plan)] == [OWN, other]
-
-
-@pytest.mark.parametrize("cell", ["-", "无", ""])
-def test_a_total_line_or_a_cell_that_states_nothing_moves_no_statement_to_the_main_account(cell):
-    main = "1100990000000000077"
-    lines = [f"2024-03-01 09:30:05,100.25,贷,{OWN},{main},{A}", f"2024-03-02 09:30:05,40.00,借,{OWN},{main},{B}", f",140.25,,合计,,{cell}"]
-    plan = packed(lines, "交易时间,交易金额,借贷标志,账号,主账号,对方账号")
-    assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN]
-    for total in ("合计", "共2笔", "Page 1"):
-        plan = packed([*lines[:2], f"2024-03-31,140.25,,{total},,{cell}"], "交易时间,交易金额,借贷标志,账号,主账号,对方账号")
-        assert {row["self_account"] for row in plan["rows"]} == {OWN}
-    plan = read(["账号", "主账号", "对方账号"], [[OWN, main, A], [cell, main, B], [OWN, main, A]])
-    assert [own for own, *_rest in ends(plan)] == [OWN, main, OWN]
-
-
-def test_a_main_account_that_differs_elsewhere_fills_no_blank_without_a_mark():
-    plan = read(["账号", "主账号", "对方账号"], [[OWN, "1100990000000000077", A], ["", "1100990000000000077", B]])
-    assert [own for own, *_rest in ends(plan)] == [OWN, "1100990000000000077"]
-    assert "主账号" in plan["records"][1]["details"]["identity_conflict"]
-
-
 @pytest.mark.parametrize("first, second", [(A + ".0", B + ".0"), ("NRA6000990000000011", "NRA6000990000000012")])
 def test_a_bare_party_number_in_any_spelling_is_the_account(first, second):
     assert ends(read(["账号", "对方"], [[OWN, first], [OWN, second]])) == [
         (OWN, first.removesuffix(".0"), ""), (OWN, second.removesuffix(".0"), "")]
 
 
-def test_a_number_and_a_name_in_one_cell_are_neither():
-    plan = read(["账号", "对方"], [[OWN, A + " 虚构甲"], [OWN, B + " 虚构乙"]])
+def test_two_numbers_and_a_name_in_one_cell_are_asked():
+    plan = read(["账号", "对方"], [[OWN, f"{A} {B} 虚构甲"], [OWN, B + " 虚构乙"]])
     assert ends(plan) == [(OWN, "", ""), (OWN, "", "")] and all(questions(plan))
 
 
@@ -286,12 +249,6 @@ def test_a_packed_clock_behind_its_own_day_is_read():
     assert [str(row["trade_time"]) for row in plan["rows"]] == ["2024-01-05 09:30:05", "2024-01-06 14:02:40"]
 
 
-@pytest.mark.parametrize("short", ["001", "活期001", "子账户1", "人民币0001"])
-def test_a_short_number_with_a_word_in_front_joins_no_two_customers(short):
-    plan = read(["主账号", "账号", "对方账号"], [[OWN, short, A], ["6200990000000000002", short, B]])
-    assert [own for own, *_rest in ends(plan)] == [OWN, "6200990000000000002"]
-
-
 @pytest.mark.parametrize("heading", ["交易时间", "交易日期"])
 @pytest.mark.parametrize("cell", ["0104 23:30", "01.04 23:30", "240104 23:30", "04 23:30", "1.4 9:30", "2024:01:04"])
 def test_a_day_in_front_of_a_clock_never_takes_the_posting_day(heading, cell):
@@ -305,20 +262,85 @@ def test_a_clock_alone_takes_the_posting_day(cell):
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] == ["2024-01-05"]
 
 
-@pytest.mark.parametrize("last", ["-,合计,-,2024-03-31,140.25,-", "1100990000000000077,小计,,2024-03-31,140.25,", "合计,合计,,2024-03-31,140.25,",
-                                  *(f"1100990000000000077,{text},,2024-03-31,140.25," for text in ("共2笔", "Total", "期末余额", "承前页", "截至2024-03-31"))])
-def test_a_dated_total_beside_the_main_account_changes_no_own_account(client, make_case, last):
-    raw = ("主账号,账号,对方账号,交易时间,交易金额,借贷标志\n1100990000000000077,6200990000000000001,6000990000000000011,2024-03-01 09:30:05,100.00,借\n"
-           f"1100990000000000077,6200990000000000001,6000990000000000012,2024-03-02 10:30:05,40.25,借\n{last}\n")
-    from test_import_balance_rule import preview
-
-    view = preview(client, make_case(), raw.encode())
-    assert {item["self_account"] for item in view["preview"] if item["amount"] in ("100.00", "40.25")} == {"6200990000000000001"}
-
-
 @pytest.mark.parametrize("text, spells", [("1109", True), ("1107", True), ("1106", False), ("1110", True), ("1111", False), ("091124", True), ("241109", True),
-                                          ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False)])
+                                          ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False),
+                                          ("091124.0", True), ("91124", True), ("110924", True), ("１１０９", True), ("0930", False), ("1101", False), ("241102", True)])
 def test_figures_that_write_the_posting_day_are_no_clock(text, spells):
     from datetime import datetime
 
     assert bool(table_import._spells_day(text, datetime(2024, 11, 10))) is spells
+
+
+MAIN = "1100990000000000077"
+
+
+def apart(headings, rows):
+    return packed([",".join([f"2024-03-{n:02d} 09:30:05", f"{100 + n}.25", "贷", *cells]) for n, cells in enumerate(rows, 1)],
+                  ",".join(["交易时间,交易金额,借贷标志", *headings, "对方账号"]))
+
+
+OTHER_MAIN = "1100990000000000088"
+SHORT = "000000001"
+
+
+@pytest.mark.parametrize("headings", [["账号", "主账号"], ["主账号", "账号"]])
+def test_a_whole_account_under_one_main_account_leads(headings):
+    cells = {"账号": OWN, "主账号": MAIN}
+    plan = apart(headings, [[*(cells[name] for name in headings), party] for party in (A, B)])
+    assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN]
+    assert plan["stats"]["reason_counts"] == {"transaction_valid": 2}
+
+
+@pytest.mark.parametrize("headings", [["账号", "主账号"], ["主账号", "账号"]])
+@pytest.mark.parametrize("own", [SHORT, "1000000001", "001", "活期001", "现金", "6.20099E+18", "000000000001", "620099******0001"])
+def test_a_short_or_damaged_account_beside_a_main_account_waits(headings, own):
+    # Two customers may stand under it.
+    cells = {"账号": own, "主账号": MAIN}
+    plan = apart(headings, [[*(cells[name] for name in headings), party] for party in (A, B)])
+    assert not plan["rows"] and plan["stats"]["reason_counts"] == {"conflicting_field": 2}
+
+
+def test_an_account_under_two_main_accounts_waits_and_the_others_count():
+    plan = apart(["账号", "主账号"], [[OWN, MAIN, A], [OWN, OTHER_MAIN, B], ["6200990000000000002", MAIN, A], [OWN, "", B]])
+    assert [row["self_account"] for row in plan["rows"]] == ["6200990000000000002"]
+    assert plan["stats"]["reason_counts"] == {"conflicting_field": 3, "transaction_valid": 1}
+
+
+def test_an_odd_row_waits_alone():
+    plan = apart(["账号", "主账号"], [[OWN, MAIN, A], ["", MAIN, B], [OWN, "", A], [OWN, OWN, B], [SHORT, MAIN, A]])
+    assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN, OWN]
+    assert plan["stats"]["reason_counts"] == {"conflicting_field": 2, "transaction_valid": 3}
+
+
+@pytest.mark.parametrize("heading, number", [("账号", SHORT), ("主账号", MAIN)])
+def test_the_user_says_which_of_the_two_is_the_account(client, make_case, heading, number):
+    from test_import_balance_rule import preview
+
+    raw = f"账号,主账号,交易时间,交易金额,借贷标志,对方账号\n{SHORT},{MAIN},2024-03-01 09:30:05,100.25,贷,{A}\n{SHORT},{MAIN},2024-03-02 09:30:05,40.00,借,{A}\n"
+    case = make_case()
+    view = preview(client, case, raw.encode())
+    assert (view["automatic"], view["table_summary"]["reason_counts"]) == (False, {"conflicting_field": 2})
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                        json={"mode": view["mode"], "mapping": {**view["mapping"], "self_account": heading}})
+    assert again.status_code == 200, again.text
+    assert {item["self_account"] for item in again.json()["preview"]} == {number}
+
+
+@pytest.mark.parametrize("cell", ["{0} {1}", "{0}{1}", "{0}({1})", "{0}（{1}）", "{0}/{1}", "{0}-{1}", "{1} {0}", "{1}({0})", "{0}\t{1}", "{0}　{1}"])
+@pytest.mark.parametrize("group", [lambda number: number, lambda number: " ".join(number[at:at + 4] for at in range(0, len(number), 4)),
+                                   lambda number: "-".join(number[at:at + 4] for at in range(0, len(number), 4))])
+def test_a_number_and_a_name_in_one_party_cell_are_both_read(client, make_case, cell, group):
+    from test_import_balance_rule import complete, preview
+
+    case = make_case()
+    rows = [f"2024-03-01 09:30:05,100.25,贷,{OWN},{cell.format(group(A), '虚构甲公司2店')}", f"2024-03-02 09:30:05,40.00,借,{OWN},{cell.format(group(B), '虚构乙')}"]
+    complete(client, case, preview(client, case, ("交易时间,交易金额,借贷标志,账号,对方\n" + "\n".join(rows) + "\n").encode()))
+    flows = client.get("/api/flows", params={"case_id": case}).json()["rows"]
+    assert {(row["payer_account"], row["payer_name"]) for row in flows} == {(A, "虚构甲公司2店"), (OWN, "")}
+    assert {(row["payee_account"], row["payee_name"]) for row in flows} == {(B, "虚构乙"), (OWN, "")}
+
+
+@pytest.mark.parametrize("cell, parts", [("虚构商行2024年", ("", "虚构商行2024年")), ("20240105虚构", ("", "20240105虚构")), (A, (A, "")), ("-", ("", "")),
+                                         (f"{A} {B}", None), (f"虚构甲{A}乙{B}", None), ("6000****0011虚构", None)])
+def test_what_a_party_cell_says(cell, parts):
+    assert table_import._party_parts(cell) == parts

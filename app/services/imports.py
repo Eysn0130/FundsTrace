@@ -2984,7 +2984,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", "conflicting_field", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(

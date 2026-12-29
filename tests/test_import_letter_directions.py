@@ -266,6 +266,36 @@ def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make
     assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "20.00" if ledger else "10.00"}}  # The lone D waits.
 
 
+@pytest.mark.parametrize("second", [",,,(D/J),账号", "Account No,Date,Amount,D/J,Counterparty Account", "Account No,Date,Amount,Type,Counterparty Account",
+                                    "Account No,Date,Amount,DC Flag,Counterparty Account", "必填,交易日期,交易金额,填D或J,账号", "上期余额,,,-,"])
+def test_a_second_heading_row_hides_no_pair(client, make_case, second):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        lines = flagged(flags, balances=False)
+        for line in [lines[0], *([second] if len(flags) == 4 else []), *lines[1:]]:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert summary["currency_direction_totals"]["CNY"]["in"] in ("60.00", "100.00") and summary["currency_direction_totals"]["CNY"].get("out", "0.00") in ("0.00", "60.00")
+
+
+@pytest.mark.parametrize("heads", ["账号,交易日期,交易金额,,对方账号,借贷标志", "甲,乙,丙,类别,丁,戊"])
+def test_a_later_table_closes_every_column_above_it(heads):
+    # D and J under no heading, or under one nobody knows, are not the letters of the ledger above.
+    above = flagged(["借", "贷"], balances=False)
+    below = [f"6200990000000000001,2024-03-0{n},5.00,{letter},6000990000000000011,借" for n, letter in enumerate("DJDJ", 1)]
+    rows = [line.split(",") for line in [*above, heads, *below]]
+    facts = table_import.table_amount_sign.pinyin_facts(
+        [rows], lambda heading: table_import._names_the_direction(heading, table_import.IDENTITY_PROFILE),
+        lambda row: table_import._heads_a_table(row, table_import.IDENTITY_PROFILE))
+    assert "pair" not in facts
+
+
 @pytest.mark.parametrize("ways", [["收", "支"], ["贷", "借"], ["1", "0"], ["+", "-"], ["C", "D"]], ids="/".join)
 @pytest.mark.parametrize("placed", ["sheet", "archive", "below"])
 def test_a_table_with_d_alone_is_judged_by_itself_beside_other_words(client, make_case, ways, placed):
