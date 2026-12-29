@@ -15,21 +15,23 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M23 Pin the two FT25 development failures and separate runtime follow-up
-Parent 45d5ddae4a68d3425ce01b1b5a3a8c856db098af. Verify this candidate with git rev-parse HEAD and remote.
-M22 45d5ddae remains intact. Cloud 2 handoff 55d55873f4e191f8b7961d295d14edfd1e6dad35
-read after 404 at 7e70bb56d. Both transport copies exactly 7caef45771...
-and four native two-arm outputs validated. See DSH_RUNTIME.md. Synthetic
-reproduction not yet run. Python 3.11.18 and 47 locked packages verified
-under /workspace/ft5/ft25/venv. Scratch ft25/v1 has transport and two
-verbatim inputs. Next stage only pinned public replay dependencies in
-private namespace, reconstruct both source digests, run registered
-application Harness and collect host and server timelines. No sealed
-material. Active session 40934 cli20_a1 b1 c1 complete, c2 b2 a2 remain.
-Keep M22 mounted files and release binary unchanged. Follow-up Rust gets
-a separate target. Preserve uncommitted kb_stage.py and kb metadata and
-resume remaining M22 comparisons after joint priority. No OOM.
-22 Rust, 41 Python, Clippy and transport byte audit.
+### M24 Bind the FT25 registered replay to physical sources and trace native stages
+Parent 83b4685b14f5dc3ea4387b7759bbc5822432c629. Verify this candidate with git rev-parse HEAD and remote.
+Frozen M22 45d5ddae and all trials unchanged. Cloud 2 public handoff
+95a559f5b455a5c69af8e0f8d96db0fb309b52e6 independently matched the
+24 sends and six tool-result receipts. First directory query 404, fixed
+with pinned Git tree. 40 file hashes verified. First source-only attempt
+lacked static mount. sources2 checked every original CSV, manifest and
+both complete application requests. 4 observer tests passed twice.
+See DSH_RUNTIME.md. Not an inference result. M22 session 40934 a2 active.
+b2 overlaps source checks, including 32 CPU seconds. Preserve and mark it.
+Cell 832 collects 40934 then starts budget1 in /workspace/ft5/ft25.
+Next verify budget1, run box_v1.py with baseline_ab native window issuer
+then baseline_ba native issuer window, sequential. Keep all mounted sources,
+binary, code and policy unchanged. Score cli_series, build safe timeline
+readback and a separate Rust adapter. Keep kb_stage.py and resume M22
+mixed reverse, profiles, faults and public pilot then commitment before
+any fresh collection. No Windows, GPU, adoption or calibration authority.
 
 ## Permanent priority · ordinary Windows laptops
 

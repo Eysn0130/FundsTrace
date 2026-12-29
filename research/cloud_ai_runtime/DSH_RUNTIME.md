@@ -68,3 +68,58 @@ Only a replay through the registered Harness, unmodified CLI, source-backed
 MCP and original blind and investigative passes can count as a full runtime
 observation. Binary-only probes, first-only runs and unmatched traces are
 separate. A terminal answer still needs independent verification.
+
+## Registered replay v1
+
+Cloud 2 [independently crosschecked the archive](https://github.com/Eysn0130/FundsTrace/blob/95a559f5b455a5c69af8e0f8d96db0fb309b52e6/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+at `95a559f5b455a5c69af8e0f8d96db0fb309b52e6`. All 24 sends and six
+tool-result bindings agree. No complete review or adoption.
+
+The new [dependency receipt](evidence/ft25_sources.json) fixes the public
+diagnostic source set from `684989fb989ea63aede81f09e6a9888ba464d489`.
+The same app, desktop and test trees and locked Python dependencies are
+available in the base checkout. Only six source helpers from tests are
+mounted. The app runs in-process inside a new PID and loopback namespace
+with an empty static directory, a fresh synthetic store and no shared
+renderer, home, external sockets or archive. The CLI has the original
+permission, profile, loopback and budget guards. Authorities remain empty.
+Use the hashes and lengths only as admission checks. Material comes from
+the original developer generator and registered CSVs. Each new result
+directory is single use.
+
+From the repository root, after the setup above and the Linux inputs in
+[RUN.md](RUN.md), use CPython 3.11.18, uv 0.13.9 and private caches.
+
+```sh
+export UV_CACHE_DIR="$R/ft25/uv" UV_PYTHON_INSTALL_DIR="$R/python"
+uv --no-config venv "$R/ft25/venv" --python "$R/python/cpython-3.11.18-linux-x86_64-gnu/bin/python3"
+uv --no-config pip sync --no-build --require-hashes --python "$R/ft25/venv/bin/python" requirements-dev.lock
+uv --no-config pip check --python "$R/ft25/venv/bin/python"
+python3 -B "$P/ft25/replay_deps.py" "$D" | cmp - "$P/evidence/ft25_sources.json"
+"$R/ft25/venv/bin/python" -B -m unittest discover -s "$P/ft25"
+python3 -B "$P/ft25/box_v1.py" "$R" check_csv sources window issuer
+python3 -B "$P/ft25/box_v1.py" "$R" check_transport budget window issuer
+python3 -B "$P/ft25/box_v1.py" "$R" baseline_ab native window issuer
+python3 -B "$P/ft25/box_v1.py" "$R" baseline_ba native issuer window
+```
+
+The first source-only attempt needed an empty static mount for app startup.
+The second reconstructed both byte strings, both presentation digests, all
+three CSV digests and both manifest hashes. The 39.27 s run required no
+model. No process survived. Window covers four original rows and three
+targets. Issuer covers three rows and both rivals. This validates the input
+boundary only. The actual replay uses Cloud 2's registered observation and
+same blind and investigation path. It rechecks these bindings before each
+arm and on readback. Keep the database and local raw results private.
+
+The v1 timing observer runs in this disposable interpreter only and delegates
+to the original locks, TCP and HTTP readers. It records process launch and
+readiness, lease wait, worker PID, process birth and socket ownership,
+requests, remaining time, tokenization, first and last observed stream
+events, tool receipts, close and shutdown. The independent WireLog is the
+authority for actual sends. A client-side send timestamp slightly precedes
+the corresponding WireLog event. Count token usage and KV hits only from
+explicit server fields. Chunk and delta counts describe transport progress
+including interruptions. They cannot substitute for token counts. No
+debug logging switch, sampling change, added request field, host timeout
+override or evidence shortening is part of this baseline.
