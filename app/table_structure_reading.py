@@ -273,6 +273,12 @@ def exported_codes():
     return _since(15)
 
 
+def day_before_clock():
+    """Whether 2026年3月2日10:00:00 is the 2nd, and 2026-3-112:05, the 1st or the 11th, no time (F91). A replay of an
+    earlier version reads the 21st and the 11th, as it did."""
+    return _since(15) if _ACTIVE.get() else _DAYS.get()
+
+
 def original_currency():
     """F92."""
     return _since(15)
@@ -462,15 +468,22 @@ _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 # of headers, totals and notes: a source of one records them with the
 # amount-sign reading (table_amount_sign), which reads the same layouts. False, or the version read: True, 12-20.
 _FIXED = ContextVar("table_fixed_headings", default=False)
+# Whether a parse outside this reading (a closed bank layout, a layout the user confirmed) reads a day apart from the clock
+# right behind it, as F91 does: such a source records it with the amount-sign reading (table_amount_sign, 29).
+_DAYS = ContextVar("table_day_before_clock", default=False)
+# Whether a parse runs at all: _ACTIVE is off both inside one that keeps its own reading and where none runs.
+_PARSING = ContextVar("table_structure_parsing", default=False)
 
 
 @contextmanager
-def reading(enabled, source_name="", fixed=None):
+def reading(enabled, source_name="", fixed=None, days=False):
     """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name.
 
-    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
+    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading; ``days`` does so for
+    a day and the clock right behind it (``day_before_clock``)."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)),
+              (_DAYS, _DAYS.set(bool(days))), (_PARSING, _PARSING.set(True)))
     try:
         yield
     finally:
@@ -487,8 +500,13 @@ def active():
     return _ACTIVE.get()
 
 
+def parsing():
+    """Whether a parse, or a replay of one, decides how a cell is read."""
+    return _PARSING.get() or bool(_ACTIVE.get())
+
+
 def pause(fixed=False):
-    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85."""
+    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85, and a day stays read as the block states."""
     _ACTIVE.set(False)
     _FIXED.set(fixed and _FIXED.get())
 

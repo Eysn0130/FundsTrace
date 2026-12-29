@@ -8815,7 +8815,12 @@ def _time(value, *, compact_dated_clock=False, day_month=None):
     """Read a date or date-time cell; an ordinary spelling the historical grammar rejects is read in it (F10).
 
     ``day_month`` is the order the cell's whole column proves for d/m/yyyy dates.
+    A cell a source keeps is read after its import by the current rules, as an import would read it now: without
+    them 2026年3月2日10:00:00 was the 21st at midnight to whatever read it again.
     """
+    if not table_structure_reading.parsing():
+        with table_structure_reading.reading(True):
+            return _time(value, compact_dated_clock=compact_dated_clock, day_month=day_month)
     parsed = _historical_time(value, compact_dated_clock=compact_dated_clock)
     if parsed is None and isinstance(_raw(value), str) and (
             plain := table_time_formats.plain_time(
@@ -8838,7 +8843,7 @@ def _historical_time(value, *, compact_dated_clock=False):
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
         except ValueError:
             return None
-    if table_structure_reading.exported_codes():
+    if table_structure_reading.day_before_clock():
         # 2024年1月1日12:05:03 is the 1st at noon, never the 11th; 2024-1-112:05 says neither and is not read.
         raw = re.sub(r"日(?=\d)", " ", raw)
         if ":" in raw and table_time_formats.day_is_open(raw):
@@ -8862,6 +8867,9 @@ def _historical_time(value, *, compact_dated_clock=False):
 
 
 def _date_only(value):
+    if not table_structure_reading.parsing():
+        with table_structure_reading.reading(True):  # As in _time.
+            return _date_only(value)
     if isinstance(value, _WorkbookValue) and value.date_only:
         return True
     value = _raw(value)
@@ -16996,7 +17004,9 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
     fixed = ordinary and table_structure_reading.fixes_headings(_structure_reading) and bool(enabled or options.get("_amount_sign"))
-    with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading), long_number_reading.reading(_long_numbers),
+    # Recorded with the amount-sign reading, so by the profiles it reads alone.
+    days = bool(options.get("_amount_sign")) and profile in SOURCE_LEDGER_PROFILES | CSV_DIRECT_ORIGINAL_PROFILES
+    with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading, days), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
           pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)

@@ -134,6 +134,9 @@ from .table_import import _ISO_CURRENCIES
 # book it can be, where the book's balances prove that it lacks none and nothing shows that it holds transfers in sums
 # (mirror_sums), whatever number that row writes, or none (mirror_named).
 # v72: v70 and v71 of two changes joined; no rule of its own.
+# v73: a row no import posted stands at the time its cell writes, read as an import reads it (table_import._time): one that
+# writes 2026年3月2日10:00:00 stood on the 21st beside the pairs it could compete with.
+# v74: v72 and v73 of two changes joined; no rule of its own.
 POLICY = "ledger-mirror-pairs-v72"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
@@ -5534,6 +5537,17 @@ def rebuild(case_id):
     return before != after or changed_groups or aliased or joined != stored
 
 
+def derive(case_id):
+    """``rebuild`` at a start, of a case an earlier version derived; whether its counts may have changed. Whichever step
+    of the start comes to the pairs first marks them as of this version: which payment a reversal of another file takes
+    back is found again there, before them. The records are the same, so the identities read from them stand."""
+    from . import case_reversals, event_resolution
+    if not case_reversals.concerned(case_id):
+        return rebuild(case_id)
+    event_resolution.rebuild(case_id, force_full=True, ledgers_read=True)
+    return True
+
+
 def stale(case_id=None):
     """The cases (or this one) written before this policy existed."""
     return [row["case_id"] for row in db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
@@ -5553,8 +5567,8 @@ def ensure(only=None):
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
             with budget, db.import_transaction(single_thread=True):
-                # Only a case whose counts actually change gets a new revision.
-                if rebuild(case_id):
+                # Only a case whose counts may have changed gets a new revision.
+                if derive(case_id):
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         if only is None:
             with db._lock:

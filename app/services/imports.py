@@ -4609,7 +4609,9 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+    # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
+    with table_structure_reading.reading(False, days=True):
+        return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _previous_money_equivalent(session, stored, columns, profile, manifest):

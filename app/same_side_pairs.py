@@ -3977,7 +3977,7 @@ def ensure(only=None):
                     account_keys.refresh(row["case_id"])
                     changed = True
                 if changed:
-                    mirror_pairs.rebuild(row["case_id"])
+                    mirror_pairs.derive(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         if only is None:
             with db._lock:
