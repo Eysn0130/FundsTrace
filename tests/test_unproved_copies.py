@@ -70,6 +70,25 @@ def test_what_one_payer_pays_two_accounts_alike_is_not_asked(client, make_case):
     assert counted(case) == {account(0): (24, 0), account(1): (24, 0)}
 
 
+def test_one_payment_under_two_own_numbers_is_asked_by_its_transaction_number(client, make_case):
+    """One row is no stretch: a number the bank issued tells it all the same, unless it stands under a third own number or the
+    rows name two counterparties; without a number nothing tells it."""
+    case, said = make_case("one row"), {"number": 1, "batch": 0, "two parties": 0, "no number": 0}
+    files = [{}, {}]
+    for index, kind in enumerate(said):
+        [row] = book(index + 1, [DAY + timedelta(hours=index)])
+        row = {**row, "number": "" if kind == "no number" else row["number"]}
+        files[0][account(index)] = HEAD + lines(account(index), [row], "none")
+        files[1][twin(index)] = HEAD + lines(twin(index), [{**row, "peer": "6000990000000000043"} if kind == "two parties" else row], "none")
+        if kind == "batch":
+            files[1][account(90)] = HEAD + lines(account(90), [{**row, "amount": row["amount"] + 5}], "none")
+    brought(client, case, *files)
+    found = counted(case)
+    for index, (kind, asked) in enumerate(said.items()):
+        assert found[account(index)][0] + found[twin(index)][0] == 2, kind
+        assert questions(case).count(tuple(sorted((account(index), twin(index))))) == asked, kind
+
+
 @pytest.mark.parametrize("files", [2, 3])
 def test_a_number_on_one_print_and_a_counterparty_on_the_other_are_asked(client, make_case, files):
     prints = [(number, party) for number in (0, 1) for party in (0, 1)]

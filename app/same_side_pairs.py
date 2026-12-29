@@ -2335,7 +2335,8 @@ def _groups(case_id, printed=None):
     alike, alike_rows = _alike_in_two_books(case_id)
     written, written_rows = _one_number_written_two_ways(case_id)
     copied, copied_rows = _copied_rows(case_id)
-    alike, alike_rows = alike | written | copied, {**copied_rows, **written_rows, **alike_rows}
+    shared, shared_rows = _one_number_under_two(case_id)
+    alike, alike_rows = alike | written | copied | shared, {**shared_rows, **copied_rows, **written_rows, **alike_rows}
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
     once, open_near, near_rows = _nearly_timed(case_id, groups, full, links.keys(), {**held_rows, **rows})
@@ -2544,6 +2545,43 @@ def _one_number_written_two_ways(case_id):
               and b.moment::date=a.moment::date and coalesce(b.currency=a.currency,true) and coalesce(b.balance=a.balance,true)
             order by a.peer<>b.peer,a.moment<>b.moment,a.moment,b.moment,a.id,b.id""",
                       [[one for one, _ in near], [other for _, other in near], case_id, case_id]) if near else []
+    return _of_two_tables(case_id, found)
+
+
+def _one_number_under_two(case_id):
+    """``(pairs, rows)``: rows of two tables that bear one transaction number, moment, amount, side and currency under two own
+    numbers however unlike, where that number stands at one posting of each and under no third (then it may be a batch), and
+    neither the holders, the counterparties nor two balances tell them apart. Two rows are enough: nothing is joined, each
+    counts and is asked (2026-12-29)."""
+    from . import account_identity
+    found = db.q_raw(f"""
+            with legs as materialized (
+              select id,self_account own,coalesce(self_name,'') holder,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,
+                     trim(trade_no) number,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
+                     coalesce(case when payer_account=self_account then payee_name else payer_name end,'') called
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null
+                and coalesce(self_account,'')<>'' and length(regexp_replace(trim(trade_no),'[^0-9]','','g'))>=?
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), shared as (
+              select number,paid from legs group by number,paid
+              having count(distinct own)=2 and min(moment)=max(moment) and min(amount)=max(amount) and min(utc)=max(utc) and count(*)<={GROUP_LIMIT}
+            )
+            select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,a.peer,a.called,b.peer peer2,b.called called2
+            from shared join legs a using (number,paid) join legs b on b.number=a.number and b.paid=a.paid and b.own>a.own
+              and (a.currency=b.currency or a.currency='' or b.currency='') and coalesce(b.balance=a.balance,true)
+              and not exists (select 1 from standing_ledger_identity_pairs p where p.case_id=? and p.left_key=a.own and p.right_key=b.own
+                              and p.verdict in (select unnest(?::varchar[])))
+            order by a.peer<>b.peer,a.id,b.id""", [case_id, account_identity.ISSUED_DIGITS, case_id, case_id,
+                                                   ["same", account_identity.ONCE, *account_identity._TWO_LEDGERS]])
+    return _of_two_tables(case_id, [row for row in found if account_identity.same_party(
+        (row["peer"], row["called"]), (row["peer2"], row["called2"])) != "apart"])
+
+
+def _of_two_tables(case_id, found):
+    """``(pairs, rows)`` of the rows ``found`` that bear one transaction number under two own numbers: of two tables and of
+    holders that may be one, each beside one row of each further number."""
+    from . import account_identity
     found = [row for row in found if import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
              and not account_identity._holder_conflict({row["holder"], row["holder2"]})]
     flows = sorted({row[side] for row in found for side in ("one", "other")})
