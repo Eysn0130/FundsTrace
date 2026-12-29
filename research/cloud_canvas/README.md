@@ -54,6 +54,8 @@ python -B "$R/source_lab.py" --wasm "$W"
 python -B "$R/source_lab.py" --wasm "$W" --fan
 python -B "$R/source_lab.py" --wasm "$W" --events 501 --all-originals
 python -B "$R/source_lab.py" --wasm "$W" --events 513
+python -B "$R/source_lab.py" --wasm "$W" --events 51 --history
+python -B "$R/source_lab.py" --wasm "$W" --events 501 --history
 python -B "$R/precision_lab.py" --wasm "$W"
 python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
@@ -130,6 +132,8 @@ In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen c
 For a dense camera, `--ink` measures pixel contrast, shared glyphs and paint differences before placement, after placement, on undo and on redo. `--capture` includes the same checks plus temporary screenshots. Use `--regional` to reproduce the older partial redraw. See [the pixel method and limitations](DIAGNOSTICS.md#visible-path-and-text-controls-after-m14).
 
 With `--relations`, the interruption test also covers the account's directed relationship list. Add `--retirement` to watch weak references to replaced page lists, DOM rows and actions, drawer owners, roots and server response rows. It takes two garbage collections before and after the experiment. The active graph owns relationship objects independently of the list, so those objects stay outside the retired response check. Browser heap, DOM and listener counts can change even when all the sampled objects are gone.
+
+Add `--history` to the source test with at least two synthetic pairs to remove one displayed event using the native row menu. On one large relationship this targets the last event on the last page. In fan mode it targets the final link in the node list. The test derives the pair from the source event reference, verifies both sides of each real compare-and-set and checks the receipt, every live edge ID, totals, graph publication, camera and geometry across removal, undo, redo and undo. The source observations must remain readable. `--fan` also checks the provenance of each grouping and reopens both original rows of the last relationship.
 
 For the source import test, `--all-originals` uses the current aggregate review to read every original in sequence from the server, then verifies archive, member path, source row and every column in order. Use one relationship with at most 512 paired events. The separate 513-event check exercises the server limit and the individual pages without requesting a partial aggregate. The exhaustive run can take a long time.
 

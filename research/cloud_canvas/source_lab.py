@@ -165,9 +165,166 @@ def pages(page, expected, kind, count, fan):
         assert len(refs) == count
 
 
+def follow_incidence(page, expected, count):
+    """Check every pair of independently numbered source rows through the node list."""
+    covered = set()
+    peers = set()
+    directed = set()
+    for n in range(1, (count + 49) // 50 + 1):
+        ok = page.evaluate("n=>ledgerLab.current.read(n,'relations')", n)
+        assert ok, page.locator('#labLedger p').inner_text()
+        entries = page.evaluate("""()=>ledgerLab.current.rows.map((edge,i)=>{
+            const tr=document.querySelectorAll('#labLedger tr[data-relation]')[i];
+            const item=state.graphView.edgeItems.get(edgeKey(edge));
+            return {source:edge.source,target:edge.target,ids:edge.ids.map(String),
+              key:edgeKey(edge),amounts:edge.amount_totals,funds:edge.funds.totals,
+              caption:item.getModel().fundsLabel,cells:[...tr.cells].map(c=>c.textContent),
+              enabled:!!tr.querySelector('button:enabled') && tr.dataset.relation===edgeKey(edge)};
+        })""")
+        assert len(entries) == min(50, count - (n - 1) * 50)
+        for entry in entries:
+            ids = entry['ids']
+            assert len(set(ids)) == len(ids) == 2 and not covered.intersection(ids)
+            rows = [expected[k][1] for k in ids]
+            a, b = rows
+            assert a['跨账簿事件参考号'] == b['跨账簿事件参考号']
+            assert a['收款账号'] == b['收款账号'] and a['收款账号'] not in peers
+            assert {a['本方账号'], b['本方账号']} == {'SYN-A', a['收款账号']}
+            assert entry['amounts'] == [dict(currency=a['交易币种'], amount=a['交易金额'])]
+            assert entry['funds'] == [dict(entry['amounts'][0], lower=a['交易金额'], upper=a['交易金额'])]
+            assert entry['key'] not in directed and entry['enabled']
+            assert entry['cells'] == ['查看流向', entry['source'], entry['target'], entry['caption'], '2']
+            covered.update(ids)
+            peers.add(a['收款账号'])
+            directed.add(entry['key'])
+    assert covered == set(expected) and len(peers) == len(directed) == count
+    last = entries[-1]
+    page.locator('#labLedger tr[data-relation] button').last.press('Enter')
+    page.wait_for_function(
+        "key=>edgeWorkspace?.key===key && ledgerLab.current?.rows.length===1", arg=last['key']
+    )
+    assert set(page.evaluate("ledgerLab.current.rows[0].observation_ids.map(String)")) == set(last['ids'])
+    page.locator('#labLedger [data-kind=observations]').click()
+    page.wait_for_function("ledgerLab.current?.rows.length===2")
+    for key in last['ids']:
+        check_record(page, key, expected)
+    print('source-backed incident relationships', len(directed), 'complete', len(covered), flush=True)
+
+
+def removal_history(page, expected, events, fan):
+    """Exercise the native later-page menu and editor history on a paired event."""
+    from interaction_lab import idle
+
+    number = 1 if fan else (events + 49) // 50
+    assert page.evaluate("p=>ledgerLab.current.read(p,'events')", number)
+    item = page.locator('#edgeTbody tr[data-flow-id]').last
+    key = item.get_attribute('data-flow-id')
+    serial = expected[key][1]['跨账簿事件参考号']
+    group = {k for k, (_, r) in expected.items() if r['跨账簿事件参考号'] == serial}
+    assert len(group) == 2 and group == set(
+        page.evaluate("ledgerLab.current.rows.at(-1).observation_ids.map(String)")
+    )
+    complete = set(expected)
+    reduced = complete - group
+    assert reduced
+    page.evaluate("()=>{window.disposedPager=ledgerLab.current;}")
+    payments = {r['跨账簿事件参考号']: r for _, r in expected.values()}
+    assert len(payments) == events
+
+    def verify(included):
+        want = complete if included else reduced
+        result = page.evaluate("""()=>{
+          const g=state.graph,v=state.graphView,data=state.lastGraph;
+          const ids=[],pairs=new Set();
+          for(const item of g.getEdges()){
+            const model=item.getModel(),key=edgeKey(model),edge=v.fullIndex.edgeByKey.get(key);
+            if(!edge || pairs.has(key) || v.edgeItems.get(key)!==item ||
+               model.fundsLabel!==edgeLabel(edge) || JSON.stringify(model.data.ids)!==JSON.stringify(edge.ids))
+              throw Error('stale display edge');
+            pairs.add(key);
+            ids.push(...edge.ids.map(String));
+          }
+          return {tracked:[...state.tracked].map(String),published:data.tracked_ids.map(String),
+            ids,count:pairs.size,events:data.funds.confirmed_event_count,
+            observations:data.funds.observation_count,totals:data.funds.totals,
+            digest:data.membership_digest,camera:g.get('group').getMatrix(),
+            positions:g.getNodes().map(item=>{const m=item.getModel();return [m.id,m.x,m.y];}).sort()};
+        }""")
+        for name in ['tracked', 'published', 'ids']:
+            assert len(result[name]) == len(want) and set(result[name]) == want, name
+        count = len(want) // 2
+        assert result['count'] == (count if fan else 1)
+        assert result['events'] == count and result['observations'] == len(want)
+        # Fixture-only oracle. Each original pair was generated from a
+        # single known amount and currency before the synthetic import.
+        totals = {}
+        for ref, r in payments.items():
+            if included or ref != serial:
+                c = r['交易币种']
+                totals[c] = totals.get(c, Decimal(0)) + Decimal(r['交易金额'])
+        assert result['totals'] == [
+            dict(currency=c, amount=str(v), lower=str(v), upper=str(v)) for c, v in sorted(totals.items())
+        ], result['totals']
+        return result
+
+    before = verify(True)
+    prior = complete
+    short = None
+    for action, included in [('remove', False), ('undo', True), ('redo', False), ('undo', True)]:
+        want = complete if included else reduced
+        with page.expect_response(
+            lambda r: r.url.endswith('/api/track/state') and r.request.method == 'PUT'
+        ) as pending:
+            if action == 'remove':
+                item.locator('.edge-more').click()
+                page.locator('#edgeRemove').click()
+            else:
+                assert page.evaluate(f'FundsCanvasEditor.history.{action}()') is True
+        receipt = pending.value
+        assert receipt.status == 200, receipt.status
+        body = receipt.request.post_data_json
+        for values, goal in [
+            (body['expected_ids'], prior),
+            (body['desired_ids'], want),
+            (receipt.json()['tracked_ids'], want),
+        ]:
+            assert set(map(str, values)) == goal and len(values) == len(goal), action
+        idle(page)
+        state = verify(included)
+        if action == 'remove':
+            assert not page.evaluate("disposedPager.read(1,'observations')")
+            page.evaluate('()=>{delete window.disposedPager;}')
+            rows = page.evaluate(
+                """async keys=>(await api('/api/flows?'+new URLSearchParams({
+              case_id:1,canvas_id:0,ids:keys.join(','),granularity:'observations',size:50,page:1
+            }))).rows""",
+                sorted(group),
+            )
+            assert {str(row['id']) for row in rows} == group
+            for row in rows:
+                src = expected[str(row['id'])][1]
+                assert (
+                    row['trade_no'] == src['交易流水号']
+                    and row['amount'] == src['交易金额']
+                    and row['currency'] == src['交易币种']
+                )
+            short = state
+        reference = before if included else short
+        for field in ('camera', 'positions', 'digest'):
+            assert state[field] == reference[field], (action, field)
+        if not fan:
+            assert state['camera'] == before['camera'] and state['positions'] == before['positions'], action
+        prior = want
+    print(
+        'paired event removed from page', number, 'members', len(complete), 'undo redo undo exact', flush=True
+    )
+
+
 def run(args):
     from app import main
 
+    if args.history and args.events < 2:
+        raise ValueError('History control requires at least two events')
     if args.all_originals and (args.fan or args.events > 512):
         raise ValueError('all-originals needs one edge within the native 1024-member cap')
     mount(main.app)
@@ -230,6 +387,10 @@ def run(args):
                 print('complete aggregate edge review', len(expected), flush=True)
             pages(page, expected, 'events', args.events, args.fan)
             pages(page, expected, 'observations', len(expected), args.fan)
+            if args.fan:
+                follow_incidence(page, expected, args.events)
+            if args.history:
+                removal_history(page, expected, args.events, args.fan)
             assert not errors, errors
             browser.close()
     finally:
@@ -242,6 +403,11 @@ if __name__ == '__main__':
     cli.add_argument('--events', type=int, default=501)
     cli.add_argument('--fan', action='store_true')
     cli.add_argument('--all-originals', action='store_true')
+    cli.add_argument(
+        '--history',
+        action='store_true',
+        help='remove a paired event through its menu and travel through membership history',
+    )
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--wasm', type=Path, required=True)
     with tempfile.TemporaryDirectory(prefix='canvas-source-') as tmp:
