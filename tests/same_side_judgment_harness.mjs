@@ -193,6 +193,11 @@ test('a pair whose amounts differ says which amount counts once judged one payme
   assert.match(open, /未认定的记录暂分别计/);
   assert.match(open, /同一账本、同对手的 2 条记录/, 'a related pair is not one of equal amounts');
   assert.doesNotMatch(open, /同时同额/);
+  const clocks = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'),
+    right: { ...row('2', '100.00'), trade_time: '2026-03-04 09:10:52' }, relation: 'clock', judged: null }]));
+  assert.match(clocks, /记账时刻待核对/);
+  assert.match(clocks, /核对流水号、余额和交易对方/);
+  assert.doesNotMatch(clocks, /同时同额|关联编号对应/);
   const third = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: 'same', kept: 'other', amount_difference: '10.00' }]));
   assert.match(third, /已认定同一笔，计组内另一条保留记录的金额，这两条均不计/);

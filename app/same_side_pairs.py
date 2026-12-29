@@ -48,7 +48,7 @@ from decimal import Decimal
 import datetime
 import hashlib
 import heapq
-from itertools import islice
+from itertools import combinations, islice
 import json
 
 from . import db, importer, native, table_import
@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10"
+POLICY = "same-side-pending-v10+62d3-clock-1"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -76,7 +76,8 @@ VERDICTS = ("same", "separate", "open")
 # numbers that differ are "distinct".
 # v10: one unused optional description cannot hide a B1 number question.
 RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
-             "unproved": "编号相同、原件比对未能证明是同一行"}
+             "unproved": "编号相同、原件比对未能证明是同一行",
+             "clock": "不同原件的记账时刻有差异，请核对流水号、余额和交易对方"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
 LINK_SECONDS = 120
@@ -201,6 +202,7 @@ def _candidates(case_id, summary_scope=None):
 
 def _rows(case_id, flow_ids):
     """``{flow id: [row]}``: each active table source row with its identity and number cells."""
+    from . import table_structure_reading
     found = defaultdict(list)
     # Import transactions retain the declared build side. Joining an entire
     # journal on the right would build a hash table holding every row's JSON.
@@ -217,6 +219,7 @@ def _rows(case_id, flow_ids):
             )
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
                    fs.flow_trade_no,
+                   json_exists(r.details_json,'$.{table_structure_reading.DETAIL_FIELD}.wallet') wallet,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
@@ -615,9 +618,9 @@ class _Classes:
         # Pairs a related number links (F47): two materials' own numbers
         # differ by nature, so their numbers never tell such a pair apart.
         self.linked = set()
-        # Automatically resolved wallet pairs have no pending group. Any
+        # Uncontested automatic matches have no pending group. Any
         # pair affected by a person's verdict stays visible for withdrawal.
-        self.wallet = set()
+        self.automatic = set()
 
     def find(self, item):
         if item not in self.parent:
@@ -668,6 +671,21 @@ def _groups(case_id):
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
         rows.setdefault(flow_id, found)
+    # Different clocks never enter the exact-moment index. Use the full
+    # bank books here, keeping the original identity view of every leg.
+    from . import booking_clocks
+    clocks = booking_clocks.compare(case_id)
+    synchronized = set()
+    if clocks:
+        missing = {flow for pair in clocks for flow in pair if flow not in rows}
+        if missing:
+            rows.update(_rows(case_id, missing))
+        for pair, certain in booking_clocks.supported(clocks, rows):
+            if pair in full or pair in partial:
+                continue
+            partial[pair] = "clock"
+            if certain:
+                synchronized.add(pair)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
@@ -727,7 +745,15 @@ def _groups(case_id):
             for group in groups:
                 pair = tuple(group["members"])
                 if len(pair) == 2 and pair in proved and involved.isdisjoint(pair):
-                    group["wallet"] = pair
+                    group["automatic"] = pair
+        if synchronized:
+            # Never let a chain imply a missing comparison. All members
+            # must agree directly and no competing row may be left aside.
+            for group in groups:
+                members = tuple(group["members"])
+                if (not group["rule"] and not group["relation"]
+                        and all(pair in synchronized for pair in combinations(members, 2))):
+                    group["automatic"] = members
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
@@ -984,12 +1010,12 @@ def _resolve(case_id, groups, rows):
     # _standing has rebound both pair and whole-group judgments by original
     # identity. An existing judgment, exclusion or prior union takes priority.
     for group in groups:
-        if pair := group.get("wallet"):
-            left, right = pair
-            if (confirmed.isdisjoint(pair)
-                    and _judged(rows, classes, left, right, apart) is None):
-                classes.union(left, right)
-                classes.wallet.add(group["key"])
+        if members := group.get("automatic"):
+            if (confirmed.isdisjoint(members) and all(_judged(rows, classes, left, right, apart) is None
+                                                      for left, right in combinations(members, 2))):
+                for flow in members[1:]:
+                    classes.union(members[0], flow)
+                classes.automatic.add(group["key"])
     # A verdict read on several copies of its rows that applies to one of them is in effect.
     return classes, apart, standing, {key: value for key, value in notes.items() if key not in applied}
 
@@ -1176,7 +1202,7 @@ def rebuild(case_id):
                 # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
                 kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
-        if group["key"] in classes.wallet:
+        if group["key"] in classes.automatic:
             continue
         if not group["relation"] and not group["links"]:
             # Only observations a related number links by rule (F47): counted
@@ -1514,9 +1540,21 @@ def _oversize_page(group, anchor, offset, limit):
     size = {key: len(found) for key, found in positions.items()}
     total = (sum(size[left] * size[right] for left in size for right in partners[left] if right != left and right in size) // 2
              + sum(size[key] * (size[key] - 1) // 2 for key in size if key in partners[key]))
+    # A related voucher or a different clock connects two particular
+    # originals. It may already be represented by the cell signatures.
+    extra = defaultdict(list)
+    if group.get("links"):
+        rank = {flow: index for index, flow in enumerate(order)}
+        for a, b in group["links"]:
+            if signature[b] not in partners[signature[a]]:
+                i, j = sorted((rank[a], rank[b]))
+                extra[i].append(j)
+                total += 1
     page, skip = [], offset
     for index, left in enumerate(order):
         mine = [positions[key] for key in partners[signature[left]] if key in positions]
+        if index in extra:
+            mine.append(sorted(extra[index]))
         later = sum(len(found) - bisect_right(found, index) for found in mine)
         if skip >= later:
             skip -= later

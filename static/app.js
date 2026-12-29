@@ -7775,6 +7775,7 @@ function mirrorPairsMarkup(group) {
  * naming another row's own number with the other facts matching only in part
  * is left to the user (F47). */
 const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符',
+  clock: '不同原件的记账时刻有差异，请核对流水号、余额和交易对方',
   unproved: '编号相同、原件比对未能证明是同一行', shared: '流水号还写在别的交易上，不能证明是不是同一笔' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
@@ -7857,7 +7858,9 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${fmtLocalStamp(latest.created_at, false)}）：组内各笔互不相同`)}</p>` : '';
     /* A related pair matches the other facts only in part (F47): its amounts
      * or times may differ, so the group is not one of equal time and amount. */
-    const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
+    const entries = page?.items || [];
+    const facts = entries.some(item => item.relation === 'clock') ? '记账时刻待核对'
+      : entries.some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
     return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、${facts}的 ${
       fmtCount(group.member_ids.length)} 条记录${group.open ? '，未认定的记录暂分别计' : ''} · ${fmtCount(total)} 对${
       group.open ? '' : ' · 均已认定'}</p>

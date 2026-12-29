@@ -196,3 +196,21 @@ tests/test_trace_review.py
 | 冲正 | 首次误要求 CSV 写出归档专有的取消处置，CSV 实为试配后按 `reversal_pair` 留存非交易行。改按既有契约核验相反角色、双向原行和写明的时间。ZIP 和目录另查 `matched_cancellation` 及两边精确微秒。三种入口都只计 1.00 |
 
 原生模块 `7903ccd1935c2c5dc89808ec0714d4a825a83ddf52e9fcdc69eeff70e0df7493`，读法登记摘要 `49c9e1dfef2acc4757fd38c3ddeccae4`。执行 `tests/test_statement_calendar.py`、`tests/test_reading_gate.py`、`tests/test_reading_lineage.py`、`tests/test_time_spellings.py` 与相邻原生、版本及撤回测试。含 4,000 组三位日时切分和实际导入的原生调用见证。详见接续记录。
+
+## 跨时钟的同侧核对与第三次固定比较
+
+2026-12-29 14:23 UTC 核实集成、列车头和树仍同第二轮。按共同祖先重算 `8216be33af41fc4c4743f5b668ace083b8fa2098` 的 200 个变更路径，与集成交集 82 条，与列车交集 83 条，均没有全同文件。相对于最初 70 条，列车新增交集为 `app/services/import_posting_overlap.py`、`app/table_time_formats.py`、`frontend/src/features/UpgradeRereadPanel.test.tsx`、`frontend/src/features/UpgradeRereadPanel.tsx`、`tests/test_core_trace_review_15.py`、`tests/test_formula_results.py`、`tests/test_historical_posting_support.py`、`tests/test_identity_dedup_p0.py`、`tests/test_mirror_oversize_evidence.py`、`tests/test_mirror_recheck_fixes.py`、`tests/test_reading_gate.py`、`tests/test_same_pair_review_fixes.py`、`tests/test_summary_columns.py`。
+
+六项草案的开放状态未变。#894 前进至 `6af298ecf94c3aff4117d74ce2e65798311f6ae0`，树 `bf44b9a11e001f60cd5ee03cff3e8cbbac1c1949`，旧头是祖先。单取固定对象，核实所有分支引用不动。比列车从 #893 分开后多 7 个提交，涉及 10 条路径。两份参照均不含此头。独立隔离 321 件源码，核对构建摘要。新变更还要求区分同名的两本账、明确不同币种、一笔转给另一本账与未写对手的同笔打印，不能把任一附近转账当成排除证据。
+
+### 跨日证据与竞争的可见性
+
+本线派生政策 `same-side-pending-v10+62d3-clock-1`。只比较不同有效原件，区分账本、币种、方向、金额和时间基准。相邻时刻不足以折计。交易号须排除行序、时刻、批号、异角色及其他相反证据，核对有效余额及期间同额退回。精度不同的同秒打印另核对手及其他事实。自动认定要求一组中每对都有依据，不得通过传递跨过未证明的一对，已确认事件或人工判断优先。保留原钟及所有原行，重新计算期间不动历史读法。对未证实的差异单独提供核对理由。组内检查相互竞争的多对时，保留可核对的每一对，不能只留最短的几条边。
+
+| 合成对照 | 独立期望 | 固定对象与首次失败 | 本线复核 |
+| --- | --- | --- | --- |
+| 16 组强弱证明，含 41 秒、亚秒、跨日、短号、重复和无变动余额 | 92 笔，CNY 1259.30、USD 54.81，8 对待核 | 旧候选 8ab53d80 原生和独立均 96 笔，0 对待核。列车和 #882 通过 | 正反序、冷开、撤回。原生和独立均通过。第三份竞争原件出现后，三对都能核对。判分、重开、撤回第三份、还原、撤销判断及再导入通过 |
+| 14 组方向、币种、退回、15 分钟、午夜、日期与交易对方 | 27 笔，CNY 627.94、USD 50.28 | 集成 30 笔。列车与新 #894 均为 25 笔，把只有日期的次日记录和对方矛盾的记录各少计一笔，另多问一对日期。候选初版忽略实写午夜，两路均 28 笔，少问一对 | 按留存时刻的所有支持核实跨日边界，只有次日日期不能借用午夜。对手矛盾留待核。原生按逐账笔数、待核数与币种通过 |
+| 两份密集打印，含同秒 37 笔和逐秒 71 笔，后份偏移 41 秒 | 186 笔，CNY 2295.24。74、82 条记录，1369、1681 对可能性 | 首次笔数和成员正确，首组翻页返回 0 对，遗漏单对链接 | 合并编号签名与单对链接，核对首尾页与锚点。另在混合组的每页与完整列举对照，链接和编号同时命中仍只出现一次 |
+
+逐账与原行证据见 `tests/test_booking_clocks.py`，159 笔独立真值入口不变。后续仍需核同一秒的重数、多个重复时刻的枚举成本、旧案刷新、超大案资源和全量回归。

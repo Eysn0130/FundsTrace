@@ -1354,7 +1354,8 @@ class SameSidePairCandidate(ContractModel):
     # that a source read through its originals does not prove one row
     # ("unproved", ruling 2026-12-04 item 1); numbers that differ, one of them
     # written on other payments too or a voucher's, and no balance ("shared").
-    relation: Literal["possible", "related", "unproved", "shared"]
+    # "clock" compares postings of one side across different export times.
+    relation: Literal["possible", "related", "unproved", "shared", "clock"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None

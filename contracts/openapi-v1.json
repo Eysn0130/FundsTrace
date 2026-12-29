@@ -12271,7 +12271,8 @@
               "possible",
               "related",
               "unproved",
-              "shared"
+              "shared",
+              "clock"
             ],
             "title": "Relation",
             "type": "string"

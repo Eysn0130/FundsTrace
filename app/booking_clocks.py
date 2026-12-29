@@ -1,0 +1,341 @@
+"""Compare posting clocks across separately registered bank exports.
+
+This reads the complete active, pre-fold ledger. It proposes evidence to
+same_side_pairs, which owns decisions, stable identities and publication.
+Nothing here assigns an account, changes a clock or rewrites a journal.
+"""
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from datetime import time, timedelta
+from itertools import groupby
+import json
+import re
+
+from . import account_identity, db
+from .services import import_posting_overlap as overlap
+
+DAY = timedelta(days=1)
+NEAR = timedelta(minutes=15)
+_WALLET = ("支付宝·", "微信支付·", "支付机构·")
+_SHEET = re.compile(r"(?:^|/)worksheets/[0-9]{4}$")
+
+
+def _documents(case_id):
+    # Sheets of one workbook are not independent files. Byte-for-byte
+    # reuploads do not multiply the weight of an observation either.
+    documents = {}
+    members = []
+    for row in db.q_raw("""select m.source_id,m.member_path,m.sha256,s.sha256 original,s.parser_version
+            from import_members m join import_sources s using(case_id,source_id)
+            semi join import_source_operations op on op.case_id=m.case_id and op.source_id=m.source_id and op.active
+            where m.case_id=?""", [case_id]):
+        if not overlap.same_side_kind(row["parser_version"]):
+            continue
+        path = row["member_path"]
+        sheet = _SHEET.search(path)
+        key = (row["original"], path[:sheet.start()]) if sheet else row["sha256"]
+        members.append((row["source_id"], path, documents.setdefault(key, len(documents))))
+    return list(map(list, zip(*members))) if len(documents) > 1 else None
+
+
+def _placed(case_id, only=False):
+    # Narrow file IDs are local to this comparison. Equality is based on
+    # the original registrations, not a shortened hash or a filename.
+    book = db.ledger_keys(case_id)
+    own_filter = "and f.self_account in (select unnest(?::varchar[]))" if only else ""
+    return f"""with documents as (
+            select unnest(?::varchar[]) source_id,unnest(?::varchar[]) member_path,unnest(?::integer[]) doc),
+        recorded as (
+            select distinct l.flow_id, d.doc
+              from flow_sources l
+              join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+              join documents d on r.source_id=d.source_id and r.member_path=d.member_path
+             where l.case_id=? and r.disposition in ('imported','duplicate')),
+        placed as (
+            select f.id, f.self_account own, d.doc, f.currency, f.amount, f.balance,
+                   coalesce(f.payer_account=f.self_account,false) paid, f.trade_time_utc is not null utc,
+                   coalesce(f.trade_time_utc,f.trade_time) moment, trim(coalesce(f.trade_no,'')) serial,
+                   coalesce(if(f.payer_account=f.self_account,f.payee_account,f.payer_account),'') peer,
+                   trim(coalesce(if(f.payer_account=f.self_account,f.payee_name,f.payer_name),'')) named,
+                   trim(coalesce(f.summary,'')) note
+              from {book} f join recorded d on f.id=d.flow_id
+             where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount>0
+               and f.trade_time is not null and f.self_account in (f.payer_account,f.payee_account)
+               and coalesce(f.payer_account,'')<>coalesce(f.payee_account,'') {own_filter})
+        """
+
+
+def _slots(case_id, documents):
+    """Keep whole overlapping windows. Include a same-time print that
+    can disqualify a different-time match. The exact limit is applied later.
+    """
+    sql = _placed(case_id) + """, close_rows as (
+            select *, count(*) over book n, min(balance) over book low, max(balance) over book high
+              from placed
+              window book as (partition by own,doc,currency,utc),
+                     reach as (partition by own,currency,paid,amount,utc order by moment
+                               range between interval 1 day preceding and interval 1 day following)
+              qualify min(doc) over reach <> max(doc) over reach and min(moment) over reach <> max(moment) over reach)
+          select id,own,paid,currency,amount,utc,moment,serial,peer,named,note,balance,
+                 list(doc) documents, bool_and(n=1 or coalesce(low<>high,false)) moving
+            from close_rows group by all
+           order by own,paid,currency,amount,utc,moment,id"""
+    slots = []
+    with db.raw_rows(sql, [*documents, case_id, case_id]) as stream:
+        for _, entries in groupby(stream, lambda r: (r["own"], r["paid"], r["currency"], r["amount"], r["utc"])):
+            slot = list(entries)
+            if not slot[0]["currency"] or slot[0]["own"].startswith(_WALLET):
+                continue
+            for row in slot:
+                row["documents"] = frozenset(row["documents"])
+                row["serial"] = overlap.stated_trade_no({"trade_no": row["serial"]})
+            slots.append(slot)
+    return slots
+
+
+def _serial_family(text, moment):
+    """Running counters, a row's own timestamp and a short code are not
+    independently issued references. Be conservative about long literals.
+    """
+    if not text or len(text) > 128 or not text.isascii():
+        return
+    pieces = re.findall(r"[0-9]+", text)
+    digits = "".join(pieces)
+    if len(digits.lstrip("0")) < 8:
+        return
+    day = f"{moment.year:04}{moment.month:02}{moment.day:02}"
+    stamp = day + f"{moment.hour:02}{moment.minute:02}{moment.second:02}"
+    if digits.startswith(day):
+        rest = digits[len(stamp) if digits.startswith(stamp) else len(day):]
+        if len(rest.lstrip("0")) < 4:
+            return
+    fields = list(map(int, pieces))
+    if fields[:3] == [moment.year, moment.month, moment.day] or fields in (
+            [moment.hour, moment.minute], [moment.hour, moment.minute, moment.second]):
+        return
+    suffix = pieces[-1]
+    return (text[:text.rfind(suffix)], len(suffix)), int(suffix)
+
+
+def _issuer(rows):
+    """A series with typical steps of at most ten is a counter.
+    Judge it within one book in one document. Same instant fees need
+    not disqualify an otherwise independent series.
+    """
+    seen = Counter()
+    families = defaultdict(list)
+    for serial, moment in rows:
+        if item := _serial_family(serial, moment):
+            family, number = item
+            normalized = overlap._number_reading(serial)
+            seen[normalized] += 1
+            families[family].append((number, moment, normalized))
+    usable = set()
+    for family in families.values():
+        family.sort()
+        steps = sorted(b - a for (a, t, _), (b, u, _) in zip(family, family[1:]) if t != u)
+        if len(steps) >= 2 and steps[len(steps) // 2] <= 10:
+            continue
+        usable.update(name for _, _, name in family if seen[name] == 1)
+    return usable
+
+
+def _context(case_id, documents, slots):
+    """A file's other rows may contradict a match. Read those in the
+    original book, including other amounts and opposite-side postings.
+    """
+    keys = {(r["own"], r["currency"], r["amount"], r["paid"], r["utc"])
+            for slot in slots for r in slot[:1]}
+    owners = sorted({k[0] for k in keys})
+    numbered = {r["own"] for slot in slots for r in slot if r["serial"]}
+    issued = {}
+    returns = defaultdict(list)
+    sql = _placed(case_id, True) + """
+        select own,doc,moment,serial,paid,amount,currency,utc from placed order by own,doc,moment,id"""
+    with db.raw_rows(sql, [*documents, case_id, case_id, owners]) as rows:
+        for key, group in groupby(rows, lambda r: (r["own"], r["doc"])):
+            serials = []
+            for row in group:
+                if row["serial"] and key[0] in numbered:
+                    serials.append((row["serial"], row["moment"]))
+                slot = (key[0], row["currency"], row["amount"], not row["paid"], row["utc"])
+                if slot in keys:
+                    returns[slot].append(row["moment"])
+            if serials:
+                issued[key] = _issuer(serials)
+    for moments in returns.values():
+        moments.sort()
+    return issued, returns
+
+
+def _dated_boundary(raw, limited, moment):
+    """Require the retained transaction cells to actually write midnight.
+    The comparison alone uses this fact. It cannot supply a precise clock
+    to another reader, or infer a time from a date or a settlement field.
+    """
+    from . import table_time_formats
+    if limited or not table_time_formats.validate_source_time_evidence(raw):
+        return False
+    evidence = json.loads(raw)
+    role = evidence["ordinary_time_role"]
+    if role not in ("transaction", "unspecified"):
+        return False
+    values = [v["raw"].strip() for v in evidence["values"] if v["role"] == role]
+    day = f"{moment.year:04}{moment.month:02}{moment.day:02}"
+    return bool(values) and all(value in (day + "000000", day + " 000000")
+                                or re.search(r"(?:[ T日])0{1,2}[:：时]0{1,2}[:：分]0{1,2}(?:\.0+)?秒?$", value)
+                                for value in values)
+
+
+def _midnight(case_id, slots):
+    candidates = {row["id"]: row for slot in slots for row in slot
+                  if not row["utc"] and row["moment"].time() == time.min}
+    if not candidates:
+        return
+    # Use all the active originals of the flow, so a date cannot borrow
+    # seconds from a different print of that day.
+    sql = """
+        with wanted as materialized (
+            select l.case_id,l.source_id,l.source_row,l.flow_id
+              from flow_sources l
+              semi join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+             where l.case_id=? and l.flow_id in (select unnest(?::bigint[])))
+        select l.flow_id, json_extract_string(r.details_json,'$.source_time_evidence') evidence,
+               json_exists(r.details_json,'$.source_time_evidence_limited') limited
+          from import_records r join wanted l on l.case_id=r.case_id and l.source_id=r.source_id and r.record_no=l.source_row
+         where r.case_id=? and r.disposition in ('imported','duplicate')"""
+    with db.raw_rows(sql, [case_id, list(candidates), case_id]) as stream:
+        for entry in stream:
+            row = candidates[entry["flow_id"]]
+            row["midnight"] = row.get("midnight", True) and _dated_boundary(
+                entry["evidence"], entry["limited"], row["moment"])
+
+
+def _party(left, right):
+    """An explicit contradiction is stronger than a similar display name."""
+    a, b = left["peer"], right["peer"]
+    if ((a and b and a != b)
+            or account_identity.names_apart((left["named"],), (right["named"],))):
+        return "apart"
+    if a and a == b:
+        return "same"
+    if not (a or b) and left["named"] and left["named"] == right["named"] and "*" not in left["named"]:
+        return "same"
+    return "unknown"
+
+
+def _grade(left, right, issued, returns):
+    """True is independent proof, False a question, None no viable pair."""
+    duration = right["moment"] - left["moment"]
+    if not timedelta(0) < duration < DAY:
+        return
+    fine = (left["moment"].replace(microsecond=0) == right["moment"].replace(microsecond=0)
+            and left["moment"].microsecond == 0 and right["moment"].microsecond != 0)
+    if not left["utc"] and (left["moment"].time() == time.min or right["moment"].time() == time.min):
+        if left["moment"].date() == right["moment"].date() and not fine:
+            return
+        if not (left.get("midnight") or right.get("midnight")):
+            return
+    a, b = (overlap._number_reading(r["serial"]) for r in (left, right))
+    bank_number = a and a == b and all(a in issued.get((r["own"], doc), ())
+                                      for r in (left, right) for doc in r["documents"])
+    x, y = (r["balance"] if r["moving"] else None for r in (left, right))
+    equal_balance = x is not None and x == y != 0
+    conflict = x is not None and y is not None and x != y
+    party = _party(left, right)
+    if a and b and a != b:
+        return False if equal_balance and party != "apart" else None
+    if conflict or party == "apart":
+        return False if bank_number else None
+    if bank_number and equal_balance:
+        times = returns.get((left["own"], left["currency"], left["amount"], left["paid"], left["utc"]), ())
+        first = bisect_left(times, left["moment"])
+        return first == len(times) or times[first] > right["moment"]
+    if fine and party == "same":
+        if bank_number or equal_balance:
+            return True
+        if (a == b and left["balance"] == right["balance"] and
+                (not left["note"] or not right["note"] or left["note"] == right["note"])):
+            return True
+    if equal_balance or bank_number or duration <= NEAR:
+        return False
+
+
+def _has_twin(row, exports, simultaneous):
+    """A separate booking in the other file at this exact time takes
+    precedence. An endpoint, balance or serial may rule the twin out.
+    """
+    for twin in simultaneous[row["moment"]]:
+        if twin["documents"].isdisjoint(exports):
+            continue
+        if (row["serial"] and twin["serial"] and
+                overlap._number_reading(row["serial"]) != overlap._number_reading(twin["serial"])):
+            continue
+        if (row["balance"] is not None and twin["balance"] is not None and row["balance"] != twin["balance"]):
+            continue
+        if _party(row, twin) != "apart":
+            return True
+    return False
+
+
+def compare(case_id):
+    """Find candidates only across files. Never match by nearest time
+    or consume a competitor because it came first in a scan.
+    """
+    documents = _documents(case_id)
+    if not documents or not (slots := _slots(case_id, documents)):
+        return {}
+    _midnight(case_id, slots)
+    issued, returns = _context(case_id, documents, slots)
+    options = {}
+    for slot in slots:
+        simultaneous = defaultdict(list)
+        for row in slot:
+            simultaneous[row["moment"]].append(row)
+        start = 0
+        for index, right in enumerate(slot):
+            while start < index and right["moment"] - slot[start]["moment"] >= DAY:
+                start += 1
+            for i in range(start, index):
+                left = slot[i]
+                if not left["documents"].isdisjoint(right["documents"]):
+                    continue
+                grade = _grade(left, right, issued, returns)
+                if (grade is None or _has_twin(left, right["documents"], simultaneous)
+                        or _has_twin(right, left["documents"], simultaneous)):
+                    continue
+                options[tuple(sorted((left["id"], right["id"])))] = grade
+    return options
+
+
+def supported(options, rows):
+    """Bind the bank comparison to persisted physical rows. A verified
+    voucher or incompatible institution scopes cannot be joined here.
+    """
+    for pair, proved in options.items():
+        a, b = (rows.get(flow, ()) for flow in pair)
+        if not a or not b:
+            continue
+        originals = [*a, *b]
+        if any(not r["kind"] or r["verified"] or r["wallet"] for r in originals):
+            continue
+        if len({r["scope"] for r in originals if r["scope"]}) > 1:
+            continue
+        if {r["member_sha256"] for r in a}.intersection(r["member_sha256"] for r in b):
+            continue
+        if proved:
+            # A secondary reference can contradict a mapped number. Check
+            # every physical support on both sides, even on a reupload.
+            for first in a:
+                if first["issued"] is not None and any(
+                        other["issued"] is not None and
+                        overlap.vector_relation(first["issued"], other["issued"]) == "distinct" for other in b):
+                    proved = False
+                    break
+            for row in originals:
+                numbers = row["issued"]
+                if numbers is None or (row["trade"] in numbers.values()
+                                       and row["trade"] not in overlap.own_readings(numbers).values()):
+                    proved = False
+                    break
+        yield pair, proved
