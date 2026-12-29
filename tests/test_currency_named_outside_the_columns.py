@@ -1,11 +1,12 @@
 """A foreign currency named anywhere outside a table's columns is asked about; no payment counts in CNY by default beside it."""
 from collections import Counter
 import io
+import zipfile
 
 import openpyxl
 import pytest
 
-from app import table_import
+from app import table_archive, table_import
 from test_second_table_under_an_unknown_heading import HEAD, OWN, ledger
 
 ROWS, LATER = ledger(OWN), ledger(OWN, year=2025)
@@ -80,12 +81,95 @@ def test_the_name_of_a_sheet_or_file_only_asks(name, expected):
     assert read([HEAD, *ROWS], name=name + ".csv")[0] == read([HEAD, *ROWS], sheet=name)[0] == expected
 
 
-@pytest.mark.parametrize("line", [["币种：人民币"], ["单位：元"]])
-def test_a_name_asks_nothing_where_the_table_names_the_yuan(line):
-    assert read([line, HEAD, *ROWS], name="港币.csv")[0] == YUAN
+def amount_headed(name):
+    return [name if text == "交易金额" else text for text in HEAD]
+
+
+def test_a_name_asks_nothing_where_the_table_names_the_yuan():
+    assert read([["币种：人民币"], HEAD, *ROWS], name="港币.csv")[0] == YUAN
     assert read([HEAD, *ROWS], name="外币.csv", sheet="人民币")[0] == YUAN
-    head = ["交易金额(元)" if text == "交易金额" else text for text in HEAD]
-    assert read([head, *ROWS], name="港币.csv")[0] == YUAN
+    assert read([amount_headed("交易金额(人民币)"), *ROWS], name="港币.csv")[0] == YUAN
+    assert read([[*HEAD, "币种"], *([*row, "CNY"] for row in ROWS)], name="港币.csv")[0] == YUAN
+
+
+@pytest.mark.parametrize("lines", [
+    [["单位：元"], HEAD, *ROWS], [amount_headed("交易金额(元)"), *ROWS],  # 元 stands for 港元 and 美元 too.
+    [[*HEAD, "手续费(元)"], *([*row, "0.00"] for row in ROWS)], [[*HEAD, "本币金额"], *([*row, "0.00"] for row in ROWS)],
+    [["户名：人民币贸易行"], HEAD, *ROWS], [HEAD, *ROWS, ["参考汇率：1港币=0.91人民币"]], [HEAD, *ROWS, ["折合人民币 1200.00"]]])
+def test_what_does_not_name_the_currency_of_the_payments_answers_no_name(lines):
+    assert read(lines, name="港币.csv")[0] == ASKED
+
+
+@pytest.mark.parametrize("empty", ["", "-"])
+def test_a_currency_column_that_writes_nothing_names_none(empty):
+    lines = [[*HEAD, "币种"], *([*row, empty] for row in ROWS)]
+    assert "CNY" not in read(lines, name="港币.csv")[0] and "CNY" not in read(lines, sheet="美元")[0]
+    assert "CNY" not in read([*lines, ["账户", "币种", "余额"], [OWN, "HKD", "1000.00"]])[0]
+    assert read(lines)[0] == YUAN
+
+
+@pytest.mark.parametrize("name", ["王美元流水", "张美元账户", "欧元明流水", "深圳美元国际贸易有限公司流水", "港币兑换店流水", "香港元朗流水", "李美元 流水", "购美元明细", "美元贸易公司流水",
+                                  "cad", "cad导出流水", "mop_01", "rub", "CAD图纸", "客户CAD0012"])
+def test_a_person_a_company_or_a_word_in_a_name_is_no_currency(name):
+    assert read([HEAD, *ROWS], name=name + ".csv")[0] == read([HEAD, *ROWS], sheet=name)[0] == YUAN
+
+
+@pytest.mark.parametrize("name", ["张三_港币", "招商银行港币", "离岸美金", "对公外币", "6222000HKD", "20240101usd", "HK$", "美圓", "人民币_港币", "张三hkd"])
+def test_other_names_that_say_a_foreign_currency(name):
+    assert read([HEAD, *ROWS], name=name + ".csv")[0] == ASKED
+
+
+@pytest.mark.parametrize("package, member, expected", [
+    ("包.zip", "港币/流水.csv", {"": 8}), ("港币.zip", "流水.csv", {"": 8}), ("港币.zip", "人民币/流水.csv", {"CNY": 8}), ("包.zip", "港币/人民币.csv", {"CNY": 8}), ("包.zip", "流水.csv", {"CNY": 8})])
+def test_the_name_of_a_folder_or_a_package(package, member, expected):
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as bundle:
+        bundle.writestr(member, "\n".join(map(",".join, [HEAD, *ROWS])))
+    plan = table_archive.parse(io.BytesIO(held.getvalue()), structure_reading=True, source_name=package)
+    assert dict(Counter(row["currency"] for row in plan["rows"])) == expected
+
+
+@pytest.mark.parametrize("heading, cell", [("列9", "HKD"), ("子账户", "港币"), ("产品名称", "美元活期"), ("科目", "美元存款")])
+def test_a_column_the_import_does_not_use_that_names_one_in_every_payment(heading, cell):
+    assert read([[*HEAD, heading], *([*row, cell] for row in ROWS)])[0] == ASKED
+    assert read([[*HEAD, heading], *([*row, cell if number % 2 else "其他"] for number, row in enumerate(ROWS))])[0] == YUAN
+    assert read([[*HEAD, "手续费币种"], *([*row, "美元"] for row in ROWS)])[0] != {"USD": 8}
+
+
+@pytest.mark.parametrize("title", ["美圆", "美圓", "美圓賬戶", "现汇户", "钞户", "外汇账户", "美元 (840)", "账号 6200990000000000001HKD"])
+def test_more_titles_that_say_a_foreign_currency(title):
+    assert read([[title], HEAD, *ROWS])[0] == ASKED
+
+
+@pytest.mark.parametrize("line", [["参考汇率 USD 7.10 HKD 0.91"], ["参考汇率", "USD", "7.10"], ["美元=7.10"], ["美元账户余额：0.00"], ["港币合计 0.00"], ["外币合计：0.00"],
+                                  ["可用额度(美元)：0.00"], ["深圳美元国际贸易有限公司流水"], ["张美元账户交易明细"], ["香港元朗流水"], ["收款币种 USD"], ["网点 HKD"], ["制表：cad"], ["打印人：mop"],
+                                  ["联系人：cad"], ["经办 thb"], ["客户 usd"]])
+def test_a_line_that_says_something_else_contradicts_no_column(line):
+    assert read([line, [*HEAD, "币种"], *([*row, "CNY"] for row in ROWS)])[0] == YUAN
+
+
+def test_each_part_of_a_sheet_has_its_own_title():
+    head = [*HEAD, "币种"]
+    def part(title, code, rows):
+        return [[title], head, *([*row, code] for row in rows)]
+    assert read([*part("港币账户流水", "HKD", ROWS), *part("人民币账户流水", "CNY", LATER)])[0] == {"HKD": 8, "CNY": 8}
+    assert read([*part("人民币账户流水", "CNY", ROWS), *part("港币账户流水", "CNY", LATER)])[0] == {"CNY": 8}
+    assert read([["港币"], head, *([*row, "CNY" if number % 2 else "HKD"] for number, row in enumerate(ROWS))])[0] == {"HKD": 4, "CNY": 4}
+
+
+def test_one_word_among_remarks_speaks_for_nobody():
+    assert read([HEAD, *([*row, "美元" if number == 2 else "转账"] for number, row in enumerate(ROWS))])[0] == YUAN
+
+
+@pytest.mark.parametrize("heads, cells", [(["美元"], [""]), (["人民币", "美元"], ["1.00", ""]), (["美元", "港币"], ["-", "-"])])
+def test_empty_columns_named_by_currencies_ask_nothing(heads, cells):
+    assert read([[*HEAD, *heads], *([*row, *cells] for row in ROWS)])[0] == YUAN
+
+
+@pytest.mark.parametrize("above, cells", [([["币种：美元"]], ["HKD"]), ([["币种：人民币"]], ["HKD"]), ([], ["CNY", "HKD"]), ([], ["HKD", "USD"])])
+def test_an_unheaded_currency_that_something_contradicts_settles_nothing(above, cells):
+    found = read([*above, HEAD, *([*row, *cells] for row in ROWS)])[0]
+    assert set(found) <= {""}
 
 
 @pytest.mark.parametrize("title", ["港币", "HKD", "外币", "美元账户交易明细"])
@@ -94,7 +178,7 @@ def test_a_title_against_the_column(title):
         found, plan = read([[title], [*HEAD, "币种"], *([*row, value] for row in ROWS)])
         return found, plan["stats"]["reason_counts"].get("invalid_currency", 0)
     assert told("CNY") == told("人民币") == ({}, 8)
-    assert told("HKD") == ({"HKD": 8}, 0)
+    assert told("HKD") == (({}, 8) if "美元" in title else ({"HKD": 8}, 0))
 
 
 @pytest.mark.parametrize("title", ["人民币", "本外币账户", "人民币/美元账户"])
@@ -110,3 +194,34 @@ def test_a_column_named_by_a_currency_beside_the_currency_column_says_nothing(ex
 
 def test_a_column_of_sums_named_by_a_currency_says_nothing_of_the_payments():
     assert read([[*HEAD, "美元"], *([*row, "12.50"] for row in ROWS)])[0] == YUAN
+
+
+@pytest.mark.parametrize("title", ["虚构银行账户交易明细（HKD-港币）", "明细(USD_美元)", "账户交易明细【港币/HKD】"])
+def test_a_currency_and_its_code_in_brackets_of_a_title(title):
+    assert read([[title], HEAD, *ROWS])[0] == ASKED
+
+
+@pytest.mark.parametrize("cell", ["HKD", "港币"])
+@pytest.mark.parametrize("above, same", [
+    *((line, False) for line in (["账户币种：美元"], ["账户币种", "美元"], ["美元"], ["虚构银行美元账户交易明细"], [""] * 8 + ["账户币种：美元"])),
+    *((line, True) for line in (["外币"], ["外币账户"], ["账户币种：外币"], ["港币"], ["账户币种：HKD"], ["美元/港币"]))])
+def test_another_currency_above_contradicts_the_column(above, same, cell):
+    found, plan = read([above, [*HEAD, "币种"], *([*row, cell] for row in ROWS)])
+    assert found == ({"HKD": 8} if same else {}) and plan["stats"]["unresolved"] == (0 if same else 8)
+
+
+@pytest.mark.parametrize("path, expected", [("港币/流水.csv", ""), ("外层/港币/流水.csv", ""), ("港币/人民币.csv", "CNY"), ("流水/一月.csv", "CNY"), ("港币.csv", "")])
+@pytest.mark.parametrize("way", ["folder", "package", "named package"])
+def test_the_name_of_a_folder_through_the_import(client, database, make_case, path, expected, way):
+    raw = "\n".join(map(",".join, [HEAD, *ROWS])).encode()
+    cid = make_case("Synthetic folder")
+    if way == "folder":
+        response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[("files", (path, raw, "text/csv"))])
+    else:
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w") as bundle:
+            bundle.writestr(path, raw)
+        response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("港币.zip" if way == "named package" else "包.zip", held.getvalue())})
+    assert response.status_code == 200, response.text
+    expected = "" if way == "named package" and path == "流水/一月.csv" else expected
+    assert {row["currency"] for row in response.json()["preview"]} == {expected}

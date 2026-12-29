@@ -1107,8 +1107,11 @@ def _account_currency_names(text):
                                else _OTHER_CURRENCY_NAMES[found[1]], text)
 
 
-# The codes a statement of account writes, in letters of either size. Others are words too (all, try, top).
-_MAIN_CODES = re.compile(r"(?<![A-Za-z0-9])(?:usd|hkd|eur|jpy|gbp|aud|cad|sgd|nzd|chf|krw|thb|myr|mop|twd|rub)(?![A-Za-z0-9])", re.I)
+# The codes a statement of account writes in small letters too. Others are words or initials as well (cad, mop, all, top):
+# they count so only beside a word for an account. Behind a label for a person all of them are initials (制表：usd).
+_SMALL_CODES = re.compile(r"(?<![A-Za-z0-9])(?:(?:usd|hkd|eur|jpy|gbp)(?![A-Za-z0-9])|(?:aud|cad|sgd|nzd|chf|krw|thb|myr|mop|twd|rub)"
+                          r"(?=\s*(?:账户|账号|流水|明细|对账|活期|定期|存款|(?:savings?\s+)?(?:account|statement))))", re.I)
+_PERSON_LABEL = re.compile(r"(?:制表|制单|打印|联系|经办|复核|授权|客户|柜员|操作|查询|审核|户名|姓名)(?:人|员|经理)?\s*[:：]?\s*$")
 _RATE_LIST = []
 
 
@@ -1123,7 +1126,7 @@ def _closed_spaces(text):
     text = _account_currency_names(text)
     if table_structure_reading.clocks_and_parties():
         # usd对账单 names the dollar as USD对账单 does; 非外币 names the yuan.
-        text = _MAIN_CODES.sub(lambda found: found[0].upper(), text).replace("非外币", "人民币")
+        text = _SMALL_CODES.sub(lambda found: found[0] if _PERSON_LABEL.search(text[:found.start()]) else found[0].upper(), text).replace("非外币", "人民币")
     if not re.search(r"\s", text):
         return text
     text = _SPACED_CHARACTERS.sub(lambda found: re.sub(r"\s+", "", found[0]), text)
@@ -1329,7 +1332,7 @@ def _unowned_currencies(cell):
             rf"{mention}\s*(?:账单|合计|总计|小计|(?i:(?:e-?)?statements?|balance|total))|(?:活期|定期|存款|储蓄|账户|帐户|明细|流水|账单)\s*[\-_]?\s*{mention}(?![\u4e00-\u9fffA-Za-z])"
             rf"|{plain}[\u4e00-\u9fff]{{0,8}}(?:明细|流水|账单|账户|专户|往来户|汇户)(?![\u4e00-\u9fff])"
             rf"|(?:以上|本(?:[表页单]|对?[账帐]单|明细|流水))(?:(?!率|牌价|不|非)[\u4e00-\u9fff]){{0,6}}[为是]\s*{mention}|本[账帐]?户(?![\u4e00-\u9fff]*不(?:支持|办理|可|能|含|包))[\u4e00-\u9fff]{{0,14}}{plain}|(?:合计|总计|余额|总额)\s*[:=]?\s*{mention}"
-            rf"|[均皆都][为是以]?\s*{mention}|(?:[账帐]?户|[账帐]号|全部|一律)[为是]\s*{mention}|^{mention}\s*\(?现?[汇钞]\)?$|{plain}\s*卡(?![\u4e00-\u9fff])|(?:本位币|(?<![A-Za-z])(?i:cur))\s*[:=]?\s*{mention}"))
+            rf"|[均皆都][为是以]?\s*{mention}|(?:[账帐]?户|[账帐]号|全部|一律)[为是]\s*{mention}|^{mention}\s*\(?现?[汇钞]\)?$|[(\[【]\s*{mention}\s*[\-_/]\s*{mention}\s*[)\]】]|{plain}\s*卡(?![\u4e00-\u9fff])|(?:本位币|(?<![A-Za-z])(?i:cur))\s*[:=]?\s*{mention}"))
     # A holder's, a bank's or a product's name is no title (户名：合成美元债券投资专户).
     titled = re.sub(r"(?:户名|名称|户主|开户行)\s*[:=]\s*\S*", " ", text)
     if not written and not _foreign_currency_statement().search(text) and not _CURRENCY_TITLE[0].search(titled) and not re.search(
@@ -1798,43 +1801,174 @@ def _account_currency_row(headings, row):
         _currency_heading(name) and _text(value) for name, value in zip(names, row or ())))
 
 
-def _titled_foreign_row(rows):
-    """The first line above a table that names a foreign currency as its title or alone (港币, 美元账户交易明细), where no
-    line there names the yuan or several currencies: a cell that writes CNY contradicts it."""
-    rows = _heading_lines(rows)
-    words = _simplified(" ".join(_text(cell) for row in rows for cell in row or ()))
-    if re.search(r"人民币|本外币|多币种|本币|(?<![A-Za-z])(?i:cny|rmb)(?![A-Za-z])", words):
-        return None
-    return _unowned_currency_row(rows)
+_CURRENCY_SAYING = {}
+# Words that stand beside a currency in the title of an account's statement, its label or the name of its file, longest first.
+_TITLE_WORDS = ("人民币元", "账户", "账号", "卡号", "账单", "对账单", "对账", "账", "卡", "户", "流水", "明细", "清单", "交易", "往来", "历史", "活期", "定期", "通知", "存款", "储蓄",
+                "结算", "一般", "基本", "专用", "专户", "资本金", "经常项目", "待核查", "保证金", "贷款", "理财", "现汇", "现钞", "汇", "钞", "个人", "对公", "对私", "企业", "单位", "公司户",
+                "客户交易", "客户账", "客户对账", "记账", "币种", "币别", "货币", "代码", "名称", "以上", "以下", "本表", "本页", "本账", "本户", "本单", "金额均", "全部", "均", "为", "查询", "导出", "打印",
+                "回单", "记录", "报表", "汇总", "表", "离岸", "在岸", "境外", "境内", "的", "第", "页", "年", "月", "日", "至", "到", "季度", "上半", "下半")
+_TITLE_ENGLISH = ("statement", "statements", "account", "accounts", "acct", "a/c", "savings", "saving", "current", "checking", "deposit", "business", "personal",
+                  "time", "of", "in", "currency", "ccy", "cur", "transaction", "transactions", "history", "details", "detail", "list", "bank", "export", "all", "amounts", "are")
+_MORE_CODES = "KZT|MNT|LAK|KHR|MMK|UAH|AZN|GEL|UZS|KGS|TJS|LKR|NPR|BDT|EGP|KES|NGN|MAD|TND|JOD|OMR|QAR|BHD|KWD|PEN|COP|CLP|ARS|UYU|RON|BGN|RSD|ISK|BYN"
 
 
-def _beside_table(rows, header_no, headers, candidates):
-    """(line, cell) of the first cell beside a table, under no heading or as a heading of its own, that says a currency
-    and nothing else (账户币种：港币, HKD): it speaks as a line above the table would. Else None."""
+@lru_cache(maxsize=8192)
+def _says_currency(text, name=False):
+    """The codes of the currencies a text says its table is kept in, "" for a foreign one without a code (外币), "CNY" for
+    the yuan; nothing where it says anything else beside them.
+
+    The whole text must be read: a currency with the words of an account's title (港币, 美元活期, 虚构银行美元账户交易明细,
+    币种：港币, 账号 6200…001HKD), behind a bank's or a holder's name of two characters or more (张三港币流水). A sum, a rate,
+    a balance, a trading name (美元贸易公司), a purchase (购美元明细), a person (张美元账户) or another thing's currency
+    (收款币种 USD) is none. ``name``: of a file, a folder or a sheet, where the holder may stand alone before it (张三_hkd)."""
+    raw = unicodedata.normalize("NFKC", str(text or "")).strip()
+    if not raw or len(raw) > 80 or not re.search(r"[元圆圓币幣汇匯钞鈔镑鎊铢銖盾郎]|美金|福林|兰特|克朗|里拉|卢[比布]|[比披]索|[A-Za-z]{3}|[$€£]", raw):
+        return frozenset()
+    if not _CURRENCY_SAYING:
+        mention = (rf"(?:外汇(?=\s*(?:账|户))|现汇(?=户|账户)|现钞(?=户|账户)|钞户|汇户|本外币|多币种|人民币|本币|(?<![A-Za-z])(?:CNY|RMB)(?![A-Za-z])|HK\$|US\$"
+                   rf"|{_foreign_currency_alternatives()}|(?<![A-Za-z])(?:{_MORE_CODES})(?![A-Za-z]))")
+        _CURRENCY_SAYING.update(
+            mention=re.compile(mention),
+            filler=re.compile("|".join(map(re.escape, sorted(_TITLE_WORDS, key=len, reverse=True)))
+                              + r"|[\s_,;、|/()\[\]【】:。.\-&+=~]+|(?i:(?:" + "|".join(sorted(map(re.escape, _TITLE_ENGLISH), key=len, reverse=True)) + r")(?![a-z]))"
+                              + r"|(?:\d{4}(?=年)|\d{1,2}(?=[月日页季])|\d{4,}|(?<=\d[\-./])\d{1,2}|\d{1,2}(?=[\-./]\d))|(?:840|344|978|392|826|036|124|702)(?!\d)"),
+            account=re.compile("账|户|活期|定期|存款|储蓄|流水|明细|清单|账单|(?i:statement|account)"))
+    if re.search(r"\d[.,]\d{1,4}(?!\d|[.\-]\d)|\d,\d{3}|=\s*\d|率|牌价|余额|合计|总计|小计|额度|手续费|不含|除外", raw) and not (name and re.fullmatch(r"[^.]*\d{4}\.\d{1,2}(?:\.\d{1,2})?.*", raw)):
+        return frozenset()
+    if re.search(r"(?:收款|付款|对方|对手|对手方|汇出|汇入|折算|折合|目标|买入|卖出|授信|原|兑换)(?:币种|币别|货币|金额)", _simplified(raw)):
+        return frozenset()
+    # A number written onto its currency (…0001HKD, 6222000HKD, usd2024) stands apart from it.
+    raw = re.sub(r"(?<=\d)(?=[A-Za-z]{3}(?![A-Za-z]))|(?<![A-Za-z])((?i:usd|hkd|eur|jpy|gbp))(?=\d)", lambda found: (found[0] or "") + " ", raw)
+    if name:
+        raw = re.sub(r"[_\-]+", " ", raw)
+    text = _simplified(_closed_spaces(_simplified(raw))).strip()
+    # An everyday name that _closed_spaces left as it stands may be a person's or an offer (欧阳美金账户, 支持加元账户):
+    # it speaks only with nothing but an account's words before it (美金账户, 离岸美金).
+    for word, usual in _OTHER_CURRENCY_NAMES.items():
+        for found in reversed(list(re.finditer(re.escape(word), text))):
+            ahead = re.search(r"[\u4e00-\u9fff]*$", text[:found.start()])[0]
+            if not re.fullmatch("(?:" + "|".join(map(re.escape, _TITLE_WORDS)) + ")*", ahead) or re.search("(?:支持|开通|关闭|开立|查询)$", ahead):
+                return frozenset()
+            text = text[:found.start()] + usual + text[found.end():]
+    text = re.sub(r"[\d*]{2,}[*•.…xX\d\- ]{2,}\d{2,}", lambda found: " " if len(found[0]) >= 6 else found[0], text)
+    codes, at, prefix = set(), 0, ""
+    mention, filler = _CURRENCY_SAYING["mention"], _CURRENCY_SAYING["filler"]
+    if not (first := mention.search(text)):
+        return frozenset()
+    if re.search("支持|可(?:以|开|办|提供|通过|查询)|欢迎|为您", text[:first.start()]):
+        return frozenset()  # What a bank offers (本行可提供美元账户对账单) is no word on this table.
+
+    def through(at):
+        """Reads the rest word by word; whether nothing else stands there."""
+        while at < len(text):
+            if found := mention.match(text, at):
+                word = found[0]
+                codes.update({"CNY"} if word in {"人民币", "本币", "CNY", "RMB"} else {"HKD"} if word == "HK$" else {"USD"} if word == "US$"
+                             else {"", "CNY"} if word == "本外币" else _currency_codes(word) or {word if re.fullmatch("[A-Z]{3}", word) else ""})
+            elif not (found := filler.match(text, at)):
+                return False
+            at = found.end()
+        return True
+    if through(0):
+        return frozenset(codes)
+    # Behind the name of a bank or a holder.
+    codes.clear()
+    prefix = re.sub(r"[\s_\-()\[\]\d*:]+", "", text[:first.start()])
+    holder = re.fullmatch(r"[\u4e00-\u9fff·]{2,}", prefix) and not re.search(r"(?:[购结兑换折非无不]|购汇|结汇|币种|币别|货币|网点|柜员|经办|制表|联系人|客户|备注|摘要|用途)$", prefix)
+    if holder and through(first.start()) and (name or re.search(r"(?:银行|信用社|联社|农商行|分行|支行|营业部|公司|户名)[:\s]*$", prefix) and not re.search("户名|开户行", prefix)
+                                              or _CURRENCY_SAYING["account"].search(text[first.end():])):
+        return frozenset(codes)
+    return frozenset()
+
+
+def _currency_regions(rows, header_no, headers, candidates):
+    """[(first line, line that speaks or None, codes)]: what each part of a sheet says of its currency beside its columns.
+
+    A part ends where a line says a currency anew or states another own number. What is said in a part holds for all its
+    rows: by a title (港币账户流水), by the cells of a line together, by a label with its value (账户币种：港币), or by a cell
+    beside the table under no heading (HKD behind the first payment), or a lone currency over an empty column behind a gap."""
     placed = {item["index"] for items in candidates.values() for item in items if "index" in item}
     named = {column for column, header in enumerate(headers) if _text(header)} | placed
+    regions, beside, column_texts = [[1, None, frozenset()]], [], {}
 
-    def says(cell):
-        text = _simplified(_closed_spaces(_text(cell)).strip())
-        if not text or len(text) > 40 or not _currency_mention().search(text):
-            return False
-        return _states_only_currency(text) or all(map(_currency_word_kind, _currency_words(text)))
+    def alone_there(column):
+        # One currency among the remarks of a column nobody headed says nothing of the table.
+        if column not in column_texts:
+            column_texts[column] = all(_says_currency(_text(cell)) for row in rows[header_no + 1:] if row and len(row) > column and _text(cell := row[column]))
+        return column_texts[column]
+    for number, row in enumerate(rows, 1):
+        texts = [_text(cell) for cell in row or ()]
+        if not any(texts):
+            continue
+        if number == header_no + 1:
+            continue
+        entry = number > header_no + 1 and _writes_entry(texts, candidates)
+        if entry:
+            if len(texts) > len(headers) or len(named) < len(headers):
+                beside += [(number, frozenset(codes)) for column, text in enumerate(texts) if column not in named and text and isinstance(row[column], str)
+                           and (codes := _says_currency(text)) and alone_there(column)]
+            continue
+        if number > header_no + 1 and len([text for text in texts if text]) > 2 and sum(map(bool, texts)) * 2 > len(named):
+            continue  # A heading printed again, a sum or a small table's line: read elsewhere.
+        said = _says_currency(" ".join(text for text in texts if text)) or frozenset(
+            code for text in texts if re.search(r"币[种别]|货币|(?i:currency|ccy)", text) for code in _says_currency(text))
+        numbered = table_structure_reading.states_own_number(row, _text)
+        if said and regions[-1][1] is None and regions[-1][0] < number <= header_no:
+            regions[-1][1:] = [number, said]
+        elif said:
+            regions.append([number, number, said])
+        elif numbered and number > header_no + 1:
+            regions.append([number, None, frozenset()])
     for column, header in enumerate(headers):
-        # 美元 over a column of sums, or in a table that has its column of currencies, is that column's name and no more.
-        if column not in placed and says(header) and (_PREAMBLE_CURRENCY_LABEL.search(_simplified(_text(header))) or not candidates.get("currency") and not any(
-                _money_cell(row[column]) for row in rows[header_no + 1:] if row and len(row) > column)):
-            return header_no + 1, _text(header)
-    for number, row in enumerate(rows[header_no + 1:], header_no + 2):
-        if row and (len(row) > len(headers) or len(named) < len(headers)):
-            for column, cell in enumerate(row):
-                if column not in named and isinstance(cell, str) and cell and says(cell) and _writes_entry([_text(one) for one in row], candidates):
-                    return number, cell
+        # 币种：港币 as a heading, or one currency's name behind a gap and over nothing: 美元 over sums is that column's name.
+        if not (codes := _says_currency(_text(header))):
+            continue
+        labelled = re.search(r"(?:币[种别]|货币|(?i:currency|ccy))\s*[:：]?\s*\S", _text(header))
+        lone = column and not _text(headers[column - 1]) and sum(bool(_says_currency(_text(other))) for other in headers) == 1 and not any(
+            _text(row[column]) for row in rows[header_no + 1:] if row and len(row) > column)
+        if labelled or lone and column not in placed:
+            beside.append((header_no + 1, frozenset(codes)))
+    for number, codes in beside:
+        region = [region for region in regions if region[0] <= number][-1]
+        if region[1] is None:
+            region[1:] = [number, codes]
+        elif codes != region[2]:
+            region[2] = region[2] | codes if "CNY" not in codes | region[2] else frozenset(("",))
+    return [tuple(region) for region in regions]
+
+
+def _small_currency_table(rows):
+    """The line of a small table that writes the currency of an account in it (账户 | 币种 | 余额), or None. Rates say none."""
+    for number, (above, row) in enumerate(zip(rows, rows[1:]), 2):
+        if row and above and not any(re.search(r"汇率|牌价|对方|对手", _simplified(_text(cell))) for cell in above) and _account_currency_row(above, row) and any(
+                _currency_heading(_norm(_simplified(_text(name)))) and set(_currency_codes(_simplified(_closed_spaces(_text(cell))))) - {"CNY"} for name, cell in zip(above, row)):
+            return number
     return None
+
+
+def _currency_in_every_row(rows, header_no, headers, candidates):
+    """(column, code) of a column no rule uses that names one foreign currency in every payment (子账户 港币, 产品名称 美元活期),
+    or two that contradict each other, or None. The heading of another thing's currency (手续费币种) or party is left out."""
+    placed = {item["index"] for items in candidates.values() for item in items if "index" in item}
+    found, entries = {}, 0
+    for row in rows[header_no + 1:]:
+        if not row or not any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())):
+            continue
+        entries += 1
+        said = {column: codes for column, cell in enumerate(row) if column not in placed and (not found or column in found)
+                and isinstance(cell, str) and cell and len(codes := _says_currency(_text(cell))) == 1}
+        found = {column: found.get(column, frozenset()) | codes for column, codes in said.items()}
+        if not found:
+            return None
+    found = {column: codes for column, codes in found.items() if codes - {"CNY"} and len(codes) == 1 and not (
+        column < len(headers) and re.search(r"对方|对手|手续费|授信|折|兑|汇率|目标|买入|卖出|收款|付款|原币|fee|rate", _text(headers[column]), re.I))}
+    return next(((column, next(iter(codes))) for column, codes in found.items()), None) if entries else None
 
 
 def _currency_without_heading(headers, found, region_rows):
     """A column under no heading, or under a currency's own words, that writes one currency in every payment is the
-    currency of its row (HKD behind each line). CNY throughout says what the table says without it."""
+    currency of its row (HKD behind each line). CNY throughout says what the table says without it. Where a second such
+    column says otherwise, none is read and the table asks (_currency_in_every_row)."""
     if found.get("currency") or not found.get("trade_time"):
         return
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
@@ -1854,24 +1988,29 @@ def _currency_without_heading(headers, found, region_rows):
                 codes[column].extend(stated)
         if not any(len(stated) == entries for stated in codes.values()):
             return
+    whole = [stated for stated in codes.values() if len(stated) == entries]
     fits = [column for column, stated in codes.items() if len(stated) == entries and set(stated) - {"CNY"}]
-    if len(fits) == 1 and all(codes[fits[0]]):
+    if fits and all(codes[fits[0]]) and all(stated == codes[fits[0]] for stated in whole):
         found["currency"] = [{"index": fits[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
                               "basis": "explicit_financial_header"}]
 
 
-def _named_for_foreign(name):
-    """Whether the name of a sheet or a file says a foreign currency, as a title would (港币, USD流水, 美元活期-2024)."""
-    text = re.sub(r"[_\-.()\[\]\s（）【】]+", " ", re.sub(r"\.(?:xlsx?|csv|tsv|txt|pdf|et|xlsm)$", "", name or "", flags=re.I))
-    text = _simplified(_closed_spaces(re.sub(r"(?<![A-Za-z])((?i:usd|hkd|eur|jpy|gbp))(?=\d)", r"\1 ", text))).strip()
-    return bool(re.search("[\u4e00-\u9fff]", text) or _MAIN_CODES.search(text)) and any(
-        _unowned_currencies(part) for part in {text, *text.split()} if not re.fullmatch("[A-Z]{3}", part) or _MAIN_CODES.fullmatch(part))
+def _named_for_foreign(names):
+    """What names a sheet's foreign currency outside its cells, or "": the nearest of the sheet's name, the file's, its
+    folders' and the package's that says a currency at all. ``names``: (what it is, name), nearest first."""
+    for kind, name in names:
+        text = re.sub(r"\.(?:xlsx?|csv|tsv|txt|pdf|et|xlsm|zip|rar|7z)$", "", name or "", flags=re.I)
+        if codes := _says_currency(text, name=True):
+            return kind if codes - {"CNY"} else ""
+    return ""
 
 
-def _names_yuan(rows):
-    """Whether the lines around a table's payments name the yuan (币种：人民币, 单位：元, 交易金额(元))."""
-    return any(re.search(r"人民币|本币|¥|单位\s*[:：]?\s*[百千万亿]*元|[(（][百千万亿]*元[)）]|(?<![A-Za-z])(?i:cny|rmb)(?![A-Za-z])", _simplified(
-        unicodedata.normalize("NFKC", _text(cell)))) for row in rows for cell in row or ())
+def _yuan_amounts(headers, candidates):
+    """Whether the headings of the sums that are counted name the yuan (交易金额(人民币), 折人民币金额). 元 answers nothing:
+    it stands for 港元 and 美元 too."""
+    names = [_text(headers[item["index"]]) for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
+             if "index" in item and item["index"] < len(headers)]
+    return bool(names) and all(re.search(r"人民币|本币|(?<![A-Za-z])(?i:cny|rmb)(?![A-Za-z])", _simplified(unicodedata.normalize("NFKC", name))) for name in names)
 
 
 def _note_row(row):
@@ -17748,7 +17887,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed, blank_read = {}, {}, set(), set(), set()
-    named_foreign = {}  # What names a sheet's foreign currency outside its cells: its own name, or the file's.
+    named_foreign = {}  # What names a sheet's foreign currency outside its cells: its own name, the file's, a folder's.
+    blank_columns = set()  # Sheets whose currency column is there and writes nothing.
     precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
     identity_rows = {}
@@ -17817,9 +17957,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
         layout = None
         if table_structure_reading.clocks_and_parties() and _block_currency_read() and structure:
-            own_name, file_name = sheet.get("name") or "", table_structure_reading.source_name()
-            if (told := "工作表名称" if _named_for_foreign(own_name) else "文件名称" if _named_for_foreign(file_name) and not _names_yuan([[own_name]])
-                    else "") and not _names_yuan([row for row in raw_rows if not any(_time(cell) for cell in row or ())]):
+            places = (_MEMBER_SCOPE.get() or table_structure_reading.source_name() or "").replace("\\", "/").split("/")
+            if told := _named_for_foreign([("工作表名称", sheet.get("name")), ("文件名称", places[-1]), *(("所在文件夹名称", place) for place in places[-2::-1]),
+                                           ("压缩包名称", table_structure_reading.package_name())]):
                 named_foreign[sheet["path"]] = told
         kept_notes = note_rows.setdefault(sheet["path"], {})
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
@@ -17959,20 +18099,41 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         currency_questions = {number: _currency_question(number, raw_rows[number - 1])
                               for number in (preamble_foreign_row, preamble_blank_row, preamble_withhold)
                               if number and _block_currency_read()}
+        currency_regions, every_row_says, no_currency_written, yuan_said, small_table = (), None, False, False, None
         if table_structure_reading.clocks_and_parties() and _block_currency_read() and header_no is not None:
-            if preamble_end and not preamble_foreign_row and (titled := _titled_foreign_row(raw_rows[:preamble_end])):
-                preamble_foreign_row = first_foreign_row = titled
-            if beside := _beside_table(raw_rows, header_no, headers, candidates):
-                line, cell = beside
-                foreign, blank = _preamble_foreign_currency([[cell]])
-                preamble_foreign_row = first_foreign_row = preamble_foreign_row or (foreign or _titled_foreign_row([[cell]])) and line
-                preamble_blank_row = preamble_blank_row or blank and line
-                if not preamble_withhold and _preamble_withholds_cny([[cell]]):
-                    preamble_withhold = line
-                currency_questions.setdefault(line, _currency_question(line, [cell]))
-            for number in (preamble_foreign_row, preamble_blank_row, preamble_withhold):
-                if number and number not in currency_questions:
-                    currency_questions[number] = _currency_question(number, raw_rows[number - 1])
+            currency_regions = _currency_regions(raw_rows, header_no, headers, candidates)
+            yuan_said = _yuan_amounts(headers, candidates) or any(codes == {"CNY"} for _first, _line, codes in currency_regions)
+            currency_items = candidates.get("currency", ())
+            currency_places = currency_items or [{"index": column} for column, header in enumerate(headers) if _currency_heading(_norm(_simplified(_text(header))))]
+            no_currency_written = not any(re.search(r"\w", _text(_value(row, item))) for row in raw_rows[header_no + 1:] if row for item in currency_places)
+            if currency_items and no_currency_written:
+                blank_columns.add(sheet["path"])
+            every_row_says = _currency_in_every_row(raw_rows, header_no, headers, candidates) if no_currency_written else None
+            if currency_items and no_currency_written:
+                small_table = _small_currency_table(raw_rows)
+        written_in_region = {}
+
+        def region_currency(index, written="", row_candidates=None, blank=False):
+            """(line, codes) of what the part of the sheet with this row says of its currency against what the row
+            writes, or None. Where the column itself writes that currency somewhere in the part, nothing contradicts."""
+            first, line, codes = next((region for region in reversed(currency_regions) if region[0] <= index), (0, None, frozenset()))
+            if not line or codes == {"CNY"} and not (written and written != "CNY" and unheaded_currency(row_candidates)) or (
+                    "CNY" in codes and codes != {"CNY"} and written and not blank):
+                return None
+            if written and not blank and (written in codes or "" in codes and written != "CNY"):
+                return None
+            if written and not blank and "CNY" not in codes:
+                if first not in written_in_region:
+                    last = min((region[0] for region in currency_regions if region[0] > first), default=len(raw_rows) + 1)
+                    written_in_region[first] = {code for row in raw_rows[max(first - 1, header_no + 1):last - 1] if row for item in candidates.get("currency", ())
+                                                for code in _currency_codes(_simplified(_closed_spaces(_text(_value(row, item)))))} - {"CNY"}
+                if written_in_region[first] and ("" in codes or written_in_region[first] & codes):
+                    return None
+            return line, codes
+
+        def unheaded_currency(row_candidates):
+            return any(item.get("index") is not None and (item["index"] >= len(headers) or not _text(headers[item["index"]]))
+                       for item in (row_candidates or candidates).get("currency", ()))
         block_line = preamble_foreign_row
         codes_stated = _codes_stated(raw_rows[:preamble_end]) if preamble_end and exported_codes else set()
         named_line = preamble_withhold  # The nearest line above that keeps rows without a currency column from CNY.
@@ -18922,6 +19083,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         currency_reason = (f"表前第 {preamble_row} 行写明的币种与原列不一致，金额待核。"
                                            if preamble_row else money_format_reason(format_column)
                                            if format_column and cny_basis in BLANK_LIKE_CNY_BASES else None)
+                        if not currency_reason and currency_regions:
+                            blank = cny_basis in BLANK_LIKE_CNY_BASES
+                            if told := region_currency(index, "CNY", None, blank):
+                                question = _currency_question(told[0], raw_rows[told[0] - 1])
+                                currency_reason = f"原表第 {told[0]} 行写明的币种与原列不一致，金额待核。"
+                            elif cny_basis == BLANK_CURRENCY_CNY_BASIS and no_currency_written and sheet["path"] in named_foreign and not yuan_said:
+                                currency_reason = f"{named_foreign[sheet['path']]}写明非人民币币种，原表没有写币种，金额待核。"
                     elif preamble_withhold:
                         question = currency_questions.get(named_line)
                         currency_reason = f"原表第 {named_line} 行的币种说明不能确认为人民币，金额待核。"
@@ -18934,6 +19102,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             currency_reason = f"原表第 {named_line} 行的币种说明不能确认为人民币，金额待核。"
                     elif foreign_elsewhere:
                         currency_reason = f"同一上传的「{foreign_elsewhere}」写明或提到非人民币币种，金额待核。"
+                    elif told := region_currency(index):
+                        currency_reason, question = f"原表第 {told[0]} 行的币种说明不能确认为人民币，金额待核。", _currency_question(told[0], raw_rows[told[0] - 1])
+                    elif every_row_says:
+                        currency_reason = f"原表第 {every_row_says[0] + 1} 列每笔都写着非人民币币种，金额待核。"
+                    elif sheet["path"] in named_foreign and not yuan_said:
+                        currency_reason = f"{named_foreign[sheet['path']]}写明非人民币币种，原表没有写币种，金额待核。"
                     else:
                         currency_reason = None
                         defaulted.add(sheet["path"])
@@ -18961,6 +19135,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # Two foreign currencies contradict each other alike; a card's booked currency is told apart below.
                     question = currency_questions.get(block_line)
                     currency_reason = f"本段账号处写明的币种（{block_currency}）与原列不一致，金额待核。"
+                elif (currency_regions and result is not None and result["currency"] and not paired
+                      and not (parsed_details.get("currency_basis") or "").startswith((OPEN_CURRENCY_BASIS, FLAG_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5]))
+                      and (told := region_currency(index, result["currency"], row_candidates, parsed_details.get("currency_basis") in BLANK_LIKE_CNY_BASES))
+                      and not (sign_reading and _booked_amount(row, headers, row_candidates, declared_account_currency))):
+                    # 美元 above and CNY or HKD in the column; 外币 above goes with any foreign one.
+                    question = _currency_question(told[0], raw_rows[told[0] - 1])
+                    currency_reason = f"原表第 {told[0]} 行写明的币种与原列不一致，金额待核。"
+                elif (no_currency_written and result is not None and parsed_details.get("currency_basis") == BLANK_CURRENCY_CNY_BASIS
+                      and (small_table or every_row_says or sheet["path"] in named_foreign and not yuan_said)):
+                    question = _currency_question(small_table, raw_rows[small_table - 1]) if small_table else None
+                    currency_reason = (f"原表第 {small_table} 行写明的币种与原列不一致，金额待核。" if small_table
+                                       else f"原表第 {every_row_says[0] + 1} 列每笔都写着非人民币币种，金额待核。" if every_row_says
+                                       else f"{named_foreign[sheet['path']]}写明非人民币币种，原表没有写币种，金额待核。")
                 elif format_column:
                     currency_reason = money_format_reason(format_column)
                 else:
@@ -19724,12 +19911,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 needed[path] = (f"同一上传的「{names[other]}」写明或提到非人民币币种，金额待核。",
                                 _currency_question(notes[other], note_rows[other].get(notes[other]), names[other])
                                 if _block_currency_read() else None)
-            elif path in named_foreign:
-                needed[path] = (f"{named_foreign[path]}写明非人民币币种，原表没有写币种，金额待核。", None)
         yen_needed = {path: f"原表第 {row} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。"
                       for path in yen_signed if (row := _yen_note_row(note_rows[path], note_transactions[path]))}
         blank_needed = {path: (f"原表第 {row} 行写明的币种与原列不一致，金额待核。", _currency_question(row, note_rows[path].get(row)))
-                        for path in blank_read if (row := _closing_currency_row(note_rows[path], note_transactions[path]))}
+                        for path in blank_read if (row := _closing_currency_row(note_rows[path], note_transactions[path])
+                                                   or path in blank_columns and notes.get(path))}
         if needed or yen_needed or blank_needed:
             # Release this pass before the second one holds its own copy.
             plan["rows"].clear()

@@ -678,7 +678,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
-                                            structure_reading=structure_reading, long_numbers=long_numbers,
+                                            structure_reading=structure_reading, long_numbers=long_numbers, source_name=source_name,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
