@@ -39,12 +39,12 @@ _written_at = 0.0  # when the user's last write was answered
 _writing = ContextVar("foreground_write", default=False)  # this code answers a write of the user's
 _reading = ContextVar("foreground_read", default=False)  # this code answers a request that only reads
 _waits = {}  # threads of the user's writes that wait for the write lock -> (since when, whether it only reads)
-# Background work that holds the memory, None without one (``pages_beside``). ``brief``: on a small case, over in seconds,
-# which a request waits for; otherwise it takes minutes, and no read waits for it.
+# Background work that holds the memory, None without one (``pages_beside``). ``brief``: on a small case, over in seconds
+# as a rule, which a request waits for; otherwise it takes minutes, and no read waits for it.
 Work = namedtuple("Work", "thread case whole gives_way brief")
 work = None
-# How long a request waits for such work before it says so, and a write that the work gives way to.
-SOON, GIVING_WAY = 2.0, 7.0
+# How long a request waits for such work before it says so, a write that the work gives way to, and any for brief work.
+SOON, GIVING_WAY, BRIEF = 2.0, 7.0, 60.0
 _request = ContextVar("foreground_request", default=None)  # the request this code answers
 
 
@@ -148,9 +148,9 @@ def waited(owner, since):
     """A request has waited since then for the lock the thread ``owner`` holds: ``KeptWaiting`` once it is to say so.
     The time from which it waits for background work."""
     now = time.monotonic()
-    if work is None or work.brief or owner != work.thread or not (_reading.get() or work.whole):
+    if work is None or owner != work.thread or not (work.brief or work.whole or _reading.get()):
         return now
-    if now - since >= (GIVING_WAY if work.gives_way and not _reading.get() else SOON):
+    if now - since >= (BRIEF if work.brief else GIVING_WAY if work.gives_way and not _reading.get() else SOON):
         raise KeptWaiting(same=False)
     return since
 

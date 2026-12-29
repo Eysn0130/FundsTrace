@@ -717,7 +717,7 @@ def test_what_the_user_enters_in_the_last_round_is_saved_or_refused_whole(client
 
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_page_and_a_save_wait_for_work_on_a_small_case(client, database, monkeypatch, whole):
-    """Such work is over in seconds: nobody is told to try again, however slow the computer is."""
+    """Such work is over in seconds, also on a slow computer. The wait has an end all the same, and says why."""
     monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
     monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", ())
     monkeypatch.setattr(foreground, "SOON", 0.1)
@@ -731,21 +731,34 @@ def test_a_page_and_a_save_wait_for_work_on_a_small_case(client, database, monke
             assert go.wait(120)
 
     def asks(method, path):
-        with foreground.request(method, path), database._lock:
-            found[method] = True
+        try:
+            with foreground.request(method, path), database._lock:
+                found[method] = "answered"
+        except foreground.KeptWaiting as error:
+            found[method] = error.status_code, error.detail
     worker = threading.Thread(target=works, daemon=True)
     worker.start()
     assert there.wait(60) and foreground.work.brief
-    asking = [threading.Thread(target=asks, args=request, daemon=True) for request in (
-        ("GET", f"/api/v1/cases/{cid}/flows"), ("POST", "/api/main-accounts"))]
-    for thread in asking:
-        thread.start()
+
+    def both():
+        asking = [threading.Thread(target=asks, args=request, daemon=True) for request in (
+            ("GET", f"/api/v1/cases/{cid}/flows"), ("POST", "/api/main-accounts"))]
+        for thread in asking:
+            thread.start()
+        return asking
+    with monkeypatch.context() as short:
+        short.setattr(foreground, "BRIEF", 0.5)
+        for thread in both():
+            thread.join(30)
+        assert found == dict.fromkeys(("GET", "POST"), (409, "后台正在核对流水，请稍后再试。"))
+    found.clear()
+    asking = both()
     time.sleep(1.0)
     assert not found and all(thread.is_alive() for thread in asking)
     go.set()
     for thread in (worker, *asking):
         thread.join(60)
-    assert set(found) == {"GET", "POST"} and foreground.work is None
+    assert found == {"GET": "answered", "POST": "answered"} and foreground.work is None
 
 
 def test_a_write_that_has_begun_is_not_refused(client, database, monkeypatch, held):

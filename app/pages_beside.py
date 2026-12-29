@@ -10,7 +10,8 @@ a page used to wait for the work, half an hour on a case of 108 files. Now no re
   dropped with the commit of the derivation, however the work ends, and once anything else has written to the case.
 - Any other guarded read of such a case says at once that the case is being recalculated (``foreground.KeptWaiting``).
 - So does, after a moment, a read of any case that finds the writers' lock taken by the work (``db._WritersLock``).
-  Work on a small case, one the opening would derive, is over in seconds: whoever finds the lock taken by it waits.
+  Work on a small case, one the opening would derive, is over in seconds: whoever finds the lock taken by it waits,
+  and is told so only after a minute.
 
 A canvas is saved beside the derivation. Anything else a user writes makes it give way, or, once it does not any more,
 is refused in the same words before any of it is written, and the page keeps what was entered. Imports and restores wait.
