@@ -2028,8 +2028,7 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step["answer"] = {"open": False, "mark": _mark(judgment), "row_ids": [str(flow) for flow in judgment["chosen"] if flow != int(anchor_id)]}
         elif decision["status"] == "pending" and (judgment or requests[direction]["pending_reason"]):
             step["answer"] = {"open": True, "mark": _mark(judgment)}
-        if (direction == "target" and not judgment and decision["status"] == "pending"
-                and requests[direction]["origin"] == "user"):
+        if direction == "target" and not judgment and decision["status"] == "pending":
             from .decisions import trace_route
             if bounds := trace_route.conditional_range(case_id, int(anchor_id), decision["rule"]):
                 step.update(conditional_range=True, row_ids=bounds["row_ids"], proof=bounds["proof"])

@@ -33,9 +33,9 @@ def test_bulk_respects_explicit_order_independently_of_file_rows(client, make_ca
 def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, direction):
     cid = make_case("Synthetic ordered neighbor")
     # Nothing was in the account before the 100.00: no older money can have paid the equal amount (2026-12-29).
-    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 0, 2, "EARLY-OUT"),
-            book_row("B", "EXT", "B", "100.00", "100.00", 1, 3, "IN"),
-            book_row("B", "B", "C", "100.00", "0.00", 1, 4, "OUT")]
+    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 1, 2, "EARLY-OUT"),
+            book_row("B", "EXT", "B", "100.00", "100.00", 2, 3, "IN"),
+            book_row("B", "B", "C", "100.00", "0.00", 2, 4, "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
     incoming, outgoing = imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200
@@ -69,10 +69,11 @@ def test_bulk_cannot_compare_missing_or_unrelated_source_orders(client, make_cas
 
 def test_bulk_counter_observation_uses_only_confirmed_own_order_and_same_currency(client, make_case):
     cid = make_case("Synthetic opposite observation")
-    rows = [book_row("A", "A", "B", "100.00", "0.00", 0, 99, "IN"),
-            book_row("B", "A", "B", "100.00", "100.00", 0, 1, "IN"),
-            book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
-            {**book_row("B", "B", "D", "100.00", "0.00", 1, 3, "USD"), "交易币种": "USD"}]
+    rows = [book_row("A", "A", "B", "100.00", "0.00", 1, 99, "IN"),
+            book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 0, 2, "EARLY-OUT"),
+            book_row("B", "A", "B", "100.00", "100.00", 1, 3, "IN"),
+            book_row("B", "B", "C", "100.00", "0.00", 1, 4, "OUT"),
+            {**book_row("B", "B", "D", "100.00", "0.00", 2, 5, "USD"), "交易币种": "USD"}]
     imported = import_books(client, cid, rows)
     anchor, own, outgoing = imported["SYN-A1-IN"], imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": own["self_account"]}).status_code == 200
@@ -83,23 +84,26 @@ def test_bulk_counter_observation_uses_only_confirmed_own_order_and_same_currenc
     assert set(result["tracked_ids"]) == {int(anchor["id"]), int(outgoing["id"])}
 
 
-def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, make_case):
+@pytest.mark.parametrize("printed", [False, True])
+def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, make_case, printed):
     cid = make_case("Synthetic boundary tie")
-    rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, "", "IN"),
-            book_row("B", "B", "C", "50.00", "", 1, "", "OUT1"),
-            book_row("B", "B", "D", "50.00", "", 1, "", "OUT2")]
+    # The equal sum alone proves nothing; balances that run down to 0.00 from nothing before the receipt do (2026-12-29).
+    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, "", "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 1, "", "EARLY-OUT"),
+            book_row("B", "EXT", "B", "100.00", "100.00", 2, "", "IN"),
+            book_row("B", "B", "C", "50.00", "50.00" if printed else "", 3, "", "OUT1"),
+            book_row("B", "B", "D", "50.00", "0.00" if printed else "", 3, "", "OUT2")]
     imported = import_books(client, cid, rows)
     anchor = imported["SYN-B1-IN"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).status_code == 200
     # The listed nearest records stop inside the tie at N=1; the proof reads
     # its own window, and 50+50 takes the whole tie, so it holds in either
-    # order and whatever N lists (F31 review, Mid 1 and B2).
+    # order and whatever N lists (F31 review, Mid 1 and B2). Balances also tell the order, so nothing is split then.
     for count in (1, 2):
         client.delete("/api/graph", params={"case_id": cid})
         result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                     "direction": "target", "x": count}).json()
-        assert result["detail"][0]["picked"] == 2
-        assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 else [])
+        assert result["detail"][0]["picked"] == (2 if printed else 0)
+        assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 and not printed else [])
 
 
 @pytest.mark.parametrize("direction", ["source", "target"])

@@ -8761,7 +8761,7 @@ function renderSuggestions(rows) {
     // A range draws nothing, and its payments may lie past the rows loaded here: only one filtered away hides it.
     const inView = id => visible.has(String(id)) || reviewedRange && selection.mode !== (role === 'target' ? 'source' : 'target')
       && !selection.data.rows.some(row => String(row.id) === String(id));
-    const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
+    const proof = (step?.status === 'proven' && !step.withdrawn || reviewedRange) && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(inView) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
       ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>'
@@ -8772,6 +8772,9 @@ function renderSuggestions(rows) {
     const grade = proof && Number.isInteger(proof.score) && proof.sentence
       ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : proof.grade === 'balance_range' ? '区间已核实程度' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
       : '';
+    // An automatic step that stays open is not drawn and may have no dot: it is said here, or nowhere.
+    const open = step?.origin === 'auto' && step.status === 'pending' && !grade && !refusal && !withdrawn
+      ? `<p class="sg-step-proof">自动追踪未能认定本笔的${role === 'source' ? '来源' : '去向'}，未画上图，待核。</p>` : '';
     const share = (row, currency) =>
       `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, currency)} 至 ${moneyHtml(row.upper, currency)}</p>`;
     const later = proof && step.later ? '<p class="sg-step-proof">之后的支出：</p>' + step.later.allocations.map(row => share(row, step.later.currency)).join('') : '';
@@ -8793,7 +8796,7 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${open}${grade}${allocations}${observed}${list || (refusal || withdrawn || open || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
         step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)

@@ -358,6 +358,21 @@ test('a drawn payment names the later ones that hold a part of the receipt, and 
   assert.match(h.element('ctxSuggest').innerHTML, /再往后的支出与本笔无关/);
 });
 
+test('an automatic step that stays open says so in its review, or states its range though it was taken off the canvas', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'pending',rule:'several_exact_amounts',origin:'auto'}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /自动追踪未能认定本笔的去向，未画上图，待核。/);
+
+  const other = harness(), part = result();
+  part.review.trace_steps = [{direction:'target',status:'pending',rule:'balance_share',origin:'auto',withdrawn:'balance_share',
+    conditional_range:true,row_ids:['13'],proof:{grade:'balance_range',score:95,sentence:'至少一部分来自本笔入账。',currency:'CNY',
+      allocations:[{flow_id:'13',lower:'95.00',upper:'100.00',source_row:5}]}}];
+  await opened(other, part);
+  assert.match(other.element('ctxSuggest').innerHTML, /原第 5 行 · 本笔可分配 .*95\.00.*100\.00/);
+  assert.doesNotMatch(other.element('ctxSuggest').innerHTML, /自动追踪未能认定/);
+});
+
 test('screening out an anchor hides the aggregate judgment while source mode alone keeps it', async () => {
   const h = harness(), data = result();
   data.suggestions.sources[0].anchor_ids = ['12', '14'];

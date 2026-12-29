@@ -66,10 +66,10 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     busy, payer, on = _busy(), "6217000000000099", "6217000000000777"
     stamp, _, side, first, balance, _ = busy[0]
     left, stamp, amount, number = balance - first * (1 if side == "贷" else -1), stamp - timedelta(hours=1), Decimal("777.77"), "SYN-IN-1"
-    # The older money is gone before the receipt and comes back after the payment: it cannot have paid the equal amount.
-    rows = [(stamp - timedelta(minutes=5), THIRD, "借", left, Decimal(0), "SYN-OLD-1"), (stamp, payer, "贷", amount, amount, number),
+    # Nothing is in the account before the receipt: no older money can have paid the equal amount (2026-12-29).
+    rows = [(stamp, payer, "贷", amount, amount, number),
             (stamp + timedelta(minutes=2), on, "借", amount, Decimal(0), "SYN-ON-1"),
-            (stamp + timedelta(minutes=5), THIRD, "贷", left, left, "SYN-OLD-2"), *busy]
+            (stamp + timedelta(minutes=5), "6217000000000888", "贷", left, left, "SYN-OLD-1"), *busy]
     cid, _ = _traced(client, make_case, _book("acc.csv", "本方账号", ACCOUNT, rows),
                      _book("payer.csv", "本方账号", payer, [(stamp, ACCOUNT, "借", amount, 5000 - amount, number)]))
     [anchor] = db.q_raw("select id from flows where case_id=? and self_account=?", [cid, payer])

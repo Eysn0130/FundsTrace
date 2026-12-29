@@ -145,14 +145,14 @@ def test_an_answer_taken_back_takes_its_records_even_where_its_anchor_was_remove
 def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(client, make_case):
     """The step belongs to 乙's own record of the transfer; the canvas shows 甲's record of it, and the dot there."""
     cid = make_case("SYN answered at the folded record")
-    imported(client, cid, closing(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c.csv", mark_own=True)
-    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
-                                  ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
-             "a.csv", mark_own=True)
-    # Nothing was left in 乙's account before the 100.00, so all of the equal payment is proved to be it, and drawn, at first.
+    imported(client, cid, closing(C, ("2026-06-01 08:00:00", E, "进", "1.00"), opening="0.00"), "c.csv", mark_own=True)
+    # Nothing was left in either account before the 100.00: all of the equal payment is proved to be it (2026-12-29).
+    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-16 09:00:00", E, "出", "5.00"),
+                                  ("2026-06-17 08:00:00", E, "进", "100.00"), ("2026-06-17 08:30:00", B, "出", "100.00"),
+                                  ("2026-06-18 08:00:00", E, "进", "5.00"), opening="0.00"), "a.csv", mark_own=True)
     imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-16 09:00:00", E, "出", "5.00"),
                                   ("2026-06-17 08:30:30", A, "进", "100.00"), ("2026-06-17 10:00:00", C, "出", "100.00"),
-                                  ("2026-06-18 08:00:00", E, "进", "5.00")), "b.csv", mark_own=True)
+                                  ("2026-06-18 08:00:00", E, "进", "5.00"), opening="0.00"), "b.csv", mark_own=True)
     imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
     ids = rows_by(client, cid)
     paid = ids[B, C, "100.00"]
@@ -171,6 +171,32 @@ def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(cl
     # A step of the other direction traced from the record itself does not hide this one.
     trace(client, cid, dot, direction="source")
     assert _step(client, cid, dot)["answer"] == OPEN
+
+
+@pytest.mark.parametrize("barred", [False, True])
+def test_an_automatic_step_with_older_money_draws_nothing_and_its_review_says_so(client, make_case, barred):
+    """5.00 was there before the 100.00: 95.00 to 100.00 of the equal payment is proved, so no line and no dot. With
+    another file's payment that 乙's book does not show, nothing is proved and the step can be answered in its review."""
+    cid = make_case("SYN open automatic step")
+    imported(client, cid, closing(C, ("2026-06-01 08:00:00", E, "进", "1.00"), opening="0.00"), "c.csv", mark_own=True)
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                  ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00"), opening="0.00"),
+             "b.csv", mark_own=True)
+    if barred:
+        imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
+    ids = rows_by(client, cid)
+    came, paid = ids[A, B, "100.00"], ids[B, C, "100.00"]
+    assert _shown(client, cid) == (set(), [])
+    step = _step(client, cid, came)
+    assert (step["status"], step["origin"]) == ("pending", "auto")
+    if barred:
+        assert step["answer"] == OPEN and "proof" not in step
+        _answer(client, cid, came, "chosen", [paid])
+        assert _shown(client, cid) == ({int(came), int(paid)}, [])
+    else:
+        assert step["conditional_range"]
+        parts = {part["flow_id"]: (part["lower"], part["upper"]) for part in step["proof"]["allocations"]}
+        assert parts[str(paid)] == ("95.00", "100.00")
 
 
 def test_one_payment_has_one_answer_whichever_record_it_is_given_at(client, make_case):

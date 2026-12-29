@@ -201,7 +201,7 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     trace(client, cid, anchor)
     step = _step(client, cid, anchor)
     if after:  # 199.00, 249.00, then 59.00: all of it was there until the move.
-        assert step == {**_UNTIL, "until": "2026-05-19 10:30:00"}
+        assert _kept(client, cid, anchor) == {**_UNTIL, "until": "2026-05-19 10:30:00"}
     else:  # 190.00 left out of 199.00, as in any debit of another amount: how much of the 100.00 went is not told.
         assert step["rule"] == "no_exact_amount"
         assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
@@ -501,7 +501,7 @@ def test_the_answer_is_named_kept_in_a_package_and_open_to_the_user(client, make
     imported(client, cid, _waiting(("2026-08-01 10:30:00", "4.00", "CNY"), ("2026-08-01 10:40:00", "4.00", "CNY")), "later.csv")
     restored = restored_from(client, cid)
     moved = rows_by(client, restored)[B, A, "100.00"]
-    assert _kept(client, cid, anchor) == _step(client, restored, moved) == _UNTIL
+    assert _kept(client, cid, anchor) == _kept(client, restored, moved) == _UNTIL
     assert not graph(client, restored)["trace_pending"]
     # The user may still say where the money went; the answer is kept as theirs.
     chosen = rows_by(client, cid)[A, D, "120.00"]
