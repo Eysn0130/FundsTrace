@@ -386,3 +386,76 @@ six withheld and zero stale releases. Drift, missed evidence,
 timing failures, wrong sources or an altered negative case block
 qualification. Do not select a different corpus if a run fails.
 Retain the serial reference and discard all transient state on rollback.
+
+### V6 implementation and readback contract
+
+The [Rust controller](batch/src/lib.rs) accepts only a three-input group
+whose complete order was bound to the caller before dispatch. It emits
+one request at a time. The reference uses three singleton requests.
+The packed arm issues one native array. The original M22 worker still
+tokenizes every input and enforces the total. A byte precheck cannot
+override a tokenizer refusal. The pinned model, b12548 CPU flags, slot,
+memory guard, scheduler and index priority remain unchanged.
+
+The [private child](batch/src/main.rs) checks its own bytes, one current
+process generation, the serial uncached supervisor, its actual adapter
+and the model process under the same test parent. M22 verifies the
+loopback listener around native calls. Both source and query scopes
+enter the registration, including their separate sessions. Its
+permission digest binds the source bytes, source response, ordered
+groups, role, issuance, expiry, controller boot, runtime, model,
+worker and executable hashes. It carries no user authority. The
+maximum registration lifetime is 300 seconds. Every group also has
+one 240-second budget across all of its dispatches. Bad responses
+invalidate the current group. Revocation drops pending proofs.
+Reopening requires a fresh registration. Receipts contain no
+retrieval or business verdict cache.
+
+The [runner](lookup_box.py) mounts the fixed adapter, host, model,
+server, manifest, documents and questions in a private Linux namespace.
+It excludes the generator, scoring procedure and oracle. The
+[host](lookup_v6.py) retains vectors only in memory for authorized work.
+The source index lasts for one arm. Before release the host and Rust
+both check each lexical vector digest and the worker budget. The host
+compares cosine ranks with distances on normalized rows, rejects ties,
+rereads all originals and withholds group 25 before ranking. It records
+only counts and digests of withdrawn queries. The [reader](lookup_readback.py)
+separately verifies dispatch and source coverage, grant scope, exact
+rank permutations, independent citations, physical process continuity,
+costs and withdrawal. It compares the two modes within each direction
+and repeated modes across directions. A different losing order, token
+count or vector byte is retained as drift even if every top hit agrees.
+
+The initial offline lock SHA-256 is
+`3700de99fd9c8b4a9ac85255200d04ef20a7de6f97cbf17819266d518b237461`.
+Only the local package name differs from the interoperability lock.
+The [input](test_lookup_v6.py) and [readback](test_lookup_readback.py)
+controls passed 13 synthetic checks. These include changed caller,
+duplicates, ordering, late and overlapping work, ambiguous ranks,
+a changed winner, a changed losing rank, altered coordinates and
+revocation. At this source checkpoint Rust compilation and live
+coverage remain pending behind the ordered CPU trials. No timing,
+qualification or calibration claim follows from these tests.
+
+Use the isolated Rust 1.91.1 Linux toolchain, an empty private target
+and one build job while no model trial is active.
+
+```sh
+export CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR="$R/ft25/batch-target-1"
+m="$P/ft25/batch/Cargo.toml"
+cargo fmt --manifest-path "$m" --check
+cargo test --locked --offline --release --manifest-path "$m"
+cargo clippy --locked --offline --release --manifest-path "$m" --all-targets -- -D warnings
+cargo build --locked --offline --release --manifest-path "$m"
+sha256sum "$CARGO_TARGET_DIR/release/ft25-batch"
+python3 -B "$P/ft25/test_lookup_v6.py"
+python3 -B "$P/ft25/test_lookup_readback.py"
+```
+
+Before live use, freeze the approved release digest, confirm an
+independent clean build and record the capture revision. Keep that
+revision and the measured binary unchanged through all four positions.
+On failure preserve the directory and stop the series. No retry,
+alternate data, release of a partial group or model switch is allowed.
+To roll back, omit the new controller and use the original source
+reader and serial scheduler with fresh leases.

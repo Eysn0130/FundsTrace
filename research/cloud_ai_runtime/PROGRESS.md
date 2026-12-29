@@ -25,6 +25,24 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M53 Bind source and query sessions in the opt-in lookup controller
+Verified parent 8e4085354b025aa072a9cef6fa719151caef6cee.
+M43 packed AB active. Window reached ten chats and eight tools.
+Do not compile, refresh the probe or run another model during V4.
+Next check stamp, meter and original observer after each position.
+Publish with trial_public.py or, only on an actual bounded refusal,
+cut_trial.py. Continue the registered packed AB, spread AB, spread BA,
+packed BA sequence. Preserve the M28 cut and original observer error.
+Peer 9bd04c1a44c9dbbc0cb4650a777e71771b60f58b handoff unchanged.
+M51 frozen. See ft25/KNOWLEDGE.md for the separate V6 Rust crate,
+lookup_box.py, lookup_v6.py and lookup_readback.py. Offline lock and
+format verified. Thirteen Python controls passed. Rust compilation,
+Clippy, independent clean builds, binary commitment and all V6
+measurements pending. First build in a fresh batch-target-1 while idle.
+Do not touch the M22, M27 or M43 binaries. V5, Lite, M22 reverse mixed,
+profiles, faults, pilot and fresh published commitment before scoring
+still pending. Process-cold lookup campaign follows earlier campaigns.
+
 ### M52 Close the two mixed orders and retain the missing reply
 Verified parent b48080a7fb67517d2f6bbc12c2b4beb52a5cdac0.
 M28 at 914880643fb1dcfe8786678d87a712ca79fc9f50 and M22 unchanged.
