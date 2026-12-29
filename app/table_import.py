@@ -8808,7 +8808,7 @@ def _historical_time(value, *, compact_dated_clock=False):
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
         except ValueError:
             return None
-    if table_structure_reading.exported_codes():
+    if table_structure_reading.day_before_clock():
         # 2024年1月1日12:05:03 is the 1st at noon, never the 11th; 2024-1-112:05 says neither and is not read.
         raw = re.sub(r"日(?=\d)", " ", raw)
         if ":" in raw and table_time_formats.day_is_open(raw):
@@ -16963,7 +16963,9 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     # A saved session of a closed bank layout replays by that layout's own
     # profile, which keeps F84 and F85 with the amount-sign reading.
     fixed = ordinary and table_structure_reading.fixes_headings(_structure_reading) and bool(enabled or options.get("_amount_sign"))
-    with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading), long_number_reading.reading(_long_numbers),
+    # Recorded with the amount-sign reading, so by the profiles it reads alone.
+    days = bool(options.get("_amount_sign")) and profile in SOURCE_LEDGER_PROFILES | CSV_DIRECT_ORIGINAL_PROFILES
+    with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading, days), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
           pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)

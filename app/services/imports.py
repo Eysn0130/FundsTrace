@@ -4609,8 +4609,8 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    # Every version so far paired its times by the oldest rules (table_import._time): another reading is another version.
-    with table_structure_reading.reading(False):
+    # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
+    with table_structure_reading.reading(False, days=True):
         return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 

@@ -29,9 +29,13 @@ def test_a_kept_cell_is_read_after_its_import_as_by_it(cell, read):
 
 
 def test_a_parse_decides_for_itself_how_it_reads():
-    for version in (False, 14):  # A closed bank layout, and the replay of an earlier version.
+    for version in (False, 14):  # A layout outside the reading as up to amount-sign reading 28, and an earlier replay.
         with table_structure_reading.reading(version):
             assert table_import._time("2026年3月2日10:00:00") == datetime(2026, 3, 21)
+    # Such a layout since then; an earlier version of the structure reading is replayed as it was all the same.
+    for version, day in ((False, datetime(2026, 3, 2, 10)), (14, datetime(2026, 3, 21))):
+        with table_structure_reading.reading(version, days=True):
+            assert table_import._time("2026年3月2日10:00:00") == day
     assert not table_structure_reading.parsing()
 
 

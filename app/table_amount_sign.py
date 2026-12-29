@@ -118,10 +118,13 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
 # stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
 # 28: so does a return whose payment is made again after it, though the like round could be one printed twice.
-VERSION = 28
+# 29: a closed bank layout, a layout the user confirmed and the strict pairing read a day apart from the clock right behind
+# it, as an ordinary table does since table-structure-reading-v15 (table_structure_reading.day_before_clock):
+# 2026年3月2日10:00:00 was booked on the 21st at midnight; 2026-3-112:05, the 1st or the 11th, has no time and waits.
+VERSION = 29
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v28"
+READING = "amount-sign-reading-v29"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -135,7 +138,8 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28"))
+                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
+                             "amount-sign-reading-v29"))
 
 
 def session_read(request):
@@ -262,6 +266,12 @@ CURRENCY_FIELD = "canonical_currency"
 # an upload of several tables keeps the headings of one, and the case-wide pairing asks each table's own.
 BALANCE_ASIDE_FIELD = "source_balance_aside"
 _ASIDE_SINCE = 17
+
+
+def reads_days(readings):
+    """Whether a source with these recorded readings read a day apart from the clock right behind it, in any layout."""
+    found = re.fullmatch(r"amount-sign-reading-v([0-9]+)", str((readings or {}).get(RECEIPT_KEY) or ""))
+    return bool(found) and int(found[1]) >= 29
 
 
 def tells_balances_aside(readings_json):
