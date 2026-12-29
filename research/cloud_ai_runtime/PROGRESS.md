@@ -1,0 +1,125 @@
+# Isolated runtime research
+
+## M0 · 2026-12-29 UTC
+
+MAIN 5 started with a clean single-branch clone of Eysn0130/FundsTrace.
+HEAD, origin/codex/cloud-ai-runtime and the independently queried remote
+refs/heads/main all matched bdb6ea4567e3e54f00f3291c40e76a43e4cfded3.
+The first child on this branch records the plan. No product code has changed.
+The candidate remains unqualified. No benchmark, formal review or acceptance has run.
+
+Build a callable opt-in Rust runtime with a standalone manifest, lockfile, adapters,
+fixtures and drivers. Reduce wall time and resource cost per correctly settled
+task while protecting foreground responsiveness, fairness and correctness.
+Keep the original path callable for rollback. Prove dispatch and actual execution
+with job, worker, backend and completion receipts linked to verified readback.
+
+Only this directory is writable in Git. Keep tools, targets, weights, logs and
+temporary data outside the checkout on this isolated VM. Use owned processes,
+synthetic inputs and private loopback services only. No live instance, private
+records, sealed questions, remote inference or delegated engineering. Stop if
+the client model lock cannot be retained. Product models serve only as subjects.
+Leave ledger, retrieval, decisions, UI, native code, prompts, flags, calibration,
+CI and delivery untouched. Normal pushes to the dedicated branch only. Verify
+full diff, untracked files, privacy and remote SHA. Keep a local recovery bundle
+if blocked. Independent final review remains outstanding under single-owner scope.
+
+Read the root and applicable app and desktop AGENTS, CONTRIBUTING and docs
+on decision-acceptance, money-contract, source-boundaries and desktop-delivery
+at the frozen commit. Linux synthetic evidence cannot qualify Windows delivery,
+hardware acceleration or business use.
+
+## Acquisition and observed capacity
+
+Linux x86_64, cgroup cpu.max 400000/100000 despite nproc 5, memory.max
+17179869184 bytes, about 30 GiB free at entry. No visible NVIDIA or DRM device.
+Git 2.56.1, curl, sha256sum, g++ and Python 3.12.14 available. Rust, Cargo,
+CMake, llama-server, dsh and Python 3.11 absent from PATH. Node 24.22.3
+matches the Harness version string. Verify distribution and npm 11.19.1,
+provision Python 3.11 and isolated Rust, and respect separate project pins.
+
+The authoritative per-file revisions, byte lengths and SHA-256 values are in
+desktop/model-manifest.json (SHA-256
+1b7f618708210a99dfe05e1b5369bb1119e71201f8d38149c7ac873d739195d9).
+Each huggingface source returned HTTP 206 and GGUF for bytes 0–3.
+No full weight verified yet. Stage serially, check publication and licenses,
+verify complete sizes and hashes before promotion, retain provenance and
+discard only owned failed temporaries. Never redistribute artifacts.
+
+| Role | Manifest ID | Bytes |
+| --- | --- | ---: |
+| First judge | d1-2b | 1099629888 |
+| Independent first judge | d3-nano | 2552358496 |
+| Blind review and foreground | qwen35-9b | 5680522464 |
+| Retrieval and index | qwen3-embedding-06b | 639150592 |
+
+desktop/llama-runtime.json (SHA-256
+198fd172a526b10e3d7f22ffc0ba8f095b47a5e7207e599f2569d590aacefa9b)
+pins Windows Vulkan b12548. For CPU use the ggml-org/llama.cpp GitHub
+release b12548 asset llama-b12548-bin-ubuntu-x64.tar.gz. Release API
+metadata and a separate streamed download agreed on 23009747 bytes and
+SHA-256 e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4.
+Probe discarded the stream. Reverify on staging and check executable identity,
+dependencies and notices. No jobs left running or failed transfers to resume.
+
+## Baseline contracts to exercise
+
+- Trace app/services/model_runtime.py and desktop_model_trial.py through
+  real /v1/systemone. Give each judge identical complete evidence, typed
+  choices, full probability keys and server confidence. Check integer zero
+  output tokens, input usage and request digest. Context and first batch
+  and microbatch are 8192. Measure judge latency separately from decode.
+- Test D3 compatibility and fail closed on unknown or changed contracts.
+  Binary 90/10 gives about 0.531 normalized entropy confidence on b12548
+  versus possible 0.9 top probability on vLLM. Never transfer thresholds.
+- Trace official_review_wire.py, agent_model.py and inference_slot.py.
+  Use desktop/harness/runtime lock and reviewed inputs for real
+  @deepseek-ai/dsh 0.2.3-alpha.4 at da0d9842537f4ce472691d53ad9467eaa5a0b0a8.
+  Audit CLI, policy, grants, readback and knowledge/home-bridge.mjs.
+  Keep blind review independent of prior answers. Preserve deadlines
+  (first pair 180s, review 360s, decision 1800s, turn 240s, final 180s),
+  16384 review budget, 32768 agent context and four answer threads.
+  Test streaming tool calls and knowledge embeddings with separate scoped
+  routes and keys, last pooling and 2048 embedding batch.
+- Preserve single slot, offline loopback, disabled RAM prompt cache,
+  32 checkpoints, explicit CPU settings and the 24 GiB group split.
+  Check request-level reuse only after successful same-scope completion.
+  Foreground interrupts review, interactive lookup outranks indexing.
+  Verify grace periods and retries against source before benchmarking.
+
+## Execution and acceptance
+
+1. Freeze deterministic source-first synthetic truth, inputs, denominators
+   and baseline outcomes before optimization. Independently recompute and
+   seal fresh holdout labels outside model and candidate access until scoring.
+   Exercise import columns, mirror folds and tracing with every competitor,
+   reversals, near misses, abstentions, gate boundaries and large amounts.
+   Track original IDs, sources, precision, unknowns and exact per-currency
+   decimal or scaled integer totals. No omissions, duplicates, wrong folds,
+   wrong adoptions, lost evidence, silent truncation or gate drift.
+   Separate proposals, verification and settlement. Require applicable unseen
+   calibration and same-case/source/revision readback before adoption.
+   Requalify changed contracts independently. Keep unresolved cases in totals.
+2. Implement serial reference, resource admission, warm eviction and optional
+   bounded paired CPU workers. Test fair queues by scope, session ownership,
+   unchanged authorized prefixes, cancellation, crashes, timeouts, safe retry,
+   process cleanup and stale writes. Exercise fresh and reused long dialogues,
+   case A-B-A, switching, rebind, withdrawal, revocation, citations, plugin,
+   Skills and MCP responses. Enforce one evidence call per turn, no leakage
+   or unauthorized calls. Recheck authority at use and before readback.
+3. Repeat identical cold and warm workloads. Break down queue, process load,
+   preparation, prefill, first token, decode, tools and verified readback.
+   Report P50/P95, tokens, actual prefix hits, reloads, RSS, available GPU
+   metrics, per-scope waits, timeouts, successful and correct settlements
+   per time. Retain initial failures, reroutes and regressions. Compare
+   end-to-end outcomes before claiming gains.
+4. Pin primary sources and ablate viable current llama.cpp builds, slots,
+   continuous batching, threads and NUMA, mmap and loading, offload, Flash
+   Attention, KV precision, prefix reuse, paged attention, prefill scheduling,
+   generative speculation and embedding batches. Check mistral.rs, vLLM,
+   SGLang, ONNX Runtime, MLX, TensorRT-LLM, ik_llama.cpp, KTransformers,
+   Niko1221/Strata, jesdga95/basalt, simplexai-labs/PolyStrata and
+   mw00/project-maya against exact architectures, wire semantics, hardware
+   and deployment. Run feasible options separately and document exclusions.
+   Deliver measured desktop guidance, optional concurrency, fallback,
+   integration handoff and a separate Windows and GPU validation plan.
