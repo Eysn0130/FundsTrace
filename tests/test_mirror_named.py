@@ -296,7 +296,7 @@ def test_the_only_receipt_on_a_clock_that_runs_behind_waits(client, make_case):
 # lies in the sum. Three transfers were made, and two rows of A and one of B are seen.
 SUM = ("10:00:20", "出", "", "4000.00")
 INNER = "6222000099990077"  # An inner account of the bank, which nothing in the case explains.
-MONTH = ("2041-02-05 09:00:00", "进", SHOP, "2.00")
+MONTH = ("2041-02-11 09:00:00", "进", SHOP, "2.00")
 SUMS = {
     "same-minute": [_a(BLANK, SUM), _book(B, "", GOT)],
     "two-hours-before": [_a(_at(SUM, "08:00:00"), BLANK), _book(B, "", GOT)],
@@ -330,7 +330,7 @@ def test_a_book_that_holds_transfers_in_sums_proves_nothing(client, make_case, m
 @pytest.mark.parametrize("members", [
     # The larger row says whose it is, went the other way, stands two days away, or is smaller.
     [_a(BLANK, (*SUM[:2], D, SUM[3])), _book(B, "", GOT), _book(D, "")],
-    [_a((SUM[0], "进", "", SUM[3]), BLANK), _book(B, "", GOT)],
+    [_a(BLANK, (SUM[0], "进", "", SUM[3])), _book(B, "", GOT)],
     [_a(BLANK, _at(SUM, "2041-03-17 10:00:00")), _book(B, "", GOT)],
     [_a(BLANK, (*SUM[:3], "299.00")), _book(B, "", GOT)],
     # D's payment of a month earlier has its row in the named book.
