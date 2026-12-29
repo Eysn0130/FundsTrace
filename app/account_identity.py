@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v7``).
+"""Which identifiers name one ledger (``ledger-identity-v8``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -49,7 +49,7 @@ from . import account_keys, balance_chain, counterparty
 #     numbers are one account only where neither pays the other nor has a row of its own (``_joined``).
 # v7 (2026-12-28; v6 was a candidate that did not join): records that stay apart part a leg, they do not keep all its records apart (``ledger_parts``). Midnight is
 #     a day however written, and the balances around a day or a minute tell one posting from two (``_two_within``).
-POLICY = "ledger-identity-v7"
+POLICY = "ledger-identity-v8"
 
 
 class Bar(NamedTuple):
@@ -137,7 +137,9 @@ RENUMBERED_BALANCES = 20
 # the other with a sequence (``_related``), or some rows have to be what the holder pays.
 CONTAINED_BALANCES = 11
 # Hours of the day at which the holder pays amounts that do not return, and days with two of them. A batch debits a
-# fee, a loan or an insurance once a day, and what is swept leaves the balance it left before.
+# fee, a loan or an insurance once a day, and what is swept leaves the balance it left before. A script pays from two
+# accounts in one second at any hour, so the hours count only where ``PAID_PARTIES`` are paid or one number the bank
+# issued stands in both: a couple counted once has no question, and nobody could take it apart (2026-12-29).
 OWN_HOURS, OWN_DAYS = 5, 3
 # Or this many amounts that do not return (``_amounts``: at most ``PARTY_AMOUNTS`` of one counterparty), paid to this
 # many counterparties: fees, two loans paid down and a sweep, all a batch may debit two accounts alike, reach fewer.
@@ -633,6 +635,12 @@ def _rows_show(legs, spread=False):
                  min(map(len, sides)), min(credits, len(legs) - credits))
 
 
+def _one_number(alike, sides):
+    """Whether two exports write one number the bank issued (``issued_numbers``) on a leg both state."""
+    issued = set.intersection(*(issued_numbers((leg.clock[1], leg.direction, (leg.serial or "").strip()) for leg in side) for side in sides))
+    return any((leg.serial or "").strip() in issued for leg in alike)
+
+
 def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False):
     """What two exports show that state one book row for row: ``(the bar they meet or None, counts, what the
     rows both state show)``.
@@ -681,7 +689,8 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False):
             bars.append(("flat", every, WHOLE_FLAT))
     met = next(((name, held) for name, held, bar in bars if all(map(ge, held, bar))), (None, every))
     if (not met[0] and not renumbered and not all(only) and moving and not bare and min(balances, carried) >= CONTAINED_BALANCES
-            and (related or all(map(ge, own, (OWN_HOURS, OWN_DAYS))) or all(map(ge, _paid(legs), (PAID_AMOUNTS, PAID_PARTIES))))):
+            and (related or all(map(ge, own, (OWN_HOURS, OWN_DAYS))) and (len(_sides(legs)[1]) >= PAID_PARTIES or _one_number(legs, sides))
+                 or all(map(ge, _paid(legs), (PAID_AMOUNTS, PAID_PARTIES))))):
         met = "contained", shown
     if met[0] and (_contradict(only) or _parted([leg for leg in alike if leg.balance is not None], only)):
         met = None, every
