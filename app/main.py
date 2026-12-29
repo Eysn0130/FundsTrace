@@ -3246,7 +3246,24 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
-            source_ledger.question_export_note(case_id, canvas_id, flow_ids)) if text)
+            source_ledger.question_export_note(case_id, canvas_id, flow_ids),
+            _open_money_note(case_id, canvas_id, flow_ids)) if text)
+
+
+def _open_money_note(case_id, canvas_id, flow_ids):
+    """How much of an export's sums is not certain, or that nothing of them is (confirmed_totals)."""
+    from . import confirmed_totals
+    chosen = flow_ids
+    if canvas_id is not None:
+        tracked = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        chosen = tracked if flow_ids is None else tracked.intersection(map(int, flow_ids))
+    if not chosen:
+        return ""
+    state, part = confirmed_totals.open_among(case_id, chosen)
+    if state != "settled":
+        return "各份流水的比对没有完成，笔数和金额尚未确认"
+    return "图中合计含待认定的 " + "、".join(f"{count:,} 笔 {_html_money(None if amount is None else money_string(amount), currency)}"
+                                     for currency, (count, amount) in part.items()) if part else ""
 
 
 def _graph_png_bytes(image: str) -> bytes:

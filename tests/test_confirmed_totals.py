@@ -130,6 +130,8 @@ def test_every_screen_states_what_is_certain_beside_what_is_open(client, asked):
     [source, *_] = db.q_raw("select source_id,member_path from import_members where case_id=? order by source_id,member_path", [int(asked)])
     found = read(client, f"/api/v1/cases/{asked}/imports/{source['source_id']}/report", member_path=source["member_path"])
     assert found["summary"]["in_certainty"]["open"]["cnt"] == found["summary"]["out_certainty"]["open"]["cnt"] == 0
+    head, *rows = book["追踪流水"]
+    assert [row[head.index("同笔认定")] for row in rows].count("待认定") == 12
 
 
 def test_a_file_that_holds_both_records_states_its_own_open_part(client, make_case):
@@ -145,8 +147,7 @@ def test_a_file_that_holds_both_records_states_its_own_open_part(client, make_ca
     found = read(client, path, member_path=source["member_path"])["summary"]
     assert whole[2] and shown(found["out_certainty"]) == (whole[0] - 1, "4600.00", 4, "4600.00")
     assert shown(found["in_certainty"]) == (1, "9000.00", 0, "0.00")
-    head, *rows = book["追踪流水"]
-    assert [row[head.index("同笔认定")] for row in rows].count("待认定") == 12
+
 
 
 def workbook(client, case):
@@ -187,7 +188,30 @@ def test_nothing_is_confirmed_while_the_comparison_runs_or_has_failed(client, as
         head, line = workbook(client, asked)["资金统计"]
         line = dict(zip(head, line))
         assert (line["已确认金额"], line["待认定金额"], line["交易笔数"]) == ("比对未完成", "比对未完成", 14)
+        head, line, *_ = workbook(client, asked)["待调取账号"]
+        assert dict(zip(head, line))["已确认总额"] == "比对未完成"
+        assert read(client, "/api/graph", case_id=asked, canvas_id=0)["ledgers_unread"] == why
+        source = db.q_raw("select source_id,member_path from import_members where case_id=? limit 1", [int(asked)])[0]
+        path = f"/api/v1/cases/{asked}/imports/{source['source_id']}/report"
+        found = read(client, path, member_path=source["member_path"])
+        assert shown(found["summary"]["out_certainty"]) is None
+        assert "笔数和金额尚未确认" in found["method_paragraphs"][0]["text"]
     assert shown(read(client, f"/api/v1/cases/{asked}/stats")["certainty"]) == (8, "36600.00", 6, "20600.00")
+
+
+def test_a_circle_through_a_payment_in_question_says_so(client, make_case):
+    """One table lists a payment out and a receipt under two numbers: the same circle shows once for each number, and neither
+    holds both records of a question. Each says how many of its payments are in question, on the page and in the report."""
+    case = make_case("circle")
+    own = [(DAY, SHOP, "虚构商店", "借", 5000), (DAY + timedelta(days=2), COMPANY, "虚构公司", "贷", 4900)]
+    shop = [(DAY + timedelta(days=1), COMPANY, "虚构公司", "借", 4950)]
+    brought(client, case, {PAYER: statement(PAYER, "合成甲", own) + statement(account(9), "合成甲", own).split("\n", 1)[1],
+                           SHOP: statement(SHOP, "虚构商店", shop)})
+    assert account_identity.unread(int(case)) is None
+    body = {"case_id": int(case), "params": {"algorithms": ["cycles"]}}
+    circles = client.post("/api/analysis/run", json=body).json()["cycles"]["cycles"]
+    assert [(circle["len"], circle["undecided_groups"], circle["undecided_payments"]) for circle in circles] == [(3, 0, 2)] * 2
+    assert client.post("/api/analysis/report", json=body).text.count("small'>待认定 2 笔") == 2
 
 
 # --- The calculation alone, on questions put together by hand.
