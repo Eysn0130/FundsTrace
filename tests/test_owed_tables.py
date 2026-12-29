@@ -716,7 +716,7 @@ def test_a_ledger_whose_rows_name_the_other_account_does_not_ask_whose_stands_ab
     assert waits == [] and [*_fields(records).values()].count("account") == asks
 
 
-@pytest.mark.parametrize(\"title,head,signed\", [("", "交易类型", True), ("供应商对账单", "交易类型", True), ("月结单", "业务类型", True), ("", "交易类型", False)])
+@pytest.mark.parametrize("title,head,signed", [("", "交易类型", True), ("供应商对账单", "交易类型", True), ("月结单", "业务类型", True), ("", "交易类型", False)])
 def test_a_payment_class_does_not_tell_money_held_from_a_debt_to_a_supplier(client, make_case, title, head, signed):
     """付款 lowers what is owed to a supplier and what stands on an account alike."""
     moves = [("进货" if money[0] == "-" else "付款", money) for _, money in PLAIN]
