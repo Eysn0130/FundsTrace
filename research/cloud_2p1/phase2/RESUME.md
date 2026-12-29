@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only the dedicated cloud checkout on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `9c4306d0b6bb9e9d1966767c7f9f4e34426804d6`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `60ba17d54f3820b13f8ece9dd30c51761752907c`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld dispositions do not imply confirmed negatives. Phase One CSV could not encode t08, t15 and 16 generated manifest conflicts. Exercise all 18 using their separate manifests. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -25,4 +25,4 @@ FT25-INTEROP-2 · [Semantic and runtime handoff](know_v1/DSH_REPLAY.md). Preserv
 
 **Active jobs** Original issuer retirement and trace cold checks and original offline verifier still active. Recover exact local handles from private scratch. Never resume in a second checkout.
 
-**Next** Prepare and verify the new FT2-KNOW transfer lock, then enroll once. Check the peer alias receipt field by field. Continue original application jobs, preregistered model measurements and independent acceptance. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.
+**Next** After remote plan verification, enroll the isolated 24-position knowledge study once. Reconcile public alias results and complete the original application, blind trial and acceptance work. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.
