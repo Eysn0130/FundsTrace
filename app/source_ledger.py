@@ -705,11 +705,16 @@ def open_currency_twins_sql(case=None):
         select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
 
-def settled_flows_sql(case_id, *, every=False):
+def settled_flows_sql(case_id, *, every=False, assumed=True):
     """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names.
 
     ``every``: with the prints that are not counted, as they are written. Whoever compares, groups or shows the
-    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read."""
+    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read.
+    ``assumed``: a row whose original states no currency, counted by one that does, in the currency stated there."""
+    from . import assumed_currency
+    if assumed and (shown := assumed_currency.of_case(case_id, settled=True)):
+        book = settled_flows_sql(case_id, every=every, assumed=False)
+        return f"(select f.* replace(coalesce(assumed.currency,f.currency) as currency) from {book} f {shown} where f.case_id={int(case_id)})"
     from .principal_ledger import KNOWN_CURRENCIES
     if not db.q_raw("""select 1 from flows where case_id=? and trim(coalesce(currency,''))<>''
             and upper(trim(currency)) not in (select unnest(?::varchar[])) limit 1""", [case_id, list(KNOWN_CURRENCIES)]):
@@ -736,11 +741,12 @@ def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="s
     # joined here too, every reader of either view would derive it twice.
     from . import counterparty_copies
     return f"""
-        select f.* replace(coalesce(twin.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
+        select f.* replace(coalesce(twin.currency,assumed.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from {counterparty_copies.filled(flows)} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
+        left join assumed_currencies assumed on assumed.case_id=f.case_id and assumed.flow_id=f.id and assumed.settled
         where {_visible_condition(effective)}"""
 
 

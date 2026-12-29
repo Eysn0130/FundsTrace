@@ -98,7 +98,8 @@ from .services.import_posting_overlap import vector_relation
 # v49: one second or balance beside two counterparties is asked (``_two_named``);
 # one answer is stored for each pair it was shown with (``_together``).
 # v50: a balance that never moves tells no two payments apart (``_beside_a_still_balance``).
-POLICY = "same-side-pending-v50"
+# v51: a currency that an original does not state tells no two rows apart (``assumed_currency``).
+POLICY = "same-side-pending-v51"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -143,8 +144,33 @@ _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_
 
 
 def _book(case_id, **asked):
+    """The records of the case; a row whose original states no currency in the one it is compared in."""
+    from . import assumed_currency
     from .source_ledger import settled_flows_sql
-    return settled_flows_sql(case_id, **asked)
+    book = settled_flows_sql(case_id, assumed=False, **asked)
+    if compared := assumed_currency.of_case(case_id):
+        return f"(select f.* replace(coalesce(assumed.currency,f.currency) as currency) from {book} f {compared})"
+    return book
+
+
+def _in_assumed_currency(case_id, bank=None):
+    """``assumed_currency.read`` of the case, without what an event confirms or another number tells apart; with the rows."""
+    from . import assumed_currency
+    from .source_ledger import settled_flows_sql
+    found = assumed_currency.read(case_id, _spelled(case_id, settled_flows_sql(case_id, assumed=False)), _standing_flows(case_id),
+                                  bank or _BankNumbers(case_id))
+    flows = sorted({flow_id for pair in (*found.once, *found.asked) for flow_id in pair})
+    if not flows:
+        return found, {}
+    rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+
+    def usual(pair):
+        return not confirmed.intersection(pair) and all(
+            rows.get(flow_id) and not any(row["verified"] for row in rows[flow_id]) for flow_id in pair) and not _numbers_differ(
+                *(rows[flow_id] for flow_id in pair), counted=True)
+
+    found = found._replace(once=set(filter(usual, found.once)), asked={pair: files for pair, files in found.asked.items() if usual(pair)})
+    return found, {flow_id: rows[flow_id] for pair in (*found.once, *found.asked) for flow_id in pair}
 
 
 def _standing_flows(case_id):
@@ -2577,6 +2603,7 @@ def _groups(case_id, printed=None):
     that counts the two as one payment (``rule``, applied by ``_resolve``). ``printed`` takes the records printed under
     several numbers of one account (``_one_account``).
     """
+    unstated, unstated_rows = _in_assumed_currency(case_id)
     balanced, holders, texts, known = {}, {}, {}, set()
     candidates = _candidates(case_id, balanced, holders, texts, known)
     full, partial, link_rows = _links(case_id)
@@ -2624,7 +2651,7 @@ def _groups(case_id, printed=None):
                 and upper(trim(coalesce(currency,''))) not in (select unnest(?::varchar[]))""", [case_id, sorted(rows), list(KNOWN_CURRENCIES)])}
         for flow_id, found in rows.items():
             for row in found:
-                row["lesser"] = flow_id in unread, flow_id in undated or flow_id in repeats or flow_id in turned
+                row["lesser"] = flow_id in unread or flow_id in unstated.assumed, flow_id in undated or flow_id in repeats or flow_id in turned
                 row["balanced"], row["holder"], row["text"] = balanced.get(flow_id), holders.get(flow_id, ""), texts.get(flow_id)
                 row["known"], row["turned"] = flow_id in known, flow_id in turned
                 row["own"] = owns.get(flow_id)
@@ -2688,13 +2715,20 @@ def _groups(case_id, printed=None):
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
     once, open_near, near_rows = _nearly_timed(case_id, groups, full, links.keys(), {**held_rows, **rows}, bank)
-    full, held_rows = full | once, {**near_rows, **held_rows}
+    full, held_rows = full | once | unstated.once, {**unstated_rows, **near_rows, **held_rows}
+    # What one original counts in no stated currency is one question for the two files, whatever else is asked of its rows.
+    links = {pair: relation for pair, relation in links.items() if pair not in unstated.once}
+    links.update(dict.fromkeys(unstated.asked.keys() - full, "unproved"))
     links.update(dict.fromkeys(open_near, "unproved"))
     if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
         describe(added)
         rows.update(added)
     if full or links:
-        groups = _with_links(groups, full, links, rows)
+        together = defaultdict(set)
+        for pair, files in unstated.asked.items():
+            if pair not in full:
+                together[files].update(pair)
+        groups = _with_links(groups, full, links, rows, together.values())
         taken_over = answered - (halves | dates | listed | carded | named | _links_full)
         for group in groups:
             group["copied"] = group["rule"] & taken_over
@@ -3219,13 +3253,13 @@ def _copies_told_two(case_id, copies, rows):
     return {pair for index in told for pair in combinations(sorted(flow_id for flow_id, _ in copies[index]), 2)}
 
 
-def _with_links(groups, full, partial, rows):
+def _with_links(groups, full, partial, rows, together=()):
     """Groups joined by related-number links (F47): each connected set of flows is one group.
 
     Signatures keep the fact group they came from, so two flows of two fact
     groups never relate by their signatures; a flow only a link brings has a
     signature of its own. ``links``: the partial pairs and the relation each
-    is pending as; ``rule``: the full pairs, one payment by rule.
+    is pending as; ``rule``: the full pairs, one payment by rule. ``together``: sets of flows asked about as one group.
     """
     joined = _Classes()
     for group in groups:
@@ -3233,6 +3267,10 @@ def _with_links(groups, full, partial, rows):
             joined.union(group["members"][0], flow_id)
     for left, right in full | partial.keys():
         joined.union(left, right)
+    for flows in together:
+        first = min(flows)
+        for flow_id in flows:
+            joined.union(first, flow_id)
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
@@ -4325,6 +4363,9 @@ def rebuild(case_id):
     """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
     from . import case_derivation
     case_derivation.require(case_id)
+    from . import assumed_currency
+    unstated, _ = _in_assumed_currency(case_id)
+    assumed_currency.store(case_id, unstated.compared)
     printed = []
     groups, rows = _groups(case_id, printed)
     classes, apart, _, _ = _resolve(case_id, groups, rows)
@@ -4368,6 +4409,7 @@ def rebuild(case_id):
         copies = [(a, b) for a, b in repeated if a not in fixed and b not in fixed and not apart.proved(a, b)]
         folds = _with_copies(case_id, folds, copies, apart)
     folds = _with_ledger_legs(case_id, folds, apart)
+    assumed_currency.settle(case_id, unstated.assumed, folds)
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
     # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
     # whose direction another file disproves stays asked about: the ledger does not tell which way its other number had it.
@@ -4831,8 +4873,11 @@ def _records(case_id, flow_ids, rows=None):
     """One record per flow for the pair list: its facts, first original row and number cells."""
     if not flow_ids:
         return {}
+    from . import assumed_currency
+    from .source_ledger import settled_flows_sql
+    notes = assumed_currency.notes(case_id, flow_ids)
     flows = {row["id"]: row for row in db.q_raw(
-        f"""select id,trade_time,amount,currency,summary,trade_no,balance from {_book(case_id, every=True)}
+        f"""select id,trade_time,amount,currency,summary,trade_no,balance from {settled_flows_sql(case_id, every=True)}
            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
     if rows is None or any(flow_id not in rows for flow_id in flow_ids):
         rows = _rows(case_id, flow_ids)
@@ -4843,6 +4888,7 @@ def _records(case_id, flow_ids, rows=None):
         records[flow_id] = {
             "id": str(flow_id), "trade_time": flow["trade_time"].isoformat(sep=" ") if flow["trade_time"] else None,
             "amount": format(flow["amount"], ".2f"), "currency": flow["currency"] or "", "summary": flow["summary"] or "",
+            **({"currency_note": notes[flow_id][1]} if flow_id in notes else {}),
             "trade_no": flow["trade_no"] or None,
             "balance": format(flow["balance"], ".2f") if flow["balance"] is not None else None,
             "source_file": first["filename"] if first else None, "source_sheet": (first["sheet"] or None) if first else None,
