@@ -14860,10 +14860,11 @@ def _party_question(row, candidates, unnamed, uses, left):
                 # 对方说明, 对方地区: only a whole account number is more than what the heading says.
                 parts = (found[0], "") if (found := re.search(_NUMBER_IN_PARTY, _plain_spaces(text))) and sum(map(str.isdigit, found[0])) >= 12 \
                     and not _FIGURES_ELSE.fullmatch(re.sub(r"[ \-]", "", found[0])) and not _NUMBERS_ELSE.search(text) else ("", "")
-            if account and name or not (parts is None or parts[0] and not account or parts[1] and not name):
+            # A cell of the column read cell by cell that cannot be split asks until its own column is answered, whatever others filled.
+            unsplit = parts is None and index not in uses and (_unsplit_party(unnamed) or (None,))[0] == index
+            if not unsplit and (account and name or not (parts is None or parts[0] and not account or parts[1] and not name)):
                 continue
-            why = (table_amount_sign.UNSPLIT_PARTY_REASON if parts is None and index not in uses and (_unsplit_party(unnamed) or (None,))[0] == index
-                   else table_amount_sign.UNREAD_PARTY_REASON)
+            why = table_amount_sign.UNSPLIT_PARTY_REASON if unsplit else table_amount_sign.UNREAD_PARTY_REASON
         else:
             if (all(told) and not (sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text)))
                     or (_spelling_key(text) or text) in set().union(*told)):

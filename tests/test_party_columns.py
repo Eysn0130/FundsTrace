@@ -118,6 +118,8 @@ def test_the_answer_fills_and_never_replaces_what_a_rule_reads(client, make_case
     # A short number or one that shows its end is an account in a column of accounts, as under 对方账号.
     (["对方"], [["1234"], ["*0011"], ["账号:" + A], ["虚构店2号"]], {5: "account"}, [("1234", "", 0), ("*0011", "", 0), (A, "", 0), ("", "", 1)]),
     (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {5: "account", 6: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
+    # The cell nobody can split asks until its own column is answered, though the other column fills what it lacks.
+    (["对方", "往来方信息"], [[A, A], [TWO, C]], {6: "account"}, [(A, "", 0), (C, TWO, 1)]),
     (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {6: "account", 5: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
     (["对方单位账号", "往来方信息"], [["虚构甲", "虚构甲"], ["虚构甲", "虚构乙"], ["", "虚构丙"]], {5: "name", 6: "name"},
      [("", "虚构甲", 0), ("", "", 1), ("", "虚构丙", 0)]),
