@@ -128,7 +128,13 @@ from .table_import import _ISO_CURRENCIES
 # v69: a pair only its day joins stands where no other row of the amount that may be either half is left over within
 # PENDING_DAYS (proved, without_lone); it waits otherwise, and no later rule takes it up. v68 belongs to another change.
 # v70: v69 joined with the comparison of whole books (PR 872, 878, 884); no rule of its own.
-POLICY = "ledger-mirror-pairs-v70"
+# v70, beside that: a card the account table gives to one account without a book here is the card of the only book that prints it, where the
+# very row of the match prints it (mirror_cards._Step._printed_here).
+# v71: a row that names a book by its account, or by a card that book alone prints, is one transfer with the only row of the
+# book it can be, where the book's balances prove that it lacks none and nothing shows that it holds transfers in sums
+# (mirror_sums), whatever number that row writes, or none (mirror_named).
+# v72: v70 and v71 of two changes joined; no rule of its own.
+POLICY = "ledger-mirror-pairs-v72"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -6215,7 +6221,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则", "named": "一方写明规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -6275,6 +6281,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":
             basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
+        elif row["rule"] == "named":
+            basis += "，一本账写明另一本账的账号，两分钟内一付一收；被写明的那本账余额连续、没有缺行，前后 15 天同额同向只有这一笔可能是它"
         elif row["rule"] == "serial":
             ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
             basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"
