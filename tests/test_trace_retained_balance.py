@@ -993,12 +993,14 @@ def test_a_far_record_reaches_only_the_steps_whose_window_holds_records_of_one_t
         ("2026-05-11 09:00:01", B, "进", "100.00", "249.00"), ("2026-05-12 10:00:01", D, "出", "100.00", "149.00"),
         ("2026-05-13 09:00:01", C, "进", "50.00", "199.00"), ("2026-05-14 10:00:01", E, "出", "1.00", "198.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
-    trace(client, cid, rows_by(client, cid)[B, A, "100.00"])
-    decided, working = [], tracing.decide
-    monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(1) or working(*args, **kwargs))
-    imported(client, cid, _dated_book(("2026-08-14 10:00:01", E, "出", "3.00", "195.00")), "far.csv")
-    settled(client, cid)
-    assert bool(decided) == tied
+    # By the amount, as before v38: beside older money the step is a range, which is read up to the next record.
+    with drawn_by_amount(monkeypatch):
+        trace(client, cid, rows_by(client, cid)[B, A, "100.00"])
+        decided, working = [], tracing.decide
+        monkeypatch.setattr(tracing, "decide", lambda *args, **kwargs: decided.append(1) or working(*args, **kwargs))
+        imported(client, cid, _dated_book(("2026-08-14 10:00:01", E, "出", "3.00", "195.00")), "far.csv")
+        settled(client, cid)
+        assert bool(decided) == tied
 
 
 def _undone(raw):
@@ -1056,7 +1058,7 @@ def test_a_zone_written_apart_leaves_what_came_after_open(client, make_case, tie
     decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
     assert decision["rule"] == ("order_unknown" if heading == "时区" else "balance_share")
     if heading != "时区":
-        assert [found["payee_account"] for found in decision["candidates"]] == [C]
+        assert [found["payee_account"] for found in decision["candidates"]] == [C, E]
 
 
 def test_a_file_with_a_zone_apart_decides_the_steps_of_the_ledger_again(client, make_case):
@@ -1201,7 +1203,8 @@ def test_a_receipt_written_with_a_minus_among_such_payments_is_still_told_by_the
     trace(client, cid, int(found[B, A, "100.00"]))
     clues = [item["evidence"] for item in review(client, cid, found[B, A, "100.00"], x=5)["suggestions"]["targets"] if item["account"] == D]
     assert clues and all(clue["conditional_group_share"] is None and "全部来自" not in clue["judgment"] for clue in clues)
-    assert _step(client, cid, found[B, A, "100.00"])["proof"]["grade"] == "amount_match"
+    step = _step(client, cid, found[B, A, "100.00"])
+    assert step["rule"] == "equal_sum_alone" and "proof" not in step
 
 
 def test_a_direction_the_balances_gave_is_known_under_the_account_the_case_joins(client, make_case):
@@ -1225,4 +1228,5 @@ def test_a_direction_the_balances_gave_is_known_under_the_account_the_case_joins
         assert ledger_navigation._told(case_id, account) == {told}
         [anchor] = db.q_raw("select id from effective_flows where case_id=? and amount=100", [case_id])
         trace(client, case_id, anchor["id"])
-        assert _step(client, case_id, anchor["id"])["proof"]["grade"] == "amount_match"
+        step = _step(client, case_id, anchor["id"])
+        assert step["rule"] == "equal_sum_alone" and "proof" not in step

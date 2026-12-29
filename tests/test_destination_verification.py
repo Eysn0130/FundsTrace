@@ -54,7 +54,7 @@ def test_a_proven_destination_is_verified_without_a_request(client, make_case):
     assert record(client, cid, anchor, ids[(A, C, "30.00")])[0].get("verification") is None
 
 
-def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_case):
+def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_case, monkeypatch):
     cid = make_case("SYN terminal verification")
     terminal_imported(client, cid, terminal_statement(
         ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入"],
@@ -64,11 +64,14 @@ def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_cas
     client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
     ids = rows_by(client, cid)
     anchor = ids[(WANG, ZHANG, "100.00")]
-    assert set(trace(client, cid, anchor)["picked_ids"]) == {ids[(ZHANG, "", "80.00")], ids[(ZHANG, LI, "20.00")]}
-    cash = record(client, cid, anchor, ids[(ZHANG, "", "80.00")])[0]["verification"]
-    assert (cash["business_status"], cash["evidence_status"]) == ("pending", "insufficient")
-    account = record(client, cid, anchor, ids[(ZHANG, LI, "20.00")])[0]["verification"]
-    assert account["business_status"] == "verified"
+    from test_proven_destinations import drawn_by_amount
+    # No balances: the payments are drawn by their sum, as before v38.
+    with drawn_by_amount(monkeypatch):
+        assert set(trace(client, cid, anchor)["picked_ids"]) == {ids[(ZHANG, "", "80.00")], ids[(ZHANG, LI, "20.00")]}
+        cash = record(client, cid, anchor, ids[(ZHANG, "", "80.00")])[0]["verification"]
+        assert (cash["business_status"], cash["evidence_status"]) == ("pending", "insufficient")
+        account = record(client, cid, anchor, ids[(ZHANG, LI, "20.00")])[0]["verification"]
+        assert account["business_status"] == "verified"
 
 
 def traced_case(client, make_case, name):

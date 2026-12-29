@@ -651,7 +651,8 @@ def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, d
             assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
 
     imported(client, cid, statement(D, ("2026-05-01 10:00:00", E, "进", "7.00")), "d.csv")
-    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00")), "b.csv")
+    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "b.csv")
     marks("DELETE", *tracing.main_accounts(cid))
     marks("POST", B, D, C)
     marks("DELETE", C)
@@ -895,40 +896,42 @@ def test_answers_beside_an_import_still_draw_the_first_steps_of_a_large_case(cli
     from test_folder_evidence import accepted
     from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, E as PAYER_2, SHOP, _book
     PAYEE_2 = "7000000000000505"
-    cid = make_case("SYN answers beside an import")
-    accepted(client, cid, [member for payer, payee, card, amount in (
-        (PAYER, PAYEE, "6222000077770005", "300.00"), (PAYER_2, PAYEE_2, "6222000077770112", "500.00")) for member in (
-        _book(payer, "", ("09:00:00", "进", SHOP, amount), ("10:00:00", "出", card, amount)),
-        _book(payee, "", ("10:00:02", "进", payer, amount)))], scope_bank=None)
-    for account in (PAYER, PAYEE, PAYER_2, PAYEE_2):
-        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
-    assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
+    # The books have no balances: drawn by the amount, as before v38.
+    with drawn_by_amount(monkeypatch):
+        cid = make_case("SYN answers beside an import")
+        accepted(client, cid, [member for payer, payee, card, amount in (
+            (PAYER, PAYEE, "6222000077770005", "300.00"), (PAYER_2, PAYEE_2, "6222000077770112", "500.00")) for member in (
+            _book(payer, "", ("09:00:00", "进", SHOP, amount), ("10:00:00", "出", card, amount)),
+            _book(payee, "", ("10:00:02", "进", payer, amount)))], scope_bank=None)
+        for account in (PAYER, PAYEE, PAYER_2, PAYEE_2):
+            client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+        assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
 
-    def answer(amount):
-        [key] = {row["group_key"] for row in database.q_raw("""select m.group_key from mirror_group_members m
-            join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and f.amount=?""", [cid, amount])}
-        members = [row["flow_id"] for row in database.q_raw(
-            "select flow_id from mirror_group_members where case_id=? and group_key=?", [cid, key])]
-        mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
-    written = threading.Event()
-    writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
-    writer.start()
-    monkeypatch.setattr(upgrade_reread, "large_write", lambda _case_id, **_: True)
-    try:
-        answer(300)
-        assert graph(client, cid)["trace_stale"] is True
-        if then == "import":
-            accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
-        else:
-            assert tracing.stop(5)
-            tracing._reach.clear()
-            tracing.begin()
-        answer(500)
-    finally:
-        written.set()
-        writer.join()
-    assert tracing.refresh(cid, wait=60) is True
-    assert len(canvas(client, database, cid)[0]) == 4 and graph(client, cid)["trace_stale"] is False
+        def answer(amount):
+            [key] = {row["group_key"] for row in database.q_raw("""select m.group_key from mirror_group_members m
+                join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and f.amount=?""", [cid, amount])}
+            members = [row["flow_id"] for row in database.q_raw(
+                "select flow_id from mirror_group_members where case_id=? and group_key=?", [cid, key])]
+            mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
+        written = threading.Event()
+        writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
+        writer.start()
+        monkeypatch.setattr(upgrade_reread, "large_write", lambda _case_id, **_: True)
+        try:
+            answer(300)
+            assert graph(client, cid)["trace_stale"] is True
+            if then == "import":
+                accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
+            else:
+                assert tracing.stop(5)
+                tracing._reach.clear()
+                tracing.begin()
+            answer(500)
+        finally:
+            written.set()
+            writer.join()
+        assert tracing.refresh(cid, wait=60) is True
+        assert len(canvas(client, database, cid)[0]) == 4 and graph(client, cid)["trace_stale"] is False
 
 
 @pytest.mark.parametrize("kept", [2000, 6])
