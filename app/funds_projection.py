@@ -85,6 +85,42 @@ def undecided_by_currency(case_id, two_sided, same_side):
     return counts
 
 
+def _two_sided(case_id, wanted=None):
+    """The undecided two-ledger groups with a counted record on either side (of ``wanted`` only, where given), and how
+    the open pairs between some of their rows are read: ``(whole, pairs)``, a pair as the records either end may be."""
+    from . import mirror_pairs
+    chosen, ids = ("", []) if wanted is None else (" and m.flow_id in (select unnest(?::bigint[]))", [wanted])
+    groups = {}
+    for row in db.q_raw(f"""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where g.case_id=? and g.verdict is null{chosen}
+            order by m.group_key,m.flow_id""", [case_id, *ids]):
+        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
+    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
+    if not groups:
+        return [], None
+    standing, _ = mirror_pairs._standing_facts(case_id)
+    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+    dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
+
+    def read(payers, payees):
+        found = mirror_pairs._open_pairs(payers, payees, apart, dated)
+        if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
+            return True, [((payer,), (payee,)) for payer, payee in found]
+        # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
+        return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
+
+    return groups, read
+
+
+def open_two_sided(case_id):
+    """The open pairs of each undecided two-ledger group of the case, as ``read`` of ``_two_sided`` gives them."""
+    groups, read = _two_sided(case_id)
+    return [read(group["payer"], group["payee"]) for group in groups]
+
+
 def undecided_among(case_id, selections):
     """For each selection of facts, how many undecided groups it holds both records of.
 
@@ -94,40 +130,20 @@ def undecided_among(case_id, selections):
     A pair with one record outside the selection does not touch its amount
     (the canvas's own reading, ``mirror_pairs.pending_on_canvas``).
     """
-    from . import mirror_pairs, same_side_pairs
+    from . import same_side_pairs
 
     selections = [[tuple(map(int, fact)) for fact in selection] for selection in selections]
     wanted = sorted({flow_id for selection in selections for fact in selection for flow_id in fact})
     if not wanted:
         return [0] * len(selections)
-    groups = {}
-    for row in db.q_raw("""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
-            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[]))
-            order by m.group_key,m.flow_id""", [case_id, wanted]):
-        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
-    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
     # Each group as its open pairs, a pair as the records either end may be.
     undecided, crowded = [], {}
-    if groups:
-        standing, _ = mirror_pairs._standing_facts(case_id)
-        apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
-        dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
-
-        def read(payers, payees):
-            found = mirror_pairs._open_pairs(payers, payees, apart, dated)
-            if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT:
-                return True, [((payer,), (payee,)) for payer, payee in found]
-            # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
-            return False, [tuple([row["id"] for row in rows] for rows in (payers, payees))]
-
-        for group in groups:
-            whole, found = read(group["payer"], group["payee"])
-            if not whole:
-                crowded[len(undecided)] = group
-            undecided.append(found)
+    groups, read = _two_sided(case_id, wanted)
+    for group in groups:
+        whole, found = read(group["payer"], group["payee"])
+        if not whole:
+            crowded[len(undecided)] = group
+        undecided.append(found)
     for group in same_side_pairs.undecided_groups(case_id, wanted):
         members = [int(value) for value in group["member_ids"]]
         undecided.append([(members, members)] if group["open_pairs"] is None
