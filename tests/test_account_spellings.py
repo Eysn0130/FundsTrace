@@ -8,6 +8,7 @@ lookup. All numbers and names are synthetic.
 """
 import pytest
 
+from app import account_keys
 from test_card_account_alias import confirm_payment
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import track_all
@@ -95,3 +96,18 @@ def test_letters_and_digits_that_differ_stay_two_accounts(client, make_case):
     track_all(client, cid)
     assert _graph(client, cid) == (2, [(ZHANG, "6222 0000 3333 4445", 1), (ZHANG, LI, 1)],
                                    sorted([ZHANG, LI, "6222 0000 3333 4445"]), 1)
+
+
+def test_the_sources_say_the_spelling_also_while_joins_run_as_written(client, database, make_case):
+    """Beside an import the reading is asked for by number and joins no record of the case (``account_keys.readings``)."""
+    cid = make_case("Synthetic spelled number, its sources")
+    register(client, cid, _payer("6222 0000 3333 4444"))
+    register(client, cid, PAYEE)
+    flows = {row["payee_account"]: row["id"] for row in database.q_raw("select id,payee_account from flows where case_id=?", [cid])}
+    said = [f"写法“6222 0000 3333 4444”按字母数字比较键读作账号 {LI}（规则）"]
+
+    def told():
+        return [account_keys.readings(cid, [flows[number]]) for number in ("6222 0000 3333 4444", LI)]
+    assert told() == [said, []]
+    with database.import_transaction(single_thread=True):
+        assert told() == [said, []]

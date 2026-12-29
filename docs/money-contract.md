@@ -90,7 +90,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 9. As 7, but both rows write a summary and the summaries differ | two | yes |
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
-**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v25`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first.
+**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v26`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first. A row that says 冲正 and nothing else of it, or 冲账 with a minus and the payment's own number, is not compared with the payment it takes back, even where it repeats number and balance. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stays asked, and so does a pair where a second earlier row may be the payment.
 
 | What the two rows write | Payments | Question |
 | --- | --- | --- |
@@ -231,7 +231,7 @@ v50 起卡号对应规则（规则码 `card`，`app/mirror_cards.py`）：一本
 
 号码对应规则（规则码 `number`，v61）按这份证明折计：上面各条都没有折、用户也没有认定的记录，才按本条看；以上各项全部满足时，只把有唯一对应的那几笔各折计为一笔。它不查原件，也不用原件里的一列补足数量。因为不经询问就折计，前后十分钟内也不得有第二行可能是它。规则折计或用户认定为同一笔的对应照样计入数量，也照样作为另一本账的反证；模型认定的不计入数量，也不消除另一本账的反证；另一本账对得上的那一行如果只是按笔数认定，或原来的认定因后来的记录要重新回答，也算反证；用户判开的一对，其中一行后来另有归属也仍是反证。这几个下限在另一批资料上一次验证后固定。写同一号码而没有对应的付款照原样计，不算相反的依据。号码不登记归户，账号不合并。读法存放、重算和撤回与 `card` 相同。
 
-v67 起，写号码的那本账有下列迹象之一时，这一对不计入上述下限（天数、金额种数、写号码的账本数）：一、任何日期，另一本账写明与这本账有一笔往来，这本账余额在那里前后连续，却没有这一行（同额，或加上手续费），说明它不逐笔列出；二、前一天到后一天之间，这本账有一行同方向、金额更大、也没有与别的记录折为一笔的合计，它没写对方号码，或写着本案没有其账本的号码，不论资料里有没有说明是谁的（银行会在这种行上写自己的内部账号或代发公司；与这一行同一个号码的不算），或写明的正是另一半可能所在的那本账。余额连续只说明不缺钱，不说明每笔单列：代发工资、商户结算常合为一行，真正的一笔可能在合计里，而同额的这一行付给了第三人。其余没有迹象的各对仍达到下限时，号码照样证明，有迹象的各对一并折计；达不到的，全部列为待核组，标小黄点，不会不加提示地各计一笔。
+v67 起，写号码的那本账有下列迹象之一时，这一对不计入上述下限（天数、金额种数、写号码的账本数）：一、任何日期，另一本账写明与这本账有一笔往来，这本账余额在那里前后连续，却没有这一行（同额，或加上手续费），说明它不逐笔列出；二、前一天到后一天之间，这本账有一行同方向、金额更大、也没有与别的记录折为一笔的合计，它没写对方号码，或写着本案没有其账本的号码，不论资料里有没有说明是谁的（银行会在这种行上写自己的内部账号或代发公司；与这一行同一个号码的不算），或写明的正是另一半可能所在的那本账。余额连续只说明不缺钱，不说明每笔单列：代发工资、商户结算常合为一行，真正的一笔可能在合计里，而同额的这一行付给了第三人。其余没有迹象的各对仍达到下限时，号码照样证明，有迹象的各对一并折计；达不到的，全部列为待核组，标小黄点，不会不加提示地各计一笔。号码另由这本账自己的表头证明是它的号码时，写这个号码的一行就是写明付给（或收自）这本账，不属于付给第三人，这些迹象不挡那一对。
 
 单笔余额证明（`bank_single_postings`，v5）在确认“单独一笔”之前按同样的依据查对侧账本：归户后的账号、或资料里这张卡登记的任一账号，有同额反向、互相写到对方的一行，或凭卡写到对方、对侧写的号码案内无人认领而相隔不超过两分钟，就不确认，记 `single_posting_cross_book_candidate`，交上面各条判断。这只说明不能断定是单独一笔，不作折计依据。
 
