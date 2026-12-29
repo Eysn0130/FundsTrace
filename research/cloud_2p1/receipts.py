@@ -10,7 +10,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
-from . import books, examples, mapping, pairing, tracing, windows
+from . import books, examples, joint, mapping, pairing, tracing, windows
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ def resolve(domain, body):
         window = windows.Window(data["opening"], tuple(windows.Line(**r) for r in data["rows"]),
                                 tuple(data["manifest"]), data["currency"])
         proof = tracing.trace(window)
+        proof["joint"] = joint.bound(window, proof)
         return ("verified" if proof["status"] in ("range", "destination") else "withheld"), proof
     raise ValueError("unregistered domain")
 
