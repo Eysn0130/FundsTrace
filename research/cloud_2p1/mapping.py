@@ -56,3 +56,34 @@ def proof(rows):
 def baseline(source):
     if valid(source) and isinstance(proof(source.rows), dict):
         return "direction"
+
+
+def verify(source):
+    """Return actual physical row witnesses, never a partial mapping.
+
+    Project only after accounting for every physical row. Proof indices are
+    local to one stream. Receipts always point back to the original.
+    """
+    if not valid(source):
+        return {"choice": None, "reason": "outside_template", "rows": []}
+    books = {}
+    for n, row in enumerate(source.rows, 2):
+        books.setdefault(row[4:6], []).append(n)
+    witnesses = []
+    failures = []
+    for (owner, currency), positions in books.items():
+        result = proof([source.rows[n-2] for n in positions])
+        if not isinstance(result, dict) or result["rows"] != len(positions):
+            failures.append({"rows": positions, "reason": result or "incomplete_chain"})
+        else:
+            witnesses.append({"account": owner, "currency": currency, "rows": positions, **{
+                k: result[k] for k in ("credits", "debits", "linked_rows")}})
+    if failures:
+        return {"choice": None, "reason": "unproven", "failures": failures, "rows": []}
+    return {"choice": "direction", "column": 3, "books": witnesses,
+            "rows": sorted(n for group in witnesses for n in group["rows"])}
+
+
+def full_packet(source):
+    """One-factor control: change sample coverage only. No grant to clip evidence."""
+    return material(source, tuple(range(2, len(source.rows)+2)))
