@@ -147,3 +147,4 @@ function createWindowShell({ windowOptions, webPreferences, onFailure, appearanc
 }
 
 module.exports = { createWindowShell, HEIGHT };
+// Probe, not for joining.
