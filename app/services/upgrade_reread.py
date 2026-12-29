@@ -349,7 +349,6 @@ from .cases import ServiceError
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
 #  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
 #      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
-#      A reversal in a sheet out of the order of time keeps the word the balances of its time confirm.
 REREAD_GENERATION = 85
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

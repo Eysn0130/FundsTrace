@@ -116,7 +116,6 @@ SESSION_KEY = "_amount_sign_interpretation"
 # stood before it and all between cancels out, or where both bear one issued number and the parties may be one.
 # 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
 # stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
-# A reversal is not read against its own word from the row printed beside it where others stand between them (_misplaced).
 VERSION = 27
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -1278,31 +1277,6 @@ def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 
 
-def _misplaced(rows):
-    """Tells of a reversal and the row the sheet prints beside it whether that row is not the one before it (2026-12-29):
-    in a sheet out of the order of time another of ``rows``, one ledger, may stand between the two by the clock, or at the
-    time of either with the balance that the reversal's own word needs. Asked only where the balances would deny that word."""
-    def posting(row):
-        return bool(row.get("utc")), _clock(row), row.get("amount"), row.get("balance")
-
-    def tell(earlier, fact, movement):
-        if not _plain_flag(fact) or (movement > 0) == (fact["flag"] == "in") or not earlier.get("time") or not fact.get("time"):
-            return False
-        ends = posting(earlier), posting(fact)
-        (utc, start), (_, end) = (side[:2] for side in ends)
-        needed = Decimal(fact["balance"]) + movement    # The word is the movement the other way round.
-
-        def before(row):
-            kind, at, _, balance = other = posting(row)
-            if other in ends or kind != utc:
-                return False
-            # A row dated without a time stands somewhere on its day.
-            low, at, high = (start.date(), at.date(), end.date()) if row.get("midnight") and not utc else (start, at, end)
-            return low < at < high or at in (low, high) and balance is not None and Decimal(balance) == needed
-        return any(before(row) for row in rows if row.get("time"))
-    return tell
-
-
 def _chain_movements(facts, unlocated, breaks):
     """{(path, row): signed movement} the shared balance chain proves (F16).
 
@@ -1346,14 +1320,8 @@ def _chain_movements(facts, unlocated, breaks):
             rows.append((key, fact, entry))
         for number, stream in enumerate(balance_chain.streams(rows).values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
-            misplaced = _misplaced([fact for fact, _ in stream if fact is not None])
-            for place, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
+            for (fact, _), movement in zip(stream, chain.movement):
                 if fact is not None and movement:
-                    if fact.get("reversal"):
-                        # The chain runs down the sheet or up it: the row it came from stands above or below.
-                        above = chain.order[place] == "forward"
-                        if misplaced(stream[place - 1 if above else place + 1][0], fact, movement):
-                            continue
                     proven[fact["path"], fact["row"]] = movement
             # A reversal reads its own movement from the row right before it,
             # strictly earlier, whose balance is readable (a refused pair's
@@ -1382,7 +1350,7 @@ def _chain_movements(facts, unlocated, breaks):
                         or not clocks[0][1] < clocks[1][1]):
                     continue  # Only a unique, strictly earlier row (no shared clock).
                 change = Decimal(fact["balance"]) - Decimal(earlier["balance"])
-                if change and change.copy_abs() == Decimal(fact["amount"]) and not misplaced(earlier, fact, change):
+                if change and change.copy_abs() == Decimal(fact["amount"]):
                     proven[fact["path"], fact["row"]] = change
     return proven
 
