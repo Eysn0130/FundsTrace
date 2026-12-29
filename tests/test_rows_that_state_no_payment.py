@@ -442,8 +442,14 @@ def test_payments_of_a_day_printed_in_another_order_all_count(book, word, typed,
     above = [[OWN, "2024-03-05", "100.00", "进", PARTY, "虚构公司", "100.00", "转账", "转账"],
              [OWN, "2024-03-06", "100.00", "出", PARTY, "虚构公司", "0.00", "转账", "转账"]] if before else []
     rows = [*above, *([paid_out, *came] if out_first else [*came, paid_out])]
-    counted, waits, records = book(rows, head=TYPED)
-    assert not waits and len(counted) == len(rows) and not asked(records)
+    after = [OWN, "2024-03-09", "50.00", "进", PARTY, "虚构公司", "127.00", "转账", "转账"]
+    counted, waits, records = book([*rows, after], head=TYPED)
+    assert not waits and len(counted) == len(rows) + 1 and not asked(records)
+    # Without a balance after the day, or where the day ended at another one, nothing but its own word says it is a payment.
+    for more in ([], [[*after[:6], "50.00", *after[7:]]]):
+        counted, waits, records = book([*rows, *more], head=TYPED)
+        assert not waits and len(counted) == len(rows) + len(more)
+        assert [*asked(records).values()] == ["status"] * ("消费撤销" not in word + typed), more
 
 
 def test_only_a_payment_of_the_same_book_day_and_amount_explains_such_a_balance(book):
@@ -451,9 +457,36 @@ def test_only_a_payment_of_the_same_book_day_and_amount_explains_such_a_balance(
     again = [OWN, "2024-03-08", "77.00", "进", "", "", "77.00", ""]
     first = [OWN, "2024-03-08", "77.00", "进", PARTY, "虚构公司", "77.00", ""]
     out = [OWN, "2024-03-08", "77.00", "出", PARTY, "虚构公司", "0.00", ""]
+    after = [OWN, "2024-03-10", "50.00", "进", PARTY, "虚构公司", "127.00", ""]
+    assert not asked(book([first, again, out, after])[2])
     for other in ([OTHER, *out[1:]], [OWN, "2024-03-09", *out[2:]], [*out[:2], "76.00", *out[3:6], "1.00", ""], [*out[:6], "12.00", ""], [*out[:3], "进", *out[4:]]):
-        counted, waits, records = book([first, again, other])
+        counted, waits, records = book([first, again, other, after])
         assert 3 in counted and not waits and asked(records).get(3) == "status", other
+
+
+def test_a_printed_clock_fixes_the_order_of_a_day(book):
+    def at(clock, way, balance, name="虚构公司"):
+        return [OWN, f"2024-03-08 {clock}", "77.00", way, PARTY if name else "", name, balance, ""]
+    after = [OWN, "2024-03-09 09:00:00", "50.00", "进", PARTY, "虚构公司", "127.00", ""]
+    counted, waits, records = book([at("09:00:00", "进", "77.00"), at("10:00:00", "进", "77.00", ""), at("11:00:00", "出", "0.00"), after])
+    assert not waits and len(counted) == 4 and asked(records) == {3: "status"}
+
+
+@pytest.mark.parametrize("heading,cell", [("账户类型", "活期存款"), ("储种", "活期存款"), ("业务品种", "单位活期存款"), ("凭证种类", "转账支票"), ("交易渠道", "POS"),
+                                          ("支取方式", "密码支取"), ("产品名称", "理财账户"), ("操作员", "费某")])
+def test_only_the_kind_the_summary_and_the_remark_name_a_posting(book, heading, cell):
+    head = [*HEAD, heading]
+    for word in ("余额", "账户余额"):
+        counted, waits, _ = book([[*line(1, "5000.00", "5000.00", word), cell], *([*cells, cell] for cells in ROWS), [*line(9, "5310.00", "5310.00", word), cell]], head=head)
+        assert sorted(counted) == [3, 4, 5] and sorted(waits) == [2, 6], word
+    counted, waits, records = book([*([*cells, cell] for cells in ROWS), [*line(9, "5310.00", "5310.00", ""), cell]], head=head)
+    assert not waits and asked(records) == {5: "status"}
+
+
+def test_a_cell_that_ends_in_a_balance_names_no_posting(book):
+    for word in ("存款余额", "活期存款余额", "存款结余", "取款后余额", "费用结存"):
+        counted, waits, _ = book([*ROWS, line(9, "5310.00", "5310.00", word)])
+        assert sorted(counted) == [2, 3, 4] and waits[5][0] == "balance_line_pending" and word in waits[5][1], word
 
 
 def test_a_purchase_paid_from_the_balance_is_no_balance_line(book):

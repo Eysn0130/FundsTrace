@@ -5181,15 +5181,25 @@ _DAY_ROWS = 200  # rows either way among which the payment that explains a balan
 
 
 def _explained_beside(row, candidates, balance, ledger, rows):
-    """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: the file
-    may print the payments of a day in another order than they were made (in, in, out for in, out, in)."""
-    moved, day, balances = _movement(row, candidates)[0], str(_row_time(row, candidates))[:10], candidates["balance"][0]
+    """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: a file
+    without clocks may print the payments of a day in another order than they were made (in, in, out for in, out, in).
+    The balances of the next day must run on from this row: else the day ended elsewhere, and the row may be a line."""
+    def clocked(line):
+        return bool(set(re.findall(r"\d{1,2}:\d{2}(?::\d{2})?", " ".join(map(str, _entry_clock(line, candidates))))) - {"00:00", "0:00", "00:00:00", "0:00:00"})
+    moved, day, balances, back, later = _movement(row, candidates)[0], str(_row_time(row, candidates))[:10], candidates["balance"][0], False, {}
+    if clocked(row):
+        return False
     for other in rows:
-        if _movement(other, candidates)[0] != -moved or str(_row_time(other, candidates))[:10] != day or _own_ledger(other, candidates) != ledger:
+        if (when := _row_time(other, candidates)) is None or _own_ledger(other, candidates) != ledger:
             continue
-        if _money(_value(other, balances), balances)[0] == balance - moved:
-            return True
-    return False
+        came, left = _movement(other, candidates)[0], _money(_value(other, balances), balances)[0]
+        if str(when)[:10] == day:
+            if clocked(other):
+                return False
+            back = back or came == -moved and left == balance - moved
+        elif str(when)[:10] > day and came and left is not None:
+            later.setdefault(str(when)[:10], []).append(left - came)
+    return back and bool(later) and balance in later[min(later)]
 
 
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(), others=lambda: ()):
@@ -5225,13 +5235,15 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
     older = below if newest_first else previous
     before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
-    flags = {item.get("index") for item in candidates.get("direction", ())}
-    posting = any(table_row_doubts.names_posting(_text(cell)) for at, cell in enumerate(row)
-                  if at < len(headers) and at not in flags and not table_row_doubts.NAMING_HEADING.search(_text(headers[at])))
+    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
-        return (table_row_doubts.LIKE_BALANCE_REASON
-                if balance is not None and abs(balance) == amount and before == balance and not posting
-                and not _explained_beside(row, candidates, balance, ledger, others()) else None)
+        if balance is None or abs(balance) != amount or before != balance:
+            return None
+        if said := next(filter(table_row_doubts.ends_in_balance, says), None):
+            return f"本行写「{said}」，金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+        return None if posting or _explained_beside(row, candidates, balance, ledger, others()) else table_row_doubts.LIKE_BALANCE_REASON
     if posting and kind == "carried" and table_row_doubts.names_balance(text):
         return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"

@@ -85,9 +85,18 @@ _POSTING = re.compile("消费|购物|转[账帐支]|[转转]出|汇款|汇[入�
                       "|利息|结息|费|扣款|缴|还款|贷款|放款|[收付]款|支付|提现|充值|红包|理财|赎回|申购|分红|税|票|保险|社保|公积金|报销|借款|货款|租金|[pP][oO][sS]")
 
 
+# Columns that say what a row is: its kind, its summary, its remark.
+TELLING_HEADING = re.compile("摘要|备注|備註|附言|用途|说明|說明|^(?:交易|业务)(?:类型|种类|类别|名称)$|remark|memo|narrative", re.I)
+
+
+def ends_in_balance(text):
+    """Whether a cell closes with the word for a balance (活期存款余额, 取款后余额, 费用结存): it names no posting."""
+    return bool(text) and table_structure_reading.plain(text).translate(_TRADITIONAL).endswith(("余额", "结余", "结存"))
+
+
 def names_posting(text):
     """Whether a cell names a kind of posting (消费, 转账, 工资, 消费撤销/退货) and no balance."""
-    return bool(text) and len(text) <= 40 and line_kind(text) is None and bool(_POSTING.search(table_structure_reading.plain(text).translate(_TRADITIONAL)))
+    return bool(text) and len(text) <= 40 and line_kind(text) is None and not ends_in_balance(text) and bool(_POSTING.search(table_structure_reading.plain(text).translate(_TRADITIONAL)))
 
 
 def names_balance(text):
