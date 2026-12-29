@@ -215,7 +215,7 @@ def _parts(case, source, paths):
         yield portion
 
 
-def selected(case, revision, ids, *, time_spans=True):
+def _selected_members(case, revision, ids):
     # The linkage table may have several physical rows per record. Every
     # support contributes its full stream, even if the request names one ID.
     sources = defaultdict(lambda: defaultdict(set))
@@ -226,7 +226,6 @@ def selected(case, revision, ids, *, time_spans=True):
         for batch in rows:
             for source, path, flow_id in batch:
                 sources[source][path].add(flow_id)
-    places, breaks, segments = {}, set(), {}
     for source, paths in sorted(sources.items()):
         for part in _parts(case, source, paths):
             staged = {}
@@ -239,17 +238,44 @@ def selected(case, revision, ids, *, time_spans=True):
             for path in part:
                 member = _sealed(case, revision, source, path, lambda: materialize(path))
                 selected_ids = sorted(paths[path])
-                if member is None:
-                    found, broken, timelines = proof._cached_member(case, revision, source, path)
-                    keys = set(map(str, selected_ids))
-                    found = {key: found[key] for key in keys & found.keys()}
-                    broken = keys & broken
-                else:
-                    found, broken, timelines = member.select(source, path, selected_ids, time_spans)
-                for key, values in found.items():
-                    pairs, supports = places.get(key, ((), ()))
-                    places[key] = ((*pairs, *values), (*supports, source))
-                    if time_spans:
-                        segments.update((scope, timelines[scope]) for scope, _ in values if scope in timelines)
-                breaks.update(broken)
+                yield source, path, member, selected_ids
+
+
+def analysis_orders(case, ids):
+    """A narrow answer for the analysis book after excluding explicit orders."""
+    state = db.q_raw("select revision from analysis_state where case_id=?", [case])
+    revision = state[0]["revision"] if state else None
+    if revision is None or proof._cached(case, revision, "statements", lambda: proof._statements(case)):
+        # A balance description can withhold a segment by its full timeline.
+        return None
+    orders = native.core.PhysicalOrders()
+    for source, path, member, selected_ids in _selected_members(case, revision, ids):
+        if member is None:
+            # Discard the entire page before the ordinary reader retries it.
+            return None
+
+        def scope(stream, forward, number):
+            account, unit = member.streams[stream]
+            return proof._scope(source, path, account, unit, "forward" if forward else "reverse", number)
+
+        orders.include(member.book, selected_ids, scope)
+    return orders
+
+
+def selected(case, revision, ids, *, time_spans=True):
+    places, breaks, segments = {}, set(), {}
+    for source, path, member, selected_ids in _selected_members(case, revision, ids):
+        if member is None:
+            found, broken, timelines = proof._cached_member(case, revision, source, path)
+            keys = set(map(str, selected_ids))
+            found = {key: found[key] for key in keys & found.keys()}
+            broken = keys & broken
+        else:
+            found, broken, timelines = member.select(source, path, selected_ids, time_spans)
+        for key, values in found.items():
+            pairs, supports = places.get(key, ((), ()))
+            places[key] = ((*pairs, *values), (*supports, source))
+            if time_spans:
+                segments.update((scope, timelines[scope]) for scope, _ in values if scope in timelines)
+        breaks.update(broken)
     return revision, places, breaks, segments

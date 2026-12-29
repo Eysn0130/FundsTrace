@@ -402,6 +402,94 @@ impl PhysicalBook {
     }
 }
 
+/// A single analysis page that needs order, but no balance descriptions,
+/// timespans or declared sequences. A member may support a record more than
+/// once. An order exists only when *all* placed occurrences have one rank.
+#[pyclass(module = "app._native")]
+#[derive(Default)]
+pub(super) struct PhysicalOrders {
+    names: Vec<String>,
+    // None means disagreeing ranks, even if a subsequent member agrees
+    // with the first one. Unplaced records do not supply a rank.
+    placed: HashMap<i64, Option<(u32, Vec<u32>)>>,
+}
+
+impl PhysicalOrders {
+    pub(super) fn order(&self, id: i64) -> Option<(String, Vec<String>)> {
+        let (rank, keys) = self.placed.get(&id)?.as_ref()?;
+        let mut names = keys
+            .iter()
+            .map(|&key| self.names[key as usize].clone())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        Some((rank.to_string(), names))
+    }
+
+    fn record(&mut self, id: i64, rank: u32, key: u32) -> PyResult<()> {
+        self.placed.try_reserve(1).map_err(|_| full())?;
+        let slot = self
+            .placed
+            .entry(id)
+            .or_insert_with(|| Some((rank, Vec::new())));
+        if let Some((first, scopes)) = slot {
+            if *first != rank {
+                *slot = None;
+            } else {
+                scopes.try_reserve(1).map_err(|_| full())?;
+                scopes.push(key);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[pymethods]
+impl PhysicalOrders {
+    #[new]
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn include(
+        &mut self,
+        member: &PhysicalBook,
+        ids: Vec<i64>,
+        scope: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let rows = &member.result.as_ref().ok_or_else(invalid)?.rows;
+        // Member-local stream numbers must never be compared across
+        // sources. The canonical scope includes the source and path.
+        let mut keys = HashMap::new();
+        for id in ids {
+            let first = rows.partition_point(|row| row.0 < id);
+            for &(_, _, place) in rows[first..].iter().take_while(|row| row.0 == id) {
+                let Some((stream, forward, number, rank, _)) = place else {
+                    continue;
+                };
+                let identity = (stream, number);
+                let key = if let Some(&key) = keys.get(&identity) {
+                    key
+                } else {
+                    let key = ordinal(self.names.len())?;
+                    let name: String = scope.call1((stream, forward, number))?.extract()?;
+                    if name.is_empty() {
+                        return Err(invalid());
+                    }
+                    self.names.try_reserve(1).map_err(|_| full())?;
+                    self.names.push(name);
+                    keys.try_reserve(1).map_err(|_| full())?;
+                    keys.insert(identity, key);
+                    key
+                };
+                self.record(id, rank, key)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PhysicalOrders>()?;
     m.add_class::<PhysicalBook>()
 }

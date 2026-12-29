@@ -849,6 +849,24 @@ def decorate_edge(edge, entries):
                                     for currency, amount in sorted(totals.items())]}
 
 
+def analysis_orders(case_id, flow_ids):
+    """Only for tied records in an immutable compact analysis.
+
+    A single source eligible for _explicit_metadata sends the whole page
+    through the complete merge, including disagreements and source roles.
+    """
+    from . import member_chain, native
+
+    if native.core is None or not flow_ids:
+        return None
+    with db.read_lock():
+        if db.q_raw("""select 1 from import_sources where case_id=?
+                and parser_version in (select unnest(?::varchar[])) limit 1""",
+                [case_id, sorted(PROFILES)]):
+            return None
+        return member_chain.analysis_orders(case_id, sorted(set(map(int, flow_ids))))
+
+
 def ledger_metadata(case_id, flow_ids):
     """Explicit ledger fields, completed by what the balance chain proves.
 

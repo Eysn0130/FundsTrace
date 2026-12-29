@@ -189,3 +189,92 @@ def test_only_an_open_mirror_in_this_read_can_require_projecting_the_selection(d
         assert calls == reads
     assert funds_projection.undecided_among(other, [[[7], [11]]]) == [0]
     assert calls == [cid, other]
+
+
+def test_native_order_page_never_breaks_a_rank_conflict_by_majority():
+    def support(ids):
+        physical = native.core.PhysicalBook()
+        physical.extend([(0, key, 10000 - 100 * rank, -100, False, 1, None)
+                         for rank, key in enumerate(ids, 1)])
+        physical.seal()
+        return physical
+
+    def read(orders):
+        book = native.core.AnalysisBook([], [])
+        book.extend([(key, "SYN-A", "SYN-B", "SYN-A", "", "", 100, "CNY", 1, None) for key in (11, 12)])
+        book.seal([])
+        book.set_physical_orders([(0, "SYN-A", 11), (1, "SYN-A", 12)], orders)
+        return book.orders_for([0, 1])
+
+    page = native.core.PhysicalOrders()
+    for name in ("z", "a", "a"):
+        page.include(support([11, 12]), [11, 12], lambda *_, name=name: name)
+    assert read(page) == [(0, "SYN-A", 11, "1", ["a", "z"]), (1, "SYN-A", 12, "2", ["a", "z"])]
+    # A single entry with no proved place supplies neither scope nor rank.
+    page.include(support([12]), [12], lambda *_: pytest.fail("unproved scope"))
+    page.include(support([15, 11]), [11], lambda *_: "different")
+    page.include(support([11, 12]), [11, 12], lambda *_: "later")
+    assert read(page) == [(1, "SYN-A", 12, "2", ["a", "later", "z"])]
+    # Contradictory occurrences within a single member are equally binding.
+    page.include(support([12, 12]), [12], lambda *_: "repeated")
+    assert read(page) == []
+    with pytest.raises(ValueError):
+        page.include(native.core.PhysicalBook(), [11], lambda *_: "unsealed")
+
+
+def test_analysis_ties_read_the_complete_physical_members_at_the_real_entry(database, make_case, monkeypatch):
+    from app import analysis_book, analysis_snapshot, event_resolution, member_chain
+    from benchmarks.large_ledger import with_supports
+
+    case = make_case("SYN full order")
+    count = 4101
+    with database.import_transaction(single_thread=True) as con:
+        with_supports(con, case, count, tied=True)
+        con.execute("""update flows set payer_account='SYN-A',self_account='SYN-A',payee_account='SYN-B',
+                       balance=9000.00-id,amount=1.00,currency='CNY',trade_time='2041-01-01 10:02:01'
+                       where case_id=?""", [case])
+        analysis_snapshot.invalidate(case)
+    ids = [r["id"] for r in database.q_raw("select id from flows where case_id=? order by id", [case])]
+    assert ids[-1] - ids[0] + 1 == count
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        evidence = event_resolution.ledger_metadata(case, ids)
+    ranks = {int(key): (v["posting_order"], v["order_scopes"]) for key, v in evidence.items()}
+    assert [ranks[key][0] for key in ids] == list(map(str, range(1, count + 1)))
+    assert len({tuple(scopes) for _, scopes in ranks.values()}) == 1 and ranks[ids[0]][1]
+
+    def forbidden(*a, **kw):
+        pytest.fail("ordinary order requested full metadata")
+
+    with monkeypatch.context() as monitor:
+        monitor.setattr(event_resolution, "ledger_metadata", forbidden)
+        monitor.setattr(member_chain._Member, "select", forbidden)
+        with database.read_lock(), analysis_book.capture(["cycles"]):
+            book = analytics.load_flows(case)
+            assert isinstance(book, analysis_book.Book)
+            fetched = book.core.orders_for(book.core.tied())
+    assert len(fetched) == count
+    assert {fid: (rank, scopes) for _, name, fid, rank, scopes in fetched if name == "SYN-A"} == ranks
+
+
+def test_analysis_orders_decline_sources_with_authority_to_override_the_chain(database, make_case, monkeypatch):
+    from app import analysis_snapshot, balance_chain, event_resolution, member_chain
+    from benchmarks.large_ledger import with_supports
+
+    case = make_case("SYN order authority")
+    with database.import_transaction(single_thread=True) as con:
+        with_supports(con, case, 12, tied=True)
+        analysis_snapshot.invalidate(case)
+    ids = [r["id"] for r in database.q_raw("select id from flows where case_id=? order by id", [case])]
+    assert event_resolution.analysis_orders(case, ids) is not None
+
+    with monkeypatch.context() as guard, database.transaction():
+        guard.setattr(balance_chain, "_statements", lambda _: [{"SYN": "balance description"}])
+        assert event_resolution.analysis_orders(case, ids) is None
+    with monkeypatch.context() as guard:
+        guard.setattr(member_chain, "_selected_members",
+                      lambda *args: iter([("SYN", "missing", None, ids)]))
+        assert event_resolution.analysis_orders(case, ids) is None
+    database.x("update import_sources set parser_version=? where case_id=?",
+               [sorted(event_resolution.PROFILES)[0], case])
+    assert event_resolution.analysis_orders(case, ids) is None

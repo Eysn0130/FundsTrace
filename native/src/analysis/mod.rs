@@ -586,6 +586,29 @@ impl AnalysisBook {
         Ok(py.detach(|| self.routes(unit, sources, targets, time, limits)))
     }
 
+    /// Only the question about posting order has been narrowed. Apply
+    /// exactly the same position, endpoint and scope checks as declarations.
+    fn set_physical_orders(
+        &mut self,
+        requests: Vec<(Pos, String, i64)>,
+        proved: &crate::physical::PhysicalOrders,
+    ) -> PyResult<()> {
+        if !self.sealed {
+            return Err(invalid());
+        }
+        let mut part = Vec::new();
+        for (pos, name, entry) in requests {
+            if let Some((rank, scopes)) = proved.order(entry) {
+                part.try_reserve(1).map_err(|_| overflow())?;
+                part.push((pos, name, entry, rank, scopes));
+                if part.len() == 4096 {
+                    self.set_orders(std::mem::take(&mut part))?;
+                }
+            }
+        }
+        self.set_orders(part)
+    }
+
     fn set_orders(&mut self, data: Vec<OrderRow>) -> PyResult<()> {
         if !self.sealed {
             return Err(invalid());

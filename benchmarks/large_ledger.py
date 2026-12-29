@@ -210,8 +210,22 @@ def _run(args, root):
 
     # Observe completed dispatches, not just extension availability. A
     # successful module import alone cannot prove that the API used Rust.
-    from app import analysis_book
+    from app import analysis_book, event_resolution
     dispatches = []
+    orders = getattr(event_resolution, "analysis_orders", None)
+    physical_order_pages = 0
+
+    def observed_orders(*a, **kw):
+        nonlocal physical_order_pages
+        proof = orders(*a, **kw)
+        if proof is not None:
+            require(isinstance(proof, native.core.PhysicalOrders), "Unexpected posting order reader")
+            physical_order_pages += 1
+        return proof
+
+    if orders is not None:
+        event_resolution.analysis_orders = observed_orders
+
     run = analysis_book.Book.run
 
     def observed(book, algorithm, key, options):
@@ -224,12 +238,14 @@ def _run(args, root):
     analysis_book.Book.run = observed
 
     def read():
-        previous = len(dispatches)
+        previous, prior_pages = len(dispatches), physical_order_pages
         result = client.post("/api/analysis/run", json={"case_id": cid}).raise_for_status().json()
         result.pop("analysis_revision")
         actual = dispatches[previous:]
         expected = [] if args.reference else result["algorithms"]
         require(sorted(actual) == sorted(expected), "Analysis dispatch changed")
+        if orders is not None and args.tied_ledgers and not (args.reference or args.lifecycle or args.startup):
+            require(physical_order_pages > prior_pages, "The tied journal missed the physical order reader")
         snapshot = result["source_snapshot"]
         require(snapshot["flows"] == args.rows, "Observation count changed")
         require({v["currency"]: v["amount"] for v in snapshot["amount_totals"]} == controls(args.rows),
@@ -346,13 +362,15 @@ def _run(args, root):
                 "journaled_base": args.tied_ledgers, "same_instant_records": simultaneous,
                 "source": identity, "environment": environment(),
                 "native": getattr(native.module, "SOURCES", None), "threads": args.threads,
-                "native_dispatches": dispatches,
+                "native_dispatches": dispatches, "native_order_pages": physical_order_pages,
                 "database_budget": db.q_raw("select current_setting('memory_limit') as cap")[0]["cap"],
                 "application_lifespan": args.startup,
                 "measurement": "process high-water RSS is cumulative, not a per-step allocation",
                 "results": before, "stages": stages}
     finally:
         analysis_book.Book.run = run
+        if orders is not None:
+            event_resolution.analysis_orders = orders
         lifecycle.close()
         client.close()
         db.close()

@@ -260,6 +260,11 @@ class Book:
             if exceptional:
                 lookups.extend(self._exceptional(exceptional))
             if lookups:
+                orders = event_resolution.analysis_orders(self.case_id, (k for _, _, k in lookups))
+                if orders is not None:
+                    self.core.set_physical_orders(lookups, orders)
+                    del orders
+                    continue
                 metadata = event_resolution.ledger_metadata(self.case_id, sorted({str(k) for _, _, k in lookups}))
                 for pos, account, entry in lookups:
                     info = metadata.get(str(entry))
