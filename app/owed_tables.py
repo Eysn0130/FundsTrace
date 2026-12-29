@@ -70,11 +70,11 @@ _HELD_CARDS = re.compile(r"借记|储蓄|存款|活期|工资|代发|社保|还�
 _CREDIT_CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|运通|visa|master\s?card|\bjcb\b|amex|american express|(?:credit|platinum|titanium|signature)\s?card", re.I)
 # 银行存款 behind a bank's name (中国银行存款明细账) is that bank's book of a deposit.
 _BANK_DEPOSIT = r"(?:(?<![一-龥])|(?<=[司厂店社所院校局部处户行的]))银行存款"
-_OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总)(?:分类)?{_ACCOUNT}(?!户)|(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
+_OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总|序时)?(?:分类)?{_ACCOUNT}(?![户号卡单])|(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
                        r"|科目.{0,14}银行存款|(?<!\d)1002\d{0,8}[\s\-_:.]*银行存款")
-_ANY_BOOK = re.compile(rf"明细{_ACCOUNT}(?!户)")
-_DIARY = re.compile(rf"日记{_ACCOUNT}")
-_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水|回单|储蓄|活期|银行存款|\b(?:bank|account|card) statement|\bcard\b", re.I)
+_ANY_BOOK = re.compile(rf"(?:明细|总|台|流水|辅助(?:明细|核算)?){_ACCOUNT}(?![户号卡单])|资金日报|科目明细")
+_DIARY = re.compile(rf"(?:日记|序时|出纳|(?<=银行)|(?<=现金)){_ACCOUNT}(?![户号卡单])")
+_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水(?!台?{_ACCOUNT})|回单|储蓄|活期|银行存款|\b(?:bank|account|card) statement|\bcard\b", re.I)
 # The signs that the balance is money held, as the import's question on whole tables reads them (PR 910, table_question.money_held).
 HOLDING = re.compile(r"活期|储蓄|儲蓄|存折|存款(?:账户|帐户|户)|(?:结算|結算|基本存款|一般存款|专用存款|备付金|监管|托管|资金|第三方存管)(?:账户|帐户|賬戶|专户|户(?![名口]))|借记卡|一卡通"
                      r"|savings|(?:current|checking|chequing|deposit) account|debit card", re.I)
@@ -90,6 +90,7 @@ _SAYS_WAY = re.compile(r"收入|支出|存入|取出|支取|转入|转出|付出
 _BANK_ALONE = re.compile(r"柜员|卡号|网点|\bteller\b", re.I)
 _BANK_COLUMN = re.compile(r"对方|对手|对端|交易(?:流水|网点|机构|渠道|时间|类型|场所|柜员|卡号|账号|帐号|户名|地点|代码)|流水号|柜员|网点|终端|卡号|本方|钞汇"
                           r"|counterpart|beneficiary|teller|branch|reference", re.I)
+_COMPANY_COLUMN = re.compile(r"(?:对方|对应|会计|往来)(?:科目|单位)|科目|凭证|记账人|制单|经办人?|复核|\bvoucher\b", re.I)
 OWN_CONVENTION = "企业自己的银行存款账：借方为收入、贷方为付出"
 _ACCOUNT_LINE = re.compile(rf"(?:银行)?(?:{_ACCOUNT}[户号]|开户)[^:：]{{0,8}}[:：]")
 _CARD_NUMBER = re.compile(r"(?<!借记)卡号|card\s?(?:no|number|ending)", re.I)
@@ -139,7 +140,7 @@ def names_bank(cells):
 def names_money(cells):
     """Whether the lines above the header name an account that holds money: its kind, or a statement with holder and number."""
     text = " ".join(filter(None, map(_plain, cells)))
-    return bool(HOLDING.search(text) or STATEMENT.search(text) and HOLDER.search(text) and NUMBER.search(text))
+    return "deposit" if HOLDING.search(text) else "statement" if STATEMENT.search(text) and HOLDER.search(text) and NUMBER.search(text) else None
 
 
 def received(text):
@@ -149,17 +150,48 @@ def received(text):
 
 def drawn(text):
     """Whether the row says what a holder spends or draws: a debt rises by it, money held falls."""
-    return bool(re.search(r"消费|消費|购物|购買|取现|取現|取款|提款|年费|purchase|withdrawal|\batm\b", text or "", re.I)) and not re.search(
+    return bool(re.search(r"消费|消費|购物|购買|快捷支付|取现|取現|取款|提款|年费|purchase|withdrawal|\batm\b", text or "", re.I)) and not re.search(
         "退|返|冲|沖|撤|refund|revers", text, re.I)
+
+
+def says(text):
+    """What the row's words say of its money: "out" (spent, paid), "in" (wages, a receipt), "lent" (what is owed on a
+    loan rises by it), "back" (it falls by it) or None."""
+    if not text or re.search("退|返|冲|沖|撤|refund|revers", text, re.I):
+        return None
+    if re.search(r"还本|归还|还款|偿还|收回|\brepay|\bautopay\b|payment.*thank", text, re.I):
+        return "back"
+    if re.search(r"放款|借款|贷款|透支|支用|\bdrawdown\b", text, re.I):
+        return "lent"
+    went = drawn(text) or bool(_SPENT.search(text) or shop(text) or re.search(r"付款|支付(?!宝)|\b(?:shop|shopping|grocer(?:y|ies))\b", text, re.I))
+    came = received(text) or bool(re.search("收款|回款", text))
+    return None if went == came else "out" if went else "in"
+
+
+def contradicted(rows, moved):
+    """Whether the words speak against how the rows moved (``moved``: a plus is money in): most of what they call
+    spending came in, or loans were paid out and repaid the way a balance of debt has it. A reason to ask, and no proof
+    of a direction."""
+    told = Counter((fact.get("says"), moved[fact["row"]] > 0) for fact in rows if fact.get("says") and moved.get(fact["row"]))
+    against, agreeing = told["out", True] + told["in", False], told["out", False] + told["in", True]
+    lent, back = told["lent", True], told["back", False]
+    return (against > agreeing and bool(told["out", True]) and (against >= 2 or len(rows) <= 3)
+            or bool(back and (lent or told["out", True])) and (lent + back + told["out", True]) * 2 >= len(rows))
 
 
 def held(rows, moved):
     """Whether the table itself shows that its balance is money held: a debt or another party's book closes as well with
     every way turned, and no list of their names is ever whole."""
     fell = Counter(moved[fact["row"]] < 0 for fact in rows if fact.get("drawn") and fact["row"] in moved)
-    return bool(rows[0].get("money") or fell[True] >= 2 and fell[True] > 3 * fell[False] or all(fact.get("own_written") for fact in rows) and (
-                    rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows))
-                or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
+    return bool(rows[0].get("money") == "deposit" or rows[0].get("money") and not contradicted(rows, moved) or fell[True] >= 2 and fell[True] > 3 * fell[False] or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
+
+
+def exported(rows):
+    """Whether the table is one a bank or a lender wrote: its columns say so, or each row prints the holder's own number
+    beside the other party's. That tells whose word 借 is, and nothing of whether the balance is held or owed. A
+    company's cash book prints both too, and its own columns (对方科目, 凭证号) tell it apart."""
+    return bool(rows[0].get("exported") or not rows[0].get("company") and all(fact.get("own_written") for fact in rows) and (
+        rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows)))
 
 
 def unshown(facts, outcomes, bases, apart, movements):
@@ -173,7 +205,13 @@ def unshown(facts, outcomes, bases, apart, movements):
         if any(_written(fact) for fact in rows) or rows[0].get("titled") in {OWN, DIARY} or rows[0].get("balance_kind"):
             continue
         read = [fact for fact in rows if (told := outcomes(fact)) and told[0] == "direction" and told[2] in bases]
-        if read and not held(rows, {}) and not held(rows, moved := _moved(rows, movements(rows))):
+        if not read:
+            continue
+        moved = _moved(rows, movements(rows))
+        signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
+        # An own number beside the other party in each row is a bank's or a lender's print. Where its words say nothing
+        # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
+        if not held(rows, moved) and not (exported(rows) and not contradicted(rows, {**signs, **moved})):
             found.append((rows, moved))
     return found
 
@@ -181,7 +219,23 @@ def unshown(facts, outcomes, bases, apart, movements):
 def bank_columns(headers):
     """Whether the columns are those only a bank prints, or two that banks mostly print. A company numbers its entries too."""
     names = [_plain(name) for name in headers]
-    return any(map(_BANK_ALONE.search, names)) or sum(bool(_BANK_COLUMN.search(name)) for name in names) >= 2
+    return any(map(_BANK_ALONE.search, names)) or sum(bool(_BANK_COLUMN.search(name)) and not _COMPANY_COLUMN.search(name) for name in names) >= (
+        3 if company_columns(headers) else 2)
+
+
+def unread_columns(headers, read):
+    """The columns nobody reads that may say in a word what a row is, never a name's or a number's."""
+    return [index for index, name in enumerate(headers) if index not in read and _plain(name)
+            and not re.search(r"名|户|单位|对方|对手|商|[账帐]|号|行|科目|人|name|account|number", _plain(name), re.I)]
+
+
+def unread_words(row, columns):
+    return " ".join(text for index in columns if index < len(row) and (text := _plain(row[index])) and len(text) <= 12)
+
+
+def company_columns(headers):
+    """Whether a column is one of a company's own books: the subject on the other side, the voucher."""
+    return any(_COMPANY_COLUMN.search(_plain(name)) for name in headers)
 
 
 def names_parties(headers):
@@ -392,12 +446,12 @@ def mirrored(facts, movements):
         if titled == PARTY or any(fact.get("card_ledger") for fact in members):
             continue
         books = [rows for rows in _books(members).values() if rows[0]["column"] or titled in {OWN, DIARY} or not all(
-            fact.get("side") and fact["side"][0] for fact in rows)]
+            fact.get("side") and all(fact["side"]) for fact in rows)]
         proven = movements([fact for fact in facts if _region(fact) == _region(members[0])]) if books and any(
             fact.get("balance") is not None for fact in members) else {}
         for rows in books:
             own = titled == OWN or all(fact.get("subject") for fact in rows)
-            wrote = bank or members[0].get("exported")
+            wrote = bank or exported(rows)
             moved, told = _moved(rows, proven), Counter()
             for fact in rows:
                 if fact["row"] in moved and fact["sign"] == "+" and not fact.get("reversal"):
@@ -412,10 +466,11 @@ def mirrored(facts, movements):
             if oppose > agree:
                 if agree * 10 <= oppose and own:
                     turned |= keys
-                elif agree * 10 <= oppose and not debt and not bank and (titled == DIARY or rows[0]["column"] and oppose >= 3 and held(rows, moved)):
+                elif agree * 10 <= oppose and not debt and (not bank or rows[0].get("money") == "deposit") and (
+                        titled == DIARY or rows[0]["column"] and oppose >= 3 and held(rows, moved)):
                     turned |= keys
-                elif agree * 10 <= oppose and shown_debt or not rows[0]["column"]:
-                    continue  # Flags have their own question (_flag_books).
+                elif agree * 10 <= oppose and shown_debt or not rows[0]["column"] and len(rows) > 3:
+                    continue  # Flags have their own question (_flag_books), where there are rows enough for it.
                 else:
                     waits.append((WAITS[BOOK], rows, moved))
             elif agree:
@@ -425,7 +480,8 @@ def mirrored(facts, movements):
             else:
                 if own:
                     turned |= keys
-                elif not bank and (titled in {BOOK, DIARY} or not titled and not wrote and not debt and not held(rows, moved)):
+                elif not bank and (titled in {BOOK, DIARY} or not titled and not wrote and not debt and not held(rows, moved)) or contradicted(
+                        rows, {fact["row"]: 1 if _way(fact) == "in" else -1 for fact in rows if fact["sign"] == "+"}):
                     waits.append((WAITS[BOOK], rows, moved))
     return turned, waits
 
