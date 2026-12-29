@@ -5514,9 +5514,11 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     # A book whose balances alone tell how its rows moved, and fit as well when each stands before its payment, counts as
     # it is read, and asks once; the answer turns every row to the other reading (rulings of 2026-12-29). A code or a word
     # nobody reads tells no more, unless another book of the file shows the order and with it what the code means.
-    unsaid, shown_codes, both = defaultdict(list), set(), []
+    unsaid, shown_codes, both, written = defaultdict(list), set(), [], defaultdict(set)
     if words_beside():
         for fact in as_written:
+            if fact["status"] != "other":
+                written[fact["path"], fact["header"]].add(letter_code(fact.get("code") or ""))
             if (fact["path"], fact["row"]) not in folded:
                 unsaid[_ledger(fact)].append(fact)
     for rows in unsaid.values():
@@ -5533,6 +5535,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         signs = {(fact["sign"], told.get(fact["row"])) for fact in rows} if told else set()
         if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")}:
             other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
+        elif by_code and written[rows[0]["path"], rows[0]["header"]] == {"0", "1"} and {
+                (letter_code(fact.get("code")), told[fact["row"]]) for fact in rows if fact["row"] in told} <= {("1", "in"), ("0", "out")}:
+            other = None  # A column of 1 and 0 means received and paid, and every balance bears it out; the other way they wait (_denied_by_words).
         else:
             card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
             # One code on every row says nothing: what only it tells, no balance does.
