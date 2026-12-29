@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { displayOperationalTime, displayTime, displayTradeTime, formatMoney } from './format';
+import { displayOperationalTime, displayTime, displayTimeBound, displayTradeTime, formatMoney } from './format';
 
 const legacyMoneySource = readFileSync(resolve(process.cwd(), '../static/money.js'), 'utf8');
 const legacyMoney = runInNewContext(`${legacyMoneySource}\nFundsMoney;`) as {
@@ -58,6 +58,10 @@ describe('timestamp presentation', () => {
     expect(displayTradeTime({ trade_time: '2026-01-01T00:00:00', trade_time_utc: '2025-12-31T16:00:00Z' })).toBe('2026-01-01 00:00:00');
     expect(displayTradeTime({ trade_time: '2026-01-01T00:00:01' })).toBe('2026-01-01 00:00:01');
     expect(displayTradeTime({ trade_time: null })).toBe('—');
+    // The original writes this midnight beside other clocks of its column.
+    expect(displayTradeTime({ trade_time: '2026-01-01 00:00:00', written_midnights: ['2026-01-01'] })).toBe('2026-01-01 00:00:00');
+    expect(['2026-01-01 00:00:00', '2026-01-01 00:00:01', '2026-01-01 00:00:00Z', '2026-01-01', null, undefined].map(displayTimeBound))
+      .toEqual(['2026-01-01', '2026-01-01 00:00:01', '2026-01-01 00:00:00Z', '2026-01-01', '—', '—']);
     expect(displayTime('2026-01-01T10:00:00')).toBe('2026-01-01 10:00:00');
     expect(displayTime('2026-01-01T10:00:00.123456')).toBe('2026-01-01 10:00:00.123456');
     expect(displayTime('2026-01-01T10:00:00Z')).toBe('2026-01-01 10:00:00Z');

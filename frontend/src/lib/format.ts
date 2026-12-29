@@ -23,11 +23,21 @@ export function displayTime(value: string | null): string {
   return value?.replace('T', ' ') || '—';
 }
 
-/** The time of one payment. A midnight without an offset proves the day alone: the original writes only a date, or its
- *  clock was not read or is no clock of the payment (time_precision.day_only). */
-export function displayTradeTime(row: { trade_time?: string | null; trade_time_utc?: string | null }): string {
-  const day = row.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row.trade_time ?? '')?.[1];
-  return day ? `${day} 时刻未证` : displayTime(row.trade_time ?? null);
+/** The day of a time that proves no more. A midnight without an offset proves the day alone: the original writes only a
+ *  date, or its clock was not read or is no clock of the payment (time_precision.day_only). */
+function provedDay(value: string | null | undefined): string | undefined {
+  return /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(value ?? '')?.[1];
+}
+
+/** The time of one payment. Its own midnight stands where the original writes it (time_precision.written_midnights). */
+export function displayTradeTime(row: { trade_time?: string | null; trade_time_utc?: string | null; written_midnights?: string[] }): string {
+  const day = row.trade_time_utc ? undefined : provedDay(row.trade_time);
+  return day && !row.written_midnights?.includes(day) ? `${day} 时刻未证` : displayTime(row.trade_time ?? null);
+}
+
+/** The first or the last time of several payments: the day alone where no more is proved. */
+export function displayTimeBound(value: string | null | undefined): string {
+  return provedDay(value) ?? displayTime(value ?? null);
 }
 
 /** Operational timestamps that carry UTC explicitly are shown in this computer's time zone, to the second.

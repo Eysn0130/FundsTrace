@@ -250,6 +250,20 @@ test('typed edge parties use their source display numbers while requests retain 
   assert.equal(new URL(h.requests[0].path, 'http://synthetic.invalid').searchParams.get('ids'), '17,18');
 });
 
+test('the time span of a relation states an unknown clock by its day alone', async () => {
+  for (const [tmin, tmax, written, shown] of [
+    ['2026-10-16 00:00:00', '2026-10-17 12:34:56', undefined, '2026-10-16 — 2026-10-17 12:34:56'],
+    ['2026-10-16 00:00:00', '2026-10-16 12:34:56', undefined, '2026-10-16 — 2026-10-16 12:34:56'],
+    ['2026-10-16 00:00:00', '2026-10-16 00:00:00', undefined, '2026-10-16'],
+    ['2026-10-16 00:00:00', '2026-10-16 12:34:56', ['2026-10-16'], '2026-10-16 00:00:00 — 12:34:56'],
+    ['2026-10-16 10:00:00', '2026-10-16 12:34:56', undefined, '2026-10-16 10:00:00 — 12:34:56']]) {
+    const h = harness(), model = edge(); Object.assign(model.data, { tmin, tmax, written_midnights: written });
+    await opened(h, model);
+    const text = h.element('drawerBody').textContent;
+    assert.ok(text.includes(shown), text); if (!written) assert.doesNotMatch(text, /00:00:00/);
+  }
+});
+
 test('edge workspace renders four complete columns, exact per-currency totals and returned versus total coverage', async () => {
   const h = harness(), model = edge(), long = 'SYN-' + '1234567890'.repeat(12), hostile = '<img src=x onerror="SYN"> & "合成"';
   model.data.source = long; model.data.target = hostile; model.data.source_name = ''; model.data.target_name = '<b>合成对方</b>';
