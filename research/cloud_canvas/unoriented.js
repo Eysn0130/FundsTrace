@@ -131,17 +131,29 @@ window.openLabOriginal=function({row,id,context,revision,resolution,digest,valid
       const source=sources[index];
       if (!source?.source_available) throw Error('原件当前不可用');
       const query=new URLSearchParams({case_id:context.caseId,canvas_id:context.canvasId||0,
+        case_generation:context.generation,canvas_generation:context.canvasGeneration,
         analysis_revision:revision,resolution_revision:resolution??'',membership_digest:digest,
         source_id:source.source_id,record_no:source.source_row});
-      const value=await api('/lab/unoriented/'+id+'?'+query,{signal});
+      function registered(response) {
+        verify(response,true);
+        if (response.case_generation!==context.generation || response.canvas_generation!==context.canvasGeneration ||
+            response.flow_id!==id || response.record_no!==source.source_row ||
+            response.source_row!==source.member_row || (response.sheet??'')!==(source.sheet??'') ||
+            !['imported','duplicate'].includes(source.disposition) ||
+            ['source_id','sha256','filename','member_path','parser_version'].some(
+              k=>typeof response[k]!=='string' || response[k]!==source[k]))
+          throw Error('来源原行或文件已变更');
+      }
+      const path='/lab/unoriented/'+id;
+      const claim=await api(path+'/bind?'+query,{method:'POST',signal});
       if (!live(signal)) return;
-      verify(value,true);
-      if (value.flow_id!==id || value.record_no!==source.source_row ||
-          value.source_row!==source.member_row ||
-          (value.sheet??'')!==(source.sheet??'') ||
-          !['imported','duplicate'].includes(source.disposition) ||
-          ['source_id','sha256','filename','member_path','parser_version'].some(
-            k=>typeof value[k]!=='string' || value[k]!==source[k]) ||
+      registered(claim);
+      if (typeof claim.read_id!=='string' || !/^[0-9a-f]{32}$/.test(claim.read_id))
+        throw Error('原行读取未绑定');
+      const value=await api(path+'?'+query,{signal,headers:{'X-Canvas-Original':claim.read_id}});
+      if (!live(signal)) return;
+      registered(value);
+      if (claim.disposition!==value.disposition ||
           !Array.isArray(value.cells) || !value.cells.length || value.cells.length!==value.column_count ||
           value.cells.some((c,i)=>!Number.isSafeInteger(c.column) || c.column<1 ||
             (i>0 && c.column<=value.cells[i-1].column) ||

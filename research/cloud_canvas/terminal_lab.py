@@ -132,30 +132,95 @@ def fixture(url, count):
 
 def audit(page, accounts, expected):
     graph = page.evaluate("""()=>{
-      const data=state.lastGraph;
-      return {members:data.tracked_ids.map(String),
-        links:data.edges.map(e=>[e.source,e.target,e.ids.map(String)]),
-        nodes:data.nodes.map(n=>[n.account,n.terminal_subtotals,n.source_ledger,n.name_leaf,n.in_amt,n.out_amt]),
-        g6:state.graph.getEdges().length};
+      const data=state.lastGraph,v=state.graphView,g=state.graph;
+      const node=n=>[n.account,n.terminal_subtotals,n.source_ledger,n.name_leaf,
+        n.in_amt,n.out_amt,n.in_totals,n.out_totals,n.in_cnt,n.out_cnt];
+      const edge=e=>[e.source,e.target,e.ids.map(String),e.amount_totals];
+      const negative=data.nodes.map(n=>{
+        const keys=[...(v.fullIndex.incidentEdges.get(n.account)||[])];
+        return [n.account,[...new Set(keys.flatMap(key=>v.fullIndex.edgeByKey.get(key).ids.map(String)))]];
+      });
+      return {members:data.tracked_ids.map(String),local:[...state.tracked].map(String),
+        links:data.edges.map(edge),nodes:data.nodes.map(node),
+        drawnNodes:g.getNodes().map(item=>node(item.getModel().data)),
+        drawnEdges:g.getEdges().map(item=>edge(item.getModel().data)),
+        indexedNodes:[...v.fullIndex.nodeById.values()].map(node),
+        indexedEdges:[...v.fullIndex.edgeByKey.values()].map(edge),negative};
     }""")
-    assert len(graph['members']) == len(expected) and set(graph['members']) == set(expected)
+    for name in ('local', 'members'):
+        assert len(graph[name]) == len(expected) and set(graph[name]) == set(expected)
+    for projection in ('drawn', 'indexed'):
+        for kind, source in [('Nodes', 'nodes'), ('Edges', 'links')]:
+            actual = graph[projection + kind]
+            assert sorted(actual) == sorted(graph[source]), (projection, kind)
     nodes = {row[0]: row[1:] for row in graph['nodes']}
-    assert len(nodes) == 5 and len(graph['links']) == graph['g6'] == 3, graph['nodes']
-    (leaf,) = set(nodes) - set(accounts.values())
+    assert len(nodes) == len(graph['nodes']) == 5 and len(graph['links']) == 3
+    (leaf,) = set(nodes) - {value for kind, value in accounts.items() if kind != 'leaf'}
     assert nodes[leaf][2]['own_account'] == accounts['mixed']
-    accounts['leaf'] = leaf
-    assert nodes[accounts['unknown']][3:] == ['0.00', '0.00']
-    assert nodes[accounts['unknown']][1]['count'] == 2
+    assert accounts.setdefault('leaf', leaf) == leaf
+    assert nodes[accounts['unknown']][3:5] == ['0.00', '0.00']
+    unknown = [r for r in expected.values() if r['who'] == ['unknown']]
+    assert nodes[accounts['unknown']][1] == dict(
+        count=len(unknown), unknown_effect_count=sum(r['fields']['交易金额'] == '12.34' for r in unknown)
+    )
     tagged = {row['tag']: key for key, row in expected.items()}
-    expected[tagged['SYN-NAME']]['who'].append('leaf')
-    assert {(src, dst, tuple(ids)) for src, dst, ids in graph['links']} == {
-        (accounts[src], accounts[dst], (tagged[tag],))
+    named = expected[tagged['SYN-NAME']]['who']
+    if 'leaf' not in named:
+        named.append('leaf')
+    endpoints = {
+        tagged[tag]: (accounts[src], accounts[dst])
         for src, dst, tag in [
             ('mixed', 'reverse', 'SYN-OUT'),
             ('reverse', 'mixed', 'SYN-IN'),
             ('mixed', 'leaf', 'SYN-NAME'),
         ]
     }
+    assert {(src, dst, tuple(ids)) for src, dst, ids, _ in graph['links']} == {
+        (src, dst, (key,)) for key, (src, dst) in endpoints.items()
+    }
+    for _, _, (key,), amounts in graph['links']:
+        r = expected[key]['fields']
+        assert amounts == [dict(currency=r['交易币种'], amount=r['交易金额'])]
+    # The old edge-only calculation is a negative control, including the
+    # mixed account's original three IDs when all five single rows are present.
+    old = dict(graph['negative'])
+    for kind, a in accounts.items():
+        incident = {key for key, ends in endpoints.items() if a in ends}
+        assert set(old[a]) == incident and len(old[a]) == len(incident)
+        if kind in ('mixed', 'only', 'unknown'):
+            assert len(incident) == (3 if kind == 'mixed' else 0)
+            assert len(incident) < sum(kind in r['who'] for r in expected.values())
+    balances = {a: {'in': {}, 'out': {}} for a in nodes}
+    counts = {a: {'in': 0, 'out': 0} for a in nodes}
+    for key, record in expected.items():
+        if record['who'] == ['unknown']:
+            continue
+        raw = record['fields']
+        if key in endpoints:
+            src, dst = endpoints[key]
+        else:
+            own = accounts[record['who'][0]]
+            src, dst = (own, None) if raw['收付标志'] == '出' else (None, own)
+        for direction, side in [('out', src), ('in', dst)]:
+            if not side:
+                continue
+            unit = raw['交易币种']
+            totals = balances[side][direction]
+            totals[unit] = totals.get(unit, Decimal(0)) + Decimal(raw['交易金额'])
+            counts[side][direction] += 1
+    for kind, a in accounts.items():
+        for offset, direction in enumerate(('in', 'out')):
+            totals = balances[a][direction]
+            wanted = [
+                dict(currency=unit, amount=format(value, '.2f')) for unit, value in sorted(totals.items())
+            ]
+            assert nodes[a][5 + offset] == wanted, (kind, direction, nodes[a][5 + offset], wanted)
+            assert nodes[a][7 + offset] == counts[a][direction], (
+                kind,
+                direction,
+                nodes[a][7 + offset],
+                counts[a][direction],
+            )
     for kind in ('mixed', 'only'):
         lines = nodes[accounts[kind]][0]
         declared = {}
@@ -175,6 +240,15 @@ def audit(page, accounts, expected):
         links=len(graph['links']),
         tracked=len(expected),
         nodes=len(nodes),
+        incidentOnly={
+            kind: [len(old[a]), sum(kind in r['who'] for r in expected.values())]
+            for kind, a in accounts.items()
+            if kind in ('mixed', 'only', 'unknown')
+        },
+        mixed={
+            d: {k: format(v, '.2f') for k, v in values.items()}
+            for d, values in balances[accounts['mixed']].items()
+        },
         only=nodes[accounts['only']][0],
         unknown=nodes[accounts['unknown']][1],
     )
@@ -341,7 +415,7 @@ def original_faults(page, accounts, expected):
     )
     emit(originalFaults=result)
     assert not result['failures'], result['failures']
-    assert len(result['denied']) == 11 and result['checks'] == 23 and len(result['holds']) == 5
+    assert len(result['denied']) == 11 and result['checks'] == 29 and len(result['holds']) == 6
     page.click('#btnCloseDrawer')
 
 

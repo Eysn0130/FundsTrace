@@ -82,14 +82,45 @@ def authority(url, expected, alternative):
                 'newCaseGeneration': dict(case_generation=3),
                 'newCanvasGeneration': dict(canvas_generation=4),
             }
+
+            def claim():
+                result = client.post(path + '/bind', params=params)
+                result.raise_for_status()
+                data = result.json()
+                assert (
+                    data['source_id'] == selected['source_id']
+                    and data['source_row'] == selected['member_row']
+                )
+                assert 'cells' not in data and result.headers.get('cache-control') == 'no-store'
+                return {'X-Canvas-Original': data['read_id']}
+
+            def missing(reply):
+                assert reply.status_code in (404, 409, 422) and 'cells' not in reply.json(), reply.status_code
+
             outcomes = {}
+            missing(client.get(path, params=params))
+            # Bind the genuine A first, then change only the use of that read.
             for label, change in faults.items():
-                response = client.get(path, params={**params, **change})
+                headers = claim()
+                response = client.get(path, params={**params, **change}, headers=headers)
+                missing(client.get(path, params=params, headers=headers))
                 outcomes[label] = response.status_code
                 if response.status_code not in (404, 409, 422) or 'cells' in response.json():
                     misses.append([key, label])
-            response = client.get(path, params=params)
+            for label in (
+                'case',
+                'differentRegisteredSource',
+                'otherCaseSource',
+                'sameFileWrongPosting',
+                'oldRevision',
+                'oldResolution',
+                'oldMembers',
+            ):
+                missing(client.post(path + '/bind', params={**params, **faults[label]}))
+            headers = claim()
+            response = client.get(path, params=params, headers=headers)
             response.raise_for_status()
+            missing(client.get(path, params=params, headers=headers))
             data = response.json()
             assert data['flow_id'] == key and data['source_id'] == selected['source_id']
             assert data['source_row'] == expected[key]['origin'] == selected['member_row']

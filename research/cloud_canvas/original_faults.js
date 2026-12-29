@@ -22,11 +22,14 @@ async ({key,other,ordinary,accounts})=>{
     const msg=document.querySelector(selector+' [role=status]')?.textContent;
     return msg?.includes('请关闭') || msg?.includes('已核对原件');
   },'article did not settle');
-  let target,article,manifest,manifestUrl;
+  let target,article,manifest,manifestUrl,opening,claim;
   const evidence='/api/v1/cases/'+state.caseId+'/flows/'+key+'/sources?';
   try {
     window.fetch=async(url,options)=>{
       const response=await real(url,options);
+      if (String(url).startsWith('/lab/unoriented/'+key+'/bind?')) {
+        opening=url;claim=await response.clone().json();
+      }
       if (String(url).startsWith(request)) {target=url;article=await response.clone().json();}
       if (String(url).startsWith(evidence)) {manifestUrl=url;manifest=await response.clone().json();}
       return response;
@@ -34,14 +37,15 @@ async ({key,other,ordinary,accounts})=>{
     button.click();await wait();
   } finally {window.fetch=real;}
   const dialog=()=>document.querySelector(selector);
-  assert(target && manifestUrl && dialog().querySelectorAll('dd').length===article.cells.length,'record missing');
+  assert(target && opening && manifestUrl && dialog().querySelectorAll('dd').length===article.cells.length,'record missing');
   dialog().querySelector('button').click();
   const denied=[],failures=[];
   async function reject(name,changes,expected,id=key) {
     const url=new URL(target,location.href);
     url.pathname='/lab/unoriented/'+id;
     for(const [param,value] of Object.entries(changes)) url.searchParams.set(param,value);
-    const response=await real(url);
+    url.pathname+='/bind';
+    const response=await real(url,{method:'POST'});
     const body=await response.json();
     assert(expected.includes(response.status) && !body.cells,'server admitted '+name+' '+response.status);
     denied.push([name,response.status]);
@@ -59,6 +63,9 @@ async ({key,other,ordinary,accounts})=>{
   await reject('absent',{},[404],'9223372036854775807');
   const edits={
     wrongObservation:a=>a.flow_id=other, caseArray:a=>a.case_id=[a.case_id],
+    oldCase:a=>a.case_generation++, oldCanvas:a=>a.canvas_generation++,
+    switchedBind:(a,m,b)=>b.canvas_id='17',otherSource:(a,m,b)=>b.source_id='f'.repeat(32),
+    missingRead:(a,m,b)=>delete b.read_id,wrongGeneration:(a,m,b)=>b.case_generation++,
     revoked:a=>a.analysis_revision='retired',digest:a=>a.membership_digest='retired',
     moved:a=>a.source_row++,otherMember:a=>a.member_path='different.csv',
     wrongSheet:a=>a.sheet='different',wrongFile:a=>a.filename='other.csv',
@@ -74,10 +81,12 @@ async ({key,other,ordinary,accounts})=>{
   };
   for (const [name,mutate] of Object.entries(edits)) {
     const a=structuredClone(article),m=structuredClone(manifest);
-    mutate(a,m);
+    const b=structuredClone(claim);
+    mutate(a,m,b);
     let touched=false;
     try {
       window.fetch=(url,opts)=>{
+        if (url===opening) return Promise.resolve(Response.json(b));
         if (url===target) return Promise.resolve(Response.json(a));
         if (url===manifestUrl) {touched=true;return Promise.resolve(Response.json(m));}
         return real(url,opts);
@@ -89,14 +98,14 @@ async ({key,other,ordinary,accounts})=>{
     } finally {window.fetch=real;}
   }
   const holds=[];
-  for (const stage of ['manifest','original','journal','recheck']) {
+  for (const stage of ['manifest','bind','original','journal','recheck']) {
     const pending=Promise.withResolvers(),release=Promise.withResolvers(),done=Promise.withResolvers();
     let signal;
     try {
       window.fetch=async(url,init)=>{
         const result=await real(url,init);
         const hold=stage==='manifest'?url===manifestUrl:stage==='original'?url===target:
-          stage==='journal'?String(url).includes('/records?'):
+          stage==='bind'?url===opening:stage==='journal'?String(url).includes('/records?'):
           String(url).startsWith('/api/flows?') && new URL(url,location.href).searchParams.get('ids')===key;
         if (!hold || signal) return result;
         const body=await result.json();
