@@ -303,6 +303,10 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
         return database.q_raw("""select id, amount, currency, trade_time, payer_account, payee_account
             from flows where case_id=? and batch_id<>? order by id""", [cid, background])
 
+    def counted():
+        return database.q_raw("""select id, amount, currency, trade_time, payer_account, payee_account
+            from effective_flows where case_id=? and batch_id<>? order by id""", [cid, background])
+
     def linked():
         return database.q_raw("""select count(*) n, sum(hash(f.id,f.trade_time,f.amount,f.currency,f.payer_account,
             f.payee_account,s.source_id,s.source_row,r.record_key,r.disposition)::hugeint) h
@@ -317,7 +321,11 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
                       for r in rows)
 
     endpoints = [("100.00", "CNY", "000202", "000101"), ("30.00", "CNY", "000101", "000404")]
-    assert amounts(earlier) == endpoints
+    # The former reading keeps the signed observation on the canvas. Only
+    # the effective ledger excludes it until the new interpretation stands.
+    old_ledger = counted()
+    assert amounts(earlier) == sorted([*endpoints, ("-20.00", "CNY", "000101", "000303")])
+    assert amounts(old_ledger) == endpoints
     runtime = channel.runtime
     monkeypatch.setattr(db, "_reread_relief", runtime.hold_for_reread)
     monkeypatch.setattr(db, "_memory_relief", runtime.hold_for_write)
@@ -342,7 +350,7 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
         upgrade_reread.run_pending()
     if total:
         assert status(client, cid)["state"] == "deferred"
-        assert retained() == earlier and linked() == control and not replies
+        assert retained() == earlier and counted() == old_ledger and linked() == control and not replies
         target = f"/api/v1/cases/{cid}/reread/apply"
         refused = client.post(target)
         assert refused.status_code == 409 and refused.json()["error"]["code"] == "reread_deferred"
@@ -393,7 +401,9 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
             _accepted_identity(cid)
     result = status(client, cid)
     assert result["state"] == "current" and replies == ["合成回答"]
-    assert amounts(retained()) == sorted([*endpoints, ("20.00", "CNY", "000101", "000303")])
+    assert amounts(retained()) == amounts(counted()) == sorted([*endpoints, ("20.00", "CNY", "000101", "000303")])
+    assert result["summary"]["by_currency"] == [{"currency": "CNY", "added": 1, "removed": 0, "changed": 0,
+                                                "added_amount": "20.00", "removed_amount": "0.00"}]
     assert linked() == control and runtime._rereads == 0
     with _timing("reread_revert"):
         assert upgrade_reread.revert(cid, expected_revision=result["revert_revision"])["state"] == "reverted"
@@ -401,4 +411,4 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
         with _timing("revert_identity"):
             _accepted_identity(cid)
         send(desktop, {"method": "verify", "grant": grants[0]}, 409)
-    assert retained() == earlier and linked() == control
+    assert retained() == earlier and counted() == old_ledger and linked() == control
