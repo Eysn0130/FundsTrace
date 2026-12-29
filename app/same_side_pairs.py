@@ -54,7 +54,7 @@ import json
 import re
 from typing import NamedTuple
 
-from . import counterparty, db, evidence_resolution, importer, posting_prints, table_import
+from . import account_keys, counterparty, db, evidence_resolution, importer, posting_prints, table_import
 from .principal_ledger import KNOWN_CURRENCIES
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
@@ -73,7 +73,9 @@ from .services.import_posting_overlap import vector_relation
 # was made once in it (``interval_walk``); what the ledger comparison leaves as two is asked (``_held_apart``), and a
 # pair of one own number settles that of the other.
 # v21 (the same day): a third print of one payment, which another file writes by the day or the minute, is asked too (``_half_timed``).
-POLICY = "same-side-pending-v22"
+# v23 (2026-12-29): two spellings of one own number whose rows bear one transaction number are asked, balances or none
+# (``_one_number_written_two_ways``).
+POLICY = "same-side-pending-v23"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -2327,6 +2329,8 @@ def _groups(case_id, printed=None):
                            "links": {}, "rule": set()})
     asked, held_rows = _held_apart(case_id, groups, full, links)
     alike, alike_rows = _alike_in_two_books(case_id)
+    written, written_rows = _one_number_written_two_ways(case_id)
+    alike, alike_rows = alike | written, {**written_rows, **alike_rows}
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
     if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
@@ -2386,6 +2390,54 @@ def _alike_in_two_books(case_id):
     pairs = {(min(pair), max(pair)) for row in found if not confirmed.intersection(pair := (row["one"], row["other"]))
              and all(rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
              and _files(rows, pair[:1]).isdisjoint(_files(rows, pair[1:])) and not _numbers_differ(*(rows[flow_id] for flow_id in pair))}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
+
+
+def _one_number_written_two_ways(case_id):
+    """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side, currency and day, under two own
+    numbers that one export may write for the other (``account_keys.one_by_writing``: ".0" or "-CNY" behind it, zeros
+    before it, digits hidden), where neither the holders nor two balances tell them apart. A number a bank gives out may
+    return and two accounts may be written that near: nothing is joined, each counts and is asked (2026-12-29). Rows of one
+    other end and time meet first, one to one."""
+    from . import account_identity
+    owns = [row["own"] for row in db.q_raw(f"""select distinct self_account own from {_spelled(case_id, "flows")}
+        where case_id=? and coalesce(self_account,'')<>''""", [case_id])]
+    if not (near := account_keys.one_by_writing(owns)):
+        return set(), {}
+    known = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
+        "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])}
+    ledger = {row["member"]: row["ledger"] for row in db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])}
+    near = sorted(pair for pair in near if ledger.get(pair[0], pair[0]) != ledger.get(pair[1], pair[1]) and known.get(pair) not in {"same", account_identity.ONCE, *account_identity._TWO_LEDGERS})
+    found = db.q_raw(f"""
+            with near as materialized (select unnest(?::varchar[]) one,unnest(?::varchar[]) other), legs as materialized (
+              select id,self_account own,coalesce(self_name,'') holder,nullif(trim(currency),'') currency,amount,balance,payer_account=self_account paid,
+                     trim(trade_no) number,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null and coalesce(trim(trade_no),'')<>''
+                and self_account in (select one from near union select other from near)
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+              qualify row_number() over (partition by own,number,amount,paid,moment::date order by moment,id)<={GROUP_LIMIT}
+            )
+            select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number
+            from near join legs a on a.own=near.one join legs b on b.own=near.other and b.number=a.number and b.amount=a.amount and b.paid=a.paid
+              and b.moment::date=a.moment::date and coalesce(b.currency=a.currency,true) and coalesce(b.balance=a.balance,true)
+            order by a.peer<>b.peer,a.moment<>b.moment,a.moment,b.moment,a.id,b.id""",
+                      [[one for one, _ in near], [other for _, other in near], case_id, case_id]) if near else []
+    found = [row for row in found if import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
+             and not account_identity._holder_conflict({row["holder"], row["holder2"]})]
+    flows = sorted({row[side] for row in found for side in ("one", "other")})
+    rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
+    table = {flow_id: {(row["source_id"], row["member_path"]) for row in stated} for flow_id, stated in rows.items()}
+    pairs, met = set(), set()
+    for row in found:
+        one, other = pair = row["one"], row["other"]
+        # One row may be asked beside each further account it may belong to, and beside one row of it.
+        ends = (one, row["own2"]), (other, row["own"])
+        if (met.isdisjoint(ends) and confirmed.isdisjoint(pair) and all(
+                rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
+                and table[one].isdisjoint(table[other])):
+            met.update(ends)
+            pairs.add((min(pair), max(pair)))
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
