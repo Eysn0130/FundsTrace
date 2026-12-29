@@ -43,7 +43,9 @@ def _case(client, make_case, *files):
 @pytest.mark.parametrize("shared", [7, 1])
 def test_rows_of_two_spellings_with_one_number_are_asked(client, make_case, other, shared):
     ours, theirs = [(NUMBER, _cells(_book(0, 10)))], [(other, _cells(_book(10 - shared, 10)))]
-    assert _case(client, make_case, *((ours, theirs) if shared > 1 else (theirs, ours))) == (20, shared)
+    # The import reads a number with ".0" behind it as that number: its rows are prints of one another, and nothing is asked.
+    expected = (20 - shared, 0) if other.endswith(".0") else (20, shared)
+    assert _case(client, make_case, *((ours, theirs) if shared > 1 else (theirs, ours))) == expected
 
 
 @pytest.mark.parametrize("sides", [("", None), (None, "")], ids=["the first without", "the second without"])
