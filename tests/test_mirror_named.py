@@ -42,6 +42,7 @@ def _at(move, clock):
 
 
 BLANK = ("10:00:00", "出", "", "300.00")
+PRIVATE = "6222000011112223"  # A sound card number.
 ONE = (["named"], 1, 0)
 
 
@@ -72,7 +73,10 @@ def _facts(client, cid):
     [_a(PAY, ("12:00:00", "出", D, "300.00")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "进", SHOP, "2.00"))],
     # The name A writes is the holder of B's book.
     [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
-    ], ids=["number", "blank", "received-number", "received-blank", "far-payment", "names-a-third-book", "holder"])
+    # An equal payment to an account the table gives to somebody else, on another day; one to a private person's card, larger, beside it.
+    [_a(BLANK, ("2041-03-17 10:00:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
+    [_a(BLANK, ("10:00:20", "出", PRIVATE, "4000.00", {"对手户名": "合成丁"})), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
+    ], ids=["number", "blank", "received-number", "received-blank", "far-payment", "names-a-third-book", "holder", "equal-to-another", "larger-to-a-person"])
 def test_the_only_row_of_a_whole_book_is_the_one_named(client, make_case, members):
     cid = _case(client, make_case, *members)
     rules, count, waiting = _facts(client, cid)
@@ -120,7 +124,12 @@ NEAR = {
     "another-name": [_a(_name(PAY, "合成戊己")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
     "longer-name": [_a(_name(PAY, "张三丰")), _book(B, "", GOT), _holders((B, "", "张三"))],
     "payment-house": [_a(_name(PAY, "合成财付通支付科技有限公司")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
+    # A stranger pays A as much in the same minute, and what B paid went back.
     "holder-unknown": [_a(_name(PAY, "合成乙")), _book(B, "", GOT)],
+    "stranger-and-returned": [_a(("10:00:02", "进", NOTE, "300.00", {"对手户名": "合成戊己"})), _book(B, "", ("10:00:00", "出", A, "300.00"), ("10:20:00", "进", "", "300.00"))],
+    # An equal payment to somebody else's card, a few minutes away; or one to a card two books may own.
+    "equal-close-by": [_a(BLANK, ("10:10:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
+    "equal-to-its-other-card": [_a(BLANK, ("2041-03-17 10:00:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((B, PRIVATE, "合成乙"))],
     "receipt-names-another": [_a(PAY), _book(B, "", _name(GOT, "合成戊己")), _holders((A, CA, "合成甲"))],
     "number-of-another": [_a(PAY), _book(B, "", GOT), _holders((SHOP, NOTE, "合成丁"))],
     "number-another-name-elsewhere": [_a(PAY, ("2041-03-16 10:00:00", "出", NOTE, "8.00", {"对手户名": "合成戊己"})), _book(B, "", GOT),
@@ -165,9 +174,12 @@ WHY = {
     "hole-that-cancels-out": {"rows around": 1},
     "another-name": {"another name": 1},
     "longer-name": {"another name": 1},
-    "payment-house": {"another name": 1},
     "receipt-names-another": {"another name": 1},
+    "payment-house": {"another name": 1},
     "holder-unknown": {"holder unknown": 1},
+    "stranger-and-returned": {"returned": 1},
+    "equal-close-by": {"rival": 1},
+    "equal-to-its-other-card": {"rival": 1},
     "number-of-another": {},
     "masked-number": {},
     "much-later": {},
@@ -307,6 +319,9 @@ SUMS = {
     # B's book shows the parts of a sum paid to B.
     "to-the-receiver": [_a(BLANK, (*SUM[:2], B, SUM[3])), _book(B, "", GOT)],
     "named-wages": [_a(BLANK, _name(SUM, "合成代发工资")), _book(B, "", GOT)],
+    # An inner account of the bank that the table explains: by a person's name but with no card, or by a card and a name of no person.
+    "inner-like-a-person": [_a(BLANK, (*SUM[:2], INNER, SUM[3])), _book(B, "", GOT), _holders((INNER, "", "合成丁"))],
+    "card-of-no-person": [_a(BLANK, (*SUM[:2], PRIVATE, SUM[3])), _book(B, "", GOT), _holders((SHOP, PRIVATE, "代发工资户"))],
     # A merchant: B paid it, its book holds the day's settlement and an equal receipt of somebody else.
     "settlement": [_book(A, "", ("10:00:00", "出", B, "300.00")),
                    _whole(B, "", FIRST, ("10:00:02", "进", "", "300.00"), ("2041-03-16 01:00:00", "进", "", "5000.00"), LAST)],

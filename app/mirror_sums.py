@@ -9,25 +9,43 @@ nobody it knows may be a transfer to a third party, the true one lying in the su
 - ``sum``: from the day before to the day after, a larger row of the same way stands in this book that is joined with none
   and goes to no other book here: it writes no number of its other end, or one the case has no book for, explained or not (a
   bank writes an inner account of its own on such a row, or the company that pays the wages out). A larger row under the very number the record writes is no sum of others; one that
-  names the very book the other half stands in may hold it, that book showing the parts.
+  names the very book the other half stands in may hold it, that book showing the parts. Nor is a row to one private person's card (``private_cards``, v74).
 
 It proves nothing and joins nothing: a row with a sign is no evidence.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import timedelta
 
-from . import balance_chain, db, mirror_cards, mirror_pairs
+from . import account_keys, balance_chain, db, evidence_resolution, mirror_cards, mirror_pairs
 
 # A row this far from the one that names the book may be the one it speaks of, and one with the fee on it as well.
 _REACH = mirror_pairs.WHOLE_REACH + timedelta(days=1)
 _FIXED_FEE, _MOST_FEE = 16, 200
 
 
-def signs(case_id, ids, classes, decided):
+# What a cell of a holder's name writes that is no private person's.
+_NOT_PRIVATE = re.compile("公司|银行|支付|商户|中心|集团|工资|代发|代付|代收|奖金|利息|费|税|款|户|资金|结算|财务|内部|收入|支出|店|厂|部|社|会|所|院|校|局|队|站|平台")
+
+
+def private_cards(links):
+    """The bank cards of private persons: 16 to 19 digits with a sound check digit, which the account table gives to one account under one
+    holder's name of two to four Chinese characters, or with the dot of a longer one, that is no word for a business, an account of the bank or
+    a kind of payment. The name alone tells nothing: an account of the bank may be called like a person, and it has no card."""
+    found = []
+    for card, accounts in links.declared.items():
+        names = mirror_cards._holders({name for account in accounts for name in links.names[account]})
+        if (len(accounts) == 1 and len(names) == 1 and account_keys.identifier_shape(card) == "card" and evidence_resolution._person(name := next(iter(names)))
+                and re.fullmatch("[\u4e00-\u9fff]{2,4}|[\u4e00-\u9fff]{1,10}(?:[·•][\u4e00-\u9fff]{1,10})+", name) and not _NOT_PRIVATE.search(name)):
+            found.append(card)
+    return sorted(found)
+
+
+def signs(case_id, ids, classes, decided, private=()):
     """{record: "not_singly" or "sum"} of the records ``ids`` ({record: the book its other half may stand in}) whose own book
-    shows a sign. ``decided``: the records already joined with a counterpart."""
+    shows a sign. ``decided``: the records already joined with a counterpart; ``private``: the cards of private persons (``private_cards``)."""
     asked = sorted(ids)
     if not asked:
         return {}
@@ -59,12 +77,12 @@ def signs(case_id, ids, classes, decided):
                     where id not in (select unnest(?::bigint[]))) k
                 on k.book=m.book and k.paying=m.paying and k.currency=m.currency and k.piece=m.piece and k.amount>m.amount
                     and (k.far=m.toward or k.far not in (select book from placed) and (not regexp_matches(coalesce(k.number,''),'[0-9]')
-                        or k.number is distinct from m.number))
+                        or k.number is distinct from m.number and k.number not in (select unnest(?::varchar[]))))
         union all select distinct 'own',m.id,m.book,m.paying,m.amount,m.currency,m.clock,k.own from mine m join
             (select distinct book,currency,own from kept) k on k.book=m.book and k.currency=m.currency
         order by all""",
                      [*mirror_cards._moves_of(case_id), list(first), list(first.values()), list(classes.kept), list(classes.kept.values()),
-                      asked, [ids[one] for one in asked], sorted(decided)])
+                      asked, [ids[one] for one in asked], sorted(decided), list(private)])
     kinds = defaultdict(list)
     for row in found:
         kinds[row["kind"]].append(row)

@@ -15,8 +15,10 @@ What must hold, each by the records and never by a remark:
 - Nothing shows that A's book holds several transfers in one row (``mirror_sums``): whole balances lack no money, but the true
   payment may lie in a sum, and the row that fits may have gone to a third party.
 - For REACH either side no other row of A's book may be the payment (``rival``): one counts that no proof has given its own
-  counterpart and that does not name another book here, whatever it writes. So does one near it that may hold the amount with
-  its fee (``fee``), and one that brings the amount back, from A or from anyone who has no book here (``back``). No other row claims it, in any book (``claim``).
+  counterpart and that does not name another book here, whatever it writes; but not one more than BESIDE away whose number the case knows
+  as somebody else's (v74). So does one near it that may hold the amount with its fee (``fee``), and one that brings the amount
+  back, from A or from anyone who has no book here (``back``). Nor did what B's book paid come back to it soon after, where the one that
+  names is the payer (``returned``, v74): the row that fits may be a stranger's. No other row claims it, in any book (``claim``).
 - The number the row writes belongs to nobody the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
 - No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
 
@@ -35,6 +37,8 @@ from . import account_keys, balance_chain, counterparty, db, mirror_blank_end, m
 
 RULE = "named"
 REACH = mirror_mutual.REACH
+# A row further from the payment than this is no rival where its number is known to be somebody else's.
+BESIDE = timedelta(minutes=15)
 # An amount booked with its fee stands this near, and is at most this much more: a hundredth and a fixed part, no more than MOST_FEE.
 _FEE_REACH, _FIXED_FEE, _MOST_FEE = timedelta(days=1), 16, 200
 
@@ -83,6 +87,10 @@ def _met(case_id, links, classes, peers, cards):
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
             copies as (select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept),
+            known as materialized (select unnest(?::varchar[]) number),
+            -- Every number that may be a book's own: tied to it, or only listed there.
+            whose as materialized (select distinct t.card number,coalesce(h.book,t.account) book from
+                (select card,account from tied union select unnest(?::varchar[]),unnest(?::varchar[])) t left join head h on h.number=t.account),
             carded as (select unnest(?::varchar[]) card,unnest(?::varchar[]) book),
             placed as materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
                     coalesce(m.number,'') number,m.inside,m.sure,m.paying,m.amount,m.currency,m.clock
@@ -100,6 +108,11 @@ def _met(case_id, links, classes, peers, cards):
                 select m.namer,m.silent,'rival' kind from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying=m.paying and r.posting<>m.silent and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
+                        and not (abs(epoch(r.clock)-epoch(m.clock))>{BESIDE.total_seconds()} and not r.inside and r.far not in (select book from books)
+                            and r.number in (select number from known) and (r.number,m.book) not in (select number,book from whose))
+                union select m.namer,m.silent,'returned' from met m join open r on not m.paying and r.book=m.book and r.amount=m.amount and r.currency=m.currency
+                    and not r.paying and r.posting<>m.namer and r.clock between m.clock-{mirror_cards._AROUND} and m.clock+interval {mirror_pairs.WHOLE_REACH.days} day
+                    where not r.inside and r.far not in (select book from books)
                 union select m.namer,m.silent,'back' from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying<>m.paying and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book,false)
@@ -122,7 +135,7 @@ def _met(case_id, links, classes, peers, cards):
         select m.namer,m.silent,m.number,m.named,m.amount,m.currency,m.paying,list(distinct a.kind) filter (where a.kind is not null) against
         from met m left join around a using (namer,silent) group by all order by all""",
                     [*mirror_cards._moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], list(first), list(first.values()),
-                     list(classes.kept), list(classes.kept.values()), list(cards), [first.get(book, book) for book in cards.values()],
+                     list(classes.kept), list(classes.kept.values()), sorted(links.known), *mirror_cards._columns(links.listings()), list(cards), [first.get(book, book) for book in cards.values()],
                      sorted(peers), sorted(links.known), done, case_id])
 
 
@@ -140,7 +153,7 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
     pairs = []
     for one in met:
         if one["against"]:
-            census[min(one["against"], key=("rival", "claim", "back", "fee", "listed").index)] += 1
+            census[min(one["against"], key=("rival", "claim", "back", "returned", "fee", "listed").index)] += 1
         else:
             pairs.append(one)
     if not pairs:
@@ -278,7 +291,8 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
         census[why] += 1
     # The unnamed row's book must list its transfers one by one: else the true one may lie in a sum of it.
     decided = {one for one, other in peers.items() if other is not None}
-    signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided)
+    signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided,
+                              mirror_sums.private_cards(links))
     for pair in kept:
         if sign := signs.get(pair["silent"]):
             census["a sum beside it" if sign == "sum" else "book not singly listed"] += 1
