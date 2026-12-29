@@ -30,7 +30,6 @@ _MOVES, _SUMS, _EACH_WAY = 8, 6, 2
 _LEFT_AFTER = re.compile(r"(?:之?后|後).{0,4}[额額余餘结結]|[余餘结結].{0,3}[后後]")
 _SPEAKS_OF_MONEY = re.compile(r"[钱錢款金额額元划劃转轉付]|收支|money|sum|amount|amt|paid", re.I)
 _SPEAKS_OF_THINGS = re.compile(r"基金(?!专?户)|黄金|貴金屬|贵金属|积分|積分|库存|庫存|存货|份额|份額|持仓|持有|[股克吨箱]数|里程|度数|units?\b|shares?\b|points?\b|stock\b|gold\b", re.I)
-_FEE_BESIDE = re.compile(r"费|費|佣金|税|fee|charge|commission|tax", re.I)
 _TOTAL_OF_THE_EXPORT = re.compile(r"可用|冻结|凍結|日均|市值|积数|積數")
 _OF_THE_PERIOD = {"本期支出", "本期收入"}
 _MAYBE_OF_THE_EXPORT = {"账面余额", "帐面余额", "賬面餘額"}
@@ -385,7 +384,7 @@ def _left_over(headers, parser, lines, amounts, main):
             read = [_plain_figure(parser._text(row[index])) for row in lines]
             if sum(figure is not None for figure in read) * 2 > len(read):
                 beside[index] = read
-    fees = [index for index in beside if _FEE_BESIDE.search(parser._text(headers[index]))]
+    fees = [index for index in beside if _A_CHARGE.search(unicodedata.normalize("NFKC", parser._text(headers[index])))]
 
     def every(whole, one, other, how):
         rows = [found for found in zip(whole, one, other) if found[0] and found[1] and found[2]]
@@ -416,7 +415,7 @@ def _speaks_of_debt(parser, headers, above, lines, way, sums, balance):
     texts = [*above, *(parser._text(header) for header in headers)]
     if any(map(_SPEAKS_OF_THINGS.search, above)):
         return True
-    if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above)
+    if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above) or owed_tables.names_owed(above)
             or parser.table_amount_sign.balance_kind(texts) or any(owed_tables.LENT.search(text) for text in texts)):
         return True
     if (beside := owed_tables.side_column(headers, {balance})) and any(owed_tables.side(row[beside[0]]) == "debit" for row in lines):

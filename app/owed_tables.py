@@ -277,6 +277,12 @@ def exported(rows):
         rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows)))
 
 
+def _shown_money(rows):
+    """The rows of an account; where the balance alone named the payment (moved_by), a statement's title is not enough
+    to call it money held, only an account that holds money or the rows' own words."""
+    return [{**fact, "money": None} for fact in rows] if rows[0].get("moved_by") and rows[0].get("money") != "deposit" else rows
+
+
 def unshown(facts, outcomes, bases, apart, movements):
     """[(rows, those of each own account without proof, {row: how its balance moved})] of the tables whose directions
     rest on the balance or a sign alone, and that show nowhere that an account's balance is money held: what one account
@@ -297,8 +303,8 @@ def unshown(facts, outcomes, bases, apart, movements):
         # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
         books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book)
-                 and not held(book, moved) and not agreed(book, {**signs, **moved})
-                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved})
+                 and not held(_shown_money(book), moved) and not agreed(book, {**signs, **moved})
+                 and not (signs and not book[0].get("moved_by") and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved})
                          and not traded(book, {**signs, **moved}))]
         if books:
             found.append((rows, books, moved))
