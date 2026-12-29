@@ -87,11 +87,88 @@ pub fn valid(lane: Lane, body: &str) -> bool {
                     .as_array()
                     .is_some_and(|a| (1..=2048).contains(&a.len()) && a.iter().all(nonempty))
         }
-        Lane::Review | Lane::Chat => chat(&x),
+        Lane::Review | Lane::Chat => chat(&x, lane == Lane::Review),
     }
 }
 
-fn chat(x: &Value) -> bool {
+const TOOL: &str = "mcp__fundstrace__read_source_witness";
+
+fn catalog() -> Value {
+    json!([{"type":"function","function":{"name":TOOL,
+       "description":"Read original synthetic source page R1. Return its exact source facts.",
+       "parameters":{"type":"object","properties":{"page":{"type":"string","enum":["R1"]}},
+       "required":["page"],"additionalProperties":false}}}])
+}
+
+fn schema_ok(schema: &Value, withdrawn: bool) -> bool {
+    let options = &schema["properties"]["choice"]["enum"];
+    if options.as_array().is_none_or(|v| {
+        v.len() < 2
+            || !v.iter().all(nonempty)
+            || v.iter().collect::<std::collections::HashSet<_>>().len() != v.len()
+    }) {
+        return false;
+    }
+    let choice = json!({"type":"string","enum":options});
+    if withdrawn {
+        schema
+            == &json!({"type":"object","properties":{"choice":choice,
+            "confidence":{"type":"number","minimum":0,"maximum":1},
+            "citation":{"type":"string","enum":["R1"]},"receipt":{"type":"string"}},
+            "required":["choice","confidence","citation","receipt"],"additionalProperties":false})
+    } else {
+        schema
+            == &json!({"type":"object","properties":{"choice":choice},
+            "required":["choice"],"additionalProperties":false})
+    }
+}
+
+// Message grammar is checked here before admission. The host compares the
+// entire transcript and verifies the actual page and active authority again.
+fn transcript(messages: &[Value], allow_tools: bool) -> bool {
+    let mut ids = std::collections::HashSet::new();
+    let mut iter = messages.iter();
+    while let Some(user) = iter.next() {
+        if user["role"] != "user" || !fields(user, 2) || !nonempty(&user["content"]) {
+            return false;
+        }
+        let Some(mut reply) = iter.next() else {
+            return true;
+        };
+        if let Some(calls) = reply.get("tool_calls") {
+            let Some(result) = iter.next() else {
+                return false;
+            };
+            if !allow_tools
+                || reply["role"] != "assistant"
+                || !fields(reply, 3)
+                || reply.get("content") != Some(&Value::Null)
+                || calls.as_array().is_none_or(|a| a.len() != 1)
+                || !fields(&calls[0], 3)
+                || !nonempty(&calls[0]["id"])
+                || !ids.insert(&calls[0]["id"])
+                || calls[0]["type"] != "function"
+                || !fields(&calls[0]["function"], 2)
+                || calls[0]["function"]["name"] != TOOL
+                || calls[0]["function"]["arguments"] != r#"{"page":"R1"}"#
+                || result["role"] != "tool"
+                || !fields(result, 3)
+                || result["tool_call_id"] != calls[0]["id"]
+                || !nonempty(&result["content"])
+            {
+                return false;
+            }
+            let Some(text) = iter.next() else { return true };
+            reply = text;
+        }
+        if reply["role"] != "assistant" || !fields(reply, 2) || !nonempty(&reply["content"]) {
+            return false;
+        }
+    }
+    false
+}
+
+fn chat(x: &Value, review: bool) -> bool {
     let Some(m) = x.as_object() else { return false };
     let Some(messages) = x["messages"].as_array() else {
         return false;
@@ -118,62 +195,27 @@ fn chat(x: &Value) -> bool {
     {
         return false;
     }
-    // Only the host-validated single witness tool is supported in this lab.
-    let tool = "mcp__fundstrace__read_source_witness";
-    if let Some(tools) = m.get("tools") {
+    let declared = m.contains_key("tools");
+    let withdrawn = review && !declared && messages.len() == 3 && messages[2]["role"] == "tool";
+    if declared {
         if x["parallel_tool_calls"] != false
-            || tools.as_array().is_none_or(|a| a.len() != 1)
-            || tools[0]["type"] != "function"
-            || tools[0]["function"]["name"] != tool
-            || !tools[0]["function"]["parameters"].is_object()
+            || x["tools"] != catalog()
+            || m.contains_key("json_schema")
         {
             return false;
         }
     } else if m.contains_key("parallel_tool_calls") {
         return false;
     }
-    if m.get("json_schema").is_some_and(|v| !v.is_object()) {
+    if let Some(schema) = m.get("json_schema") {
+        if !review || (!withdrawn && messages.len() != 1) || !schema_ok(schema, withdrawn) {
+            return false;
+        }
+    } else if withdrawn {
         return false;
     }
-    for (i, msg) in messages.iter().enumerate() {
-        match msg["role"].as_str() {
-            Some("user") => {
-                if !fields(msg, 2) || !nonempty(&msg["content"]) {
-                    return false;
-                }
-            }
-            Some("assistant") if msg.get("tool_calls").is_some() => {
-                let calls = &msg["tool_calls"];
-                if !fields(msg, 3)
-                    || !msg["content"].is_null()
-                    || calls.as_array().is_none_or(|a| a.len() != 1)
-                    || !nonempty(&calls[0]["id"])
-                    || calls[0]["type"] != "function"
-                    || calls[0]["function"]["name"] != tool
-                    || calls[0]["function"]["arguments"] != "{\"page\":\"R1\"}"
-                    || i + 2 != messages.len()
-                    || messages[i + 1]["role"] != "tool"
-                    || messages[i + 1]["tool_call_id"] != calls[0]["id"]
-                {
-                    return false;
-                }
-            }
-            Some("assistant") => {
-                if !fields(msg, 2) || !nonempty(&msg["content"]) {
-                    return false;
-                }
-            }
-            Some("tool") => {
-                if !fields(msg, 3)
-                    || !nonempty(&msg["content"])
-                    || i == 0
-                    || messages[i - 1].get("tool_calls").is_none()
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
+    if !transcript(messages, declared || withdrawn) {
+        return false;
     }
     x["model"] == Q
         && x["stream"] == true
@@ -220,5 +262,55 @@ mod tests {
             y[key] = value;
             assert!(!valid(Lane::Chat, &y.to_string()));
         }
+    }
+    #[test]
+    fn complete_evidence_history_only() {
+        let user = json!({"role":"user","content":"full request"});
+        let action = json!({"role":"assistant","content":null,"tool_calls":[{"id":"one","type":"function",
+                 "function":{"name":TOOL,"arguments":r#"{"page":"R1"}"#}}]});
+        let tool = json!({"role":"tool","content":"exact source","tool_call_id":"one"});
+        let text = json!({"role":"assistant","content":"answer"});
+        let mut x = json!({"messages":[user,action,tool,text,user],"cache_prompt":false,
+          "model":Q,"max_tokens":256,"stream":true,"store":false,"seed":20261122,
+          "stream_options":{"include_usage":true},"temperature":0,"tools":catalog(),
+          "parallel_tool_calls":false,"chat_template_kwargs":{"enable_thinking":false}});
+        assert!(valid(Lane::Chat, &x.to_string()));
+        for messages in [
+            json!([user, user]),
+            json!([user, text]),
+            json!([tool]),
+            json!([text, user]),
+            json!([user, action]),
+            json!([user, action, tool, action, tool]),
+            json!([user, action, tool, text, user, action, tool]),
+        ] {
+            let mut bad = x.clone();
+            bad["messages"] = messages;
+            assert!(!valid(Lane::Chat, &bad.to_string()));
+        }
+        x["messages"] = json!([user, action, tool]);
+        assert!(valid(Lane::Chat, &x.to_string()));
+        for path in [
+            "/messages/1/content",
+            "/messages/2/tool_call_id",
+            "/messages/1/tool_calls/0/function/arguments",
+            "/tools/0/function/parameters/required/0",
+        ] {
+            let mut bad = x.clone();
+            *bad.pointer_mut(path).unwrap() = json!("extra");
+            assert!(!valid(Lane::Chat, &bad.to_string()));
+        }
+        x.as_object_mut().unwrap().remove("tools");
+        x.as_object_mut().unwrap().remove("parallel_tool_calls");
+        assert!(!valid(Lane::Chat, &x.to_string()));
+        assert!(!valid(Lane::Review, &x.to_string()));
+        x["json_schema"] = json!({"type":"object","properties":{"choice":{"type":"string","enum":["A","B"]},
+          "confidence":{"type":"number","minimum":0,"maximum":1},
+          "citation":{"type":"string","enum":["R1"]},"receipt":{"type":"string"}},
+          "required":["choice","confidence","citation","receipt"],"additionalProperties":false});
+        assert!(valid(Lane::Review, &x.to_string()));
+        assert!(!valid(Lane::Chat, &x.to_string()));
+        x["json_schema"]["additionalProperties"] = json!(true);
+        assert!(!valid(Lane::Review, &x.to_string()));
     }
 }

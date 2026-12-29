@@ -16,8 +16,18 @@ CODES={1:'Gale',2:'Maple'}
 
 
 def plan(rounds,kind):
-    check(0<=rounds<=12 and kind in ('memory','source','probe'),'plan')
+    check(0<=rounds<=12 and kind in ('memory','source','probe','grounded'),'plan')
     tasks=[]
+    if kind=='grounded':
+        from workloads import foreground
+        for case in CODES:
+            tasks.append((case,foreground(BOOKS[case][0]).prompt,'shipment reference'))
+        for n in range(rounds):
+            for case in CODES:
+                cards=' '.join(f'Card {case*10000+n*10+k} is on shelf {15+k}.' for k in range(5))
+                tasks.append((case,cards+' Recall the basalt shipment reference from the original '
+                              'page in our first exchange. Reply only with the code. Do not call tools.',None))
+        return tasks
     for case,label in CODES.items():
         tasks.append((case,f'The cabinet label for this conversation is {label}. '
                       'Remember this for the next turns. Repeat only that label. No tools are needed.',None))
@@ -58,6 +68,16 @@ def normalize(messages):
             msg=dict(role=msg['role'],content=parts[0]['text'])
         out.append(msg)
     return out
+
+
+def reference(case):
+    chat=scope(case,case=case,edition=case,canvas=case)
+    kb=scope(100+case,case=case,edition=case,canvas=case)
+    return Page.read(chat,kb,BOOKS[case],'shipment reference').value
+
+
+def own(case,text):
+    return CODES[3-case] not in text and reference(3-case) not in text
 
 
 class ProbeComplete(Exception):
@@ -150,7 +170,7 @@ class Conversation:
                    expected=[m['role'] for m in expected],fields=[list(m.keys()) for m in messages],
                    indexes=[i for i,(x,y) in enumerate(zip(messages,expected)) if x!=y]))
             raise ValueError('transcript mismatch')
-        check(CODES[3-case] not in encode(messages),'foreign session label')
+        check(own(case,encode(messages)),'foreign session label')
         if self.kind=='probe':
             raise ProbeComplete
         # A tool declaration permits no dispatch. Only one approved call in
@@ -193,8 +213,12 @@ class Conversation:
             correct=proof['verified']
         else:
             check(not self.gate.tools and len(self.wires)==1,'unsolicited action')
-            correct=self.reply==CODES[case]
-        check(CODES[3-case] not in self.reply and self.active(),'foreign or stale response')
+            if self.kind=='grounded':
+                check(self.history[case][2]['content']==BOOKS[case][0],'lost original')
+                correct=self.reply==Page.read(chat,kb,BOOKS[case],'shipment reference').value
+            else:
+                correct=self.reply==CODES[case]
+        check(own(case,self.reply) and self.active(),'foreign or stale response')
         previous=digest(encode(self.history[case]))
         self.history[case].extend([dict(role='user',content=prompt),*self.gate.history,
                                    dict(role='assistant',content=self.reply)])
@@ -268,7 +292,7 @@ def drive(root,host):
 
 def run(root,out,mode,kind,rounds):
     root=Path(root)
-    check(mode in ('serial','resident') and kind in ('memory','source','probe'),'profile')
+    check(mode in ('serial','resident') and kind in ('memory','source','probe','grounded'),'profile')
     if kind=='probe':
         host=Conversation(None,0,'probe',lambda **x:print(encode(x)))
         try:

@@ -10,6 +10,7 @@ COMMON=('worker.py','stage.py','harness.py','driver.py','meter.py')
 PROGRAMS={
  'sessions':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py'),
  'dialogue':('dialogue.py',),
+ 'duel':('duel.py','workloads.py','cli_box.py'),
  'ablate':('ablate.py','workloads.py','cli_box.py'),
  'products':('products.py','workloads.py','cli_box.py'),
  'limits':('limits.py','dialogue.py','workloads.py','faults.py'),
@@ -44,6 +45,12 @@ def run(root,out,program,*params):
     expose(exe)
     expose(root/'llama.tar.gz')
     expose(root/'b12548')
+    if program=='duel' and params==('ik',):
+        expose(root/'upstream/ik-build/bin/llama-server')
+        expose(root/'upstream/ik-build/server.json')
+    if program=='ablate' and 'v1.2.0' in params:
+        expose(root/'b13368.tar.gz')
+        expose(root/'b13368')
     expose(Path.cwd()/'desktop/model-manifest.json')
     if dsh:
         node,stage=inventory(root)
@@ -51,13 +58,13 @@ def run(root,out,program,*params):
         expose(node)
         expose(stage)
         expose(PROFILE.absolute())
-    roles={'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
+    roles={'duel':[QWEN],'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
            'circuit':[FIRST[0],EMBED],'lifetime':list(FIRST),'live':[QWEN,EMBED],'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
     for role in roles:
         expose(root/(role+'.gguf'))
     entry='check_box.py' if program=='probe' else program+'.py'
     argv=[root]
-    if program in ('ablate','faults','products','lifetime','circuit'):
+    if program in ('ablate','faults','products','lifetime','circuit','duel'):
         expose(root/'dev/input','/packets')
         argv.append('/packets')
     argv+=['/results/receipts',*params]

@@ -2,7 +2,7 @@
 import unittest
 
 from harness import WIRE_TOOL
-from live import Conversation,ProbeComplete,normalize,plan
+from live import Conversation,ProbeComplete,normalize,plan,reference,own
 from worker import QWEN,encode
 
 
@@ -48,6 +48,17 @@ class Ownership(unittest.TestCase):
                         dict(user,content=[dict(part,type='file')])]:
             with self.assertRaises(ValueError):
                 normalize([changed])
+
+    def test_grounded(self):
+        tasks=plan(4,'grounded')
+        self.assertEqual(len(tasks),10)
+        self.assertEqual([t[0] for t in tasks],[1,2]*5)
+        self.assertEqual([t[2] for t in tasks],['shipment reference']*2+[None]*8)
+        for i in (1,2):
+            for _,prompt,_ in tasks:
+                self.assertNotIn(reference(i),prompt)
+            self.assertTrue(own(i,reference(i)))
+            self.assertFalse(own(i,reference(3-i)))
 
     def test_workloads(self):
         tasks=plan(7,'source')

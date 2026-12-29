@@ -5,22 +5,20 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M17 Verify pre-exec cleanup, per-role recovery and laptop policy matrix
-Parent bb305b654340bd17ce253ed4fb43714ac3e18967. Verify this candidate with git rev-parse HEAD and remote.
-Binary 784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450.
-21 Rust including 7488 simulated vectors, Clippy, 31 Python. Published
-model, server, DSH and Node metadata rechecked, see evidence/verified.json.
-Missing D3 mount blocked third pair and allowed retrieval. Supervisor
-death during loading and serving reaped both groups. Independent restart
-matched direct bytes. 27/27 explicit dispositions, duplicate ID refused.
-No survivor, no OOM. See evidence/resilience.json. BF16 and F16 both hit
-the 13 GiB virtual limit. ik no-RAM-cache diagnostic completed unqualified.
-New experimental live CLI pilot first failed session setup twice due to
-returned setup value, fixed and dry denial passed. Session 98675 in
-/workspace/ft5/dev runs live-memory then live-source. Check results before
-claiming credit. Next finish scoped multi-session DSH, preemption/revocation,
-recheck new binary, controlled ik and Q profiles, commit blind spec then
-collect and reveal. Keep every failure and earlier controls.
+### M18 Verify matched Qwen challengers and real multi-session CLI source history
+Parent 171cd421d7a2fc704916383d387a761a431c3171. Verify this candidate with git rev-parse HEAD and remote.
+Binary 94d43c3a259e8d1184988ddbf800b9e493248a27581f147a294ab1e11791c8a3.
+22 Rust, 32 Python, Clippy. Exact tool catalog, strict transcript grammar
+and review-only schemas. See evidence/live.json. Memory A-B-A 3/3. Source
+after memory refused on turn 5 of 6, no credit. New source-first A-B-A-B
+4/4 including two single MCP reads and two recall turns, 6/6 retrieval,
+no cache hits or survivors. ABBA in evidence/duels.json, identical rendered
+prompts. ik lower CPU and RSS here, both engines wrong on both blind attempts.
+No change in engine or gates. No OOM. Active session 95381 writes
+/workspace/ft5/dev/live-ground4 (10 turns). Keep every attempt. Next run
+real review preemption and tool withdrawal, fresh authorized retry, 2+1
+replay, longer sessions and Q profiles. Revalidate, freeze fresh commitment
+before collection, reveal after all stamps. Linux VM CPU only.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -378,3 +376,20 @@ m16-build.log, verified.json, lifetime/circuit/faults-m16 in dev. New
 Rust and experimental CLI files intentionally still in progress. Preserve
 all changes. Next check build, pilot logs and monitors, correct live CLI
 driver, run multi-session, Q profiles and frozen blind collection.
+
+### M17 Verify pre-exec cleanup, per-role recovery and laptop policy matrix
+Parent bb305b654340bd17ce253ed4fb43714ac3e18967. Verify this candidate with git rev-parse HEAD and remote.
+Binary 784b2d7ab7b1f48bdd79369491883fca3b45df30e0c304ded0996cf56774b450.
+21 Rust including 7488 simulated vectors, Clippy, 31 Python. Published
+model, server, DSH and Node metadata rechecked, see evidence/verified.json.
+Missing D3 mount blocked third pair and allowed retrieval. Supervisor
+death during loading and serving reaped both groups. Independent restart
+matched direct bytes. 27/27 explicit dispositions, duplicate ID refused.
+No survivor, no OOM. See evidence/resilience.json. BF16 and F16 both hit
+the 13 GiB virtual limit. ik no-RAM-cache diagnostic completed unqualified.
+New experimental live CLI pilot first failed session setup twice due to
+returned setup value, fixed and dry denial passed. Session 98675 in
+/workspace/ft5/dev runs live-memory then live-source. Check results before
+claiming credit. Next finish scoped multi-session DSH, preemption/revocation,
+recheck new binary, controlled ik and Q profiles, commit blind spec then
+collect and reveal. Keep every failure and earlier controls.
