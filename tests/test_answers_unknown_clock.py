@@ -1,4 +1,6 @@
 """A table the assistant shows a person writes an unknown time of day as the day alone. All data is synthetic."""
+from decimal import Decimal
+
 import pytest
 
 from app.services import case_database
@@ -51,11 +53,13 @@ def test_the_hour_of_a_grouping_keeps_its_clock_on_a_day_that_has_an_unknown_one
 def test_a_time_beside_a_bucket_is_still_the_day_alone(snap):
     assert _lines(snap, """select date_trunc('month',"time") m,"time" from ledger_rows where amount=1""") == [
         "2026-01-01 00:00:00 | 2026-01-04"]
+    # A bucket that only divides the rows makes the time no bucket.
+    assert _lines(snap, """select min("time") over (partition by date_trunc('day',"time")) first from ledger_rows where amount=1""") == ["2026-01-04"]
 
 
 def test_the_sentence_on_an_equal_amount_names_the_day_alone(snap):
     from app.services import canvas_flows
-    given = lambda amount: {"payer": "SYN-A" if amount < 5 else "SYN-F", "at_least": str(amount), "at_most": str(amount)}
+    given = lambda amount: {"payer": "SYN-A" if amount < 5 else "SYN-F", "at_least": Decimal(amount), "at_most": Decimal(amount)}
     with snap.lock:
         assert [canvas_flows.times(snap.connection, given(amount)) for amount in (1, 3, 5)] == [
             ["2026-01-04"], ["2026-01-04 10:00:00"], ["2026-01-04 00:00:00"]]

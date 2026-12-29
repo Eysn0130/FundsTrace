@@ -857,11 +857,13 @@ _BUCKETS = frozenset({"date_trunc", "datetrunc", "time_bucket"})
 
 def _bucket_columns(tree, columns):
     """The places of result columns that hold the start of an hour, a day or a month a statement grouped by, under
-    whatever name it passed them on: such a midnight is the bucket's, and stays as it is."""
+    whatever name it passed them on: such a midnight is the bucket's, and stays as it is. A name is followed through the
+    whole statement, so a time elsewhere in it under a bucket's name is taken for one. What a value is only divided,
+    ordered or tested by makes it no bucket."""
     def parts(node):
         if isinstance(node, dict):
             yield node
-            node = list(node.values())
+            node = [part for key, part in node.items() if key not in ("partitions", "orders", "order_bys", "filter", "filter_expr", "when_expr")]
         if isinstance(node, list):
             for part in node:
                 yield from parts(part)
@@ -884,7 +886,7 @@ def _day_alone(columns, row, days, buckets=()):
     `utc_time` keeps its midnights, and a bucket's start (`_bucket_columns`) stays.
 
     By the day, not by the record: a proved midnight on a day another record leaves open is written as that day, unless
-    `utc_time` stands beside it. A time the statement itself wrote as text or put in a list is not looked at."""
+    `utc_time` stands beside it, which speaks for every time of its row. A time the statement itself wrote as text or put in a list is not looked at."""
     if "utc_time" in columns and row[columns.index("utc_time")] is not None:
         return row
     return tuple(value.date() if isinstance(value, dt.datetime) and value in days and place not in buckets else value

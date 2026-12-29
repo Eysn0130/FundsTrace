@@ -1887,7 +1887,7 @@ def times(db, given):
     """When each payment was, one that two ledgers have told of once; an unknown time of day by its day alone."""
     where, params, _ = _where(given)
     return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select case when min("time")=date_trunc('day',min("time"))
-        and count(utc_time)=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
+        and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 
