@@ -375,7 +375,7 @@ from .cases import ServiceError
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
 #  93  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
 #      支出时收款人账号) is read as that account; formerly the column was left open.
-#      A heading that names no account (往来单位代码, 对方号码) stays open whatever its values look like, and 收付方账号 above one number alone.
+#      A heading that names no account (往来单位代码, 对方号码) stays open whatever its values look like, and so does 收付方账号, with a suggestion where the values speak for the other party.
 REREAD_GENERATION = 93
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

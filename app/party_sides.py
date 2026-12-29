@@ -74,8 +74,8 @@ _EITHER = re.compile(r"(?:交易|实时)?(?:收付款?|付收款?|(?:收款|付�
 
 
 def names_either_side(heading):
-    """收付方账号, 付款人/收款人账号: the payer or the payee, without a word on which. It is read as the other party only
-    beside an own account that never stands in the column, and by each row's proved direction (``_said_party``)."""
+    """收付方账号, 付款人/收款人账号: the payer or the payee, without a word on which. Such a column is left to the
+    user; what speaks for the other party is shown as a suggestion (``_said_party``)."""
     text = unicodedata.normalize("NFKC", str(heading or "")).translate(SIMPLER).casefold()
     match = _EITHER.fullmatch(re.sub(r"[\s_.\-]+", " ", text).strip())
     sides = re.findall(r"来源|去向|payer|payee|收|付", match[0]) if match else ()
