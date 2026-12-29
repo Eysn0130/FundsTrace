@@ -33,3 +33,32 @@ A separate regression using the application's actual `appendGraphItems` function
 | 8000 | 7999 | 13.05 / 31.00 | 12.55 / 35.60 | 12.55 / 44.90 | 12.15 / 35.30 | 111.85 / 156.50 |
 
 A direct loop with dense arrays had the lowest worst time in the plain JSON case. Paired keys had the lowest median at that size. The original comparison had the lowest worst time when the server sent references. These observations motivate a loop for plain JSON only. No numerical tolerances, abbreviated identities or probabilistic equality are used.
+
+## Pinned Linux renderer, first repeated matrix
+
+All 36 edits used the isolated V3 candidate or production baseline in Electron 44.7.2 with Chromium 152.0.7977.149. The app, live G6 4.8.19, viewport 1600 × 1000, manual grid, unit camera and checkbox path were the same for each arm. The executable ran with software rendering on a private Xvfb display. There was no desktop bridge, persistent profile or installed application. The active adapter was the M9 version, before the lazy iterator and plain JSON loop. The opening order was fixed. Subsequent negotiated responses kept their own order. The ordinary renderer and the patch each processed three additions and three removals per size. No edits were discarded. A build and native tests during the 8001 baseline opening could overlap the first edit. Preserve this run separately from the final comparisons.
+
+Times in ms. GET starts at the graph request. Edit starts at the checkbox change. Both include history, pending work, viewport, two frames and a successful hit. Down95 is pointer-down dispatch delay. Index, Render and Frame95Median are medians of the per-edit measurements. Worst is the largest frame gap across the cell. Nearest-rank p95 in each three-edit cell is the maximum. PeakMiB is the largest sum of Electron-reported process working sets sampled at 100 ms, including shared pages and the verification after each edit.
+
+| N | Arm | Edit | GET50 | GET95 | Edit50 | Down95 | Index50 | Render50 | Frame95Median | Worst | PeakMiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 7999 | base | + | 10965.6 | 12768 | 12426.2 | 85.9 | 21.2 | 6544.5 | 32.8 | 6729.8 | 1670.2 |
+| 7999 | base | - | 12231 | 12839.9 | 12724.6 | 26.1 | 12.5 | 6410.2 | 29.1 | 7339.1 | 1670.2 |
+| 7999 | rust | + | 8082.5 | 8735.5 | 9922.2 | 64.3 | 204.5 | 2534.7 | 34.2 | 3151.7 | 1641.6 |
+| 7999 | rust | - | 9278.3 | 9723.1 | 9662.6 | 15.1 | 138.4 | 2847.1 | 27.7 | 3411.2 | 1641.6 |
+| 8000 | base | + | 4836.4 | 7705.9 | 5928.5 | 173.6 | 22.3 | 476 | 30.2 | 1373.5 | 1125.2 |
+| 8000 | base | - | 5501.4 | 6494.3 | 5990.4 | 22.1 | 24.8 | 333.9 | 26.2 | 526.6 | 1125.2 |
+| 8000 | rust | + | 6215.2 | 6551.9 | 7553.6 | 44.4 | 71.6 | 406.9 | 29.2 | 859.4 | 1297.1 |
+| 8000 | rust | - | 5121.1 | 5820.5 | 5553.7 | 43.8 | 31.2 | 381.3 | 30.8 | 583.3 | 1297.1 |
+| 8001 | base | + | 5208.1 | 6103.8 | 6212 | 154.9 | 22.5 | 374 | 26 | 786.3 | 1382.3 |
+| 8001 | base | - | 5828.9 | 8081.1 | 6259.8 | 22 | 23.7 | 420.3 | 24.4 | 953.2 | 1382.3 |
+| 8001 | rust | + | 5671.6 | 7092.6 | 7328.2 | 164.9 | 26.3 | 454 | 31.2 | 912 | 1350.9 |
+| 8001 | rust | - | 6119.1 | 6248 | 6701 | 65.1 | 66.8 | 455.7 | 35.4 | 1055.5 | 1350.9 |
+
+| N | Pairs | Models | Camera | Bitmap | Clarity | Collisions | Tiny |
+|---|---|---|---|---|---|---|---|
+| 7999 | 6 | 6 | 6 | 3 | 6 | 0 | 0 |
+| 8000 | 6 | 6 | 6 | 6 | 6 | 0 | 0 |
+| 8001 | 6 | 6 | 6 | 6 | 6 | 0 | 0 |
+
+Models, camera and measured clarity agreed in 18/18 comparisons. The ordinary-order bitmap test failed in 3/6 pairs at 7999. At that size the candidate had a lower rendering median and higher indexing median. At 8000 the candidate had a slower median addition and faster removal. At 8001 both candidate medians were slower. None of the worst frame gaps constitute smooth interaction. CPU and OS scheduling were uncontrolled.

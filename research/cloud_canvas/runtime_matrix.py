@@ -70,9 +70,14 @@ def run(args):
                 '--n',str(n),'--rounds',str(args.rounds)]
             if arm=='base':
                 command.append('--base')
+            elif args.reuse:
+                command.append('--reuse')
             with (folder/f'{arm}-{n}.log').open('x') as out,(folder/f'{arm}-{n}.err').open('x') as err:
                 subprocess.run(command,stdout=out,stderr=err,check=True)
-            read(folder/f'{arm}-{n}.log',arm,n,args.rounds)
+            validated=read(folder/f'{arm}-{n}.log',arm,n,args.rounds)
+            if args.reuse and arm=='rust' and n<8000:
+                details=[r['wasm'].get('reuse',{}) for r in validated['results']]
+                print('refresh',details,flush=True)
     report(folder,args.sizes,args.rounds)
 
 
@@ -83,6 +88,7 @@ if __name__=='__main__':
     cli.add_argument('--rounds',type=int,default=3)
     cli.add_argument('--sizes',type=int,nargs='+',default=[7999,8000,8001])
     cli.add_argument('--report',type=Path)
+    cli.add_argument('--reuse',action='store_true')
     args=cli.parse_args()
     if args.report:
         report(args.report,args.sizes,args.rounds)

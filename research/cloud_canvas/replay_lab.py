@@ -95,10 +95,30 @@ def run_arm(browser,args,url,controller,candidate):
     samples={'opening':snapshot(page,args.surface)}
     for phase,added in [('add',True),('remove',False)]:
         controller.arm(phase,candidate)
+        if args.move:
+            # Inject only a scheduled position change at the point of
+            # publication, independent of payment data and row identity.
+            target=page.evaluate("""([id,sign])=>{
+              const render=window.renderGraph,old=state.graph.findById(id).getModel();
+              const point={x:old.x+sign*51,y:old.y-sign*37};
+              window.renderGraph=function(...args){
+                window.renderGraph=render;
+                state.positions[id]={...point};
+                return render.apply(this,args);
+              };
+              return {id,...point};
+            }""",['A199' if args.n>=201 else 'A3',1 if added else -1])
         receipt=page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)',[args.n+1,added])
         assert receipt['ok'] and controller.selected is None
         page.wait_for_function('([id,a])=>lab.settled(id,a)',arg=[args.n+1,added])
         page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        if args.move:
+            assert page.evaluate("""({id,x,y})=>{
+              const item=state.graph.findById(id),m=item.getModel();
+              return m.x===x && m.y===y && item.getEdges().length===2;
+            }""",target),target
+        if args.reuse and candidate:
+            print(phase,'refresh',page.evaluate('canvasDelta.reuse'),flush=True)
         samples[phase]=snapshot(page,args.surface)
         page.evaluate('([n,a])=>auditCanvas(n,a)',[args.n,added])
     if args.roam:
@@ -117,7 +137,6 @@ def run_arm(browser,args,url,controller,candidate):
         stats=page.evaluate('canvasDelta')
         assert stats['patches']==2 and not stats['fallbacks'],stats
         if args.reuse and args.n<8000:
-            print('refresh',stats.get('reuse'),flush=True)
             assert stats.get('reuse',{}).get('partial'),stats
     assert not errors,errors
     page.close()
@@ -185,6 +204,7 @@ if __name__=='__main__':
     cli.add_argument('--n',type=int,default=7999)
     cli.add_argument('--dpr',type=int,default=1,choices=[1,2])
     cli.add_argument('--reverse',action='store_true')
+    cli.add_argument('--move',action='store_true',help='change an unrelated endpoint at publication')
     cli.add_argument('--surface',action='store_true',help='compare every drawing including offscreen labels')
     cli.add_argument('--roam',action='store_true',help='also navigate to four regions after the inverse edit')
     cli.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')

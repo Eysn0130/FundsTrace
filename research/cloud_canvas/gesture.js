@@ -87,7 +87,7 @@ window.gestures=(()=>{
     }
     return {points,overlaps,hits:[...hits].sort(),texts:labels.map(row=>[row.id,row.text]).sort()};
   }
-  function verifyPlacement(keys) {
+  function verifyPlacement(keys,expected=pinnedBend) {
     const view=state.graphView;
     for (const k of keys) {
       const item=view.edgeItems.get(k);
@@ -100,7 +100,7 @@ window.gestures=(()=>{
     }
     check(state.edgeLabelPos[key(4,5)]===.37 && state.edgeLabelPos[key(2,3)]===.5,'manual ratio lost');
     const saved=state.edgeBendPos[key(4,5)];
-    check(saved?.length===1 && saved[0].x===pinnedBend.x && saved[0].y===pinnedBend.y,'manual bend lost');
+    check(saved?.length===1 && saved[0].x===expected.x && saved[0].y===expected.y,'manual bend lost');
     return true;
   }
   function verifyViewport() {

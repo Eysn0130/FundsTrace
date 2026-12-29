@@ -6,12 +6,19 @@ async ({n,iterations})=>{
     if (a===b) return true;
     if (!a || !b || typeof a!=='object' || typeof b!=='object' ||
         Array.isArray(a)!==Array.isArray(b)) return false;
+    // Give full recomputation the same dense array fast path on plain
+    // publications. Its independent dirty-set and ordering checks still run.
+    if (plain && Array.isArray(a)) {
+      if (a.length!==b.length) return false;
+      for (let i=0;i<a.length;i++) if (!equal(a[i],b[i])) return false;
+      return true;
+    }
     const keys=Object.keys(a);
     if (keys.length!==Object.keys(b).length) return false;
     for (const key of keys) if (!Object.hasOwn(b,key) || !equal(a[key],b[key])) return false;
     return true;
   };
-  const initial=state.lastGraph;
+  const initial=state.lastGraph, plain=!graphFrames.has(initial);
   await auditCanvas(n,false);
   const receipt=await FundsCanvasEditor.membership.set([n+1],true);
   check(receipt.ok,'add');

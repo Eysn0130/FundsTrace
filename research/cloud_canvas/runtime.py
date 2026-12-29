@@ -13,7 +13,7 @@ def run(cli):
         os.environ['FUND_DATA_DIR']=tmp+'/synthetic'
         from app import main
         from workbench import mount
-        mount(main.app,probes=True,base=cli.base)
+        mount(main.app,probes=True,base=cli.base,reuse=cli.reuse)
         server,thread,url,_=serve(cli.n,cli.wasm,True)
         try:
             env=dict(HOME=tmp,PATH=os.environ['PATH'],LANG='C.UTF-8',XDG_RUNTIME_DIR=tmp,
@@ -35,5 +35,6 @@ if __name__=='__main__':
     parser.add_argument('--wasm',type=Path,required=True)
     parser.add_argument('--n',type=int,default=8000)
     parser.add_argument('--base',action='store_true')
+    parser.add_argument('--reuse',action='store_true')
     parser.add_argument('--rounds',type=int,default=1)
     run(parser.parse_args())

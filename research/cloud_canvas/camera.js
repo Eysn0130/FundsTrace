@@ -18,6 +18,30 @@ window.addEventListener('DOMContentLoaded',()=>{
         v.resolution!==(data.resolution_revision??null) ||
         v.width!==g.getWidth() || v.height!==g.getHeight() ||
         snap.nodes?.length!==data.nodes.length || snap.edges?.length!==data.edges.length) return false;
+    // A digest binds the selected set, not the correspondence of saved
+    // positions and relationships to today's projection. Require a bijection
+    // and every observation on its original directed relationship.
+    if (!Array.isArray(snap.nodes) || !Array.isArray(snap.edges)) return false;
+    const nodes=new Set();
+    for (const n of snap.nodes) {
+      if (typeof n?.id!=='string' || !Number.isFinite(n.x) || !Number.isFinite(n.y)) return false;
+      nodes.add(n.id);
+    }
+    if (nodes.size!==snap.nodes.length || data.nodes.some(n=>!nodes.delete(n.account))) return false;
+    const pairs=new Map();
+    for (const e of snap.edges) {
+      if (typeof e?.source!=='string' || typeof e.target!=='string' ||
+          !Array.isArray(e.data?.ids)) return false;
+      pairs.set(edgeKey(e),e.data.ids);
+    }
+    if (pairs.size!==snap.edges.length) return false;
+    for (const e of data.edges) {
+      const key=edgeKey(e), members=pairs.get(key);
+      if (!members || !Array.isArray(e.ids) || e.ids.length!==members.length) return false;
+      pairs.delete(key);
+      const ids=new Set(members.map(String));
+      if (ids.size!==members.length || e.ids.some(id=>!ids.delete(String(id)))) return false;
+    }
     const m=v.matrix;
     if (!Array.isArray(m) || m.length!==9 || !m.every(Number.isFinite) || m[0]!==m[4] ||
         m[0]<Math.max(.1,g.get('minZoom')||0) || m[0]>(g.get('maxZoom')||10) ||

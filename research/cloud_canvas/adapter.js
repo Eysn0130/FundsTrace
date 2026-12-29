@@ -18,6 +18,26 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     return keys.length===Object.keys(b).length &&
       keys.every(k=>Object.hasOwn(b,k) && same(a[k],b[k]));
   }
+  // Plain graph JSON has dense arrays. Avoid allocating keys and a
+  // callback for every array. Geometry and frame references retain the
+  // general comparison, since their representations need not be JSON rows.
+  function sameRow(a,b) {
+    if (a===b) return true;
+    if (!a || !b || typeof a!=='object' || typeof b!=='object') return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length!==b.length) return false;
+      for (let i=0;i<a.length;i++) if (!sameRow(a[i],b[i])) return false;
+      return true;
+    }
+    if (Array.isArray(b)) return false;
+    const keys=Object.keys(a);
+    if (keys.length!==Object.keys(b).length) return false;
+    for (let i=0;i<keys.length;i++) {
+      const k=keys[i];
+      if (!Object.hasOwn(b,k) || !sameRow(a[k],b[k])) return false;
+    }
+    return true;
+  }
   const compatible = (prev,graph) => prev && isCurrentCase(prev.context) &&
     prev.data===state.lastGraph && prev.data.analysis_revision===graph.analysis_revision &&
     prev.data.resolution_revision===graph.resolution_revision &&
@@ -42,6 +62,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     // backing row as a hint only. Every model is still checked and rebound.
     const frame=typeof graphFrames==='undefined'?null:graphFrames.get(data);
     const backing=frame?new Map():null;
+    const compare=frame?same:sameRow;
     let accountOrdinal=0;
     for (const node of data.nodes) {
       const id=node.account;
@@ -53,7 +74,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       const row=frame?.nodes[accountOrdinal++];
       if (backing) backing.set(id,row);
       const dirty=!prev || (row ? prev.backing?.get(id)!==row :
-        !same(prev.idx.nodeById.get(id),node));
+        !compare(prev.idx.nodeById.get(id),node));
       input[4+slots.get(id)]=Number(dirty);
       if (dirty) nodes.add(id);
     }
@@ -67,7 +88,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       edgeKeys.add(key);
       input[offset++]=a;
       input[offset++]=b;
-      input[offset++]=Number(!prev || !same(prev.idx.edgeByKey.get(key),e));
+      input[offset++]=Number(!prev || !compare(prev.idx.edgeByKey.get(key),e));
     }
     const t=performance.now(), out=wasm.update();
     stats.kernelMs=performance.now()-t;
@@ -139,10 +160,17 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     if (!active || active.idx!==state.graphView.index || !isCurrentCase(active.context))
       return append(graph,nodes,edges,nodeItems,edgeItems,changed);
     const ns=partition(nodes,nodeItems,active.nodes,false);
-    const es=partition(edges,edgeItems,active.edges,true);
+    const dirty=active.edges;
     stats.patches++;
-    stats.inspectedByG6=[ns.length,es.length];
-    return append(graph,ns,es,nodeItems,edgeItems,changed);
+    const inspected=stats.inspectedByG6=[ns.length,0];
+    // On compact scenes editedEdges() reads changed.edge lazily. G6 must
+    // finish its node pass and invalidate adjacent routes before that read.
+    function* afterNodes() {
+      const es=partition(edges,edgeItems,dirty,true);
+      inspected[1]=es.length;
+      yield* es;
+    }
+    return append(graph,ns,afterNodes(),nodeItems,edgeItems,changed);
   }
   const render=window.renderGraph;
   window.renderGraph=function(rebinding,reconcile,options) {

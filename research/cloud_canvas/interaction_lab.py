@@ -296,7 +296,8 @@ def restore(page,browser,url,args,errors):
     page.close()
     fresh=open_page(browser,url.rstrip('/')+'/?canvas_id='+str(snapshot['canvas']),args,errors,False)
     assert fresh.evaluate('state.canvasId')==snapshot['canvas']
-    fresh.evaluate('gestures.verifyPlacement([])')
+    expected_bend={'x':-10,'y':115} if args.n<1000 else {'x':575,'y':-240}
+    fresh.evaluate('bend=>gestures.verifyPlacement([],bend)',expected_bend)
     fresh.evaluate('n=>auditCanvas(n,false)',args.n)
     positions=fresh.evaluate('Object.fromEntries(state.graph.getNodes().map(v=>{const m=v.getModel();return [m.id,[m.x,m.y]]}))')
     for account,x,y in snapshot['positions']:
@@ -318,6 +319,9 @@ def restore(page,browser,url,args,errors):
             s=>s.display.canvasLabCamera.digest='wrong',s=>s.display.canvasLabCamera.resolution='old',
             s=>s.view.analysis_revision='old',s=>s.case_id++,s=>s.view.scope='visible',
             s=>s.display.canvasLabCamera.matrix[3]=1,s=>s.display.canvasLabCamera.matrix[0]=NaN,
+            s=>s.nodes[0].id=s.nodes[1].id,s=>s.nodes[0].x=Infinity,
+            s=>s.edges[0].source='missing',s=>s.edges[0].data.ids[0]='0',
+            s=>s.edges[0]=s.edges[1],s=>s.edges[0].data.ids=[],
             s=>s.display.canvasLabCamera.matrix[6]=1e10].every(change=>{
               const copy=structuredClone(snap);change(copy);return !valid(copy,context);
             });
