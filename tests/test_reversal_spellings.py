@@ -271,7 +271,7 @@ def test_a_reversal_beside_a_refund_word_without_a_choice_stays_one(told):
     assert told(workbook(*ABOVE, *statement("消费撤销"))) == ["counts", "pair", "pair", "counts"]
 
 
-def test_the_question_names_every_purchase_it_may_mean(client, make_case):
+def test_the_question_names_the_nearest_purchase(client, make_case):
     case = make_case()
     answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*ABOVE, *purchase("消费撤销/退货", "10.00", "3.00", "10.00")))})
     assert answer.status_code == 200, answer.text
@@ -281,7 +281,7 @@ def test_the_question_names_every_purchase_it_may_mean(client, make_case):
     reasons = [row["reason"] for row in db.q("""select json_extract_string(details_json, '$.possible_reversal_reason') as reason from import_records
         where source_id in (select source_id from flows where case_id=?)""", [case]) if row["reason"]]
     top = len(ABOVE) + 1
-    assert reasons == [sign.UNDOES_BESIDE.format(f"原第 {top + 2}、{top + 3}、{top + 5} 行", "其中一笔")]
+    assert reasons == [sign.UNDOES_BESIDE.format(f"原第 {top + 5} 行", "那一笔")]
     assert len(db.q("select amount from flows where case_id=?", [case])) == 7
 
 
@@ -336,3 +336,57 @@ def test_the_word_in_the_remark_the_kind_or_both_asks_once(client, make_case, sa
     assert [*rows.values()] == ["20.00", "10.00", "10.00", "7.00"]
     asked, marked = source_ledger.open_questions(case, [*rows]), source_ledger.reversal_suspects(case, [*rows])
     assert [str(item["flow_id"]) for item in asked] + [*map(str, marked)] == [[*rows][2]]
+
+
+# A label of two kinds, by the serial and the balance (rulings of 2026-12-29) ----------------------------------------
+
+def _labelled(rows, label="平台发起冲正/联机批交易", heading="交易类型"):
+    """[(day, way, amount, serial, whether the label stands there)] as a table whose balance runs on, or states what is given."""
+    head = ["账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", "交易流水号", heading, *(["摘要"] if heading != "摘要" else [])]
+    left, lines = 5000.0, []
+    for at, (day, way, amount, serial, labelled, *stated) in enumerate(rows):
+        left = stated[0] if stated else left + (float(amount) if way == "进" else -float(amount))
+        lines.append([OWN, f"2025-03-{day:02d} 09:{at % 60:02d}:00", amount, way, "", "", f"{left:.2f}", serial, label if labelled else "转账",
+                      *(["货款"] if heading != "摘要" else [])])
+    return workbook(*ABOVE, head, *lines)
+
+
+SERIAL = "20250301000000000{}".format
+PAID, OTHER = (3, "出", "10.00", SERIAL(1), False), (3, "出", "7.00", SERIAL(2), False)
+
+
+@pytest.mark.parametrize("label,heading", [("平台发起冲正/联机批交易", "交易类型"), ("平台发起冲正/联机批交易", "摘要"), ("冲正/转账", "业务类型"),
+                                           ("消费撤销/退货", "交易类型"), ("消费撤销/退货", "摘要")])
+def test_a_label_of_two_kinds_asks_by_the_serial_and_the_balance(told, label, heading):
+    def read(*rows):
+        return told(_labelled(rows, label, heading))
+    # No payment before it fits: it counts and asks nothing.
+    assert read(OTHER, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "counts"]
+    # One serial and the balance back prove the pair; one of the two alone asks.
+    assert read(OTHER, PAID, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "pair", "pair"]
+    assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "counts", "asks"]
+    assert read(OTHER, PAID, (4, "进", "10.00", SERIAL(3), True)) == ["counts", "counts", "asks"]
+    # Two serials and no balance back: another payment. No serial on one of the two: it asks.
+    assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(3), True)) == ["counts"] * 3
+    assert read(PAID, OTHER, (4, "进", "10.00", "", True)) == ["counts", "counts", "asks"]
+    # Two payments fit, by serial and amount: nothing settles which, though the balance is back past the later one.
+    assert read(PAID, PAID, (4, "进", "10.00", SERIAL(1), True))[-1] == "asks"
+    # The payments under the label itself ask nothing.
+    assert read((3, "出", "10.00", SERIAL(1), True), OTHER) == ["counts", "counts"]
+
+
+def test_each_payment_is_named_once_and_many_rows_ask_one_question(client, make_case):
+    from app.services import imports
+    from app import table_import
+    import io
+    def reasons(count, returns):
+        rows = [*((3, "出", "10.00", "", False) for _ in range(count)), OTHER, *((4, "进", "10.00", "", True) for _ in range(returns))]
+        plan = table_import.parse(io.BytesIO(_labelled(rows)), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+        assert len(plan["rows"]) == count + returns + 1
+        return {record["source_row"]: record["details"][sign.SUSPECT_REASON_FIELD] for record in plan["records"] if sign.SUSPECT_REASON_FIELD in record["details"]}
+    first = len(ABOVE) + 2
+    # Three labelled rows and two payments: the nearest first, each once, and the third row asks nothing.
+    assert reasons(2, 3) == {first + 3: sign.UNDOES_BESIDE.format(f"原第 {first + 1} 行", "那一笔"), first + 4: sign.UNDOES_BESIDE.format(f"原第 {first} 行", "那一笔")}
+    assert len(reasons(20, 20)) == 20
+    [(row, reason)] = reasons(25, 25).items()
+    assert row == first + 26 and "25 行" in reason and "合计 250.00" in reason and "平台发起冲正/联机批交易" in reason

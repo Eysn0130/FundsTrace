@@ -1192,7 +1192,7 @@ def test_a_remark_by_its_last_word_pairs_where_it_names_the_payment(upload, head
         counted, waits, _records = upload(*reversed_book("转账", said, heading=heading))
         assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), said
     # Without the number both count; 柜员备注 was read by its name before, so the bank's word alone pairs there.
-    for said in ("冲正", "冲正-货款")[heading == "柜员备注":]:
+    for said in ("冲正", "冲正-酒店房费")[heading == "柜员备注":]:
         counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
         assert (sums(counted), waits) == ({1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}, {}) and 3 in asked(records), said
 

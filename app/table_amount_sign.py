@@ -309,6 +309,10 @@ PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这
 CAME_MINUS_REASON = "标志写“出”而金额带负号，余额、冲正字样或同样写法的行显示是收入，与标志不符，已按收入计入"
 CARD_WORD_REASON = "本表写明是信用卡账单，但余额、收付标志和交易类型都没有证明这些行的方向；暂按摘要写的消费、还款计入"
 CARD_ROW_REASON = "本行写的消费、还款与正负号在本账单里的含义相反，两样只有一样对，已按较可靠的一样暂定方向计入"
+# Beyond so many rows of one label in a table, one question speaks for all of them.
+LABEL_QUESTIONS = 20
+LABEL_BESIDE = ("类别「{label}」兼指冲正和别的业务，没有写明各行是哪一种；本表有 {count} 行之前七天内各有一笔同额、收付相反的，"
+                "合计 {sum}（{named}等）；看不出是否已冲掉，两边都已照常计入")
 # One question for 冲账, 冲借, 冲贷, 账务调整, 调账 and a label of two kinds (消费撤销/退货), wherever the original isn't proven.
 UNDOES_BESIDE = ("本行写有冲账、冲借、调账或撤销与退货并列一类字样，没有写明是不是冲掉前面的一笔；"
                  "之前七天内同一账户有金额相同、收付相反的{}，可能是把{}冲掉，各行已照常计入")
@@ -604,13 +608,21 @@ def _says(fact):
 
 def kind_text(cell):
     """A cell of the bank's own kind of posting without a reversal that is one of the kinds it lists beside
-    others (平台发起冲正/联机批交易): the label stands on postings of either kind. 消费撤销/退货 stays whole: whichever it
-    is, a payment before it may be undone."""
-    if undoes_or_returns(cell):
-        return cell
+    others (平台发起冲正/联机批交易): the label stands on postings of either kind (``label_of_two``)."""
     parts = re.split("[/／、或]", cell)
     others = [part for part in parts if part.strip() and not reversal(part)]
     return "/".join(others) if len(parts) > 1 and others else cell
+
+
+def label_of_two(heading, cell):
+    """The cell where it names two kinds of posting and only one of them is a reversal (平台发起冲正/联机批交易, 消费撤销/退货;
+    v25), else "": the label stands on postings of either kind and says of no row which."""
+    if not _later_words() or not cell:
+        return ""
+    parts = [part for part in re.split("[/／、]" if heading not in KIND_HEADINGS else "[/／、或]", cell) if part.strip()]
+    undoes = [reversal(part) or offset(part) for part in parts]
+    split = heading in KIND_HEADINGS and len(parts) > 1 and any(undoes) and not all(undoes)
+    return _one_spelling(cell).strip() if split or undoes_or_returns(cell) or _either(cell) else ""
 
 
 def undoes_or_returns(text):
@@ -3411,28 +3423,74 @@ def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
 
 
+def _before(fact, ledgers, excluded=()):
+    """The payments a row may undo, the nearest first: of its book and amount, moved the other way, at most a week before."""
+    went = ledgers.went(fact) or ledgers.way(fact)
+    rows = ledgers.rows[_book(fact)]
+    for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
+        if _days(other, fact) > ADJACENT_DAYS:
+            return
+        if (went and other is not fact and other["amount"] == fact["amount"] and not other.get("reversal")
+                and (other["path"], other["row"]) not in excluded and _pairable(other) and ledgers.way(other) == _turned(went)
+                and not (ledgers.moment(other) == ledgers.moment(fact) and ledgers.place(other) > ledgers.place(fact))):
+            yield other
+
+
+def _issued(fact):
+    """The serial the bank printed on a row, or ""."""
+    return "" if fact.get("row_number") or placeholder_number(fact["number"]) else fact["number"]
+
+
+def _settle_labels(facts, ledgers):
+    """Read a row under a label of two kinds as a reversal where one payment alone fits it, both bear one serial and the
+    balance is back where it stood before that payment. Neither the serial nor the balance settles it alone: of 409 real
+    rows with the serial of an equal payment 19 had the balance back (2026-12-29)."""
+    for fact in facts:
+        if fact.get("label") and not fact.get("reversal") and _pairable(fact) and _issued(fact):
+            fitting = [other for other in _before(fact, ledgers) if _issued(other) == _issued(fact)]
+            if len(fitting) == 1 and ledgers.returned(fitting[0], fact):
+                fact["reversal"] = True
+
+
+def _labels_beside(facts, paired, ledgers):
+    """{(path, row) under a label of two kinds: what is asked about it}. The row counts, and asks only where a payment
+    before it fits: under one serial, where one of the two prints none, or where the balance is back though the serials
+    differ. Each names the nearest payment not named yet, each payment once. Beyond 20 rows of one label in a table one
+    question at the first of them names their number and their sum."""
+    asked, used = defaultdict(list), set(paired)
+    for fact in sorted((fact for fact in facts if fact.get("label") and not fact.get("reversal") and _pairable(fact)
+                        and (fact["path"], fact["row"]) in ledgers.line and (fact["path"], fact["row"]) not in paired),
+                       key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))):
+        if (fact["path"], fact["row"]) in used:
+            continue
+        other = next((other for other in _before(fact, ledgers, used) if not (_issued(fact) and _issued(other))
+                      or _issued(fact) == _issued(other) or ledgers.returned(other, fact)), None)
+        if other:
+            used.add((other["path"], other["row"]))
+            asked[fact["path"], fact["label"], fact.get("currency") or ""].append((fact, other))
+    found = {}
+    for (path, label, currency), pairs in asked.items():
+        if len(pairs) <= LABEL_QUESTIONS:
+            found.update({(path, fact["row"]): UNDOES_BESIDE.format(f"原第 {other['row']} 行", "那一笔") for fact, other in pairs})
+            continue
+        named = "、".join(f"第 {fact['row']} 行对第 {other['row']} 行" for fact, other in pairs[:LABEL_QUESTIONS])
+        found[path, pairs[0][0]["row"]] = LABEL_BESIDE.format(
+            label=label[:40], count=len(pairs), sum=f"{sum(Decimal(fact['amount']) for fact, _ in pairs):.2f}{' ' + currency if currency else ''}", named=named)
+    return found
+
+
 def _adjusted_beside(facts, paired, ledgers):
     """{(path, row) of a row that says 冲账, 账务调整, 冲借 or 消费撤销/退货 and has no proven original: what is asked about it}:
     every payment of its book before it that it may undo, of its amount and moved the other way. Neither the balance nor
     the party has to fit: other payments stand between, and banks name another party or none on the correction. All of
     them count. A bank corrects its books within the week (ADJACENT_DAYS, the limit a 冲正 has); beyond it equal
     amounts of rents and wages would ask."""
-    found = {}
+    found = _labels_beside(facts, paired, ledgers)
     for fact in facts:
         key = fact["path"], fact["row"]
-        if not (fact.get("adjusts") or fact.get("undoes_or_returns") or fact.get("offset") and _later_words()) or fact.get("reversal") or key in paired or not _pairable(fact):
+        if fact.get("label") or not (fact.get("adjusts") or fact.get("offset") and _later_words()) or fact.get("reversal") or key in paired or not _pairable(fact):
             continue
-        fitting = []
-        went = ledgers.went(fact) or ledgers.way(fact)
-        rows = ledgers.rows[_book(fact)]
-        for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
-            if _days(other, fact) > ADJACENT_DAYS:
-                break
-            if (other is fact or other["amount"] != fact["amount"] or other.get("reversal") or (other["path"], other["row"]) in paired
-                    or not _pairable(other) or not went or ledgers.way(other) != _turned(went)
-                    or ledgers.moment(other) == ledgers.moment(fact) and ledgers.place(other) > ledgers.place(fact)):
-                continue
-            fitting.append(other["row"])
+        fitting = [other["row"] for other in _before(fact, ledgers, paired)]
         if fitting:
             named = "、".join(str(row) for row in sorted(fitting)[-20:])
             found[key] = UNDOES_BESIDE.format(f"原第 {named} 行" + (f"等 {len(fitting)} 笔" if len(fitting) > 20 else ""),
@@ -5092,6 +5150,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     constant = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict in CONSTANT for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing, constant, (*failed, *refused))
     doubts, held_doubts, rivals, held_rivals = {}, {}, {}, {}
+    if PAIRS:
+        _settle_labels(facts, ledgers)
     if PAIRS and failed:
         # The flags of a failed row are written as those of its ledger are.
         reversed_books = {(fact["path"], fact.get("table", fact["header"]), *_ledger(fact)[2:])

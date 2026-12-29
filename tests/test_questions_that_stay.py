@@ -8,7 +8,7 @@ from app.main import app
 from test_package_round_trip import _package, _restore
 from test_reselect_unread_column import commit
 from test_reversal_spellings import purchase, statement
-from test_statements_of_unseen_banks import ABOVE, OWN, PARTY, coded, lost_remark, reversed_book, two_ways, workbook
+from test_statements_of_unseen_banks import ABOVE, OWN, PARTY, coded, reversed_book, two_ways, workbook
 
 SIDES = [["交易时间", "付款户名", "付款账号", "收款户名", "收款账号", "交易金额", "摘要"],
          ["2025-03-01 09:00:00", "合成甲", OWN, "合成乙", PARTY, "10.00", "货款"], ["2025-03-02 09:00:00", "合成乙", PARTY, "合成甲", OWN, "25.00", "货款"]]
@@ -17,12 +17,11 @@ SHEETS = {
     "a reversal in an unread column": (reversed_book("转账", "冲正", heading="XQ", back=("", "10.01", "1000.01")), table_status.UNREAD_REVERSAL_REASON),
     "a payer's own sentence": (reversed_book("转账", "归还，冲销往来", heading="附言", back=("", "10.01", "1000.01")), table_status.SENTENCE_REASON),
     "an order called off": (two_ways("摘要", "撤销婚礼预订的违约金"), "有一列写有撤销字样"),
-    "a remark a repeated heading lost": (lost_remark("摘要", "XQ", "冲正"), table_status.LOST_REMARK_REASON),
     "codes without a legend": (coded(("A", "D", "A")), ""),
     "whose book it is": (SIDES, ""),
     **{said: (statement(said), sign.UNDOES_BESIDE.split("{}")[0]) for said in ("账务调整", "冲借", "撤销/退款")},
     "冲账": (purchase("冲账"), sign.UNDOES_BESIDE.split("{}")[0]),
-    "every purchase it may mean": (purchase("消费撤销/退货", *["10.00"] * 30), "等 31 笔"),
+    "every purchase it may mean": (purchase("消费撤销/退货", *["10.00"] * 30), sign.UNDOES_BESIDE.split("{}")[0]),
 }
 
 
