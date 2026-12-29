@@ -251,7 +251,7 @@ def stands(case_id, revision, facts, payer, payee, amount, currency):
     same = {**given, "at_least": amount, "at_most": amount, **({"currency": currency} if currency else {})}
     try:
         with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=canvas_flows.SECONDS):
-            return canvas_flows.counted(snap.connection, given), canvas_flows.times(snap.connection, same)
+            return canvas_flows.counted(snap.connection, given), canvas_flows.times(snap, same)
     except case_database.SnapshotError as error:
         raise evidence.Unavailable(error.code) from None
 

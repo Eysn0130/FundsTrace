@@ -851,10 +851,13 @@ def _cell(value, width):
 
 def bare_days(snap):
     """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
-    whose original proves no instant (`utc_time`)."""
+    whose original proves no instant (`utc_time`) and does not write the midnight out among other clocks
+    (`time_precision.written_midnights`)."""
     if "bare days" not in snap.kept:
-        snap.kept["bare days"] = frozenset(row[0] for row in snap.connection.execute(
-            """select distinct "time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+        bare = dict(snap.connection.execute(
+            """select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+        written = time_precision.written_midnights(snap.case_id, bare)
+        snap.kept["bare days"] = frozenset(when for flow, when in bare.items() if flow not in written)
     return snap.kept["bare days"]
 
 

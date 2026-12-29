@@ -61,8 +61,8 @@ def test_the_sentence_on_an_equal_amount_names_the_day_alone(snap):
     from app.services import canvas_flows
     given = lambda amount: {"payer": "SYN-A" if amount < 5 else "SYN-F", "at_least": Decimal(amount), "at_most": Decimal(amount)}
     with snap.lock:
-        assert [canvas_flows.times(snap.connection, given(amount)) for amount in (1, 3, 5)] == [
-            ["2026-01-04"], ["2026-01-04 10:00:00"], ["2026-01-04 00:00:00"]]
+        assert [canvas_flows.times(snap, given(amount)) for amount in (1, 2, 3, 5)] == [
+            ["2026-01-04 00:00:00"], ["2026-01-04"], ["2026-01-04 10:00:00"], ["2026-01-04 00:00:00"]]
 
 
 def test_the_values_the_program_checks_and_the_review_reads_are_the_registered_ones(snap):
@@ -97,7 +97,24 @@ def test_one_transaction_opened_by_the_assistant_names_the_day_alone_and_the_rev
 def test_a_table_of_the_model_s_own_query_names_the_day_alone(snap):
     from app.services import canvas_flows
     facts = canvas_flows.Facts(question="都有哪些转账？")
-    sql = "select flow_no from ledger_rows where amount in (1,3)"
+    sql = "select flow_no from ledger_rows where amount in (1,2,3)"
     assert not canvas_flows.Flows(facts, print).queried(snap, case_database.query(snap, sql), sql)
     told = canvas_flows.listing(facts)
-    assert "| 2026-01-04 |" in told and "| 2026-01-04 10:00:00 |" in told and "00:00:00 |" not in told.replace("10:00:00 |", "") and "其中 4 笔不在查询结果里" in told
+    # The midnight its original writes among other clocks stays, the day written alone stays alone.
+    assert "| 2026-01-04 |" in told and "| 2026-01-04 10:00:00 |" in told and told.count("| 2026-01-04 00:00:00 |") == 1 and "其中 3 笔不在查询结果里" in told
+
+
+def test_a_statement_writes_the_midnight_the_original_writes(client, make_case):
+    cid = make_case("Synthetic written midnights")
+    # The second file reads no clock at all: its 00:00:00 states only the day.
+    bare = "".join(line if n == 0 else line.replace("10:00:00", "00:00:00").replace("09:00:00", "00:00:00").replace("SYN-A", "SYN-H").replace("2026-01-0", "2026-02-0")
+                   for n, line in enumerate(BOOK.replace("2026-01-04,", "2026-01-04 00:00:00,").splitlines(True)))
+    register(client, cid, ("written.csv", BOOK.replace("2026-01-04,SYN-A", "2026-01-07,SYN-A").encode()))
+    register(client, cid, ("bare.csv", bare.encode()))
+    snap = case_database.snapshot(cid)
+    try:
+        assert _lines(snap, """select amount,"time" from ledger_rows where payer_account like '%SYN-A%' order by amount""") == [
+            "1.00 | 2026-01-04 00:00:00", "2.00 | 2026-01-07", "3.00 | 2026-01-04 10:00:00", "4.00 | 2026-01-05 09:00:00"]
+        assert {line.split(" | ")[1] for line in _lines(snap, """select amount,"time" from ledger_rows where payer_account like '%SYN-H%'""")} == {"2026-02-04", "2026-02-05"}
+    finally:
+        case_database.release(cid)
