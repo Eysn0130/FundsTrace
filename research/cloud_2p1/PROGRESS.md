@@ -926,3 +926,9 @@ Verified 8755e2e152d35dcb75d79411c78e241449f4a3c7. The unchanged python -B -m re
 Recomputed the original application and proof set differences. Import gained 2 initial plus 12 additional, payments 16 additional and tracing 3 additional. Compare with the separate application campaign in CENSUS.md. No raw question, identity or new model score included. The public runtime report at b2d91a6878981101100bf375c2b851bf15489be3 retains the d77c75b6 independent lookup and device build report. Neither branch-specific experiment is an invocation gate.
 
 Ten new directions completed apply, cold and retire. The final empty process is running. Next close that study after full success and remotely verify its observations before scoring. Continue the original 24-position measurement and subsequent separate application arms.
+
+### Direction observations closed · 21:53 UTC
+
+Verified a181c51a364c22ff565ef7852ed18118a219c4a9. The plan at 58725bf31394aabba552bc112a8415a52c972c62 remained bound to 0942f21cb9ed1843c134775a3199f272ceefaabe4aa140cc6d341d635df9eb39. All four processes finished ten positions each with exit zero. Ran flag_trial --observe once. Ten distinct observation digests, four stage commitments and the complete local archive binding produced receipt SHA-256 22b9b929c87877024c2c197e893606c6c7f681c918262a385f4c1304213c1374. The reference remains closed.
+
+Next verify publication of these commitments before independent flag_review --record. Finish the remaining original measurements, the two application arms and isolated native comparison. No change in thresholds, status semantics or production authority.
