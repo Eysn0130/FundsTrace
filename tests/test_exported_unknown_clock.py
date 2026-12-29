@@ -105,6 +105,32 @@ def test_a_midnight_written_with_its_offset_stays(client, make_case):
     assert {edge["tmin"] for edge in graph(client, cid)[1]["edges"]} == {"2024-03-04 16:00:00Z", "2024-03-06 00:00:00Z"}
 
 
+def test_a_proved_midnight_stays_beside_an_unknown_time_of_the_same_day(client, make_case):
+    cid = make_case("Synthetic two midnights")
+    day, proved, instant = "2024-03-05", "2024-03-05T00:00:00+00:00", "2024-03-05 00:00:00Z"
+    source = imported(client, cid, HEADERS, ledger(day, proved))["source_id"]
+    track(client, cid)
+
+    book = workbook(client, cid)
+    for name in ("追踪流水", "原始账簿观察"):
+        assert {row["对方账号"] if "对方账号" in row else row["收款方账号"]: row["交易时间"]
+                for row in records(book[name])} == {PEER: day, THIRD: proved}, name
+    assert {row["账号"]: row["首次交易"] for row in records(book["待调取账号"])} == {PEER: day, THIRD: instant}
+
+    items = client.get(f"/api/v1/cases/{cid}/sources/{source}/report").json()["items"]
+    kept = [json.loads(item["details"]["source_ledger_evidence"])["row"] for item in items if item["flow_id"]]
+    assert sorted((row["trade_time"], row["trade_time_original"]) for row in kept) == [(day, None), ("2024-03-05 00:00:00", proved)]
+
+    page = brief(client, cid, source)[1]
+    assert f"<td>{day}</td>" in page and instant in page
+    page = analysis(client, cid)  # its path goes to the payment without a clock
+    assert f"（{day}）" in page and f"（{day} 00:00" not in page
+    page = client.post("/api/analysis/report", json={"case_id": cid, "params": {
+        "algorithms": ["paths"], "path_src": OWN, "path_dst": THIRD, "path_order": "time"}}).text
+    assert re.search(r"（2024-03-05[T ]00:00:00Z）", page)
+    assert {edge["target"]: edge["tmin"] for edge in graph(client, cid)[1]["edges"]} == {PEER: day, THIRD: instant}
+
+
 @pytest.mark.parametrize("value, utc, shown", [
     ("2024-03-05 00:00:00", None, "2024-03-05"), ("2024-03-05T00:00:00", None, "2024-03-05"),
     ("2024-03-05 00:00:00.000000", None, "2024-03-05"), ("2024-03-05 00:00", None, "2024-03-05"),
