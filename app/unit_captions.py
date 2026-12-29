@@ -199,6 +199,78 @@ def of_row(row, below=()):
     return found
 
 
+# What may stand beside a unit without a question. A closed list (2026-12-29): it takes questions away and never waits or
+# scales. Whatever it does not know counts in the stated unit and asks once.
+_NAMED = (r"(?:账户|帐户|账号|帐号|账|帐|卡|户|号码?|客户|商户|公司|企业|单位(?=名|编|代)|[开開]户|银行|支行|分行|行|网点|机构|部门|柜员|操作员?|经办|制表|打印|"
+          r"导出|编制|查询|申请|证件|身份证|联系|电话|地址|姓名|户名|名称?|全称|简称|人|员|日期?|时间|期间|起止|起始|开始|截止|终止|结束|始|止|年|月|编号|代码|序号|流水号|凭证号|"
+          r"本方|我方|对方|类型|种类|产品|页码?|页数|第|共|笔数?|条数?|总|交易|明细|对[账帐]单|[账帐]单)+")
+_TEXT_LABEL = re.compile(_NAMED + r"|name|account(?:name|no\.?|number)?|date|period|page|branch|bank|customer", re.I)
+_SUM_LABEL = re.compile(r"(?:本页|本期|上期|上页|期初|期末|当前|可用|账户|借方|贷方|收入|支出|转入|转出|存入|支取|累计|合计|小计|总计?|发生|交易|余额|金?额|笔数|[，、\s])+"
+                        r"|[^:折换算乘除倍率]{0,8}(?:金额|余额|发生额|限额|额度|合计|总计|小计|总额)", re.I)
+_BODY_LABEL = re.compile(_BODY.pattern[:-1] + "|[单單単]位", re.I)
+_DATED = re.compile(r"(?:第?\d{1,5}[页笔条]|共\d+[页笔条]|自|从|至|到|起|止|[-~/]|(?:19|20)\d\d(?:[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?|月)?|年度?|\d{4}(?:\d{6})?)|\d{1,2}月份?|\d{1,2}:\d\d(?::\d\d)?|第?[一二三四1-4]季度)+|\d{12,22}")
+_IDENTITY = re.compile(r"(?:账户|帐户|客户|单位|公司)?(?:姓名|户名|名称|账号|帐号|卡号)|[开開]户(?:银行|行|网点|机构)|(?:制表|经办|操作|打印|导出|复核|查询)(?:人|员)|柜员|网点|机构|客户号|证件号码?|name|account(?: no\.?| name)?", re.I)
+_TITLED = r"(?:个人|对公|单位|企业|客户|账户|帐户|活期|定期|存款|借记卡|储蓄|人民[币幣]|交易|历史|资金|收支|往来|银行|流水|明细|清单|对?[账帐]单|记录|查询|结果|报表|分户|[账帐]|表|打印|电子|回单)"
+_SOMEBODY = re.compile(r"[^:]{0,40}?(?:公司|银行|支行|分行|营业部|营业厅|分理处|储蓄所|信用社|联社|网点|合作社|事务所|商行|中心)(?:股份有限公司)?" + _TITLED + "*")
+_A_TITLE = re.compile(_TITLED + "+")
+_MONEY_WORDS = re.compile(r"(?:(?:币种|币别|货币)(?:名称)?:?)?(?:人民[币幣]|rmb|cny|本位币)?(?:[元圆圓])?", re.I)
+
+
+def unread_beside(row, below=()):
+    """(unit, text) of a line that names a unit which counts, and beside it writes what this program does not know as
+    harmless; None for any other line."""
+    captions = {column: said for column, said in of_row(row, below).items() if said[0] != ASK}
+    if not captions:
+        return None
+    unit = next(iter(captions.values()))[1]
+    whose = False
+    for column, cell in enumerate(row, 1):
+        text = _flat(cell)
+        if not text or source._time(cell) is not None or not isinstance(source._raw(cell), str):
+            whose = False
+            continue
+        for part in re.split(r"[\s;。()\[\]【】|、]+|(?<!\d),|,(?!\d)", text):
+            part = part.strip("-—_*=\"'“”.")
+            if not part:
+                continue
+            label, colon, value = part.partition(":")
+            named, whose = whose, False
+            if word(part, True) == unit or _LABEL.fullmatch(part) or _VALUE_LABEL.fullmatch(part) or _MONEY_WORDS.fullmatch(part):
+                continue
+            if _OF_THE_TABLE.fullmatch(part.replace(unit, "元")) or re.search("[单單単]位$", label) and _ANOTHER_SUM.search(label[:-2]) and word(value, True) == unit:
+                continue  # 交易金额单位为元; 手续费单位：元
+            if _DATED.fullmatch(part) or _ONE_VALUE.fullmatch(part) and (_SUM_LABEL.fullmatch(label) if colon else named):
+                continue
+            if colon and _TEXT_LABEL.fullmatch(label) or not colon and (named or _TEXT_LABEL.fullmatch(part) or _SUM_LABEL.fullmatch(part)):
+                # Only a label takes what follows it: 户名 | 张三, 合计金额： 100.00.
+                whose = colon and not value or not named and bool(_IDENTITY.fullmatch(part))
+                continue
+            if colon and _BODY_LABEL.fullmatch(label) and (not value or not _OF_A_UNIT.fullmatch(value) and _SOMEBODY.fullmatch(value)):
+                whose = not value
+                continue
+            if colon and not value and _SUM_LABEL.fullmatch(label):
+                whose = True
+                continue
+            if not _OF_FIGURES.search(part) and (_SOMEBODY.fullmatch(part) or _A_TITLE.fullmatch(part) or part in {"保留两位小数", "保留2位小数"}):
+                continue
+            return unit, part
+    return None
+
+
+def unread_lines(rows, header_rows=()):
+    """(line, unit, text) of the first line of a sheet, no payment and no heading, that ``unread_beside`` finds, or None."""
+    for number, row in enumerate(rows, 1):
+        if not row or number in header_rows or not any(
+                isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
+            continue
+        if any(source._time(cell) is not None for cell in row) and any(source._money_cell(cell) for cell in row if source._time(cell) is None):
+            continue
+        below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if any(source._text(cell) for cell in rows[at] or ())), ())
+        if found := unread_beside(row, below):
+            return number, *found
+    return None
+
+
 def of_notes(rows):
     """(line, unit) that a sheet or a file without payments writes about the others (说明: 单位：万元), or None."""
     lines = [(number, row) for number, row in enumerate(rows, 1) if row and any(source._text(cell) for cell in row)]

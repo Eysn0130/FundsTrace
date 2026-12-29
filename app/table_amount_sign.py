@@ -1401,7 +1401,8 @@ def question(candidates, cells, reason, field="direction"):
     "currency" whether the money is CNY; "account" whose the rows are, the
     account's of the part above or the one stated between the two; "party" which
     column's number is the other party's own; "unit" what the amounts of a sheet
-    are counted in where another sheet of its workbook names a unit."""
+    are counted in where another sheet of its workbook names a unit, or a line names
+    one beside words nobody here can read."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1471,7 +1472,7 @@ def valid_question(value):
         choices = {f"column_{cell.get('column')}" for cell in item["cells"]}
     if isinstance(item, dict) and item.get("field") == "unit" and isinstance(item.get("candidates"), list) and "元" in item["candidates"] and all(
             isinstance(unit, str) and 0 < len(unit) <= 40 for unit in item["candidates"]):
-        choices = set(item["candidates"])   # 元, as counted, and the unit the other sheet names.
+        choices = set(item["candidates"])   # 元 and the unit a line or another sheet names; the reason says which one counts.
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
@@ -3454,6 +3455,8 @@ def _denied_by_words(facts, beside, outcomes):
                               and (word := said.get(cells.get(fact["row"]))) and word != way)
             agree = sum(said.get(cells.get(fact["row"])) == way for fact, way in rows if not fact.get("reversal"))
             bare = all(map(bare_code, cells.values()))
+            if agree and len(set(said.values())) == 1:
+                continue  # 余额方向: 贷 on receipts and payments alike is the side of the balance.
             if against.total() > agree and (len(against) == 2 or not bare):
                 denied.update((path, fact["row"]) for fact, _way in rows)
     return denied

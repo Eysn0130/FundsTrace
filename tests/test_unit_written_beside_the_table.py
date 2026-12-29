@@ -385,3 +385,32 @@ def test_a_second_unit_or_a_reservation_in_other_words_is_asked_about(line):
     "单位：元 利息以实际天数计", "单位：元 日期以记账日计"])
 def test_a_caption_beside_a_company_or_a_sum_asks_nothing(line):
     assert _amounts([[line]]) == ["12.50"] * 6
+
+
+def _asked_units(plan):
+    questions = [json.loads(record["details"]["amount_sign_question"]) for record in plan["records"] if "amount_sign_question" in record["details"]]
+    return [question["reason"] for question in questions if question["field"] == "unit"]
+
+
+@pytest.mark.parametrize("unit, amount", [("元", "12.50"), ("万元", "125000.00")])
+@pytest.mark.parametrize("beside", [["{} 各数另行放大"], ["{}，按惯例折算"], ["各数另行放大 {}"], ["{}", "各数另行放大"], ["明细 各数另行放大 {}"],
+                                    ["{} 1:1000"], ["{} 1000"], ["{} 备注：见附注"], ["{} 张三"], ["户名", "虚构甲", "{}", "见附注"], ["{} 折算金额：1000"]],
+                         ids=lambda cells: "|".join(cells))
+def test_what_nobody_can_read_beside_a_unit_counts_and_is_asked_about_once(beside, unit, amount):
+    """The coordinator's ruling of 2026-12-29: no list of dangerous words is ever complete. What the closed list does not
+    know as harmless counts in the unit the line states, and one question says so."""
+    plan = _plan([[text.format(f"单位：{unit}") for text in beside]])
+    assert [str(row["amount"]) for row in plan["rows"]] == [amount] * 6
+    asked = _asked_units(plan)
+    assert len(asked) == 1 and f"写明单位是{unit}" in asked[0] and f"已按{unit}计入" in asked[0]
+
+
+@pytest.mark.parametrize("line", [
+    ["{}"], ["币种：人民币 {}"], ["打印日期：2024-01-01 10:20:30 {}"], ["户名：张三 账号：6222000000000001 {} 第1页"], ["虚构银行交易明细 {}"],
+    ["2024年1月1日至2024年3月31日 {}"], ["借方合计：1,000.00 贷方合计：20.00 {}"], ["{} 期末余额： 100.00"], ["户名", "张三", "{}"],
+    ["{}", "", "第1页"], ["制表人：李四", "{}"], ["编制单位：虚构公司 2024年3月 {}"], ["单位：虚构公司 {}"], ["{} 开户行：万元路支行"], ["{} 页码：1/1000"]],
+    ids=lambda cells: "|".join(cells))
+def test_what_is_known_beside_a_unit_asks_nothing(line):
+    for unit, amount in (("元", "12.50"), ("万元", "125000.00")):
+        plan = _plan([[text.format(f"单位：{unit}") for text in line]])
+        assert [str(row["amount"]) for row in plan["rows"]] == [amount] * 6 and not _asked_units(plan)

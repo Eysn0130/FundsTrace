@@ -19058,6 +19058,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         sheet_units.update({sheet["path"]: ("", ()) for sheet in sheets if sheet_units[sheet["path"]][1] is None and (
             unit_captions.says_yuan(sheet["rows"], sheet["name"] or ""))})
     asked_units = set()
+    # 单位：万元 各数另行放大: the unit counts, and what nobody here can read beside it is asked about once.
+    unread_units = {sheet["path"]: found for sheet in sheets if (found := unit_captions.unread_lines(sheet["rows"]))
+                    } if table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
@@ -20912,6 +20915,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     {"元", other[1][1]}, _question_cells(row, row_candidates),
                     f"同一工作簿的工作表「{other[0][:40]}」第 {other[1][0]} 行写明单位是{other[1][1]}，本表没有写金额单位，已按元计入，请核对", field="unit")
                 asked_units.add(sheet["path"])
+            if (disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_units
+                    and (unread := unread_units.get(sheet["path"]))):
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"元", unread[1]}, _question_cells(row, row_candidates),
+                    f"第 {unread[0]} 行写明单位是{unread[1]}，旁边还写着「{unread[2][:40]}」，程序不能确定这是否改变金额，已按{unread[1]}计入，请核对", field="unit")
+                del unread_units[sheet["path"]]
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)

@@ -114,3 +114,9 @@ def test_the_code_of_cash_or_transfer_denies_no_direction():
     assert counts(read("借贷标志,现转标志", ("1", "0"), debt=False, change=beside)) == 12
     assert counts(read("借贷标志,某标志", ("1", "0"), debt=False, change=beside)) == 12
     assert counts(read("现转标志", ("0", "1"), debt=False)) >= 11
+
+
+@pytest.mark.parametrize("heading", ["余额方向", "标记"])
+def test_one_word_on_receipts_and_payments_alike_is_the_side_of_the_balance(heading):
+    """贷 beside every balance of an ordinary account, with more payments than receipts (found with PR 914's tests)."""
+    assert counts(read(heading, ("贷", "贷"))) >= 11 and counts(read(heading, ("贷", "贷"), debt=False)) >= 11
