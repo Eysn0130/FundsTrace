@@ -85,4 +85,15 @@ for group, targets in groups.items():
 PY
 ```
 
+The four additional currency tests run six cases. They verify the recorded CNY basis, a genuine unknown value, separate totals beside USD and the source gap in the principal ledger. Keep these diagnostic tests outside the scored questions.
+
+```bash
+python -B scripts/test.py -q \
+  tests/test_default_currency.py::test_an_unknown_currency_value_never_becomes_cny \
+  tests/test_default_currency.py::test_a_blank_currency_cell_is_cny_with_its_own_basis \
+  tests/test_default_currency.py::test_blank_and_stated_currencies_of_one_table_stay_apart \
+  tests/test_default_currency.py::test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger \
+  --tb=short
+```
+
 The [continuation record](PROGRESS.md) identifies earlier experiments, first failures, corrections and overlaps. The newly committed tests retain negative cases for the invalid callback status, typed identifiers, altered receipts, stale grants, omitted rivals, unproved adoptions, impossible allocations and substituted beneficiaries. Do not combine overlapping test runs or add the separate open controls to the primary score.
