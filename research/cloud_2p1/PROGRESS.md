@@ -852,3 +852,11 @@ Verified 1584f801e7f1a51176e91edac1e5f77553847539. Ran currency_trial --prepare.
 The separate six native business controls completed six applications, six cold reopens, six retirements and six final empty reads, exit zero. No truth access or score yet. The original model experiment retains the live lease. Latest runtime report at a41629d72f1cb676c07cb4344e80d2dfec427aab is unchanged.
 
 Next run the registered payment trial after this exact remote publication, preserve each stage and require closure before aggregate scoring. Continue the original offline verifier, original blind diagnostics, both comparison application arms and then the new native measurements.
+
+### Independent tracing exposure · 20:20 UTC
+
+Verified 240fc3e8ed17c11df09b53580471ac7001e5f44f. Ran an open physical census and exposure. Added the three-priority check and required a nonunique attribution for every reported range. Ran exposure --record and exposure. Both outputs matched 3a45de4eb6cf4a44caa608607dfea00fd09cc3bfa197a2238b14cd84b34032a5. See EXPOSURE.md. Checked 203 physical rows across 47 windows, including the 18 independently diagnosed inventory conflicts. No contribution is inferred on any of the 26 withholds.
+
+All 21 supported windows reconciled per currency. Of 20 subsets whose gross sum matches the principal, 15 allow less and four allow zero. In the three priorities all six matching subsets have prior-fund alternatives. Rejected 357 modified records and matched 12,341 subset endpoint comparisons against an independent exhaustive oracle. These overlapping subsets earn no new decision credit.
+
+The public runtime report ef66686599a3cb10ad53ee859990152181637f7e locates a new parser refusal and failed proof. Keep them separate from the historical attempts. The currency_trial --run apply sequence is active under registration 240fc3e8. Preserve all jobs. Next close eligible observations, verify remote commitments and score only the registered studies that meet the publication rules.
