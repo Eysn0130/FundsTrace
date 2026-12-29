@@ -371,7 +371,8 @@ def test_commit_before_question_planning_preserves_only_the_frozen_preview(clien
     view = preview(client, case, OPEN_DIRECTION)
     try:
         assert started.wait(5)
-        assert view["column_questions"] == 3
+        # 对方 writes no digit anywhere, so its cells are names by rule and the name is no question any more.
+        assert view["mapping"]["counter_name"] == "对方" and view["column_questions"] == 2
         assert complete(client, case, view, ready=True)["stage"] == "done"
         early = staged(client, case, view).raise_for_status().json()
         assert not early["planned"] and not early["questions"] and not early["decisions"]
@@ -380,7 +381,7 @@ def test_commit_before_question_planning_preserves_only_the_frozen_preview(clien
     assert import_queue.settle(client.app, 20)
     progress = staged(client, case, view).raise_for_status().json()
     assert progress["planned"] and progress["pending"] == 0
-    assert len(progress["questions"]) == 3 and len(seen) == 2
+    assert len(progress["questions"]) == 2 and len(seen) == 2
     [answer] = progress["decisions"]
     assert answer["column"] == 3 and answer["status"] == "suggested"
     assert answer["admission"] == "confirm_required"
@@ -506,7 +507,9 @@ def test_committed_unresolved_cells_survive_another_plan_without_reopening_the_q
     assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 4
     before = staged(client, case, view).raise_for_status().json()
     assert {(q["field"], q["state"]) for q in before["questions"]} == {
-        ("C3", "undecided"), ("counter_account", "undecided"), ("counter_name", "undecided")}
+        ("C3", "undecided"), ("counter_account", "undecided")}
+    # The rule reads 对方 as the name: SYN-B, SYN-C and SYN-D hold no digit and can be no account.
+    assert view["mapping"]["counter_name"] == "对方"
     preview(client, case, OPEN_DIRECTION)
     assert import_queue.settle(client.app, 10)
     calls = len(models[0])

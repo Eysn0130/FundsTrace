@@ -272,7 +272,10 @@ def tells_balances_aside(readings_json):
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 OPEN_PARTY_REASON = "这一列有的行写号码，有的行写户名，表头没有写明是账号还是户名，本格没有认作对方"
+UNSPLIT_PARTY_REASON = "本格写有号码又写有其他文字，不能证明哪一段是账号；整格按对方户名保留，没有认作账号"
 UNREAD_PARTY_REASON = "这一列的表头说的是对方，本行却没有读出对方的账号或户名；没有规则能认定本格写的是哪一个，本格没有认作对方"
+# Cells beside a counted row that may be another payment: named with the same mark.
+OTHER_TABLE_REASON = "这几列没有表头说明，写有另一笔金额，可能是并排的另一张表，没有读入"
 OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
 BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.

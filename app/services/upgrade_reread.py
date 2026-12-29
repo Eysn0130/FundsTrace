@@ -1564,7 +1564,11 @@ def _prepare(case_id, old, replacing, budget, gives_way):
             preview["table_summary"]["reason_counts"]["missing_amount"] > db.q_raw(
                 "select count(*) n from import_records where case_id=? and source_id=? and reason_code='missing_amount'",
                 [case_id, old["import_id"]])[0]["n"])
-        if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
+        # Fewer payments than the case counts are never taken out on the program's own word: they stay, and the original is listed.
+        fewer = (reading := (preview.get("table_summary") or {}).get("accepted")) is not None and reading < db.q_raw(
+            "select count(*) n from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')",
+            [case_id, old["import_id"]])[0]["n"]
+        if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
                 or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
             if other_side:
                 raise lacking
