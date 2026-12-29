@@ -317,6 +317,8 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 83 代的退回后再付（`posting-identity-v20`；第 82 代、第 19 版属于没有采用的候选）。** 同一张表里两行编号、时刻、金额、余额都相同，中间有一笔同额退回，而下一时刻的余额要两行都算才接得上的，重读后计两笔；原来第二行当成重复列出，少计一笔。余额按一笔就接得上的仍计一次。可以像其他重读一样撤回。
 
+**第 85 代的收付方向。** 按 `amount-sign-reading-v27` 认读：余额两边都不容许原写的标志、另有旁证的行按余额改向：付款紧挨在前、10 分钟内退回的，整段两种标志写反的，连着几笔退回的（条件见 [automatic-import.md](automatic-import.md)）。以前照标志计入并出一题。重读后金额、余额和行数不变，只有这几行的收付方向改正。只凭付款紧挨在前改的，仍留一题，除非这一行自己写着退回；其余的题随之撤下。可一键退回。
+
 **Generation 81, reversals that name another party (`amount-sign-reading-v26`).** After a reread a payment and its written reversal leave the count also where the two write their counterparty otherwise: if the balance returns exactly to what stood before the payment and every row between belongs to a pair that cancels out, or if both rows bear one issued number, what they write may be one party and no balance shows two movements. The first of these is settled over all files of the case, so another file with a better payment is heard first. Before, both counted. Each row keeps the party it writes. It can be reverted as any reread.
 
 **Generation 80, accounts listed twice (`posting-identity-v18`).** After a reread an account that its table lists whole more than once counts once also where the printed times and the balances disagree; before, a few of its repeated rows counted twice and were asked. It can be reverted as any reread.

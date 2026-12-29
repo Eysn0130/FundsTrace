@@ -350,13 +350,15 @@ from .cases import ServiceError
 #  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
 #      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
 #      (82, posting-identity-v19, was a candidate that did not join.)
-REREAD_GENERATION = 83
+#  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
+#      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
+REREAD_GENERATION = 85
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {83: "f71305b32eaf306923ae00cc202f7362"}
+READINGS_PINNED = {85: "e318a7762a8d665e4cb3b3698ecac7f7"}
 
 
 def readings_digest():
