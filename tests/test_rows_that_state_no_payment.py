@@ -363,3 +363,13 @@ def test_a_remark_cut_at_its_comma_moves_no_account(book):
 def test_a_line_wider_than_its_heading_waits_as_before(book):
     counted, waits, _ = book(text_of(SHORT, entry(5, "100.00,"), entry(6, "1,250.50,x"), entry(7, "50.00,")))
     assert sorted(counted) == [2, 4] and waits[3][0] == "row_width"
+
+
+def test_a_closed_account_named_with_its_successor_is_not_chosen(book):
+    head, rows = HEAD[1:], [cells[1:] for cells in ROWS]
+    for title in (f"账号：{OTHER}（已销户） 新账号：{OWN}", f"账号：{OTHER} 变更后账号：{OWN}"):
+        counted, waits, _ = book(csv_of([title], head, *rows))
+        assert not counted and len(waits) >= 3, title
+    for title in (f"账号：{OWN} 新账号：{OWN}", f"账号：{OWN}（新账户）", f"账号：{OWN}", f"账号：{OWN} 原账号：{OTHER}"):
+        counted, waits, _ = book(csv_of([title], head, *rows))
+        assert [own for own, _amount, _party in counted.values()] == [OWN] * 3, title
