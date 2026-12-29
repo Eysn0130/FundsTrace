@@ -69,14 +69,16 @@ def names_payer_and_payee(heading):
 
 
 # The words of a heading that names the other party's account, in the order they are tried. "between" changes nothing
-# where it stands before the account, "holds" (银行, 客户) only behind the party it belongs to, "number" nothing behind it; whatever is not here leaves the heading to the user.
+# where it stands before the account, "holds" (银行, 收款账号) only behind the party it belongs to, "number" nothing behind it. Whatever is not here leaves the
+# heading to the user, and so do words that may point to somebody else: 实际 (a payer behind the payer), 资金账号 (at a
+# broker), 客户 (whose?), 付款 before the party.
 _OTHER, _BETWEEN, _HOLDS, _NUMBER, _OR, _OF = "other", "between", "holds", "number", "or", "of"
 _PARTY_WORDS = [(re.compile(pattern), kind) for pattern, kind in (
     (r"(?:转给|汇往|汇给|付给)(?:或|/|、|及|和)(?:转自|汇自|收自|来自)|(?:转自|汇自|收自|来自)(?:或|/|、|及|和)(?:转给|汇往|汇给|付给)", _OTHER),
     (r"交易(?:的)?(?:对手方?|对方|相?对人|对象|另一方)|(?:与[之其]|同谁)交易(?:的)?(?:者|人|方)?|对手方?|对方|对端|对家|对面方?|对向|彼[端方]|另一方|他方|相对[方人]"
      r"|(?:往来|来往)(?:方|单位|客户|对象|人|户(?!号)|企业|公司)|收付款?对象", _OTHER),
     (r"银行卡号码?|账[/、或]?卡号码?|卡[/、或]?账号码?|账户号码?|账户|账号码?|卡号码?|卡片号码?", _ACCOUNT),
-    (r"交易|本次|该笔|本笔|此笔|完整|实际|资金|收款|付款|收付款?", _BETWEEN), (r"银行|单位|客户(?!号|经)|开户(?=[账卡])", _HOLDS),
+    (r"交易|本次|该笔|本笔|此笔|完整|收付款?", _BETWEEN), (r"银行|单位|开户(?=[账卡])|[收付]款(?=[账卡])", _HOLDS),
     (r"号码", _NUMBER), (r"或者?|及|和|与", _OR), (r"的", _OF))]
 _PARTY_ENGLISH = [(re.compile(rf"(?:{pattern})(?![a-z])"), kind) for pattern, kind in (
     (r"(?:trading |transaction |trade )?(?:counter ?part(?:y|ies)|counterpart|cpty|contra ?party)|(?:other|opposite|opposing) (?:party|side)|opposite|far end|remote", _OTHER),

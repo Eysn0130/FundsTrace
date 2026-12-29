@@ -92,7 +92,7 @@ def test_the_account_is_the_last_word_of_such_a_heading(heading):
 READ = ["交易对手本次完整账号", "该笔对方账号", "往来客户卡号", "彼端卡号", "对面账户号码", "对家账号", "交易对象账号", "转给或转自的账号", "账号(对方)", "對方完整賬號號碼",
         "对方开户账号", "counterpart_account", "Counterparty Bank Account No", "counterpartyAccountNo", "OTHER_PARTY_ACCT", "opposite card no.",
         "Account of the other party", "Full account number of the counterparty"]
-LEFT = ["对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "客户对方账号", "付款账号或对方账号", "非对方账号", "对方行号/账号",
+LEFT = ["实际对方账号", "对方实际账号", "对方资金账号", "对方客户账号", "付款对方账号", "收款对方账号", "对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "客户对方账号", "付款账号或对方账号", "非对方账号", "对方行号/账号",
         "对方账号开户行", "对方客户号/账号", "对方账号后四位", "对方银行及账号", "本方对方账号", "对应账号", "相关账号", "对方证券账号", "对方担保人账号", "收款人账号", "付款方账号", "对方编号",
         "Account and counterparty account", "counterparty account transaction no", "Counterparty bank no / account", "counterparty id account", "non counterparty account",
         "contra_account", "partner_account", "", "对方", "对方对方", "账号账号"]
