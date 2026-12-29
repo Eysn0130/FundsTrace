@@ -598,3 +598,36 @@ python3 -B "$P/ft25/prefix_times.py" "$P/evidence/ft25_reference_"*.json
 
 The first command requires the original local observations. Independent
 readers can use the latter two directly on these public artifacts.
+
+## Delivery side record · controller reference orders
+
+The [runtime crosswalk](ft25/INTEROP.md) also covers
+[retrieval](ft25/KNOWLEDGE.md). The [public side record](evidence/ft25_delivery_reference.json)
+uses the owner's field names and synthetic correlation rule. Each observation
+joins to a specific archive digest at `9e08472a3ef4fde3678d97d568b40ffef2abcd27`.
+First the [reader](ft25/delivery_join.py) reconciles the six existing
+owner histories against the original two public packets and four registered
+cases. Then it checks both reference orders against their worker-bound
+receipts. It binds each name, call, arguments, result, turn and next POST,
+including the observed send time, HTTP status and remaining budget. Only
+the two reference orders have new observations here. Cloud 2 separately
+[read back these orders](https://github.com/Eysn0130/FundsTrace/blob/71a998d1157255cfc991f8c393a66b4d46405012/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md).
+
+All 26 forwarded results have a following POST. Issuer had no final
+proposal. Window's matched terminal lacks an observable parsed verdict.
+`proposed` for window and independent `verified` for both remain unknown.
+The original tool offer count is unavailable in these reference receipts.
+Approval, gate passage and adoption remain absent. The observer cannot
+release an answer. Archive and correlation digests are for audit only.
+
+With the original published transport as `TRANSPORT` and a fresh output
+file for `HISTORY`, the following needs no live process.
+
+```sh
+peer=38c076bca97b85d1b4a059b3c9020944d365daa7
+side=research/cloud_2p1/phase2/know_v1/semantic_delivery.json
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  "repos/Eysn0130/FundsTrace/contents/$side?ref=$peer" > "$HISTORY"
+python3 -B "$P/ft25/delivery_join.py" "$HISTORY" "$TRANSPORT" |
+  cmp - "$P/evidence/ft25_delivery_reference.json"
+```

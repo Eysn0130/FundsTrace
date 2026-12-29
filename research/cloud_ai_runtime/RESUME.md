@@ -25,22 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M36 Reconcile both Rust reference orders and publish safe observations
-Verified parent 7cb6a6ea7bc412413a9358c2212ef1f25fdb7a47.
-M27 controller with default CPU affinity. Both orders independently
-checked against the registered controls. Twelve exact first replies.
-Window BA proof_failed and AB review_vote_unmeasured. Issuer rejected
-both streams. Two of four investigations matched. No decision credit.
-First projection rejected the unseen reason. Verified it before retry.
-53 Python checks. DSH_RUNTIME.md covers the full timing and alias joins.
-Cloud 2 e1ba41708706e72b93c6a702727a53771ed61187 independently matched
-both M27 builds. 37b7d0159271bc75d004e15be00cf6f5ffc36570 adds public
-withdrawal observations. Follow semantic ownership. Next strengthen the
-Rust public controls by withdrawing positive evidence after readback.
-Keep all prior tests and complete the side record join. Publish only after
-retesting. Pinned AB active, guarded BA follows in the same collector.
-Then vectors, mixed V3, V4 topology, V5 relay, kb staging and M22
-remaining measurements including pilot and frozen blind panel.
+### M37 Bind reference deliveries to public semantic observations
+Verified parent 9e08472a3ef4fde3678d97d568b40ffef2abcd27.
+M27 candidate 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b unchanged.
+Owner histories at 38c076bca97b85d1b4a059b3c9020944d365daa7 match
+all six archives. Four reference histories at the verified parent
+join 26 actual tool deliveries with no decision credit. Peer readback
+71a998d1157255cfc991f8c393a66b4d46405012 confirms first hashes.
+60 Python checks including pending controls. Pinned AB closed. Frozen
+reader rejected an incomplete window stream. Its separate diagnostic
+initially missed the packet digest in a test reconstruction. Corrected
+the observer only. BA active with the same frozen program. Next publish
+the AB failure projection and reconcile BA. Retest the Rust controls
+in a fresh target after these trials. Then vectors, mixed V3, V4,
+V5 relay, KB staging and M22 profiles, pilot and frozen blind panel.
 
 ## Permanent priority · ordinary Windows laptops
 
