@@ -81,3 +81,34 @@ For each compatible backend compare identical workload and contexts at CPU, low 
 | Next independent request | Rebind to a known qualified profile or stay unavailable | Driver reset, power transition and fresh authority generation |
 
 Collect cold, thermally settled and busy-display runs separately with exact hardware, power and driver evidence. Report peak local and nonlocal usage, host peak, budget events, evictions, recovery and any mismatch. A policy simulation can establish refusal logic only. Hardware qualification requires a new authorization and actual Windows observations.
+
+## How to observe an unmodified Windows worker
+
+Separate the inventory helper from a later opt-in research launcher. Inventory must finish without starting a model. A successful inventory grants only eligibility for an isolated trial, never a guarantee of free memory. Use these read-only interfaces where supported.
+
+| Observation | Evidence and limitation |
+|---|---|
+| UMA and power | [D3D12 architecture query](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_architecture1) returns UMA per node. [GetSystemPowerStatus](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getsystempowerstatus) distinguishes AC and battery status. Neither identifies a laptop SKU by itself. |
+| Worker-specific residence | On supported systems, [DXCore adapter state](https://learn.microsoft.com/en-us/windows/win32/api/dxcore_interface/ne-dxcore_interface-dxcoreadapterstate) exposes AdapterMemoryUsageByProcessBytes for committed/resident memory and AdapterEngineRunningTimeByProcessMicroseconds for engine time. Test state support first. Bind the actual child handle, node and adapter. Sample dedicated and shared separately and avoid summing the same residency across engines. This does not supply the child's exact DXGI budget. |
+| WDDM pressure | Subscribe to [budget-change notification](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiadapter3-registervideomemorybudgetchangenotificationevent). On wake invalidate outstanding samples and requery. The event does not guarantee a successful next allocation. |
+| NVIDIA telemetry | [NVML queries](https://docs.nvidia.com/deploy/nvml-api/api/group__nvmlDeviceQueries.html) include memory v2, power limit and thermal readings. Windows manages much of device memory under WDDM. [nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html) warns that per-process memory can be unavailable. Never interpret unavailable as zero, equate observed watts with rated TGP, or replace DXGI identity with a name match. |
+
+For the future probe output define a schema version, immutable run ID, monotonic sample interval, OS build, chassis class and evidence, power source, RAM and commit bounds, and an adapter array. Each adapter carries local ordinal, ephemeral LUID/node match status, PCI match status, backend ordinal, driver/runtime and SM, dedicated capacity, available local budget, process usage by class, reserve, freshness, provenance and nullable thermal/power fields. Record each failed API status. Allow only explicit success states to enter the placement calculation. Store locally and redact device identifiers before reporting. No process enumeration outside the owned tree is needed.
+
+Require three kinds of proof for an accelerated row. First, the attested child loaded the exact library and split. Second, the child handle accrued engine time on the intended adapter during the bounded request with corresponding local allocations. Third, the matching native response traversed the Rust lease and host readback. Include an explicit CPU negative control and idle baseline. A busy desktop, a driver DLL being present or a requested layer count cannot establish execution. If the worker cannot expose enough information to distinguish requested and realized offload, record an unverified profile. A diagnostic build that exports more facts is a separate artifact.
+
+### Proposed policy vectors for later tests
+
+| Inputs | Expected result |
+|---|---|
+| UMA first with 12 GiB shared, verified discrete second with 4 GiB dedicated | Exclude UMA, evaluate the second device's low candidate only if all bounds pass |
+| Two same-name adapters and no unique ordinal join | No GPU input |
+| Available budget falls below usage between inventory and lease | Zero additional headroom, invalidate grant and resample |
+| 16 GiB physical host, apparently idle 16 GiB card, first pair still resident | Preserve group split, drain and verify release before Qwen |
+| 24 GiB host, enough physical memory but insufficient commit | Defer despite the nominal split boundary |
+| 32 GiB host, second full-context slot exceeds device bound | Keep one slot if independently valid, never divide its window |
+| AC becomes battery while a GPU profile is pending | Invalidate pending placement and recheck authority before CPU admission |
+| Driver or node changes after first input | Stop, invalidate every partial receipt, no in-place downgrade |
+| GTX 10 and CUDA 13, or an unknown driver with a named RTX adapter | Refuse that backend even with ample free memory |
+
+These are expected decisions. Policy tests remain unexecuted.

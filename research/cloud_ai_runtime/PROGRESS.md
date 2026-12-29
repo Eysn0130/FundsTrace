@@ -5,14 +5,6 @@ authorization. Do not resume transfers or start builds, services, inference,
 benchmarks or hardware tests. Stay on this VM. No other machines or agents.
 Finish the source-backed design and stop at that boundary even when ready.
 
-## Latest checkpoint
-
-M4 · parent 73fa9ee69292d529f9fa6c14597cf2d62b43f0df. Resolve this commit with git rev-parse HEAD.
-Specify backend choices, Rust scheduling and authority protocols.
-No active or queued jobs. No new transfer or runtime attempts. M2 failures retained in PROGRESS.md.
-Next finalize the independent evaluation, rollout sequence and static source audit.
-
-# Isolated runtime research
 ## Permanent priority · ordinary Windows laptops
 
 Build Rust placement and a portable probe. Compare the fixed 24-layer
@@ -27,10 +19,56 @@ input only. Fail closed on interruption and require exact revalidation
 before changes. Cite NVIDIA laptop and CUDA matrices. Separate policy
 simulations from hardware evidence.
 
-M1 starts at 6ea681ea2b358ca9b5e008c793ce10cdbc3cbdd1. Historical checkpoint.
-No pending jobs or failures. Superseded by the phase limit above.
-Read both notes and git status first on recovery. Resolve latest checkpoint
-with git rev-parse HEAD and verify against origin before continuing.
+## Recovery
+
+MAIN 5 owns only research/cloud_ai_runtime on codex/cloud-ai-runtime.
+Frozen source and rollback point bdb6ea4567e3e54f00f3291c40e76a43e4cfded3.
+Read RESUME.md, PROGRESS.md and git status first. Compare git rev-parse HEAD
+with git ls-remote origin refs/heads/codex/cloud-ai-runtime. Preserve this
+checkout and the existing client model lock. Stay on the isolated VM with
+synthetic material only. No delegation or remote inference.
+
+## M5 · static research complete
+
+Parent 7eec98c6076b8c45c78fa99b8d690ab1357d398a. The verified branch tip
+identifies the documentation candidate. [Decision and rollout](README.md)
+links the scheduler, protocol, engine matrix, Windows and evaluation studies.
+No active or queued jobs. No inference, hardware tests or measured acceleration.
+The pre-pause draft is inactive. D1 and Harness staging remain incomplete.
+Next action is to wait for separate authorization. Do not restart automatically.
+
+## Candidate history
+
+| Checkpoint | Verified commit | Outcome |
+|---|---|---|
+| M0 | 6ea681ea2b358ca9b5e008c793ce10cdbc3cbdd1 | Frozen checkout and four header probes |
+| M1 | effc4166c4e5e34f3a825ecbe0b9d30d75508433 | Windows laptop priority |
+| M2 | 664b43938921b88ca7c751b468579e1289a17e28 | Work paused and inactive scaffold retained |
+| M3 | 73fa9ee69292d529f9fa6c14597cf2d62b43f0df | Windows placement and admission design |
+| M4 | 7eec98c6076b8c45c78fa99b8d690ab1357d398a | Backend comparison, scheduling and protocol audit |
+
+Before the pause, the isolated Rust 1.91.1 skeleton built with an empty
+placement module. The Linux b12548 archive matched the upstream size and
+digest and its version output reported f8caa5ea3. No model was loaded.
+A Python glob passed an extra interpreter as input and failed. The corrected
+stage used explicit Python 3.11.18 and an official Node 24.22.3 distribution
+verified against the desktop pin after the system binary digest differed.
+Both acquisition groups were terminated, including the remaining npm child.
+D1 partial (817864704 bytes) and unfinished staging material remain outside
+Git in /workspace/ft5 on the original VM. No verified GGUF or complete DSH
+installation resulted. The draft stage.py would overwrite its partial and
+uses assertions for two checks. Preserve the partial and require explicit
+fail-closed checks before any future authorized use. No automatic recovery.
+
+Static review checked the repository references and public technical sources.
+An M4 documentation update initially matched an older heading. It was corrected
+before commit. The source audit also corrected an overlong review.py line link.
+No software tests, performance runs or qualification followed the pause.
+
+## Deferred mission and original baseline observations
+
+The following records the original plan and M0 observations. The active
+phase limit above supersedes the implementation steps and tool inventory.
 
 ## M0 · 2026-12-29 UTC
 
@@ -155,19 +193,3 @@ dependencies and notices. No jobs left running or failed transfers to resume.
    and deployment. Run feasible options separately and document exclusions.
    Deliver measured desktop guidance, optional concurrency, fallback,
    integration handoff and a separate Windows and GPU validation plan.
-
-M2 parent effc4166c4e5e34f3a825ecbe0b9d30d75508433. No active or queued jobs.
-D1 partial (817864704 bytes) and interrupted npm stage retained outside Git.
-Rust 1.91.1 skeleton build finished before pause. No runtime implemented.
-Verified b12548 archive and version f8caa5ea3 only. No inference. Initial
-Python glob selected two paths and failed. Explicit Python 3.11.18 and
-verified official Node 24.22.3 replaced that invocation and the unpinned
-system Node. Harness stage incomplete. Preserve the draft crate and staging
-script as inactive. Next audit sources and document decision and evaluation.
-
-## Previous checkpoint
-
-M3 · parent 664b43938921b88ca7c751b468579e1289a17e28. Resolve this commit with git rev-parse HEAD.
-Document Windows placement and resource admission in WINDOWS.md.
-No active or queued jobs. No new transfer or runtime attempts. M2 failures retained in PROGRESS.md.
-Next finish the source-pinned backend comparison and scheduler contract.
