@@ -299,6 +299,24 @@ def test_a_sheet_whose_name_says_yuan_asks_nothing():
     assert _two_sheets([["单位：万元"], HEAD, *_rows()], [HEAD, *_rows(3)], False, ("一", "流水(元)")) == (["12.50"] * 3 + ["125000.00"] * 3, [])
 
 
+@pytest.mark.parametrize("line", [["手续费单位：元"], ["余额单位：元"], ["注册资本（元）：1000"], ["额度(元)", "5000"]])
+def test_yuan_said_of_another_figure_does_not_settle_the_payments(line):
+    for second in ([line, HEAD, *_rows(3)], [HEAD, *_rows(3), line]):
+        amounts, asked = _two_sheets([["单位：万元"], HEAD, *_rows()], second, False)
+        assert len(asked) == 1 and amounts.count("12.50") == 3
+
+
+@pytest.mark.parametrize("line", [["手续费（单位：元）", "5"], ["余额单位", "元"]])
+def test_payments_beside_a_unit_nobody_can_place_wait_in_sight(line):
+    amounts, _asked = _two_sheets([["单位：万元"], HEAD, *_rows()], [line, HEAD, *_rows(3)], False)
+    assert amounts == ["125000.00"] * 3  # The other three wait with the question about their unit (unknown_unit).
+
+
+@pytest.mark.parametrize("line", [["本表金额单位均为人民币元"], ["虚构公司流水（单位：元）"], ["币种：人民币 单位：元"], ["注：交易金额单位为元"], ["金额单位", "元"], ["单位", "人民币"], ["单位：人民币"], ["Unit: CNY"]])
+def test_yuan_said_of_the_payments_asks_nothing(line):
+    assert _two_sheets([["单位：万元"], HEAD, *_rows()], [line, HEAD, *_rows(3)], False)[1] == []
+
+
 def test_two_sheets_without_a_unit_ask_nothing():
     assert _two_sheets([HEAD, *_rows()], [HEAD, *_rows(3)], False) == (["12.50"] * 6, [])
     assert _two_sheets([["单位：元"], HEAD, *_rows()], [HEAD, *_rows(3)], False) == (["12.50"] * 6, [])

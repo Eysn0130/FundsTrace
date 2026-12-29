@@ -184,7 +184,7 @@ def of_notes(rows):
 
 def above_payments(rows):
     """What the lines above the first payment of a sheet say of its unit: ``(line, unit, heading line)`` of a unit that
-    is not the yuan, ``()`` where they name none but the yuan, None where they name none at all, or no payment follows.
+    is not the yuan, None where they name none, or no payment follows.
     The last line written before the payment is its heading and is read with its columns."""
     lines = [(number, row) for number, row in enumerate(rows, 1) if row and any(source._text(cell) for cell in row)]
     first = next((at for at, (_, row) in enumerate(lines) if any(source._time(cell) is not None for cell in row) and any(
@@ -193,15 +193,40 @@ def above_payments(rows):
         return None
     said = [(number, *found) for at, (number, row) in enumerate(lines[:max(first - 1, 0)])
             for found in of_row(row, lines[at + 1][1]).values()]
-    return next(((number, unit) for number, kind, unit in said if kind != YUAN), () if said else None)
+    return next(((number, unit) for number, kind, unit in said if kind != YUAN), None)
 
 
-def says_yuan(rows):
-    """Whether any line of a sheet, below its payments too, writes that its unit is the yuan; its name stands first."""
-    named = unicodedata.normalize("NFKC", source._text(rows[0][0]) if rows and rows[0] else "")
-    return (_words_spoken(named) or ("",))[0] == YUAN or any(kind == YUAN for at, row in enumerate(rows) if row and any(
-        isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row)
-        for kind, _ in of_row(row, next((line for line in rows[at + 1:at + 4] if line and any(source._text(cell) for cell in line)), ())).values())
+# The words of a statement about the sums of a whole table: 单位：元, 本表金额单位均为人民币元, 币种：人民币.
+_OF_THE_TABLE = re.compile(r"(?:注|备注|说明|本表|本页|表[中内]|以[上下]|所有|全部|各笔|统一|交易|发生|记账|流水|明细|清单|账单|金额|额|货币|计量|币[种别]"
+                           r"|[单單単]位|unit|amounts?|in|均|都|为|為|是|以|计|的|人民[币幣]|rmb|cny|yuan|元|圆|圓|[\s:=。.,、/])+", re.I)
+_YUAN_WORD = re.compile("元|圆|圓|yuan|(?:[单單単]位|unit).*(?:人民[币幣]|rmb|cny)", re.I)
+# What stands before a bracket and is no sum of a payment: 注册资本（元）, 手续费(单位：元), 余额（元）.
+_ANOTHER_SUM = re.compile(r"(?:费用?|余额|结余|资本|资金|资产|额度|限额|积分|本金|利息|税额?|单价|价格?|份额)\s*$")
+
+
+def _table_in_yuan(text):
+    """Whether a text says that the sums of the whole table, or its payments, are in yuan."""
+    text = unicodedata.normalize("NFKC", text)
+    said = [(text, "")] + [(match[1], text[:match.start()]) for match in re.finditer(r"[(\[【]([^()\[\]【】]*)[)\]】]", text)]
+    said += [(part, "") for part in re.split(r"[\s,;，；]{1,}", text)]
+    return any(_YUAN_WORD.search(part) and _OF_THE_TABLE.fullmatch(part) and not _ANOTHER_SUM.search(before) for part, before in said)
+
+
+def says_yuan(rows, name=""):
+    """Whether the name of a sheet, or a line of it that is no payment, above or below them, writes that the unit of its
+    sums is the yuan. What names 元 for another figure (手续费单位：元, 注册资本（元）：1000) says nothing of them."""
+    if len(name) > 1 and _table_in_yuan(name):
+        return True
+    for row in rows:
+        texts = [source._raw(cell) for cell in row or () if isinstance(source._raw(cell), str) and source._raw(cell).strip()]
+        if not _YUAN_WORD.search(" ".join(texts)) or any(source._time(cell) is not None for cell in row) and any(
+                source._money_cell(cell) for cell in row if source._time(cell) is None):
+            continue
+        # 单位 | 元 in two cells is one statement; a lone 元 elsewhere is a word of a list.
+        joined = [f"{left}:{right}" for left, right in zip(texts, texts[1:]) if re.search("[单單単]位\\s*[:：]?$|unit\\s*:?$", left, re.I)]
+        if any(_table_in_yuan(text) for text in (*joined, *(text for text in texts if re.search("[单單単]位|unit|[(（\\[【]|金额", text, re.I)))):
+            return True
+    return False
 
 
 # What the other files of the same upload say: ((label, (kind, unit)), ...).

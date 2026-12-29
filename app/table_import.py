@@ -19024,7 +19024,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    } if len(sheets) > 1 and table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
     if any(said for _, said in sheet_units.values()):
         sheet_units.update({sheet["path"]: ("", ()) for sheet in sheets if sheet_units[sheet["path"]][1] is None and (
-            unit_captions.says_yuan([[sheet["name"]], *sheet["rows"]]))})
+            unit_captions.says_yuan(sheet["rows"], sheet["name"] or ""))})
     asked_units = set()
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
