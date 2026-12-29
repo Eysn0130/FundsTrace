@@ -3,7 +3,7 @@ import type { ImportJob, RowDirectionPage } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { Modal } from '../components/Modal';
-import { displayTime, formatMoney } from '../lib/format';
+import { displayTradeTime, formatMoney } from '../lib/format';
 
 export type RowWay = 'in' | 'out' | null;
 type Place = Readonly<{ member_path: string; source_row: number }>;
@@ -83,7 +83,7 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
       </tr></thead><tbody>
         {data?.items.map(row => <tr key={`${row.filename}:${row.member_path}:${row.record_no}`}>
           <td title={row.filename}>{row.filename} · 原始第 {row.source_row} 行</td>
-          <td className="mono time-cell">{displayTime(row.trade_time)}</td>
+          <td className="mono time-cell">{displayTradeTime(row)}</td>
           <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
           <td>{row.note}</td>
           <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>

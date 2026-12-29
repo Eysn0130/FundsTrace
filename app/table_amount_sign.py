@@ -271,6 +271,9 @@ def tells_balances_aside(readings_json):
 # A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
+OPEN_PARTY_REASON = "这一列有的行写号码，有的行写户名，表头没有写明是账号还是户名，本格没有认作对方"
+OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
+BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
 PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这一行写正号，已照标志按付出计入"
@@ -734,9 +737,14 @@ _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|�
 PINYIN_ELSEWHERE = ContextVar("pinyin_elsewhere", default=frozenset())
 
 
-def pinyin_facts(sheets, directs):
+_DATA_CELL = re.compile(r"\d{8}|\d[-/:.]\d")
+_MAY_NAME_DIRECTION = re.compile(r"[借贷收付支进出入存取]|方向|标[志识记]|dc|cd|jd|dr|cr|debit|credit|flag|sign|direct|type|类", re.I)
+
+
+def pinyin_facts(sheets, directs, heads_table):
     """What the direction columns of these tables write: "pair" where one has D and J and no C, "debit" where one has C
-    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction."""
+    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction, ``heads_table`` whether a row is
+    the heading row of a table."""
     facts = set()
 
     def closed(letters):
@@ -744,16 +752,48 @@ def pinyin_facts(sheets, directs):
             facts.add("lone" if len(letters) == 1 and "c" not in letters else "pair" if "c" not in letters
                       else "debit" if "j" not in letters else "")
 
+    letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
+
+    def letter(cell):
+        return isinstance(cell, str) and cell and (letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())) or None
+
     for rows in sheets:
-        heads, found = {}, defaultdict(set)
-        for row in rows:
-            for index, cell in enumerate(row or ()):
-                if isinstance(cell, str) and cell and len(cell) <= 24:
-                    if _FLAG_HEADING.search(cell):
-                        closed(found.pop(index, ()))
-                        heads[index] = directs(cell)
-                    elif heads.get(index) and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
+        rows = rows if isinstance(rows, (list, tuple)) else list(rows)
+        columns = sorted({index for row in rows for index, cell in enumerate(row or ()) if letter(cell)})
+        if not columns:
+            continue
+        # The columns whose heading names the direction, the letters found under it, and the last heading row.
+        heads, found, headed = set(), defaultdict(set), -9
+        for at, row in enumerate(rows):
+            if not row:
+                continue
+            texts = [cell for cell in row if isinstance(cell, str) and cell and not cell.isspace()]
+            # A row with an account, a day or a sum is one of the table.
+            data = any(cell is not None and not isinstance(cell, str) for cell in row) or any(map(_DATA_CELL.search, texts))
+            if not data and texts:
+                # Headings nobody knows (甲, 乙, 丙, 类别) stand over a table too, where they are no letters or signs.
+                heading = heads_table(row) or len(texts) >= 4 and all(
+                    len(text) <= 60 and re.search(r"[^\W\d_]", text) and not letter(text) and not re.search(r"\d", text) for text in texts)
+                if heading:
+                    named = {index for index, cell in enumerate(row) if isinstance(cell, str) and cell and directs(cell)}
+                    # A heading in two or three rows (借贷标志 over D/J or Type) names it in an upper one.
+                    if named or at - headed > 1:
+                        for letters in found.values():
+                            closed(letters)
+                        found.clear()
+                        heads = named
+                    headed = at
+                    continue
+            for index in columns:
+                if index >= len(row) or not isinstance(cell := row[index], str) or not cell:
+                    continue
+                if code := letter(cell):
+                    if index in heads:
                         found[index].add(code)
+                elif len(cell) <= 60 and _MAY_NAME_DIRECTION.search(cell) and directs(cell):
+                    # Its heading in a row that is not known as one.
+                    closed(found.pop(index, ()))
+                    heads = heads | {index}
         for letters in found.values():
             closed(letters)
     return frozenset(facts - {""})
@@ -5117,11 +5157,14 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
-    # A J or D the balances of the file do not bear out stays open on every row, never on half of them.
+    # A J or D the balances of the file do not bear out stays open on every row, never on half of them; a number
+    # in one column with them means nothing either: only the balances of its own row may read it.
+    lettered = {(fact["path"], fact["header"]) for fact in as_written if _pinyin(fact.get("code"))}
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
             code = by_key[key].get("code") if key in by_key else None
-            if _pinyin(code) and not codes.get(code) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
+            if (_pinyin(code) and not codes.get(code) or outcome[2:3] == (CODE_BASIS,) and not _pinyin(code)
+                    and (by_key[key]["path"], by_key[key]["header"]) in lettered) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
                 outcomes[key] = "question", "negative_amount" if by_key[key]["sign"] == "-" else "missing_direction"
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):

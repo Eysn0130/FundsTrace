@@ -1562,7 +1562,9 @@ class FlowSourceList(ContractModel):
     flow_id: Identifier
     items: list[FlowSource]
     # Why this record's masked, scientific-notation or differently spelled
-    # number is read on the account it is (F15/F12), one sentence each.
+    # number is read on the account it is (F15/F12), and what of its original
+    # row the payment does not use (a clock that is not its time, another own
+    # number), one sentence each.
     account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int

@@ -78,6 +78,16 @@ def test_another_sign_in_the_column_leaves_d_beside_j_received(other):
     assert (into, out) in {("160.00", "120.00"), ("160.00", "200.00")}
 
 
+@pytest.mark.parametrize("other", ["0", "1", "9"])
+def test_a_number_beside_d_and_j_takes_no_meaning_from_another_row(other):
+    """Its second row is read by its own balances; the first, which has none before it, waits."""
+    lines = flagged([other, "D", "J", "D", "J", other, "D"])
+    lines[1] = lines[1].replace(",990.00", ",1010.00")
+    lines[2:] = [line.rsplit(",", 1)[0] + f",{int(line.rsplit(',', 1)[1][:-3]) + 20}.00" for line in lines[2:]]
+    assert sides(lines) == ("130.00", "140.00", 1)
+    assert sides(flagged(["D", "J", "D", "J", "D", "J", "D", other], balances=False)) == ("160.00", "120.00", 1)
+
+
 @pytest.mark.parametrize("flags, second", [(["贷", "借", "贷"], ("40.00", "20.00")), (["2", "1", "2"], ("40.00", "20.00"))])
 def test_a_second_table_in_other_signs_turns_no_letter(flags, second):
     into, out, waiting = sides(flagged(["D", "J"] * 3) + flagged(flags, serial=6, start=970))
@@ -165,3 +175,121 @@ def test_a_table_with_d_alone_waits_in_a_file_that_uses_d_both_ways(client, make
     view = preview(client, make_case(), raw.getvalue(), "letters.zip")
     assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "100.00"}}
     assert (view["table_summary"]["unresolved"], view["automatic"]) == (2, False)
+
+
+HEADINGS = ["借贷方向", "借贷标识", "收付方向", "收支类型", "借贷标记", "进出标志", "存取标志", "D/C", "借/贷", "资金流向"]
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_a_lone_d_follows_the_pair_under_every_heading_that_names_the_direction(client, make_case, heading):
+    import zipfile
+
+    from test_automatic_table_import import preview
+
+    def named(flags):
+        return "\n".join(line.replace("借贷标志", heading) for line in flagged(flags, balances=False)) + "\n"
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        bundle.writestr("a.csv", named(["D", "J"] * 2))
+        bundle.writestr("b.csv", named(["D"] * 3))
+    view = preview(client, make_case(), raw.getvalue(), "letters.zip")
+    if heading in ("D/C", "借/贷"):  # An archive does not know these headings: every row waits, none is turned.
+        assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 7)
+    else:
+        assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "60.00"}}
+    book = io.BytesIO()
+    from openpyxl import Workbook
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        for line in named(flags).splitlines():
+            sheet.append(line.split(","))
+    sheets.save(book)
+    plan = table_import.parse(io.BytesIO(book.getvalue()), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+    assert _sides(plan) == ("100.00", "60.00", 0)
+
+
+@pytest.mark.parametrize("beside", ["-", "无", "期初", "(D/J)", "收付", "方向不明"])
+@pytest.mark.parametrize("heading", ["借贷标志", "借贷方向", "D/C"])
+def test_a_text_between_the_heading_and_its_letters_hides_no_pair(client, make_case, heading, beside):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        lines = [line.replace("借贷标志", heading) for line in flagged(flags, balances=False)]
+        if len(flags) == 4:
+            lines.insert(1, f"6200990000000000001,2024-03-01,0.00,{beside},,")
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    view = preview(client, make_case(), book.getvalue(), "letters.xlsx")
+    assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "60.00"}}
+
+
+def test_a_batch_tells_the_others_its_pair_below_an_opening_row():
+    import zipfile
+
+    from app import table_archive
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        lines = flagged(["D", "J"] * 2, balances=False)
+        bundle.writestr("a.csv", "\n".join([lines[0], "6200990000000000001,2024-03-01,0.00,-,,", *lines[1:]]) + "\n")
+    told = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[], structure_reading=True, amount_sign=True)
+    assert told[table_archive.UPLOAD_NOTES_KEY]["notes"] == [table_archive.LETTER_NOTES["pair"]]
+
+
+@pytest.mark.parametrize("later, cells", [
+    ("账号,交易日期,交易金额,渠道,对方账号,对方户名,借贷标志", ["6200990000000000001,2024-03-05,5.00,D,6200990000000000003,合成乙,借",
+                                                "6200990000000000001,2024-03-06,5.00,J,6200990000000000003,合成乙,借"]),
+    ("账号,姓名,开户日期,渠道", ["6200990000000000001,合成甲,2020-01-01,D", "6200990000000000002,合成乙,2020-01-02,J"])])
+def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make_case, later, cells):
+    """They stand under 渠道 of the second table, not under the 借贷标志 of the first."""
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets, ledger = Workbook(), later.endswith("借贷标志")
+    first = flagged(["借", "贷"], balances=False)
+    if first[0].split(",").index("借贷标志") != 3:
+        first = ["账号,交易日期,交易金额,借贷标志,对方账号", "6200990000000000001,2024-03-01,10.00,借,6200990000000000003",
+                 "6200990000000000001,2024-03-02,20.00,贷,6200990000000000003"]
+    for sheet, lines in ((sheets.active, [*first, "", later, *cells]), (sheets.create_sheet(), flagged(["D"] * 3, balances=False))):
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "80.00" if ledger else "70.00"}}
+
+
+@pytest.mark.parametrize("second", [",,,(D/J),账号", "Account No,Date,Amount,D/J,Counterparty Account", "Account No,Date,Amount,Type,Counterparty Account",
+                                    "Account No,Date,Amount,DC Flag,Counterparty Account", "必填,交易日期,交易金额,填D或J,账号", "上期余额,,,-,"])
+def test_a_second_heading_row_hides_no_pair(client, make_case, second):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        lines = flagged(flags, balances=False)
+        for line in [lines[0], *([second] if len(flags) == 4 else []), *lines[1:]]:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert summary["currency_direction_totals"]["CNY"]["in"] in ("60.00", "100.00") and summary["currency_direction_totals"]["CNY"].get("out", "0.00") in ("0.00", "60.00")
+
+
+@pytest.mark.parametrize("heads", ["账号,交易日期,交易金额,,对方账号,借贷标志", "甲,乙,丙,类别,丁,戊"])
+def test_a_later_table_closes_every_column_above_it(heads):
+    # D and J under no heading, or under one nobody knows, are not the letters of the ledger above.
+    above = flagged(["借", "贷"], balances=False)
+    below = [f"6200990000000000001,2024-03-0{n},5.00,{letter},6000990000000000011,借" for n, letter in enumerate("DJDJ", 1)]
+    rows = [line.split(",") for line in [*above, heads, *below]]
+    facts = table_import.table_amount_sign.pinyin_facts(
+        [rows], lambda heading: table_import._names_the_direction(heading, table_import.IDENTITY_PROFILE),
+        lambda row: table_import._heads_a_table(row, table_import.IDENTITY_PROFILE))
+    assert "pair" not in facts

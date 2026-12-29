@@ -1,5 +1,6 @@
 """Money in and money out in two columns: both are read, or the rows wait; none is lost as a zero. Synthetic only."""
 import io
+from collections import Counter
 
 import pytest
 
@@ -116,7 +117,12 @@ def test_a_zero_is_passed_over_only_beside_columns_proved_to_hold_no_payment(zer
                f"6200990000000000001,2024-03-03,{zero},\"{second}\",6000990000000000013\n").encode()
         reasons = read(raw)["stats"]["reason_counts"]
         passed = "zero_amount" if zero else "missing_amount"
-        assert reasons == {"transaction_valid": 1, "missing_amount" if unread in held else passed: 2}, (unread, reasons)
+        # A code has no cents, no unit of money and no sign of currency.
+        codes = ("交易流水", "柜员代码", "凭证类型", "现金标志", "日志号", "传票号", "交易柜员号", "查询账号", "网点代码", "TXN_ID", "tellerNo")
+        sums = sum(cell not in ("100", "1250", "+100", "1234567890", "0.125万") for cell in (first, second)) if unread in codes else 0
+        expected = Counter({"transaction_valid": 1}) + Counter({"missing_amount" if unread in held else passed: 2 - sums}) + Counter(
+            {"missing_amount": sums})
+        assert reasons == dict(expected), (unread, reasons)
 
 
 def test_a_code_beside_a_zero_is_no_sum_only_where_its_heading_says_so():
@@ -199,7 +205,7 @@ def test_an_original_that_lacks_a_side_and_gains_it_not_by_itself_says_so(client
     cold_reopen(database)
     upgrade_reread.run_pending()
     [held] = status(client, case)["needs_review"]
-    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_one_side_missing")
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_zero_rows_wait" if other == "unread" else "reread_one_side_missing")
     assert _money(database, case) == before
 
 
@@ -216,6 +222,67 @@ def test_a_zero_row_whose_balance_moves_by_a_figure_beside_it_waits(client, make
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3, "missing_amount": 2, "zero_amount": 1}
 
 
+@pytest.mark.parametrize("cell", ["₩40", "₹ 40", "支出40元", "40元0角", "金额100", "付款 12", "四十块", "40 USD"])
+def test_a_figure_beside_a_sign_or_word_of_money_holds_a_zero_row(cell):
+    raw = f"账号,交易日期,收入金额,某栏,对方账号\n6200990000000000001,2024-03-01,0.00,{cell},6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n"
+    assert read(raw.encode())["stats"]["reason_counts"] == {"transaction_valid": 1, "missing_amount": 1}
+
+
+@pytest.mark.parametrize("heading, held", [("用款额度", 1), ("增加额度", 1), ("减少额度", 1), ("现额", 1), ("额度", 1), ("数量", 1),
+                                           ("授信额度", 0), ("可用额度", 0), ("单笔限额", 0), ("冻结金额", 0)])
+def test_only_a_heading_that_proves_a_limit_lets_a_zero_row_pass(heading, held):
+    raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n"
+    assert read(raw.encode())["stats"]["reason_counts"].get("missing_amount", 0) == held
+
+
+def charged(rows, heads="手续费,税额"):
+    """What becomes of rows (account, day, amount, charges, balance)."""
+    raw = f"账号,交易时间,交易金额,借贷标志,{heads},账户余额,对方账号\n" + "".join(
+        f"620099000000000000{own},2024-03-{day:02d} 10:00:00,{amount},借,{charges},{left},6000990000000000011\n" for own, day, amount, charges, left in rows)
+    return read(raw.encode())["stats"]["reason_counts"]
+
+
+@pytest.mark.parametrize("tax, left", [("0.12", "897.88"), ("2.00", "896.00"), ("-0.50", "898.50")])
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_two_charges_that_together_moved_the_balance_hold_the_zero_row(newest_first, tax, left):
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (1, 2, "0.00", f"2.00,{tax}", left), (1, 3, "0.00", "7.00,1.00", left)]
+    assert charged(rows[::-1] if newest_first else rows) == {"transaction_valid": 1, "missing_amount": 1, "zero_amount": 1}
+
+
+def test_a_blank_balance_of_one_account_hides_no_fee_of_another():
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (2, 1, "5.00", "0.00,0.00", ""), (1, 2, "0.00", "2.00,0.00", "898.00")]
+    assert charged(rows)["missing_amount"] == 1
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_waived_fee_before_a_payment_of_the_same_sum_holds_nothing(newest_first):
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (1, 2, "0.00", "2.00,0.00", "900.00"), (1, 3, "2.00", "0.00,0.00", "898.00")]
+    assert charged(rows[::-1] if newest_first else rows) == {"transaction_valid": 2, "zero_amount": 1}
+
+
+@pytest.mark.parametrize("heading, held", [("转账手续费", False), ("取现手续费", False), ("汇划费", False), ("交易限额", False), ("Refund fee", True), ("退手续费", True), ("赎回份额", True)])
+def test_a_charge_for_a_transfer_is_a_charge(heading, held):
+    rows = [(1, 1, "100.00", "0.00", "900.00"), (1, 2, "0.00", "7.00", "900.00")]
+    assert charged(rows, heading).get("missing_amount", 0) == held
+
+
+@pytest.mark.parametrize("heads, cells", [("手续费", ["5.00", "0.00"]), ("某栏", ["0012", "0012"])])
+def test_a_zero_row_that_now_waits_is_no_missing_side(client, database, make_case, monkeypatch, heads, cells):
+    from app.services import upgrade_reread
+    from test_ordinary_role_headers import cold_reopen, status
+
+    case = make_case("only paid")
+    left = ["900.00", "895.00" if heads == "手续费" else "900.00"]
+    raw = (f"账号,交易时间,支出金额,{heads},账户余额,对方账号\n" + "".join(
+        f"6200990000000000001,2024-03-0{n + 1} 10:00:00,{amount},{cells[1 - n]},{left[n]},6000990000000000011\n" for n, amount in enumerate(("100.00", "0.00")))).encode()
+    _formerly(monkeypatch, client, case, raw)
+    before = _money(database, case)
+    cold_reopen(database)
+    upgrade_reread.run_pending()
+    [held] = status(client, case)["needs_review"]
+    assert held["reason"] == "reread_zero_rows_wait" and _money(database, case) == before
+
+
 def test_every_way_the_reader_takes_a_sum_holds_a_zero_row():
     for heading in ("支出费用", "费用", "交易额度", "支付额度", "支出现额", "支出数量", "提现金额", "退税款", "出口退税额", "返还费用", "减免费用", "其他费用", "服务费支出", "手续费支出", "流水(元)", "交易流水(元)", "栏位9", "Unnamed: 12"):
         for cell in ("100.00", "4E+1", "1E+05", "1.5E3", "1234567890123", "HK$40", "US$40", "RMB:40"):
@@ -224,3 +291,57 @@ def test_every_way_the_reader_takes_a_sum_holds_a_zero_row():
     for heading in ("科目", "行次", "存期", "累计金额", "日累计", "余额2"):
         raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n".encode()
         assert read(raw)["stats"]["reason_counts"] == {"transaction_valid": 1, "zero_amount": 1}, heading
+
+
+_BESIDE = ("日元 港元 英镑 韩元 泰铢 新台币 澳元 加元 新元 瑞郎 卢布 欧 美金 人民币 JPY GBP AUD CAD SGD CHF KRW THB TWD RUB CNH yuan").split()
+_PAYS = "付 收 支 存 取 扣 退 还 汇 转 消费 充值 提现 合计 工资".split()
+
+
+@pytest.mark.parametrize("cell", [*(f"100{word}" for word in _BESIDE), *(f"{word}100" for word in _BESIDE), *(f"{word}40" for word in _PAYS),
+                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40", "1.250,00", "¥四十", "40/USD", "40½",
+                                  *"USD(100) 金额(元)100 支出，40 支出了40 金额是100 100(美元) 100[JPY] JPY/100 付(40) (付)40 付/40 退税40 利息5 房租4000 净额40".split(),
+                                  *"40已付 40余元 40多元 1万2千 四十整 4.000,00 DR40 100克朗 工资：5,000".split(), "received 40", "40 dollars", "Rs. 40", "deposit 40"])
+def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
+    from app import table_import
+
+    assert table_import._writes_a_sum(cell)
+
+
+@pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二 "
+                                 "支付2024010112345678 转账6222024000000000000 尾号6222支付宝 POS消费001 共2笔 共3人 存3个月 7-11消费 贷1号 40pcs 5min "
+                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12 尾号0017转入 T+1到账 卡1转卡2 三元桥支付 三角洲消费".split())
+def test_a_word_with_a_numeral_in_it_is_no_sum(cell):
+    from app import table_import
+
+    assert not table_import._writes_a_sum(cell)
+
+
+@pytest.mark.parametrize("heading", "转账费 汇费 取现费 提现费 跨行费 支付手续费 消费手续费 还款手续费 转账限额 累计金额 日累计 本年累计额 透支额度 交易限额 份额 单价 积分".split())
+def test_the_fee_of_a_payment_is_no_payment(heading):
+    from app import table_import
+
+    assert table_import._names_no_money(heading)
+
+
+@pytest.mark.parametrize("heading", "代发累计额 利息累计 用款累计 收入累计金额 本次数 本期数 当期数 当次数 上期数".split())
+def test_a_total_that_names_a_payment_and_this_times_figure_may_be_one(heading):
+    from app import table_import
+
+    assert not table_import._names_no_money(heading)
+
+
+@pytest.mark.parametrize("heading", ["收款码", "付款码", "二维码", "交易码", "流水号", "客户类型"])
+@pytest.mark.parametrize("cell,waits", [("100.00", 1), ("1,250.00", 1), ("1.250,00", 1), ("¥40.00", 1), ("￥40", 1), ("0.00", 0), ("100", 0), ("12.5", 0), ("A1.00", 0)])
+def test_a_code_with_cents_or_a_currency_sign_holds_a_zero_row(heading, cell, waits):
+    cell = f'"{cell}"'
+    raw = (f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,{cell},6000990000000000011\n"
+           "6200990000000000001,2024-03-02,5.00,7,6000990000000000011\n").encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    assert plan["stats"]["reason_counts"].get("missing_amount", 0) == waits
+
+
+@pytest.mark.parametrize("heading", ["账户余额", "手续费", "单笔限额"])
+def test_a_balance_a_fee_or_a_limit_holds_no_zero_row(heading):
+    raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n".encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    assert not plan["stats"]["reason_counts"].get("missing_amount", 0)

@@ -18,7 +18,7 @@ const code = slice('function fmtLocalStamp(', 'function toast(') + slice('functi
 
 function harness() {
   const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     edgeKey: m => m.source + '=>' + m.target, esc: escape, fmtCount: value => String(value),
     moneyHtml: (value, currency) => escape(`${currency} ${value}`),
     moneyLabel: (value, currency) => `${currency} ${value}`,

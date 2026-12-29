@@ -916,7 +916,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v18", "table-structure-reading-v19",
                                             "table-structure-reading-v20", "table-structure-reading-v21",
                                             "table-structure-reading-v22", "table-structure-reading-v23",
-                                            "table-structure-reading-v24"}),
+                                            "table-structure-reading-v24", "table-structure-reading-v25"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",

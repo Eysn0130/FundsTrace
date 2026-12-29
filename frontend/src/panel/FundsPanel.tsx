@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
-import { formatMoney, displayTime } from '../lib/format';
+import { formatMoney, displayTime, displayTradeTime } from '../lib/format';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
@@ -294,7 +294,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
               setSelectedFlow(row);
             }}>
-              <td className="mono time-cell">{displayTime(row.trade_time)}</td>
+              <td className="mono time-cell">{displayTradeTime(row)}</td>
               <td className="party-cell" title={row.payer_name}>{row.payer_name || '未标注户名'}</td>
               <td className="mono account-cell" title={row.payer_display_account || row.payer_account}>{row.payer_display_account || row.payer_account}</td>
               <td className="flow-arrow">{row.source_ledger?.direction === 'unknown' ? <span aria-label="方向未提供">—</span> : <span aria-label="付给">→</span>}</td>
@@ -333,7 +333,7 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
   return <div className="verification-content">
     <dl className="flow-details flow-facts" aria-label="金额与时间">
       {field('交易金额', formatMoney(row.amount) + ' ' + (row.currency || '未标注币种'), true)}
-      {field('交易时间', displayTime(row.trade_time), true)}
+      {field('交易时间', displayTradeTime(row), true)}
       {field('交易后余额', balance, row.balance != null)}
       {row.trade_time_utc ? field('UTC瞬间', displayTime(row.trade_time_utc), true) : field('时间依据', '来源未标明时区')}
       {row.trade_time_utc && field('来源偏移', row.trade_time_offset, true)}
