@@ -135,7 +135,7 @@ UNSEEN_SYNONYMS = {
     "balance": ["结存", "結存", "账户结余", "帐户结余", "賬戶結餘", "账面余额", "帐面余额", "賬面餘額", "结余", "結餘", "餘額", "账户余額", "期后余额"],
     "balance_before": ["期前余额"],
     "counter_name": ["往来户名", "往来名称", "对方单位名称", "对方单位", "对方单位户名", "對方戶名", "對方名稱", "other party", "other party name"],
-    "counter_account": ["往来账号", "往来帐号", "往来账户", "对方单位账号", "对方单位帐号", "對方賬號", "對方帳號", "other account", "other account number", "other party account"],
+    "counter_account": ["往来账号", "往来帐号", "往来账户", "對方賬號", "對方帳號", "other account", "other account number", "other party account"],
     "self_account": ["所属账号", "所属帐号", "所屬賬號"],
     "self_card": ["所属卡号"],
     "self_name": ["所属户名", "所屬戶名"],

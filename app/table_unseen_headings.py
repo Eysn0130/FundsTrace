@@ -20,9 +20,10 @@ _TAKEN = {"amount": ("amount", "income_amt", "expense_amt"), "income_amt": ("amo
           "self_card": ("self_account", "self_card", "payer_account", "payee_account"),
           "self_name": ("self_name", "payer_name", "payee_name")}
 _SIDES = ("income_amt", "expense_amt")
+NET_BASIS = "gross_less_fee_moves_the_balance"
 _OF_THE_PERIOD = {"本期支出", "本期收入"}
 _MAYBE_OF_THE_EXPORT = {"账面余额", "帐面余额", "賬面餘額"}
-_MAYBE_NO_SERIAL = {"业务编号", "業務編號"}
+_MAYBE_NO_SERIAL = {"业务编号", "業務編號", "核心流水", "核心流水号"}
 _MAYBE_OWN = re.compile("往来")
 _NAMES_OWN = re.compile(r"户名|戶名|账号|帐号|賬號|卡号|账户|帐户|戶口|单位名称|客户|持卡人|account", re.I)
 _NUMBER = re.compile(r"(?<!\d)\d{10,25}(?!\d)")
@@ -131,16 +132,140 @@ def _prove_same_entry(parser, found, rows):
         items[1]["same_entry_before"] = items[2]["same_entry_after"] = True
 
 
-def leave_untold_sides(headers, parser, found, dated):
+def leave_untold_sides(headers, parser, found, region_rows, dated):
     """Take no own account from two groups of 户名 and 账号 that nothing names: the first may be the other party's."""
     def twice(field):
         names = Counter(parser._norm(parser._text(headers[item["index"]])) for item in found.get(field, ()))
         return next((name for name, count in names.items() if count > 1), None)
     if found.get("counter_account") or not (name := twice("self_account")) or not twice("self_name"):
         return
+    rows, first = region_rows[:2]
+    if first > 1 and any(parser.table_structure_reading.names_side(parser._text(cell)) for cell in rows[first - 2] or ()):
+        return  # The line above says whose they are.
     items = [item for item in found["self_account"] if parser._norm(parser._text(headers[item["index"]])) == name]
     if any(len({parser._text(parser._value(row, item)) for item in items} - {""}) > 1 for row in dated()):
         del found["self_account"], found["self_name"]
+
+
+_BARE_NUMBER = frozenset(("账号", "帐号", "賬號", "帳號", "卡号", "卡號", "账户", "帐户", "账号/卡号", "账/卡号", "卡号/账号"))
+
+
+def leave_numbers_of_others(headers, parser, found, region_rows, dated):
+    """Read a bare 账号 column as the other party's where one own account stands above the table and the column never
+    writes it: the balance that runs on through rows of several numbers is that of one book. Without that proof a
+    column of ever new numbers is nobody's and asks; numbers that come back may be accounts under the one above."""
+    items = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
+    if (len(items) != 1 or items[0].get("index") is None or any(found.get(field) for field in _TAKEN["counter_account"])
+            or parser._norm(parser._text(headers[items[0]["index"]])) not in _BARE_NUMBER):
+        return
+    reading, (rows, first) = parser.table_structure_reading, region_rows[:2]
+    stated = reading.stated_own_numbers(rows[:max(first - 1, 0)], parser._text)
+    lines = [(reading.number_key(parser._text(parser._value(row, items[0]))), row) for row in dated()] if len(stated) == 1 else []
+    numbers = [number for number, _row in lines if number]
+    if len(set(numbers)) < 2 or stated & set(numbers) or not all(re.fullmatch("[0-9*]{6,}", number) for number in numbers):
+        return
+    if _one_book(parser, found, lines):
+        found["counter_account"] = [{key: value for key, value in items[0].items() if key not in ("late_own", "query_condition")}]
+        for field in ("self_account", "self_card"):
+            found.pop(field, None)
+    elif len(set(numbers)) == len(numbers):
+        items[0]["query_condition"] = True  # Its several values wait for the user, as those of a query do.
+
+
+def _one_book(parser, found, lines):
+    """Whether the balance moves by each row's amount, in one order throughout, also from one number to another."""
+    if len(found.get("balance", ())) != 1:
+        return False
+    [item] = found["balance"]
+    figures = [(number, parser._money(parser._value(row, item), item)[0], abs(parser._movement(row, found)[0])) for number, row in lines]
+    if any(balance is None or not amount for _number, balance, amount in figures):
+        return False
+    pairs = [(one[0] != two[0], abs(two[1] - one[1]), one[2], two[2]) for one, two in zip(figures, figures[1:])]
+    return sum(crosses for crosses, *_ in pairs) >= 2 and any(all(pair[1] == pair[at] for pair in pairs) for at in (2, 3))
+
+
+def read_net(headers, parser, found, dated):
+    """Read the column whose sums move the balance where no heading of money is known: gross less fee is net in every
+    row, and the balance runs on by the net. The figures prove it, whatever the columns are called."""
+    if any(found.get(field) for field in _TAKEN["amount"]) or len(found.get("balance", ())) != 1:
+        return
+    rows, [after] = dated(), found["balance"]
+    if len(rows) < 3:
+        return
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    columns = {}
+    for index, header in enumerate(headers):
+        _base, factor, unit = parser._header_parts(header)
+        if index in placed or factor != after["factor"] or not parser._text(header).strip():
+            continue
+        item = {"index": index, "factor": factor, "unit": unit, "signed": False, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
+                "basis": NET_BASIS}
+        figures = [parser._money(parser._value(row, item), item)[0] if parser._money_cell(row[index]) else None for row in rows]
+        if None not in figures and all(figure >= 0 for figure in figures):
+            columns[index] = item, figures
+    balances = [parser._money(parser._value(row, after), after)[0] for row in rows]
+    if len(columns) < 3 or None in balances:
+        return
+    moves = [abs(later - earlier) for earlier, later in zip(balances, balances[1:])]
+
+    def nets():
+        for item, net in columns.values():
+            if all(net) and moves in (net[1:], net[:-1]):
+                for _gross, gross in columns.values():
+                    for _fee, fee in columns.values():
+                        if gross != net and any(fee) and all(one - two == three for one, two, three in zip(gross, fee, net)):
+                            yield item
+    proved = {item["index"]: item for item in nets()}
+    if len(proved) == 1:
+        found["amount"] = list(proved.values())
+
+
+_CARRIED_PAGE = re.compile(r"(?:承|接)(?:上|前)页(?:余额|结余|结转)?|(?:过|转|接)(?:次|下)页(?:余额|结余)?|上页(?:余额|结余|结转)|余额(?:承前|过次|转下)页"
+                           r"|(?:balance|bal)?\.?(?:brought|carried)forward|(?:balance|bal)\.?[bc]/?f|[bc]/f")
+
+
+def carried_page(parser, row, candidates, previous):
+    """Whether a line says only which balance the page takes over (接上页, 2,292.91): no day, no sum, the balance before."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or not previous:
+        return False
+    written = [(index, text) for index, cell in enumerate(row or ()) if (text := parser._text(cell).strip())]
+    if len(written) != 2 or written[1][0] != items[0]["index"] or not _CARRIED_PAGE.fullmatch(
+            parser.table_structure_reading.plain(written[0][1]).casefold().strip(":.")):
+        return False
+    here, before = (parser._money(parser._value(line, items[0]), items[0])[0] for line in (row, previous))
+    return here is not None and here == before
+
+
+def english_total(parser, row):
+    """Whether a line opens with Page total, Subtotal or Total, as 小计 and 合计 open theirs."""
+    first = next((text for cell in row or () if (text := parser._text(cell).strip())), "")
+    return bool(re.fullmatch(r"(?:(?:page|grand|overall|report|statement)\s*|sub[\s-]?)?totals?\s*:?", first, re.I))
+
+
+def holder_and_number(rows, text):
+    """The one line above a heading that writes a name and a number without labels (合成甲 | 6200…): (name cell, number cell)."""
+    found = []
+    for at, row in enumerate(rows, 1):
+        cells = [(column, value) for column, cell in enumerate(row or (), 1) if (value := unicodedata.normalize("NFKC", text(cell)).strip())]
+        if any(_NUMBER.search(re.sub(r"[\s-]", "", value)) for _column, value in cells):
+            found.append((at, cells))
+    if len(found) != 1 or len(found[0][1]) != 2:
+        return None
+    [(at, [(first, name), (second, number)])] = found
+    if (not re.fullmatch(r"\d{12,23}", number) or _identity_card(number) or re.search(r"[\d:]", name) or not 2 <= len(name) <= 60
+            or _NO_HOLDER.search(name)):
+        return None
+    return ({"row": at, "column": first, "value": name, "label": "户名"}, {"row": at, "column": second, "value": number, "label": "账号"})
+
+
+_NO_HOLDER = re.compile(r"号|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
+
+
+def _identity_card(number):
+    if len(number) != 18 or not re.fullmatch(r"(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])", number[6:14]):
+        return False
+    return "10X98765432"[sum(int(digit) * 2 ** (17 - at) for at, digit in enumerate(number[:17])) % 11] == number[17]
 
 
 def _clock_columns(parser, rows):
@@ -273,8 +398,8 @@ _OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤销|冲|fail|succ|rej
 
 
 def legend_cells(parser, sheets):
-    """The texts of all sheets that may explain a code of an outcome and stand in no row with a time."""
-    return [cell for sheet in sheets for row in sheet["rows"] if row
+    """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
+    return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
             for cell in row if isinstance(cell, str) and 4 <= len(cell) <= 600 and _OUTCOME.search(cell) and _LEGEND.search(
                 unicodedata.normalize("NFKC", cell)) and not any(parser._time(other) is not None for other in row if other not in (None, ""))]
 

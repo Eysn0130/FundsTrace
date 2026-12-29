@@ -1453,6 +1453,11 @@ _TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报
 _NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
+def names_side(text):
+    """Whether a cell above a heading names one side of the payments (对方, 本方信息, 交易对象)."""
+    return bool(_SIDE_WORD.search(text) or re.search("交易对象|往来", text))
+
+
 def _spaced_title(text):
     """A title that parts the bank's name from its last word by a space (云岭村镇银行 账户交易明细, v25). What writes a
     day with its clock, a sum or a long number behind such a space is a cell of a payment."""
