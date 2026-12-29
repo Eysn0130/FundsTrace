@@ -41,13 +41,24 @@ def test_the_payments_after_it_show_what_the_balances_prove(client, make_case, r
     assert shown(client, make_case, *BEFORE, CAME, *rows) == shares
 
 
-@pytest.mark.parametrize("rows, other", [
-    # A row is missing after the second payment.
-    ((SMALL, ("2026-05-25 10:00:00", C, "出", "50.21", "50.00"), ("2026-05-25 11:00:00", D, "出", "10.00", "40.00"),
-      ("2026-05-25 12:00:00", D, "出", "20.00", "0.00"), END), None),
-    # Another book tells of a payment this one lacks.
-    ((SMALL, ("2026-05-25 10:00:00", C, "出", "50.21", "50.00"), ("2026-05-25 12:00:00", D, "出", "50.00", "0.00"), END),
-     statement(E, ("2026-05-25 11:30:00", A, "进", "2.00"))),
-], ids=["row_missing", "another_book"])
-def test_nothing_is_said_of_them_where_the_book_does_not_close(client, make_case, rows, other):
-    assert shown(client, make_case, *BEFORE, CAME, *rows, other=other) is None
+FIRST = ("2026-05-25 10:00:00", C, "出", "50.21", "50.00")
+
+
+def test_a_doubt_further_on_takes_nothing_from_the_payments_before_it(client, make_case):
+    """A row is missing before the third payment: the first two depend on what was before them alone."""
+    rows = [SMALL, FIRST, ("2026-05-25 11:00:00", D, "出", "10.00", "40.00"), ("2026-05-25 12:00:00", D, "出", "20.00", "0.00"), END]
+    shares = shown(client, make_case, *BEFORE, CAME, *rows)
+    assert shares == [("50.00", "50.21")]
+
+
+def test_the_balances_order_what_the_file_does_not(client, make_case):
+    """Two payments of one second, printed against their balances: only one order runs on."""
+    rows = [SMALL, FIRST, ("2026-05-25 11:00:00", D, "出", "10.00", "10.00"), ("2026-05-25 11:00:00", E, "出", "30.00", "20.00"),
+            ("2026-05-25 12:00:00", D, "出", "10.00", "0.00"), END]
+    assert shown(client, make_case, *BEFORE, CAME, *rows) == [("50.00", "50.21"), ("29.79", "30.00"), ("9.79", "10.00"), ("9.79", "10.00")]
+
+
+def test_another_book_with_a_payment_this_one_lacks_silences_only_what_comes_after(client, make_case):
+    rows = [SMALL, FIRST, ("2026-05-25 12:00:00", D, "出", "50.00", "0.00"), END]
+    other = statement(E, ("2026-05-25 11:30:00", A, "进", "2.00"))
+    assert shown(client, make_case, *BEFORE, CAME, *rows, other=other) == [("50.00", "50.21")]

@@ -1142,8 +1142,13 @@ def later_shares(case_id, account, anchor):
         return _later_shares(case_id, account, anchor)
 
 
+# How many payments after the receipt are listed, and the shorter stretches asked for where the longer does not close:
+# a payment's share depends on the rows before it alone, so a doubt further on takes nothing from it.
+_LATER_PAYMENTS = 30, 10, 3, 1
+
+
 def _later_shares(case_id, account, anchor):
-    from . import balance_chain, principal, principal_ledger
+    from . import principal, principal_ledger
     anchor, known = own_record(case_id, account, anchor)
     currency, own_id = anchor.get("currency") or "", int(anchor["id"])
     if not known or anchor.get("self_account") != account or anchor.get("balance") is None:
@@ -1152,30 +1157,17 @@ def _later_shares(case_id, account, anchor):
     first = next((place for place, row in enumerate(own) if row["id"] == own_id), None)
     if first is None:
         return None
-    last = None
+    debits = []
     for place in range(first + 1, min(len(own), first + PROOF_WINDOW)):
         if own[place]["balance"] is None:
-            return None
+            break
         if own[place]["payer_account"] == account != own[place]["payee_account"]:
-            last = place
-            if own[place]["balance"] == 0:
+            debits.append(place)
+            if own[place]["balance"] == 0 or len(debits) == _LATER_PAYMENTS[0]:
                 break
-    if last is None:
-        return None
-    span, low, high = (own[first]["trade_time"], own[last]["trade_time"]), clocks[first], clocks[last]
-    if (len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in own[first:last + 1]}) != 1
-            or _dated(case_id, own[first:last + 1]) or unposted_may_cancel(case_id, account, currency, low, high)
-            or undone_between(case_id, account, currency, low, high)
-            or _other_ledgers_between(case_id, account, anchor, low, high, [own_id])):
-        return None
-    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=bisect_right(clocks, high) < len(own), opening=own_id)
-    if not rows or told_by_balances(case_id, account, rows):
-        return None
-    ids = [int(row["id"]) for row in rows]
-    if own_id not in ids or own[last]["id"] not in ids:
-        return None
-    rows = rows[ids.index(own_id):ids.index(own[last]["id"]) + 1]
-    if any((row["payee_account"] == account) == (row["payer_account"] == account) for row in rows):
+    rows = next((rows for count in dict.fromkeys(min(most, len(debits)) for most in _LATER_PAYMENTS)
+                 if count and (rows := _closed_after(case_id, account, currency, anchor, clocks, own, first, debits[count - 1]))), None)
+    if not rows:
         return None
     paid = [row for row in rows if row["payer_account"] == account]
     if not paid or returns(case_id, account) and any(_returned(case_id, account, paid).values()):
@@ -1203,6 +1195,48 @@ def _later_shares(case_id, account, anchor):
                     "原有余额或其他入账也够支付之后的支出，本笔没有可确定的最低份额。") + return_note(case_id, account, paid),
         "allocations": [{"flow_id": share["id"], "lower": money(share["min"]), "upper": money(share["max"]),
                          "source_row": printed.get(int(share["id"]))} for share in shares["targets"]]}}
+
+
+def _closed_after(case_id, account, currency, anchor, clocks, own, first, last):
+    """The records of the ledger from the anchor (place ``first`` in ``own``) to the payment at ``last`` in posting order,
+    where nothing is missing among them and nothing else may have moved money there unseen, else None."""
+    from . import balance_chain, ledger_sequences
+    own_id, end = own[first]["id"], own[last]["id"]
+    span, low, high = (own[first]["trade_time"], own[last]["trade_time"]), clocks[first], clocks[last]
+    if (len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in own[first:last + 1]}) != 1
+            or _dated(case_id, own[first:last + 1]) or unposted_may_cancel(case_id, account, currency, low, high)
+            or undone_between(case_id, account, currency, low, high)
+            or _other_ledgers_between(case_id, account, anchor, low, high, [own_id])):
+        return None
+    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=bisect_right(clocks, high) < len(own), opening=own_id)
+    if not rows:
+        # No file orders them all: the balances of the whole ledger may, one record right after the other.
+        key, index, kept = (account, currency), _movements(case_id, (account, currency)), _once("rebuilt", dict)
+        if not closed_from(case_id, key, own_id, *span, index, kept) or not (ledger := balance_chain.rebuilt_ledger(case_id, key, index, kept)):
+            return None
+        after = {proof.prior: row_id for row_id, proof in ledger.proofs.items() if proof.verdict == ledger_sequences.ONLY}
+        order = [own_id]
+        while order[-1] != end and order[-1] in after and len(order) <= PROOF_WINDOW:
+            order.append(after[order[-1]])
+        within = {row["id"]: row for row in own[first:last + 1]}
+        # All of the stretch is in it, a record of the last one's second beside.
+        if order[-1] != end or not {row_id for row_id, row in within.items() if low < transaction_time.clock(row) < high} <= set(order) <= set(within):
+            return None
+        found = {row["id"]: row for row in db.q_raw("select * from effective_flows_among(?,?)", [case_id, order])}
+        rows = [found[row_id] for row_id in order if row_id in found]
+        from .services.decisions import trace_route
+        if (len(rows) != len(order) or balance_chain.off_chain(case_id, order) or principal_ledger.source_currency_gaps(case_id, account, order)
+                or not trace_route._declared_in_order(case_id, order)):
+            return None
+    if told_by_balances(case_id, account, rows):
+        return None
+    ids = [int(row["id"]) for row in rows]
+    if own_id not in ids or end not in ids:
+        return None
+    rows = rows[ids.index(own_id):ids.index(end) + 1]
+    if any((row["payee_account"] == account) == (row["payer_account"] == account) for row in rows):
+        return None
+    return rows
 
 
 def _retained_among_credits(ledger, anchor_span, day, day_end):
