@@ -66,7 +66,8 @@ BATCH_STEP_LIMIT = 10
 # v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
 # v38: a waiting or reversed row stands at the time its cell writes, as an import reads it: 2026年3月2日10:00:00 was the 21st.
 # v39: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
-TRACE_POLICY = "trace-window-v39"
+# v40: a receipt that is the first record of its ledger states by its own balance what was there before it.
+TRACE_POLICY = "trace-window-v40"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -2037,6 +2038,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none" and decision["rule"] == ledger_navigation.RETAINED:
             step.update(basis=decision["rule"], until=decision["until"])
+            # What was paid after that is no destination the step draws. What the balances prove of it is shown.
+            if direction == "target" and (later := ledger_navigation.later_shares(case_id, account, decision.get("_from") or anchor)):
+                step.update(conditional_range=True, **later)
         elif decision["status"] == "none" and decision["rule"] == ledger_navigation.SHARED:
             step.update(conditional_range=True, row_ids=decision["shared"], proof=decision["proof"])
         elif decision["status"] == "none":
@@ -2162,6 +2166,10 @@ def _reachable(case_id, requests, changed, gone):
             if touching and answered:
                 beyond.append((request, anchor, account))
             continue
+        # Past a payment that was sent back the step reads on, however far that is.
+        if request["direction"] == "target" and ledger_navigation.returns(case_id, account):
+            found.append((request, anchor, account))
+            continue
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
         own = anchor
@@ -2276,7 +2284,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
     reach): a proven (or judged) step draws its records again, except those
     the user removed; an undecided one shows its dot; one whose drawn records
     were withdrawn (``gone``) and has nothing now shows a dot saying so
-    (``destination_withdrawn``). The steps' proven records are checked
+    (``destination_withdrawn``), and keeps it as long as it has nothing: a withdrawal decides a step several times. The steps' proven records are checked
     against their originals in one pass. With ``only``, just those
     ``(canvas, anchor, direction)``. More steps than ``limit`` are left to
     the background refresh. Returns how many automatic steps it
@@ -2319,6 +2327,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         mark_stale(case_id)
         refresh_later(case_id)
         return 0
+    emptied = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
+        "select canvas_id,anchor_id,direction from trace_pending where case_id=? and reason='destination_withdrawn'", [case_id])}
     removals = {}
 
     def removed_on(canvas_id):
@@ -2359,7 +2369,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
                 and all(paid.get(flow) == account for flow in drawn)):
             record(case_id, canvas_id, anchor_id, direction, decision, [{"id": flow} for flow in drawn])
             continue
-        if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])) and not automatic:
+        if decision["status"] == "none" and not automatic and (gone & set(drawn) or (canvas_id, anchor_id, direction) in emptied):
             decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         elif automatic and decision["status"] == "none" and not decision.get("rule"):
             # Why an automatic step went is named, never the bare status (Mid 1 of the review of 88545dc).

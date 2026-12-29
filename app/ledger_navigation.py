@@ -1,4 +1,5 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
+from collections import defaultdict
 from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
@@ -6,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, wraps
 from itertools import groupby
 import operator
+import re
 from typing import NamedTuple
 
 from . import account_keys, counterparty, db, event_resolution, principal_ledger, scoped_flows, time_precision, transaction_time
@@ -38,6 +40,8 @@ LIMITED = "limited"
 RETAINED = "retained_until"
 # An equal amount or sum whose share of the anchor the balances bound short of the whole, and one they cannot check.
 SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
+# A payment of the step was, or may have been, sent back (``returned``): the way of the money is open.
+RETURNED = "payment_returned"
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -368,9 +372,102 @@ def proven(case_id, account, anchor, direction):
     answered instead (``retained_until``): the whole amount was still in the
     account then, whatever later debits it may have funded. ``candidates``
     are the records the rule considered.
+
+    A payment that was sent back is no destination: the trace goes on from its return (``_past_returns``).
     """
     with one_reading():
-        return _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
+        decision = _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
+        return _past_returns(case_id, account, anchor, decision) if direction == "target" else decision
+
+
+_RETURN_WORDS = re.compile("退汇|退回|退票|退款|退货|返还|冲正|冲销|撤销|撤消|抹账|拒付")
+_NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?![0-9A-Za-z])")
+
+
+def returns(case_id, account):
+    """The receipts of the account whose own text says that money came back. They count as any receipt does: the text
+    decides no amount, only where a trace goes on."""
+    return [dict(row) for row in _of_case("returns", case_id, lambda: _returns_of(case_id)).get(account, ())]
+
+
+def _returns_of(case_id):
+    """{account: its returns by time}. No projection changes a record's text, so the few that say it are found among the
+    records as stored, and only those are read as they count."""
+    ids = [row["id"] for row in db.q_raw("select id from flows where case_id=? and regexp_matches(coalesce(summary,''),?)",
+                                         [case_id, _RETURN_WORDS.pattern])]
+    found = defaultdict(list)
+    for row in db.q_raw("select * from effective_flows_among(?,?) order by trade_time,id", [case_id, ids]) if ids else ():
+        if row["trade_time"] is not None and row["payee_account"] and row["self_account"] == row["payee_account"] != row["payer_account"]:
+            found[row["payee_account"]].append(row)
+    return dict(found)
+
+
+def _returned(case_id, account, payments):
+    """{payment: its return, or None where one only may be}. The return names the payment's own number, which no other
+    payment of the account has, and gives back its whole amount, from the same party where both rows name one. One
+    without such a number that fits otherwise proves nothing, nor does a number beside another amount or party."""
+    found = {}
+    for paid in db.q_raw("select * from effective_flows_among(?,?) order by id", [case_id, sorted({int(row["id"]) for row in payments})]):
+        if paid["trade_time"] is None:
+            continue
+        number = (paid.get("trade_no") or "").strip()
+        for back in returns(case_id, account):
+            if back["trade_time"] < paid["trade_time"] or back["id"] == paid["id"] or back["currency"] != paid["currency"]:
+                continue
+            numbers = {text for text in _NUMBER_IN_TEXT.findall(back["summary"]) if len(text) >= 6}
+            fits = back["amount"] == paid["amount"]
+            party = not back["payer_account"] or not paid["payee_account"] or back["payer_account"] == paid["payee_account"]
+            if len(number) >= 6 and number in numbers:
+                alone = db.q_raw(f"""select count(*) n from {_flows(case_id, account)} where case_id=? and payer_account=?
+                    and self_account=? and trim(trade_no)=?""", [case_id, account, account, number])[0]["n"] == 1
+                named = [other for other in returns(case_id, account) if number in _NUMBER_IN_TEXT.findall(other["summary"])]
+                found[int(paid["id"])] = back if fits and party and alone and len(named) == 1 and back["trade_time"] > paid["trade_time"] else None
+                break
+            if fits and party and back["payer_account"] and not numbers:
+                found.setdefault(int(paid["id"]), None)
+    return found
+
+
+def _past_returns(case_id, account, anchor, decision):
+    """The decision past a payment that was sent back whole: that of the return, ``_from`` which it is read. The money of
+    the receipt is then the money of the return, so only a payment that is the whole receipt is passed. Any other
+    payment sent back leaves the step open. So does one that only may have been, where a line would be drawn to it. What the
+    balances say of its share is so either way: it left the account, whatever came back later."""
+    considered = decision["rows"] or decision["candidates"]
+    back = _returned(case_id, account, considered) if considered and returns(case_id, account) else {}
+    if not back:
+        return decision
+    if decision["status"] == "pending" and not any(back.values()):
+        return decision
+    [first, *more] = considered
+    again = back.get(int(first["id"]))
+    if decision["status"] == "proven" and not more and again and Decimal(str(first["amount"])) == Decimal(str(anchor["amount"])):
+        return {"_from": again, **proven(case_id, account, again, "target")}
+    return {"status": "pending", "rule": RETURNED, "rows": [], "candidates": considered}
+
+
+def may_be_returned(case_id, account, payments):
+    """Whether a payment of these was sent back or may have been: no line is drawn to it then."""
+    return bool(returns(case_id, account) and _returned(case_id, account, payments))
+
+
+def return_note(case_id, account, payments):
+    """What a range says beside it where money of a payment may have come back: a return without a number, of the same
+    party and amount, with no other payment of that amount to that party before it that it could belong to."""
+    if not (later := returns(case_id, account)):
+        return ""
+    paid = db.q_raw("select * from effective_flows_among(?,?) order by trade_time,id", [case_id, sorted({int(row["id"]) for row in payments})])
+    found = 0
+    for row in paid:
+        if row["trade_time"] is None or not row["payee_account"]:
+            continue
+        back = next((back for back in later if back["trade_time"] > row["trade_time"] and back["payer_account"] == row["payee_account"]
+                     and back["amount"] == row["amount"] and back["currency"] == row["currency"]
+                     and not any(len(text) >= 6 for text in _NUMBER_IN_TEXT.findall(back["summary"]))), None)
+        found += bool(back) and db.q_raw(f"""select count(*) n from {_flows(case_id, account)} where case_id=? and self_account=? and payer_account=?
+            and payee_account=? and amount=? and currency=? and trade_time<=?""",
+            [case_id, account, account, row["payee_account"], row["amount"], row["currency"], back["trade_time"]])[0]["n"] == 1
+    return f"其中{found}笔支出之后有同一对方的同额退款入账，可能是退回，待核。" if found else ""
 
 
 def _by_balances(case_id, account, anchor, decision, direction):
@@ -585,14 +682,24 @@ def _proven(case_id, account, anchor, direction):
     mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
     own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
+    # The printed order is no evidence where the balances printed beside it contradict it. The balances of the closed
+    # ledger then place the records, as they do those no source orders.
+    beside = [row for row in today if _overlap(anchor_span, _clock_span(row, dated, minutes))]
+    misprinted = bool(own) and _misprinted(case_id, account, ledger, own, anchor_span)
+
+    @lru_cache(maxsize=None)
+    def book():
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in beside)]
+        return None if before else _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *beside])
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
         if _overlap(anchor_span, _clock_span(row, dated, minutes)):
-            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
-            if pair is None:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own and not misprinted else None
+            side = ("before" if pair[0]["id"] == str(row["id"]) else "after") if pair else book() and book().order(int(row["id"]), int(anchor["id"]))
+            if side not in ("before", "after"):
                 unplaced.append(row)
-            elif (pair[0]["id"] == str(row["id"])) == before:
+            elif (side == "before") == before:
                 placed.append(row)
         elif (clock < at) if before else (clock > at):
             placed.append(row)
@@ -686,6 +793,36 @@ def _proven(case_id, account, anchor, direction):
     return next((item for item in decisions if item.get("_currency_break")), decisions[0])
 
 
+def _misprinted(case_id, account, ledger, own, span):
+    """Whether the records that may share the anchor's time run on from the balance before them, but not in the order
+    their source prints them: a payment listed above the receipt it was paid from, where only days are written.
+
+    A printed run is taken for posting order because its balances run on inside it. Upside down it may do so too (out
+    to 0, in 100 to 100), and only the balance before it says that nothing was there to pay from."""
+    from . import balance_chain
+    low, high = datetime.combine(span[0].date(), time.min), datetime.combine(span[1].date(), time.max)
+    rows = {int(row["id"]): row for row in [*ledger.records("any", ">=", low, until=high, full=True), own]}
+    dated, minutes = _dated(case_id, list(rows.values())), _minutes(case_id, list(rows.values()))
+    beside = [key for key, row in rows.items() if _overlap(span, _clock_span(row, dated, minutes))]
+    clocks, known = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
+    if not (place := bisect_left(clocks, low)):
+        return False
+    held = {row["balance"] for row in known[bisect_left(clocks, clocks[place - 1]):place]}
+    moves = {row["id"]: row for row in db.q_raw("select id,payee_account,amount,balance from effective_flows_among(?,?)", [case_id, beside])}
+    if None in held or len(moves) != len(beside) or any(row["balance"] is None for row in moves.values()):
+        return False
+    steps = [(row["id"], row["balance"] - (row["amount"] if row["payee_account"] == account else -row["amount"]), row["balance"])
+             for row in moves.values()]
+    printed = principal_ledger.source_order([{"id": str(key)} for key in beside], event_resolution.ledger_metadata(case_id, beside))
+    if printed is None or dict((str(key), found) for key, found, _ in steps)[printed[0]["id"]] in held:
+        return False
+
+    def runs_on(balance, left):
+        return not left or any(found == balance and runs_on(after, left - {item}) for item in left for _, found, after in [steps[item]])
+    # Past a handful of records no order is looked for: the print does not join, and nothing is taken from it.
+    return len(steps) > 8 or any(runs_on(balance, frozenset(range(len(steps)))) for balance in held)
+
+
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
 # [L - 14 h, L + 12 h].
 _AHEAD, _BEHIND = timedelta(hours=14), timedelta(hours=12)
@@ -716,7 +853,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     None: no bound, the own ledger gives none there). Each record is read at what it states: its second
     (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
     clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount.
-    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back."""
+    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back.
+    One the account's own ledger has a record of its own for is none (``_without_own_twin``)."""
     zoned = anchor.get("trade_time_utc") is not None
     if others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
@@ -726,12 +864,56 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
         rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
-    rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
+    rows = [*_without_own_twin(case_id, account, rows, zoned), *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
                      if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     return any((high is None or first <= high) and (low is None or last >= low)
                for _, first, last in _opposing_spans(case_id, rows, zoned))
+
+
+def _without_own_twin(case_id, account, rows, zoned):
+    """Of the other ledgers' records of the account, those its own ledger has no record for.
+
+    Whether the two records are one payment may be open, and stays so: nothing here joins them. But the own ledger
+    already shows a movement of the same two accounts, amount and currency at a time the other record may mean. Read as
+    one, there is nothing more to it. Read as two, the own ledger lacks a payment, which balances that run on from row to
+    row do not leave room for. Either way the own balances say the same, and the steps ask them. Each own record
+    answers for one record only, and none that is already joined with another ledger's."""
+    timed = [row for row in rows if row["stamp"] is not None]
+    if not timed:
+        return rows
+    others = {row["id"]: row for row in db.q_raw(
+        "select id,payer_account,payee_account,amount,currency from effective_flows_among(?,?)", [case_id, sorted(row["id"] for row in timed)])}
+
+    ends = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
+    asked = {ends(row) for row in others.values() if row["payer_account"] and row["payee_account"]}
+    # Only the own records that could answer are read, and only their joins: a large account has many of either.
+    own = [row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.amount,f.currency,f.trade_time,f.trade_time_utc
+        from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.trade_time is not null and f.balance is not null
+          and f.payer_account is distinct from f.payee_account and not {counterparty.SQL_REPEATED_IN_LEDGER.format("f")}
+          and f.amount in (select cast(unnest(?::varchar[]) as decimal(38,8)))""",
+        [case_id, account, sorted({str(key[2]) for key in asked})]) if ends(row) in asked and (row["trade_time_utc"] is not None) == zoned] if asked else []
+    joined = {row["mine"] for table, key, confirmed in (("fact_fold_members", "kept_id", "true"), ("event_members", "event_id", "status='confirmed'"))
+              for row in db.q_raw(f"""with mine as (select flow_id,{key} from {table}
+                      where case_id=? and flow_id in (select unnest(?::bigint[])) and {confirmed})
+                  select distinct mine.flow_id mine from mine join (select * from {table} where case_id=? and {confirmed}) other using({key})
+                  join flows t on t.case_id=? and t.id=other.flow_id where coalesce(t.self_account,'')<>?""",
+                                  [case_id, [row["id"] for row in own], case_id, case_id, account])} if own else set()
+    dated, minutes, held = _dated(case_id, own), _minutes(case_id, own), defaultdict(list)
+    for row in own:
+        if row["id"] not in joined:
+            held[ends(row)].append((*_clock_span(row, dated, minutes), row["id"]))
+    taken, twins = set(), set()
+    spans = {int(key): (first, last) for key, first, last in _opposing_spans(case_id, timed, zoned)}
+    for row in sorted(timed, key=lambda row: (spans[int(row["id"])][1], int(row["id"]))):
+        first, last = spans[int(row["id"])]
+        other = others.get(row["id"])
+        if mine := next((key for low, high, key in sorted(held.get(ends(other), ())) if key not in taken and low <= last and high >= first)
+                        if other else (), None):
+            taken.add(mine)
+            twins.add(row["id"])
+    return [row for row in rows if row["id"] not in twins]
 
 
 def _unsettled_moves(case_id, account, currency):
@@ -769,7 +951,8 @@ def group_competition(case_id, account, observations):
     dated, minutes = _dated(case_id, observations), _minutes(case_id, observations)
     spans = {str(row["id"]): _clock_span(row, dated, minutes) for row in observations}
     low, high = min(x for x, _ in spans.values()), max(y for _, y in spans.values())
-    rows = [*_other_ledger_rows(case_id, account, anchor, low, high, [], None),
+    rows = [*_without_own_twin(case_id, account, _other_ledger_rows(case_id, account, anchor, low, high, [], None),
+                               anchor.get("trade_time_utc") is not None),
             *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
@@ -901,7 +1084,8 @@ def _retained_until(ledger, anchor_span):
     anchor and before that debit is a credit, a transfer between two numbers of the account included, and
     leaves at least the anchor's amount. The ledger chains by its balances from the record before the
     anchor, or the anchor itself (closed_from), to the one after the debit, in posting order
-    (balance_chain.closed_rows) or in the order of its times (closed_by_time)."""
+    (balance_chain.closed_rows; to the debit itself where the ledger ends with it) or in the order of its times
+    (closed_by_time)."""
     from . import balance_chain
     anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
     amount = Decimal(anchor["amount"])
@@ -943,9 +1127,116 @@ def _retained_until(ledger, anchor_span):
     # Either order will do; the times are the quicker one to read.
     rebuilt = _once("rebuilt", dict)
     if not (closed_from(case_id, (account, ledger.currency), anchor["id"], *span, index, rebuilt)
-            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span)) and not told_by_balances(case_id, account, rows)):
+            or (rows := balance_chain.closed_rows(case_id, account, ledger.currency, *span, after=bisect_right(clocks, end) < len(own),
+                                                  opening=anchor["id"])) and not told_by_balances(case_id, account, rows)):
         return None
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
+
+
+def later_shares(case_id, account, anchor):
+    """What the balances prove of the payments after a receipt that was still there whole (``RETAINED``): for each, up to
+    the one that empties the account, the least and most of it that can be the receipt's. A reading for the detail, made
+    when it is shown: it draws nothing, decides nothing and is never stored. None where the ledger does not close over
+    the whole stretch, a payment in it was sent back, or anything else may have moved money there unseen."""
+    with one_reading():
+        return _later_shares(case_id, account, anchor)
+
+
+# How many payments after the receipt are listed, and the shorter stretches asked for where the longer does not close:
+# a payment's share depends on the rows before it alone, so a doubt further on takes nothing from it.
+_LATER_PAYMENTS = 30, 10, 3, 1
+
+
+def _later_shares(case_id, account, anchor):
+    from . import principal, principal_ledger
+    anchor, known = own_record(case_id, account, anchor)
+    currency, own_id = anchor.get("currency") or "", int(anchor["id"])
+    if not known or anchor.get("self_account") != account or anchor.get("balance") is None:
+        return None
+    clocks, own = _once(("own", case_id, account, currency), lambda: _own_ledger(case_id, account, currency))
+    first = next((place for place, row in enumerate(own) if row["id"] == own_id), None)
+    if first is None:
+        return None
+    debits = []
+    for place in range(first + 1, min(len(own), first + PROOF_WINDOW)):
+        if own[place]["balance"] is None:
+            break
+        if own[place]["payer_account"] == account != own[place]["payee_account"]:
+            debits.append(place)
+            if own[place]["balance"] == 0 or len(debits) == _LATER_PAYMENTS[0]:
+                break
+    rows = next((rows for count in dict.fromkeys(min(most, len(debits)) for most in _LATER_PAYMENTS)
+                 if count and (rows := _closed_after(case_id, account, currency, anchor, clocks, own, first, debits[count - 1]))), None)
+    if not rows:
+        return None
+    paid = [row for row in rows if row["payer_account"] == account]
+    if not paid or returns(case_id, account) and any(_returned(case_id, account, paid).values()):
+        return None
+    try:
+        entries = [{"id": str(row["id"]), "direction": "in" if row["payee_account"] == account else "out",
+                    "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])} for row in rows]
+        amount = entries[0]["amount"]
+        shares = principal.allocate_ledger(entries[0]["post_balance"] - amount, entries, {str(own_id)}, [str(row["id"]) for row in paid])
+    except (TypeError, ValueError):
+        return None
+    if shares["status"] != "ok":
+        return None
+    # At most the least the account held since can still be there of the receipt; the rest of it was paid.
+    least = amount - min(amount, *(entry["post_balance"] for entry in entries))
+    printed = {row["id"]: row["source_row"] for row in db.q_raw("""select s.flow_id id,min(r.source_row) source_row from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) group by s.flow_id""", [case_id, [row["id"] for row in paid]])}
+    money, grade = principal_ledger.money, BALANCE_PARTIAL if least else "balance_range"
+    return {"row_ids": [share["id"] for share in shares["targets"]], "proof": {
+        "grade": grade, "score": GRADE_SCORES.get(grade, 0), "certain": money(least) if least else None, "basis": "balance_range",
+        "lower": money(least), "upper": money(min(amount, sum(share["amount"] for share in shares["targets"]))),
+        "total": money(sum(share["amount"] for share in shares["targets"])), "currency": currency,
+        "sentence": (f"按账面余额，之后的{len(paid)}笔支出中，合计至少{_figure(least, currency)}来自本笔入账。" if least else
+                    "原有余额或其他入账也够支付之后的支出，本笔没有可确定的最低份额。") + return_note(case_id, account, paid),
+        "allocations": [{"flow_id": share["id"], "lower": money(share["min"]), "upper": money(share["max"]),
+                         "source_row": printed.get(int(share["id"]))} for share in shares["targets"]]}}
+
+
+def _closed_after(case_id, account, currency, anchor, clocks, own, first, last):
+    """The records of the ledger from the anchor (place ``first`` in ``own``) to the payment at ``last`` in posting order,
+    where nothing is missing among them and nothing else may have moved money there unseen, else None."""
+    from . import balance_chain, ledger_sequences
+    own_id, end = own[first]["id"], own[last]["id"]
+    span, low, high = (own[first]["trade_time"], own[last]["trade_time"]), clocks[first], clocks[last]
+    if (len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in own[first:last + 1]}) != 1
+            or _dated(case_id, own[first:last + 1]) or unposted_may_cancel(case_id, account, currency, low, high)
+            or undone_between(case_id, account, currency, low, high)
+            or _other_ledgers_between(case_id, account, anchor, low, high, [own_id])):
+        return None
+    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=bisect_right(clocks, high) < len(own), opening=own_id)
+    if not rows:
+        # No file orders them all: the balances of the whole ledger may, one record right after the other.
+        key, index, kept = (account, currency), _movements(case_id, (account, currency)), _once("rebuilt", dict)
+        if not closed_from(case_id, key, own_id, *span, index, kept) or not (ledger := balance_chain.rebuilt_ledger(case_id, key, index, kept)):
+            return None
+        after = {proof.prior: row_id for row_id, proof in ledger.proofs.items() if proof.verdict == ledger_sequences.ONLY}
+        order = [own_id]
+        while order[-1] != end and order[-1] in after and len(order) <= PROOF_WINDOW:
+            order.append(after[order[-1]])
+        within = {row["id"]: row for row in own[first:last + 1]}
+        # All of the stretch is in it, a record of the last one's second beside.
+        if order[-1] != end or not {row_id for row_id, row in within.items() if low < transaction_time.clock(row) < high} <= set(order) <= set(within):
+            return None
+        found = {row["id"]: row for row in db.q_raw("select * from effective_flows_among(?,?)", [case_id, order])}
+        rows = [found[row_id] for row_id in order if row_id in found]
+        from .services.decisions import trace_route
+        if (len(rows) != len(order) or balance_chain.off_chain(case_id, order) or principal_ledger.source_currency_gaps(case_id, account, order)
+                or not trace_route._declared_in_order(case_id, order)):
+            return None
+    if told_by_balances(case_id, account, rows):
+        return None
+    ids = [int(row["id"]) for row in rows]
+    if own_id not in ids or end not in ids:
+        return None
+    rows = rows[ids.index(own_id):ids.index(end) + 1]
+    if any((row["payee_account"] == account) == (row["payer_account"] == account) for row in rows):
+        return None
+    return rows
 
 
 def _retained_among_credits(ledger, anchor_span, day, day_end):
@@ -1322,14 +1613,38 @@ def balances_close(case_id, account, currency, rows, start, end, others=None):
     return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
 
 
+# A whole number and which of several under it: "6222000011112222_1". Its digits before the mark are read with the others'.
+_NUMBERED_WITHIN = re.compile(f"[0-9]{{{account_keys.FULL_DIGITS},}}[_-][0-9]{{1,2}}")
+
+
+def _declared_under(case_id):
+    """{subaccount: the numbers of the account it is declared under, and of those above that one}. One declared under
+    itself is an account of its own. None is given for one declared under two, or under one nothing is known above of."""
+    above = {row["entity_id"]: row for row in db.q_raw("""select e.entity_id,e.kind,e.account_number number,
+        json_extract_string(e.details_json,'$.parent_entity_id') parent from resolution_entities e where e.case_id=?""", [case_id])}
+    found = {}
+    for entity, row in above.items():
+        numbers, seen = [], set()
+        while row["kind"] == "subaccount" and row["parent"] in above and row["entity_id"] not in seen:
+            seen.add(row["entity_id"])
+            top = row["parent"] == row["entity_id"]
+            row = above[row["parent"]]
+            numbers.append(row["number"] or "")
+            if top or row["kind"] == "account":
+                found[entity] = tuple(numbers)
+                break
+    return found
+
+
 def unsettled_may_be(case_id, account, entries):
     """Whether posted rows whose own account is not settled may be of this account, one answer an entry: True for one of
     it, or of one it shares a number with, that writes a part of its number, or that may be one book with it; None for
     one that does not say whose it is; else False.
 
     ``entries``: the entity of the row, its kind, and how the row was read and what numbers it writes. An account number
-    written whole is another account's unless the case ties the two. A card alone, or a number not known to be an
-    account's, is nobody's yet."""
+    written whole is another account's unless the case ties the two. So is a subaccount's own whole number, where a source
+    declares whose it is and that account is written whole and is another one (``_declared_under``). A card alone, or a
+    number not known to be an account's, is nobody's yet."""
     if not entries:
         return []
     numbers = maybe_one(case_id, own_numbers(case_id, account))
@@ -1344,7 +1659,8 @@ def unsettled_may_be(case_id, account, entries):
         if _written_in(number, numbers):
             return True
         if (not number.strip("-—–/\\ ") or number.startswith("fte_")  # The program's own key of an entity.
-                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS):
+                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS
+                or _NUMBERED_WITHIN.fullmatch(number)):
             return False
         ending = re.search(r"([0-9]{3,})[^0-9]*$", number)  # The last digits, however the others are left out.
         if ending and any(whole.endswith(ending[1]) for whole in numbers):
@@ -1360,7 +1676,11 @@ def unsettled_may_be(case_id, account, entries):
     def answer(entry):
         if (tie := tied(entry["entity_id"], entry["account"], entry["card"], entry["own"])) is not False:
             return tie
-        stated = (entry["kind"] == "account" and entry["state"] in ("conflict", "unscoped", "resolved")
+        above = _of_case("declared under", case_id, lambda: _declared_under(case_id)).get(entry["entity_id"], ()) \
+            if entry["kind"] == "subaccount" else ()
+        stated = ((entry["kind"] == "account" or bool(above) and all(
+                      _whole(number) and len(number) >= account_keys.FULL_DIGITS and fits(number) is False for number in above))
+                  and entry["state"] in ("conflict", "unscoped", "resolved")
                   and entry["reason"] != "mixed_identifier_undetermined" and _whole(entry["account"] or ""))
         return False if stated and _whole(account) else None
 
@@ -2023,7 +2343,9 @@ def proof(case_id, account, anchor, decision, direction):
     The decision itself is unchanged, and the grade is never stored.
     """
     with db.read_lock():
-        return _proof(case_id, account, anchor, decision, direction)
+        past = decision.get("_from")
+        graded = _proof(case_id, account, past or anchor, decision, direction)
+        return {**graded, "sentence": "先付出的一笔已按原流水号核对为退回，退回后：" + graded["sentence"]} if past and graded else graded
 
 
 def _proof(case_id, account, anchor, decision, direction):
@@ -2073,7 +2395,9 @@ def _proof(case_id, account, anchor, decision, direction):
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
-    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    # A credit that opens the ledger states by its own balance what was there before it.
+    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False,
+                                     opening=None if before else own_id)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
@@ -2094,9 +2418,10 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     entries = [{"id": str(row["id"]), "direction": "in" if amount > 0 else "out", "amount": abs(amount),
                 "post_balance": balance} for row, amount, balance in zip(rows, signed, balances)]
-    # The earlier neighbour's balance opens the interval.
-    opening, entries = balances[0], entries[1:]
-    places = sorted(position[key] - 1 for key in chosen)
+    # The earlier neighbour's balance opens the interval, or what the ledger's first record found.
+    neighbour = 0 if not before and position[own_id] == 0 else 1
+    opening, entries = balances[0] - (0 if neighbour else signed[0]), entries[neighbour:]
+    places = sorted(position[key] - neighbour for key in chosen)
     # The chosen records lie past the anchor (before it, for a source); an anchor reached through a
     # confirmed event may stand elsewhere in its own ledger.
     if any((position[key] > position[int(own["id"])]) == before for key in chosen):

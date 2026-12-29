@@ -81,7 +81,7 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     ``PENDING_FIELD`` detail, the same in both import passes, and read back
     the same way at analysis. Streams are keyed by ``(account_key, currency)``;
     ``account_key`` uses its own constant, not POLICY.
-``closed_rows(case_id, account, currency, start, end, *, after=True)``, ``closed_span(...)``, ``closed_spans(case_id, spans)``
+``closed_rows(case_id, account, currency, start, end, *, after=True, opening=None)``, ``closed_span(...)``, ``closed_spans(case_id, spans)``
     One own ledger's records from start to end, with the records at the
     nearest time before (and after) them, in posting order when they lie in one closed
     segment at consecutive positions, else None; closed_span tells whether
@@ -731,7 +731,7 @@ def ledger_evidence(case_id, flow_ids):
 
 
 
-def closed_rows(case_id, account, currency, start, end, *, after=True):
+def closed_rows(case_id, account, currency, start, end, *, after=True, opening=None):
     """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
     there, else None (P0-M; T-A).
 
@@ -745,9 +745,31 @@ def closed_rows(case_id, account, currency, start, end, *, after=True):
     pending row, a segment start or end inside the interval, or records of
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
-    with the earlier neighbour first; read-only."""
-    found = _span_rows(case_id, account, currency, start, end, after)
-    return None if found is None else _closed(found, ledger_evidence(case_id, found))
+    with the earlier neighbour first; read-only.
+
+    ``opening``: a record that needs no earlier neighbour where the ledger has none. Its written balance less its amount
+    is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
+    by its original and its balance an ordinary one, since no row before it confirms either (as ``closed_from``)."""
+    found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
+    if found is None:
+        return None
+    if opening is not None:
+        earlier = sum(row["trade_time"] < start for row in found.values())
+        later = sum(row["trade_time"] > end for row in found.values())
+        if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
+            return None
+        if not earlier:
+            rows = _closed(found, ledger_evidence(case_id, found)) if found else None
+            return rows if rows and _opens(case_id, rows[0], int(opening)) else None
+    return _closed(found, ledger_evidence(case_id, found))
+
+
+def _opens(case_id, row, opening):
+    """Whether a ledger's first record says by itself what the account held before it, none of it owed."""
+    moves = _moves(row)
+    return (int(row["id"]) == opening and row["balance"] is not None and len(moves) == 1
+            and Decimal(row["balance"]) - moves[0] >= 0
+            and opening in _written_ways(case_id, [opening])[0] and not off_chain(case_id, [opening]))
 
 
 # Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.

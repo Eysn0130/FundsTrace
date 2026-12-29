@@ -193,7 +193,7 @@ _PAIR_TRACE = {
                    "counts_unequal", "lone_nearby", "both_ledgers_broken", "counter_records", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
                    "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
                    "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
-                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown", "balance_share", "equal_sum_alone",
+                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown", "balance_share", "equal_sum_alone", "payment_returned",
                    "destination_withdrawn", "judgment_record_gone",
                    # A unit the user overturned, or whose calibration was withdrawn, writes nothing.
                    "assessed_paused", "assessed_withdrawn"},
