@@ -12,7 +12,7 @@ PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
 WAYS = {"说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
 
 
-def sheet(columns, title="合成银行 账号：6200000000000000001"):
+def sheet(columns, title="合成银行 账户明细 户名：合成乙 账号：6200000000000000001"):
     found = {1: {1: title}, **rows({"对方户名": lambda *_: "合成甲", **columns}, head=2)}
     found[2][1] = "交易日期"
     return found
