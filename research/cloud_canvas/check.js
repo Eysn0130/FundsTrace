@@ -68,8 +68,10 @@ window.clarity = () => {
 
 // Compare all model geometry, independent of G6 auto-generated item IDs.
 window.sceneDigest = async (capture=false) => {
+  const ordered = (_,x) => x && typeof x==='object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])) : x;
   const hash = async rows => {
-    const bytes = new TextEncoder().encode(JSON.stringify(rows));
+    const bytes = new TextEncoder().encode(JSON.stringify(rows,ordered));
     const digest = await crypto.subtle.digest('SHA-256',bytes);
     return Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('');
   };
@@ -80,6 +82,10 @@ window.sceneDigest = async (capture=false) => {
       m.style,m.labelCfg?.style];
   }).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
   if (capture) return JSON.stringify([rows(g.getNodes()),rows(g.getEdges())]);
-  return {nodeHash:await hash(rows(g.getNodes())),edgeHash:await hash(rows(g.getEdges())),
+  const canvas=g.get('canvas').get('el');
+  const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+  const bytes=await crypto.subtle.digest('SHA-256',pixels.data);
+  const bitmap=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  return {bitmap,nodeHash:await hash(rows(g.getNodes())),edgeHash:await hash(rows(g.getEdges())),
     camera:g.get('group').getMatrix()};
 };

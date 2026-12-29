@@ -173,6 +173,7 @@ def run(args):
                     path=Path(args.capture+str(i)+'.json')
                     assert path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
                     path.write_text(page.evaluate('sceneDigest(true)'))
+                    path.with_suffix(".visual").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
                     page.locator('#graphContainer').screenshot(path=path.with_suffix('.png'))
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))

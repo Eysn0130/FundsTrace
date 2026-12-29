@@ -2,7 +2,7 @@
 // Injected only in the isolated browser. Timers are inclusive and may nest.
 window.lab = (() => {
   const now = () => performance.now();
-  let times, gaps, start, last, active, down, initial, query, frame, protocol, hitMs;
+  let events=[], times, gaps, start, last, active, down, initial, query, frame, protocol, hitMs;
   const record = (key, elapsed) => {
     if (active) times[key] = (times[key] || 0) + elapsed;
   };
@@ -33,6 +33,14 @@ window.lab = (() => {
     window[group] = Object.freeze(copy);
   }
   function install() {
+    if (PerformanceObserver.supportedEntryTypes.includes('event')) {
+      new PerformanceObserver(list=>{
+        for (const event of list.getEntries()) {
+          if (active && event.interactionId) events.push({name:event.name,duration:event.duration,
+            queued:event.processingStart-event.startTime,handler:event.processingEnd-event.processingStart});
+        }
+      }).observe({type:'event',durationThreshold:16});
+    }
     window.lab.reference ??= FundsGraphView.createIndex;
     if (G6.version !== '4.8.19') throw Error('unexpected renderer');
     wrap('FundsGraphView',['createIndex']);
@@ -64,7 +72,7 @@ window.lab = (() => {
     initial = state.lastGraph;
     start = down = query = null;
     protocol = 'json';
-    gaps = [];
+    gaps = []; events=[];
     times = {};
     last = now();
     active = true;
@@ -97,7 +105,9 @@ window.lab = (() => {
     const net = performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/graph?'))
       .map(e=>({ttfb:e.responseStart-e.requestStart,body:e.responseEnd-e.responseStart,bytes:e.encodedBodySize}));
     return {queryMs:ready-query, editMs:ready-start, inputMs:down[1]-down[0],
-      hitMs, protocol, times, net, worstMs:Math.max(...gaps),frames:gaps.length,
+      events,hitMs,protocol,times,net,
+      frame95:gaps.slice().sort((a,b)=>a-b)[Math.ceil(.95*gaps.length)-1],
+      over50:gaps.filter(t=>t>50).length, worstMs:Math.max(...gaps),frames:gaps.length,
       heap:performance.memory?.usedJSHeapSize, zoom:g.getZoom()};
   }
   function settled(id, included) {

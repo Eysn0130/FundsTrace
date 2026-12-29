@@ -35,6 +35,11 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     const epoch=(stats.epoch+1)>>>0 || 1;
     input.set([prev?.epoch||0,epoch,n,m]);
     const nodes=new Set(), edges=new Set(), keys=[];
+    // Frame accounts are shallow editable copies in app.js. Use the immutable
+    // backing row as a hint only. Every model is still checked and rebound.
+    const frame=typeof graphFrames==='undefined'?null:graphFrames.get(data);
+    const backing=frame?new Map():null;
+    let accountOrdinal=0;
     for (const node of data.nodes) {
       const id=node.account;
       if (typeof id!=='string' || nodeById.has(id)) throw Error('ambiguous node');
@@ -42,7 +47,10 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       nodeById.set(id,node);
       nodeIds.add(id);
       if (node.is_main===1 || node.data?.is_main===1) mainNodeIds.add(id);
-      const dirty=!prev || !same(prev.idx.nodeById.get(id),node);
+      const row=frame?.nodes[accountOrdinal++];
+      if (backing) backing.set(id,row);
+      const dirty=!prev || (row ? prev.backing?.get(id)!==row :
+        !same(prev.idx.nodeById.get(id),node));
       input[4+slots.get(id)]=Number(dirty);
       if (dirty) nodes.add(id);
     }
@@ -90,7 +98,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       prev.data.membership_digest!==data.membership_digest && result[2]===0 &&
       prev.idx.edgeKeys.size===m && prev.idx===state.graphView.fullIndex;
     if (reusable) plans.set(data,{context,idx,nodes,edges});
-    last={slots,context,idx,epoch,data};
+    last={slots,context,idx,epoch,data,backing};
     Object.assign(stats,{epoch,updates:stats.updates+1,dirtyNodes:nodes.size,
       dirtyEdges:edges.size,rebuilt:result[3],removed:result[2],wasmBytes:wasm.memory.buffer.byteLength});
     return idx;

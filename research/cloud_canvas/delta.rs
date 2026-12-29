@@ -1,5 +1,6 @@
 //! Display-only incidence and scene invalidation. No financial values cross
 //! this ABI. Slots are stable within a binding. Edges are directed and unique.
+mod labels;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -37,6 +38,27 @@ impl Index {
             return None;
         }
         let fresh = prior == 0;
+        let triples = input[4 + n..].as_chunks::<3>().0;
+        // A new value or selection can leave every directed endpoint in
+        // place. Validate all slots before reusing even the first list.
+        if !fresh
+            && m == self.pairs.len()
+            && triples
+                .iter()
+                .zip(&self.pairs)
+                .all(|(row, &pair)| (row[0], row[1]) == pair && row[2] <= 1)
+        {
+            let dirty = triples
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    (row[2] | flags[row[0] as usize] | flags[row[1] as usize] != 0)
+                        .then_some(i as u32)
+                })
+                .collect();
+            self.epoch = epoch;
+            return Some(self.snapshot(dirty, Vec::new(), 0));
+        }
         let mut touched = vec![fresh; n];
         let mut old_to_new = vec![NONE; self.pairs.len()];
         let mut pairs = Vec::with_capacity(m);
@@ -44,7 +66,7 @@ impl Index {
         let mut dirty = Vec::new();
         let mut removed = Vec::new();
         let mut reordered = false;
-        for (i, row) in input[4 + n..].as_chunks::<3>().0.iter().enumerate() {
+        for (i, row) in triples.iter().enumerate() {
             let (a, b) = (row[0], row[1]);
             if a >= nodes || b >= nodes || row[2] > 1 || lookup.insert((a, b), i as u32).is_some() {
                 return None;
@@ -104,12 +126,21 @@ impl Index {
         self.epoch = epoch;
         self.pairs = pairs;
         self.lookup = lookup;
+        Some(self.snapshot(
+            dirty,
+            removed,
+            touched.iter().filter(|&&v| v).count() as u32,
+        ))
+    }
+
+    fn snapshot(&self, dirty: Vec<u32>, removed: Vec<u32>, rebuilt: u32) -> Vec<u32> {
+        let n = self.incident.len();
         // Output: max degree, dirty count, removed count, rebuilt slots,
         // n+1 offsets, flat incident edge ordinals, dirty then removed ordinals.
         let mut out = vec![0; 4 + n + 1];
         out[1] = dirty.len() as u32;
         out[2] = removed.len() as u32;
-        out[3] = touched.iter().filter(|&&v| v).count() as u32;
+        out[3] = rebuilt;
         for (i, list) in self.incident.iter().enumerate() {
             out[0] = out[0].max(list.len() as u32);
             out[5 + i] = out[4 + i] + list.len() as u32;
@@ -117,7 +148,7 @@ impl Index {
         }
         out.extend(dirty);
         out.extend(removed);
-        Some(out)
+        out
     }
 }
 
