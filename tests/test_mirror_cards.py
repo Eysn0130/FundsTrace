@@ -119,6 +119,33 @@ def test_what_is_not_certain_waits_and_is_counted_as_written(client, make_case, 
     assert _state(client, cid) == ([], count, 1)
 
 
+ELSEWHERE = "7000000000000808"  # An account that has no book here.
+
+
+@pytest.mark.parametrize("members,after", [
+    # The table gives the card to one account without a book and names nobody, or the very holder of the book that prints it.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], (["card"], 1, 0)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (B, "", "合成乙"))], (["card"], 1, 0)),
+    # It names another person than the book's.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成戊己"), (B, "", "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"), (B, "", "张三"))], ([], 2, 1)),
+    # It gives the card to two others.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""), (SHOP, CB, ""))], ([], 2, 1)),
+    # The account it names has a book here, without this receipt.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(ELSEWHERE, ""), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # Another book prints the card as well.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(D, CB), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # The receipt's own row prints no card, only another row of its book does.
+    ([_book(A, CA, PAID), _book(B, CB, (*GOT, {"交易卡号": ""})), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # Two payments may be the one receipt's.
+    ([_book(A, CA, PAID, ("10:00:30", *PAID[1:])), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 3, 1)),
+], ids=["no-name", "same-holder", "two-names", "longer-name", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
+def test_a_card_the_table_gives_to_an_account_without_a_book_is_the_only_book_that_prints_it(client, make_case, members, after):
+    assert _state(client, cid := _case(client, make_case, *members)) == after
+    # The table read first or last says the same.
+    assert _state(client, _case(client, lambda name: make_case(name + " again"), *members[::-1])) == after
+
+
 def test_only_this_payment_is_read_as_the_account(client, make_case):
     """Another payment to a card of two accounts, with no receipt, stays with the card."""
     cid = _case(client, make_case, _book(A, CA, PAID, ("2041-03-25 10:00:00", "出", CB, "70.00")), _book(B, "", GOT), SEVERAL)

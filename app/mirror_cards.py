@@ -773,12 +773,26 @@ class _Step:
             return True
         stated = self.links.declared.get(row["card"], set())
         shown = {card for card in map(_whole, other["own_cards"] or ()) if card and card != _whole(other["raw_self_account"])}
-        if stated and account not in stated or row["other"] in self.links.own or shown and row["card"] not in shown:
+        if row["other"] in self.links.own or shown and row["card"] not in shown:
             return None
+        if stated and account not in stated:
+            return True if row["card"] in shown and self._printed_here(row["card"], account, stated) else None
         if shown:
             return True
         return all(holder in self.extents and self.extents[holder][0] <= row["clock"] <= self.extents[holder][1]
                    for holder in stated - {account, row["self_account"]})
+
+    def _printed_here(self, card, account, stated):
+        """Whether a card the account table gives to one other account is shown to be this book's all the same (v66), as _printed
+        has it for rows of one bank number: this book alone prints it, no other lists it, and the table's account has no book
+        here. Where the table names its holder, the book must be known to be that person's: a holder nobody knows may be
+        another one, and then the card is told of two people."""
+        holders = _holders({name for one in stated for name in self.links.names[one]})
+        ours = _holders(self.names[account] | self.links.holders(account))
+        return (len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
+                and self.links.listed.get(card, set()) <= {account}
+                and (not holders or bool(ours)) and not any(
+                    _strange(name, ours) or any(_another_person(name, one) for one in ours) for name in holders))
 
     @staticmethod
     def _one_card(row, other):

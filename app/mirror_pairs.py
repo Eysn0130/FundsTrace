@@ -122,7 +122,9 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_mutual.LATER_RULE).
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
-POLICY = "ledger-mirror-pairs-v64"
+# v66: a card the account table gives to an account without a book here is the card of the book that alone prints it, also where
+# the two rows bear no common bank number (mirror_cards._Step._printed_here); v65 is another change of 0.2.1.
+POLICY = "ledger-mirror-pairs-v66"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
