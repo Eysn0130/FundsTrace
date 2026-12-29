@@ -115,3 +115,9 @@ Rechecked the pinned modern-web-guidance@1.0.2 native dialog, accessibility, scr
 The 501-event and 513-event [edge runs](INTERACTION.md#one-beyond-the-boundary-and-one-beyond-the-native-review-limit) completed 11 event pages and 21 observation pages each. The former verified every source cell and position for all 1002 IDs under the native aggregate review. The latter showed the native 1024-member cap, made no partial aggregate request and still paged all 1026 observations. Both final-pair history sequences passed.
 
 The 501-counterparty browser case started at 14:15 UTC. All 1002 observations were represented by 501 events on 11 pages. Actual original-article visits have begun and are recorded per observation in the isolated temporary log. Keep this measured sequence alone until it finishes. Then exercise the new coincident-label checks, large reader sweep, paired timing, gestures, endurance and regression controls. This checkpoint only updates the verified edge evidence.
+
+## M48 · 2026-12-29 UTC · all node originals
+
+[The live node run](INTERACTION.md#a-visible-original-for-each-of-1002-observations-on-one-node) finished at 16:57 UTC. Each of the 1002 observation IDs opened its actual article through the native review. Checked every ordered cell, file, physical row and DOM entry. Median / p95 / worst through closing were 9350.90 / 12333.63 / 16593.89 ms. The review dominated. The final collected heap was 0.85 MiB above the opening heap. The different final page prevents a leak inference. All 501 incident pairs, both repeated originals, removal, undo, redo and undo passed.
+
+Next exercise negative controls for retired scene updates, unsafe observation tokens on saved camera reads, snapshot and hover invalidation. Then run the new live caption chooser and directed source oracle, the large offline reader sweep, serial matched edits, gestures, memory and focused regressions. No concurrent timed process remains from the source runs.

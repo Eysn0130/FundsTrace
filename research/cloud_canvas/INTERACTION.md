@@ -103,3 +103,34 @@ For 501, the aggregate review contained the exact forward set and no reverse IDs
 The native review limit is 1024 members. At 513 events the interface displayed its refusal and sent zero aggregate review requests. The served paged drawer remained complete, including the observation whose physical row was 1027. The two page-11 actions each removed just the selected pair. The compare-and-set membership and geometry checks passed after remove, undo, redo and final undo. The tests preserved the original exact CNY and EUR totals independently, including the direction and same-valued lower and upper bounds.
 
 Reproduce these four edge checks with `source_lab.py --wasm "$W" --events N --history --align-menu`, using 499, 500, 501, and 513. Add `--all-originals` only to the 501 run in this comparison. The separate node experiment uses `--fan --visit-originals` to activate and verify each visible article.
+
+## A visible original for each of 1002 observations on one node
+
+```bash
+python -B "$R/source_lab.py" --wasm "$W" --events 501 --fan --visit-originals --history --align-menu
+```
+
+The node connected to 501 generated counterparties. Each confirmed event had two source observations. The served graph showed CNY 417.50 and EUR 840.01, each with equal lower and upper bounds. There were 11 event pages and 21 observation pages. Every observation button was activated on the current page. Each visit opened the original in the application's review panel and checked the archive name, member, physical row, ordered response cells and the full rendered article against the pre-import record. All 1002 IDs were distinct and the physical rows covered exactly 2 through 1003. The last page had two entries.
+
+Measurements in milliseconds over all 1002 visits, including controller work, HTTP, content checks and layout. P95 uses nearest rank. The context interval starts before the drawer button click and ends when the correct review is ready. The article interval starts there and includes the second click, verification and two animation frames. The next two rows are cumulative. They share the initial start and cannot be added to those intervals. These are deliberately serial operator checks.
+
+| Interval | Median | P95 | Worst | Slowest ID | CSV row | Page |
+|---|---:|---:|---:|---:|---:|---:|
+| Review ready | 7977.26 | 10502.57 | 14496.77 | 670 | 671 | 13 |
+| From review to original article | 1018.18 | 1442.45 | 3726.57 | 357 | 358 | 10 |
+| Through article presentation | 9017.84 | 11921.68 | 16098.57 | 244 | 245 | 17 |
+| Through close | 9350.90 | 12333.63 | 16593.89 | 244 | 245 | 17 |
+
+The cumulative visit intervals took 9575.0 seconds. The first 100 visits had a median of 9887.46 ms through close. The last 100 had a median of 8903.75 ms. Waiting for the real review dominated. This was a single candidate sequence with an independent fixture, without a paired speed comparison.
+
+| Browser counter | Initial after GC | Highest sampled | After final page before GC | Final after GC |
+|---|---:|---:|---:|---:|
+| Used JS heap, MiB | 23.72 | 25.86 | 25.18 | 24.57 |
+| DOM nodes | 7286 | 10577 | 8387 | 7316 |
+| Event listeners | 916 | 966 | 917 | 917 |
+
+The browser counters were sampled before opening the observation list, at each page boundary and after the final collection. The opening and closing checks requested collection twice each. The independent process observer took 72941 samples. Its longest gap was 467.4 ms. Peaks were 1295.24 MiB summed browser RSS, 499.16 MiB Python runner and service RSS, and 1768.30 MiB simultaneous total. Summed process RSS may count shared pages more than once. Brief peaks between samples remain possible.
+
+After the timed sequence, the 11 relationship pages covered all 501 unique keys with disjoint pairs and complete membership. The last relationship was opened by keyboard. Both articles matched again, giving 1004 successful article checks in total. The native menu then removed that pair, followed by undo, redo and undo. Those two repeat visits and history actions are outside the 1002 timing samples. The retained heap increased by 0.85 MiB, the DOM node count by 30 and the listener count by one. The initial page showed events and the final page showed two observations. These endpoints are distinct browser states and this test alone cannot establish a leak or its absence.
+
+The link checks here compare against the current graph and the synthetic pair declarations. The next control binds both endpoints separately to the imported raw accounts.
