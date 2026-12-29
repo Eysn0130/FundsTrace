@@ -158,9 +158,8 @@ def test_the_pair_folds_wherever_it_stands_in_either_book(client, make_case, car
       for filler in ("SYNFILL999999", "0", "-", "NULL")),
     # Each book numbers its own rows: another number in both stands on rows that are no payment and its receipt.
     ([BEFORE, PAID, AFTER], [GOT, _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "40.00", "SYN-Z006")], []),
-    # Another number, second or amount, an account not written in full, a number that is only the time.
+    # Another number or amount (another second: test_mirror_book_edges.py), an account not written in full, a number that is only the time.
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, balance="43.00", number="SYN-Z105"), SPENT], []),
-    ([BEFORE, PAID, AFTER], [_row(B, A, 1, "2041-03-15 10:00:01", balance="43.00"), SPENT], []),
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, amount="43.01", balance="43.01"), SPENT], []),
     ([BEFORE, PAID, AFTER], [_row(B, A, 1, balance="43.00", account="6222****0001"), SPENT], []),
     ([BEFORE, _row(A, B, -1, balance="957.00", number="20410315100000"), AFTER],

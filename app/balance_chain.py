@@ -963,7 +963,7 @@ def _written_ways(case_id, flow_ids):
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
-                   wide=False, owed=frozenset(), excused=frozenset()):
+                   wide=False, owed=frozenset(), excused=frozenset(), edges=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -980,7 +980,9 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     not written in, and once for all its spans. ``wide``: what another ledger exposes counts as far as the two
     outer records, whose balances carry the chain across all that lies between them, and the clocks' tolerance.
     ``owed``: the ``owed_ledgers``, whose balances rise with a payment out; every other ledger is read as money held.
-    ``excused``: records of other books whose movement the ledger has at another time, as the caller knows."""
+    ``excused``: records of other books whose movement the ledger has at another time, as the caller knows.
+    ``edges``: {place in ``spans``: (records the ledger may begin with, records it may end with)}: where it has no record at all
+    on that side, one of these, alone at its time, does with the balance it states itself."""
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
@@ -1000,10 +1002,13 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         before, first, last, beyond = _around(index_of(key), start, end)
-        if key in undated or before == first or last == beyond:
+        rows, (begins, ends) = ordered[before:beyond], (edges or {}).get(number, ((), ()))
+        if key in undated or not rows or (before == first and not begins) or (last == beyond and not ends):
             continue
-        rows = ordered[before:beyond]
         outer = _runs(rows, reach)
+        if (before == first and (len(outer[0]) > 1 or outer[0][0]["id"] not in begins)
+                or last == beyond and (len(outer[-1]) > 1 or outer[-1][0]["id"] not in ends)):
+            continue
         if _round(outer[0]) or _round(outer[-1]):
             continue
         # The three-day rule has separately verified the two original IDs by
