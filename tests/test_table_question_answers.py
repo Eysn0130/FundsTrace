@@ -133,3 +133,23 @@ def test_one_route_takes_a_direction_and_any_other_field(client, database, make_
     assert upgrade_reread.run_pending()["reread"] == 1
     assert _state(database, case) == turned and [item["value"] for item in import_answers.told(int(case), "colour")] == ["red"]
     assert _say(client, database, case, 5, "colour", None).status_code == 200 and import_answers.told(int(case), "colour") == []
+
+
+def test_a_case_package_holds_a_turned_table_and_the_other_answers(client, database, make_case, monkeypatch):
+    titles, headers, rows, reason = TABLES["a loan's title"]
+    *_, case = _read(client, make_case, titles, headers, rows)
+    monkeypatch.setitem(import_answers.FIELDS, "colour", import_answers.Field(lambda value: value == "red", lambda *place: True))
+    was = _state(database, case)
+    asks = next(row for row, item in was.items() if item[2] == reason)
+    settle(client, database, int(case), _other(was[asks][0]), row=asks)
+    assert _say(client, database, case, 5, "colour", "red").status_code == 200
+    package = client.get(f"/api/cases/{case}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    other = restored.json()["case_id"]
+    assert _state(database, other) == _state(database, case)
+    assert [(item["source_row"], item["value"]) for item in import_answers.told(int(other), "colour")] == [(5, "red")]
+    # A package that states something else there is refused.
+    database.x("update import_records set details_json=json_merge_patch(details_json,'{\"user_answers\":\"red\"}') where case_id=? and source_row=5", [case])
+    broken = client.get(f"/api/cases/{case}/export")
+    assert broken.status_code != 200 or client.post("/api/cases/import", files={"file": ("b.fundcase", broken.content)}).status_code == 400
