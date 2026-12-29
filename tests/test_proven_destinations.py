@@ -33,11 +33,11 @@ def statement(own, *rows):
 
 
 def closed(own, *rows, held="0.00"):
-    """``statement`` with the balance after each row. The day before the first, 1.00 came and left ``held``."""
+    """``statement`` with the balance after each row. The day before the first, 0.13 came and left ``held``."""
     from datetime import date, timedelta
     before = date.fromisoformat(min(row[0] for row in rows)[:10]) - timedelta(days=1)
-    rows = ((f"{before} 08:00:00", E, "进", "1.00"), *rows)
-    balance, balances = Decimal(held) - 1, ["余额"]
+    rows = ((f"{before} 08:00:00", E, "进", "0.13"), *rows)
+    balance, balances = Decimal(held) - Decimal("0.13"), ["余额"]
     for _, _, direction, amount, *_ in rows:
         balance += Decimal(amount) if direction == "进" else -Decimal(amount)
         balances.append(f"{balance:.2f}")
