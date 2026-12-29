@@ -1,4 +1,4 @@
-"""Whether the days or the amounts a question names were the ones searched, and whether its hours were searched at all.
+"""Whether the days or the amounts a question names were the ones searched, and whether its hours were searched, and no others.
 
 Only a question that is read to its last word is held to: one ask, with at most one period, one
 plain limit on the single payment and one stretch of hours. Every word must be one of a short list (`_WORDS`). Any other question is left as it was.
@@ -28,10 +28,13 @@ _LIMIT = re.compile("|".join((
     rf"(?:不低于|不少于|至少)(?P<at_least_a>{_VALUE})(?=的)", rf"(?:超过|大于|高于|多于)(?P<over_a>{_VALUE})(?=的)",
     rf"(?:不到|不足|低于|少于|小于)(?P<under_a>{_VALUE})(?=的)", rf"{_APART}(?P<at_least_b>{_VALUE})[及或]?以上(?=的)",
     rf"{_APART}(?P<at_most_b>{_VALUE})[及或]?以[下内](?=的)")))
-_MARK = r"(?:\d{4}年(?:\d{1,2}月(?:份|\d{1,2}[日号])?)?|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}月(?:份|\d{1,2}[日号])?)"
+# 5月中付出 is the middle of it. 5月中超过三万的 may be all of May, and is not read.
+_PART = "[初底末]|[上中下]旬|中(?=[付转收支花])"
+_MARK = rf"(?:\d{{4}}年(?:\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)"
 _PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?![\d\-/.])")
 _TOTAL = "一共|总共|合计|总计|加起来|共"
-_WAY = "付给|转给|转(?!账)|付出去?|支出|转出去?|花|付款|收款|收到|收进来?|收入|进账|转入|付|收"
+_OUT, _IN = "付给|转给|付出去?|支出|转出去?|花|付款|付", "收款|收到|收进来?|收入|进账|转入|收"
+_WAY = f"{_OUT}|{_IN}|转(?!账)"
 _ASKING = "多少|哪几|几|哪些|哪|什么|谁"
 _WORDS = re.compile(
     rf"(?P<way>{_WAY})|(?P<total>{_TOTAL})|(?P<asking>{_ASKING})|(?P<who>[他她]|本方|本人|这个账户|该账户|本案|N)|(?P<rest>请|帮我|给我|查一下|查查|看一下|看看|列出来?|列一下|"
@@ -46,6 +49,7 @@ class Asked:
     fill: str
     held: frozenset = frozenset()
     open: bool = False  # No limit was named, and none may be there.
+    ways: tuple = ()  # The hours, as the question may be read.
 
 
 # 5月的呢 goes on from the question before it, and its limit with it.
@@ -99,14 +103,45 @@ def stands(question):
     return bool(_ALONE.search(plain)) and not _FOLLOWS.search(_PERIOD.sub("", re.sub("[到至].{1,12}之间|日(?:那|这)天", "", plain)))
 
 
-def read(question, first, last, names=()):
-    """(period as (first day, last day), limit as {condition: amount}, ways of the hours), None for each that is not there, or
-    None where the question is not read to its last word. `names`: the people it may speak of."""
+def year(facts):
+    """The days of a question that says 今年 or 去年, for a search that names none: a title without them would not show
+    which year was taken."""
+    if not facts.question or not facts.books or not re.search("今年|去年", facts.question):
+        return None
+    found = read(facts.question, *facts.books, {*facts.own, *facts.parties})
+    return f"{found[0][0]}到{found[0][1]}" if found and found[0] else None
+
+
+def side(facts):
+    """payer or payee, the side of the case's own accounts where the question names one way: 有没有超过三万的付款."""
+    if not facts.question or not facts.books or read(facts.question, *facts.books, {*facts.own, *facts.parties}) is None:
+        return None
+    plain = _plain(facts.question, {*facts.own, *facts.parties})
+    found = [match for match in _WORDS.finditer(plain) if match["way"]]
+    if len(found) != 1 or re.fullmatch("转", way := found[0]["way"]):
+        return None
+    before, after = plain[:found[0].start()], plain[found[0].end():]
+    # N付款 and 谁付款 are paid by those, and 付给他 comes in.
+    if re.search("N|谁", before) or re.search("给?谁", after) and way not in ("付给", "转给") or re.search(
+            "给(?:[他她]|本方|本人|本案|这个账户|该账户)", way + after):
+        return None
+    return "payer" if re.fullmatch(_OUT, way) else "payee"
+
+
+def _plain(question, names):
     plain = re.sub(r"\s+", "", question).rstrip("？?。！!")
     # 有几笔，分别是什么？ asks for more of the same payments.
     plain = re.sub(r"(?<=几笔)[，,](?:分别)?(?:是(?:什么|哪些|哪几笔))$", "", plain)
     for name in sorted({one for one in names if one and len(one) > 1}, key=len, reverse=True):
         plain = plain.replace(name, "N")
+    return plain
+
+
+def read(question, first, last, names=()):
+    """(period as (first day, last day), limit as {condition: amount}, ways of the hours), None for each that is not there, or
+    None where the question is not read to its last word. `names`: the people it may speak of."""
+    plain = _plain(question, names)
+    plain = canvas_dates.years(plain, first, last)
     # Only the numerals of dates and hours: 三万五千 stays as it is written.
     plain = re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号点时])", lambda one: canvas_dates._digits(one[0]), plain)
     # Days before amounts: 2026-04-15 is no 4 to 15.
@@ -140,7 +175,7 @@ def read(question, first, last, names=()):
         if not first:
             return None
         try:
-            spans = [span for span in canvas_dates.ranges(periods[0], first, last) if span[0] <= last and span[1] >= first]
+            spans = [span for span in canvas_dates.ranges(re.sub("月中(?!旬)", "月中旬", periods[0]), first, last) if span[0] <= last and span[1] >= first]
         except canvas_dates.Unread:
             return None
         if len(spans) != 1:
@@ -180,8 +215,8 @@ def _asked(facts, searches):
     elif stands(facts.question) and not facts.spoken:
         asked.append(Asked("amount", "所有金额", "不填 over、at_least、under、at_most", _points(marks, {}, facts.exact), True))
     if ways:
-        # Hours cut short are the business of canvas_hours. Here is only whether there were any.
-        asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]])))
+        # Hours cut short are the business of canvas_hours. Here is whether there were any, and none beside them.
+        asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]]), ways=tuple(ways)))
     return asked, (marks, next((one.held for one in asked if one.kind == "days"), None), ways and ways[0])
 
 
@@ -216,7 +251,8 @@ def _look(facts, searches):
 
     def inside(one, ask):
         if ask.kind == "hours":
-            return one.timed
+            minutes = frozenset().union(*(found for _, found in one.parts))
+            return one.timed and any(minutes <= frozenset().union(*canvas_hours._minutes(*way)) for way in ask.ways)
         held = _held(facts, one, ask.kind, scale)
         return held <= ask.held or _monthly(one, ask, held)
     # One payment looked up by its number is no search for those of the question.

@@ -6,9 +6,20 @@ import json
 
 import pytest
 
-from app.services import canvas_limits, case_database_review
+from app.services import canvas_dates, canvas_limits, case_database_review
 from test_canvas_hours import CUT, NAMED, WHOLE, answer, books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
+
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    """The books are of 2026, and the computer is a year ahead."""
+    def on(day):
+        monkeypatch.setattr(canvas_dates, "today", lambda: day)
+    on(date(2027, 3, 1))
+    return on
+
 
 OUT, IN = {"payer": "本方"}, {"payee": "本方"}
 MARKED = "没有确认按问到的"
@@ -196,8 +207,10 @@ def test_the_amount_limits_that_are_read(question, found):
     ("4月1日到4月15日有哪些流水", "0401 0415"), ("4 月 1 日到 15 日付出几笔？", "0401 0415"), ("五月份收了多少钱？", "0501 0531"), ("2026年5月4日那天发生了什么交易？", "0504 0504"),
     ("2026-04-01到2026-04-15的流水", "0401 0415"), ("2026-04-15的流水", "0415 0415"), ("本案2026年3月一共收了多少？", "0301 0331"), ("4月到6月付给测试周二多少？", "0401 0630"),
     ("2026年付出多少", "0101 1231"), ("5月超过三万的付款", "0501 0531"), ("三月份一共花了多少？", "0301 0331"),
+    ("去年5月付出多少", "0501 0531"), ("6月底付出几笔", "0621 0630"), ("五月末付出几笔", "0521 0531"), ("5月初付出多少", "0501 0510"), ("5月中付出多少", "0511 0520"), ("5月中旬的付款", "0511 0520"), ("5月上旬付出多少", "0501 0510"),
+    ("2026年6月底付出几笔", "0621 0630"), ("5月底到6月初付出多少", "0521 0610"),
     *((one, None) for one in (
-        "去年5月付出多少", "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月底付出多少", "5月初付出多少", "5月上旬付出多少",
+        "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月中超过三万的付款", "5月中有几笔付款", "5月底以前付出多少", "月底付出多少",
         "5月前10天付出多少", "5月第一周付出多少", "除了5月收了多少", "除5月外收了多少", "5月以外收了多少", "每月付出多少", "截至5月收了多少", "5月以后收了多少", "5月之前收了多少", "2026年上半年收了多少",
         "七月份有流水吗", "12月到1月付出多少", "4月7日借的钱还了吗", "4月7日那笔付给谁", "5月收支多少", "5月付出和收入多少", "5月付出多少一共付出多少", "5月付给测试周三多少", "5月付出多少，6月付出多少", "过了5月的付款", "过5月的付款", "5月超过一万的付款和6月的付款"))])
 def test_the_periods_that_are_read(question, found):
@@ -281,3 +294,79 @@ def test_a_file_says_that_a_limit_was_not_asked_for():
     from app.services.canvas_hours import search
     facts = Facts(question="把付款导出成 Excel", books=("2026-03-01", "2026-06-30"))
     assert ALL in canvas_limits.told(facts, search({**OUT, "over": Decimal(4000)}, facts.books)) and not canvas_limits.told(facts, search(OUT, facts.books))
+
+
+def test_hours_beside_those_that_were_named_are_sent_back(answer):  # noqa: F811
+    question, right = "5月晚上十点到凌晨一点付出几笔？", {**OUT, **WHOLE, "when": "5月"}
+    for wide in ({"clock_from": "22:00", "clock_to": "03:59"}, {"clock_from": "20:00", "clock_to": "01:00"}, {"clock_from": "22:00", "clock_to": "01:30"}):
+        shown = answer(question, {**right, **wide}, again=[right])
+        assert len(results(shown)) == 1 and "22:00 至次日 01:00" in results(shown)[0] and MARKED not in shown and NAMED not in shown, shown
+        # Before the right one it was a slip.
+        shown = answer(question, {**right, **wide}, right)
+        assert len(results(shown)) == 1 and "22:00 至次日 01:00" in results(shown)[0], shown
+        shown = answer(question, {**right, **wide}, again=[])
+        assert "没有确认按问到的每天 22:00 至次日 01:00查全，以上结果可能不全，或含有不符合的流水。" in shown and len(results(shown)) == 1
+    # Cut in two, they are all there.
+    assert MARKED not in answer(question, {**right, "clock_to": "23:59"}, {**right, "clock_from": "00:00", "clock_to": "01:00"})
+
+
+@pytest.mark.parametrize("question, given, lines", [
+    ("有没有超过三万的付款？", {"over": "30000"}, ["付款方：本方"]), ("有没有超过三万的收款？", {"over": "30000"}, ["收款方：本方"]),
+    ("5月支出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转入几笔？", {"when": "5月"}, ["收款方：本方"]),
+    ("5月收入多少？", {"when": "5月", "party": "本方"}, ["收款方：本方"]), ("5月付给谁？", {"when": "5月", "by": "对方"}, ["付款方：本方"]),
+    ("5月付给测试周二几笔？", {"when": "5月", "party": "测试周二"}, ["收款方：测试周二"]),
+    # Both ways, neither, or not the case's own side.
+    *((one, {"when": "5月"}, []) for one in ("5月付款和收款有几笔？", "5月有几笔流水？", "5月转账几笔？", "5月转了几笔？", "5月收款人有哪些？", "5月付款方有哪些？", "5月谁付款了？", "5月付给他几笔？", "5月测试周二付款几笔？", "5月收支多少？"))])
+def test_a_question_of_one_way_is_answered_with_that_way(answer, question, given, lines):  # noqa: F811
+    head, = results(answer(question, given))
+    assert all(one in head for one in lines) and (lines or "方：本方" not in head), head
+
+
+def test_the_way_the_model_names_stands(answer):  # noqa: F811
+    assert [("付款方：本方" in one, "收款方：本方" in one) for one in results(answer("5月支出几笔？", {**OUT, "when": "5月"}, {**IN, "when": "5月"}))] == [(True, False), (False, True)]
+
+
+def test_the_end_of_a_month_is_not_the_month(answer):  # noqa: F811
+    part = {**OUT, "when": "6月底"}
+    each(answer, [("6月底付出几笔？", [{**OUT, "when": "6月"}], [part], ["2026-06-21 至 2026-06-30"], ["2026-06-01"]),
+                  ("6月底付出几笔？", [part], None, ["2026-06-21 至 2026-06-30"], []), ("5月初付出几笔？", [MONTHS[1]], [{**OUT, "when": "5月初"}], ["2026-05-01 至 2026-05-10"], [])])
+
+
+def test_this_year_is_the_computers_where_the_books_reach_it(answer, today):  # noqa: F811
+    today(date(2026, 12, 31))
+    question, year = "今年超过一万的收款有哪几笔？", "2026-01-01 至 2026-12-31"
+    for given in ({**IN, "over": "10000"}, {**IN, "over": "10000", "when": "今年"}, {**IN, "over": "10000", "when": "2026年"}):
+        shown = answer(question, given)
+        assert len(results(shown)) == 1 and year in results(shown)[0] and "按电脑日期" not in shown and MARKED not in shown, shown
+    shown = answer("今年5月付出几笔？", {**OUT, "when": "6月"}, again=[{**OUT, "when": "今年5月"}])
+    assert "2026-05-01 至 2026-05-31" in results(shown)[0] and MARKED not in shown
+    today(date(2027, 1, 1))
+    shown = answer("去年超过一万的收款有哪几笔？", {**IN, "over": "10000"})
+    assert year in results(shown)[0] and "按电脑日期" not in shown
+
+
+@pytest.mark.parametrize("question, word", [
+    ("今年超过一万的收款有哪几笔？", "今年按电脑日期是 2027 年，本案流水只到 2026-06-30。"), ("今年他给谁转的钱最多？", "今年按电脑日期是 2027 年，本案流水只到 2026-06-30。")])
+@pytest.mark.parametrize("when", [{}, {"when": "2026年"}])
+def test_a_year_the_books_do_not_reach_is_told_and_not_guessed(answer, question, word, when):  # noqa: F811
+    shown = answer(question, {**IN, "over": "10000", **when})
+    assert word in shown and len(results(shown)) == 1 and ("2026-01-01" in results(shown)[0]) is bool(when), shown
+
+
+def test_last_year_before_the_books_is_told(answer, today):  # noqa: F811
+    today(date(2026, 7, 1))
+    assert "去年按电脑日期是 2025 年，本案流水从 2026-04-02 到 2026-06-30。" in answer("去年付出几笔？", OUT)
+    assert "按电脑日期" not in answer("5月付出几笔？", MONTHS[1])
+
+
+def test_the_year_is_read_by_the_date_that_is_set(today):
+    long, whole = (date(2025, 1, 1), date(2026, 6, 30)), (date(2026, 1, 1), date(2026, 12, 31))
+    assert canvas_limits.read("今年付出多少", *long) is None
+    assert canvas_limits.read("去年付出多少", *long)[0] == whole
+    today(date(2026, 1, 1))
+    assert canvas_limits.read("今年付出多少", *long)[0] == whole and canvas_limits.read("去年5月付出多少", *long)[0] == (date(2025, 5, 1), date(2025, 5, 31))
+    assert canvas_limits.read("去年5月到今年5月付出多少", *long)[0] == (date(2025, 5, 1), date(2026, 5, 31))
+    today(date(2028, 1, 1))
+    assert canvas_limits.read("去年付出多少", *long) is None
+    with pytest.raises(canvas_dates.Unread):
+        canvas_dates.ranges("今年", *long)
