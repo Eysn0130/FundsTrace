@@ -7,7 +7,7 @@ from app.services import tracing
 from app.services.decisions import trace_route
 from .. import conditional, windows
 from ..lifecycle import snapshot
-from . import fresh, intake, ordinary, routes, scopes
+from . import fresh, intake, ordinary, postings, routes, scopes
 from .engine import evaluate, require
 from .inventory import Incomplete, check_flows, inventory
 
@@ -145,7 +145,8 @@ def apply(client, f):
                 "trace without full ledger")
         refused(client, f, source)
         reason = "unrepresentable_manifest" if record["original_limit"] else verdict["reason"]
-        return dict(status="withheld", reason=reason, **record, **scope(f, source))
+        observed = postings.reconcile(client, f.bodies[0], source)
+        return dict(status="withheld", reason=reason, postings=observed, **record, **scope(f, source))
     proof = verdict["proof"]
     _, links = movements(f, source)
     anchor = next(iter(links))
@@ -167,13 +168,16 @@ def apply(client, f):
     if native:
         track(client, case, anchor, len(links)-1)
     observed, bound = inspect(client, source, f, proof)
-    return dict(status="supported", extended=bool(extension), answer=observed, bound=bound, **scope(f, source))
+    booked = postings.reconcile(client, f.bodies[0], source)
+    return dict(status="supported", extended=bool(extension), answer=observed, bound=bound, postings=booked,
+                **record, **scope(f, source))
 
 
 def cold(client, f, prior):
     source = intake.Source(**prior["source"])
+    require(all(prior[k] == value for k,value in sidecar(f).items()), "different cold manifest")
+    require(postings.reconcile(client, f.bodies[0], source) == prior["postings"], "ledger changed on restart")
     if prior["status"] == "withheld":
-        require(all(prior[k] == value for k,value in sidecar(f).items()), "different cold manifest")
         refused(client, f, source)
     else:
         require(prior["status"] == "supported", "unknown trace status")
@@ -201,10 +205,11 @@ def revoked(client, f, prior):
             and not db.q_raw("select 1 from trace_requests where case_id=?", [case]), "surviving route")
     if "bound" in prior:
         conditional.retired(client, prior["bound"])
+    common = dict(sources=prior["sources"], postings=prior["postings"], **sidecar(f))
     if prior["status"] == "withheld":
-        return dict(status="withheld", sources=prior["sources"], reason=prior["reason"], **sidecar(f),
-                    checks=["automatic_owner", "source_reopened", "refused", "cold_refused",
+        return dict(status="withheld", **common, reason=prior["reason"],
+                    checks=["automatic_owner", "all_postings", "cold_postings", "source_reopened", "refused", "cold_refused",
                             "stale_withdraw", "withdraw", "cold_empty", "duplicate_withdraw"])
-    return dict(status="supported", sources=prior["sources"], extended=prior["extended"],
-                checks=["automatic_owner", "whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+    return dict(status="supported", **common, extended=prior["extended"],
+                checks=["automatic_owner", "all_postings", "cold_postings", "whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
                         "cold_empty","duplicate_withdraw","rollback","stale","scope_retired"], **prior["answer"])

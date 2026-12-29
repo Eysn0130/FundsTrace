@@ -13,7 +13,7 @@ def work(folder, stage):
     sys.path.insert(0, str(ROOT/"tests"))
     with session(folder) as client:
         from app import db
-        from . import intake
+        from . import intake, postings
         if stage == "apply":
             from .fixtures import carriers
             from .adversaries import precise, wide
@@ -68,6 +68,7 @@ def work(folder, stage):
             require(client.mixed_allocation(window, original, ids, ids[::-1]) is None, "changed manifest")
             require(db.q_raw("select count(*) as n from import_sessions")[0]["n"] == 4,
                     "repeat started a new upload")
+            save(folder / "statement.json", postings.reconcile(client.client, sample.bodies[0], original))
             print("registered allocation", flush=True)
             cases = dict(direction=direction, issuer=payment, window=window)
             save(folder / "addresses.json", cases)
@@ -88,6 +89,11 @@ def work(folder, stage):
                     if kind == "window":
                         from . import scopes, routes
                         scope = scopes.get(case, routes.POLICY)
+                        state = imports._source_session(case, src.upload)
+                        with imports._source(state, snapshot=True) as stream:
+                            raw = stream.read()
+                        require(postings.reconcile(client.client, raw, src) == read(folder / "statement.json"),
+                                "cold posting drift")
                         require(client.mixed_allocation(case, src, scope.ids, scope.manifest) == result,
                                 "repeat cold trace")
                     require(db.q_raw("select count(*) as n from import_sessions")[0]["n"] == 4,

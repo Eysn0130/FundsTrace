@@ -13,6 +13,9 @@ def validate(module, results):
     baseline = json.loads((HERE.parent / "evidence.json").read_bytes())["evidence"]
     differential = json.loads((HERE / "differential.json").read_bytes())
     require(set(results) == set(PARTS[module]), "different domain")
+    if module == "routes":
+        from . import fixtures, fresh, postings
+        originals = fixtures.inputs()
     summary = {}
     for name, answers in results.items():
         group = groups[name]
@@ -31,15 +34,20 @@ def validate(module, results):
                                 "commit", "repeat", "cold", "cold_repeat", "stale_withdraw", "withdraw", "cold_empty"},
                             "column readback")
             if module == "routes":
-                require(observed["sources"] == ref["sources"], "window sources")
+                book = fixtures.carriers(name, originals[name][key])
+                raw, = book.bodies
+                require(observed["sources"] == ref["sources"] == [fresh.digest(raw)], "window sources")
+                require(observed["postings"] == postings.describe(list(postings.statement(raw)))
+                        and observed["manifest_sha256"] == fresh.digest(fresh.binary([book.ids,book.manifest])),
+                        "changed ledger or manifest")
                 if not proof:
                     require(observed["reason"] == ("unrepresentable_manifest" if ref["reason"] == "manifest"
                             else ref["reason"]), "incorrect reason for withholding")
                     old = baseline["routes"] if name == "trace" else baseline["open_readers"]["window"]
                     limit = old[key].get("unrepresented")
                     require(observed["original_limit"] == limit and (limit is not None) == (ref["reason"] == "manifest")
-                            and len(observed["manifest_sha256"]) == 64
-                            and set(observed["checks"]) == {"automatic_owner", "source_reopened", "refused",
+                            and set(observed["checks"]) == {"automatic_owner", "all_postings", "cold_postings",
+                                "source_reopened", "refused",
                                 "cold_refused", "stale_withdraw", "withdraw", "cold_empty", "duplicate_withdraw"},
                             "unverified refused manifest or lifecycle")
                     continue
@@ -49,7 +57,9 @@ def validate(module, results):
                                                     for item in proof["targets"]], "wrong allocation")
                 expected_draw = [t["id"] for t in proof["targets"]] if proof["kind"] == "destination" else []
                 require(observed["selected"] == expected_draw, "unsupported drawing")
-                expected = {"automatic_owner", "whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+                require(observed["original_limit"] is None, "mistaken ledger coverage")
+                expected = {"automatic_owner", "all_postings", "cold_postings", "whole_ledger",
+                            "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
                             "cold_empty", "duplicate_withdraw", "rollback", "stale", "scope_retired"}
                 if observed["extended"]:
                     require(proof["kind"] == "range", "new unverified destination")
