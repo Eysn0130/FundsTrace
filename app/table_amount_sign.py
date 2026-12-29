@@ -840,7 +840,7 @@ def pinyin_facts(sheets, directs, heads_table, doubts=None):
                 if code := letter(cell):
                     if data and index in heads:
                         found[index].add(code)
-                elif (not data and index in heads and index in written and not directs(cell) and re.search(r"[^\W\d_]", cell)
+                elif (not data and len(texts) > 1 and index in heads and index in written and not directs(cell) and re.search(r"[^\W\d_]", cell)
                         and not any(map(_A_FOOT.match, texts))):
                     before.setdefault(index, []).append(found.pop(index, set()))
                     written.discard(index)

@@ -92,7 +92,7 @@ def test_a_file_that_writes_only_d_says_nothing_without_a_balance(client, make_c
     assert sides(paid) == ("0.00", "60.00", 0)
     empty = [paid[0], *(line.rsplit(",", 1)[0] + "," for line in paid[1:])]
     assert sides(empty) == ("0.00", "0.00", 3)
-    for other, sums, waiting in ((["D", "J"] * 2, {"in": "100.00", "out": "60.00"}, 0), (["D", "C"] * 2, {"in": "60.00", "out": "100.00"}, 0),
+    for other, sums, waiting in ((["D", "J"] * 2, {"in": "40.00", "out": "60.00"}, 3), (["D", "C"] * 2, {"in": "60.00", "out": "40.00"}, 3),
                                  (["借", "贷"] * 2, {"in": "60.00", "out": "40.00"}, 3)):
         raw = io.BytesIO()
         with zipfile.ZipFile(raw, "w") as bundle:
