@@ -664,3 +664,42 @@ approval=0cab0ee1871072a8968a0b4ad1c3e79aaea9c69b12095791578d98b0e78a1fb5
 python3 -B "$P/ft25/lite_title_box.py" "$R" build2 "$approval" lite_title2
 "$py" -B "$P/ft25/lite_title_readback.py" "$R" lite_title2 > "$R/ft25/lite_title2.json"
 ```
+
+## Linux Lite · observed titled import and cold readback
+
+[Closed v2 observation](../evidence/ft25_lite_title.json) at
+`b2d91a6878981101100bf375c2b851bf15489be3`. Run the preceding
+commands once in fresh isolated scratch. With the original private
+receipts, the same reader reproduces this file byte for byte.
+
+```sh
+"$py" -B "$P/ft25/lite_title_readback.py" "$R" lite_title2 |
+  cmp - "$P/evidence/ft25_lite_title.json"
+```
+
+The old reader refused the actual index span at the input transformation
+check. The title-aware reader verified all three ordered native inputs.
+This supports the title diagnosis without attributing an unobserved
+cause to the v1 failure. The original queries and grants were unchanged.
+The Rust dispatch used one local b12548 worker, four threads and one
+slot. Verification took 1.722 s and load 5.801 s. Three index calls
+used 25, 24 and 24 tokens. Three searches used 9, 7 and 7 tokens.
+Six observed deliveries, no replay, no extra calls and no publication.
+Duplicate import was denied. The full originals and chunk digests matched
+after cold reopen and after each MCP search.
+
+| Linux CPU observation | Result |
+|---|---:|
+| Import including application preparation, s | 28.526 |
+| Cold reopen through source verification, s | 1.288 |
+| Three search durations, ms | 117.07, 91.56, 90.20 |
+| Whole trial wall / CPU, s | 31.089 / 18.949 |
+| Sampled tree peak, KiB | 1,977,908 |
+| OOM / survivors | 0 / 0 |
+
+Each search returned two occurrences of **each** source across
+the MCP text bodies. The target appeared in 3/3 and 0/3 satisfy
+the registered uniqueness check. Text counts alone cannot establish
+duplicate records or explain the carrier. Retain all three ambiguous
+results, no inferred rank or automatic adoption. No business verification.
+A different Linux importer or client must requalify separately.

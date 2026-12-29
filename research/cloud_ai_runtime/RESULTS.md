@@ -138,3 +138,45 @@ do
 done
 python3 -B "$P/cli_report.py" "$d" cli20_a1 cli20_b1 cli20_c1 cli20_c2 cli20_b2 cli20_a2
 ```
+
+## M22 mixed series · both orders
+
+The [four-arm readback](evidence/ft25_mixed_queue.json) combines the
+two retained arms with the reverse order from M73. Follow the
+[reverse mixed commands](RUN.md#m22-reverse-mixed-order) at
+`b2d91a6878981101100bf375c2b851bf15489be3`. The 45 M22 sources and
+executable matched. Five checks passed and both initial receipts
+reproduced exactly. The closed-loop service order and worker profiles
+were unchanged. Native calls did not overlap.
+
+| Whole series by strategy | Single worker | Resident |
+|---|---:|---:|
+| Terminal / correct / offered | 24 / 22 / 24 | 24 / 22 / 24 |
+| Wall in initial then reverse order, s | 154.97, 169.15 | 121.47, 136.18 |
+| Correct jobs per wall minute | 4.0726 | 5.1233 |
+| CPU seconds per correct job | 32.80 | 27.95 |
+| Host terminal P50 / P95, s | 70.50 / 167.99 | 59.06 / 134.96 |
+| Queue P50 / P95, s | 67.14 / 166.89 | 58.00 / 133.97 |
+| Chat first content P50 / max, s | 45.27 / 68.06 | 26.97 / 56.71 |
+| Chat queue max, s | 38.71 | 48.88 |
+| Lookup terminal P50, s | 35.49 | 40.66 |
+| Index queue max, s | 167.99 | 134.96 |
+| Starts / verification s / load s | 16 / 53.57 / 82.76 | 10 / 35.22 / 43.20 |
+| Sampled tree peak, KiB | 9,701,096 | 11,291,200 |
+| Cgroup max events | 3,900 | 1,229 |
+
+Nearest ranks pool 24 offers per strategy. Each class has fewer
+than 20 offers, so no class P95 here. The earlier four-chat tail
+is a sample maximum. All four arms missed judge job 11. Identical
+judge response hashes, embedding vectors, ranks and chat answer
+digests. Raw chat replies differed on every comparison to first
+serial, despite identical rendered prompts and token counts.
+Each strategy used 1,344 chat prompt tokens, 48 generated tokens
+and zero prefix hits. No timeouts, OOMs or survivors. Equal index
+shares in every arm with at most one eligible skip.
+
+The resident path gained 25.8% in correct job rate on this burst
+while peak RSS rose 16.4%. Chat queue maximum and median lookup
+completion both worsened. These are dependent repeats of one workload.
+Keep residency opt-in with serial rollback. No business decision,
+settlement rate or general latency guarantee follows.
