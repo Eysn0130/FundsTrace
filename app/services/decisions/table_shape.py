@@ -27,6 +27,10 @@ _FIGURE = re.compile(r"[-+−－]?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d{1,4}
 _OWED = re.compile(r"欠|应还|应付款|已用|透支|未还|贷款|借款余额|信用卡|贷记卡|(?<!对)账单|owed|due|outstanding|credit card|loan", re.I)
 
 
+_NAME_LABEL = re.compile(r"(?:户名|戶名|(?:账户|帐户|賬戶|客户|客戶|单位|持有人)(?:名称|名稱|姓名)|姓名|account (?:name|holder)|customer name)\s*[:：]?", re.I)
+_NAMED = re.compile(_NAME_LABEL.pattern.removesuffix("?") + r"\s*(\S+)", re.I)
+
+
 class Reading(NamedTuple):
     """How the money columns are read; physical columns, None where unused."""
     kind: str  # "split" (paid and received), "signed", "balance" (the way comes from the balance)
@@ -278,6 +282,23 @@ def _closing(chain, cells_of, figures, columns, dates, order, stills, lone):
     return None
 
 
+def nameless(lines):
+    """The text of lines above a table without the holder's name: beside its label, in the next cell, and wherever
+    else (in the title) it is written again."""
+    texts, names = [], []
+    for cells in lines:
+        label = False
+        for _, cell in sorted(cells.items()):
+            if text := str(cell or "").strip():
+                names += [text] if label else [found[1] for found in _NAMED.finditer(text)]
+                texts.append(text)
+                label = bool(_NAME_LABEL.fullmatch(text))
+    whole = " ".join(texts)
+    for name in sorted({name for name in names if len(name) > 1}, key=len, reverse=True):
+        whole = whole.replace(name, " ")
+    return whole
+
+
 def read(rows):
     """The ``Shape`` of a sheet, or None where no row has a date and a sum. Its ``reading`` is None where the balance
     leaves none or several movements of the money: then the headings' words have to say it."""
@@ -300,7 +321,7 @@ def read(rows):
     strict = [number for number, cells in body.items() if any(dated(cells.get(column)) for column in dates)
               and any(money(cells.get(column)) is not None for column in figures)]
     undated = [number for number, cells in body.items() if any(money(cells.get(column)) is not None for column in figures)]
-    title = " ".join(text for number, cells in written.items() if number < (header or first) for text in cells.values())
+    title = nameless(cells for number, cells in written.items() if number < (header or first))
 
     def shape(postings, segment=(), reading=None, moved=None, steps=0, orders=None, still=None, one_way=False):
         return Shape(header, headings, tuple(postings), tuple(number for number in body if number not in postings), dates, segment, reading,

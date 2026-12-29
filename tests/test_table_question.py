@@ -23,7 +23,7 @@ def checked(sheet, said, *, reviewed=...):
 def titled(columns, *args, title=ACCOUNT, words=True, **more):
     """A statement whose rows say what they are, unless ``words`` is off: the title alone proves nothing."""
     if words and "说明" not in columns:
-        columns = {**columns, "说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
+        columns = {**columns, "说明": lambda _, way, *__: "工资转入" if way > 0 else "转出消费"}
     return {1: {1: title}, **rows(columns, *args, head=2, **more)}
 
 
@@ -73,7 +73,7 @@ def test_debit_and_credit_are_not_asked_and_tell_no_way():
 def test_a_running_total_said_to_be_the_balance_moves_nothing():
     totals = [str(sum(Decimal(text) for text, _ in SUMS[:place + 1])) for place in range(len(SUMS))]
     sheet = titled({"数额": SUM, "余额": lambda *row: totals[row[4]], "说明": lambda *_: "工资转入"})
-    assert checked(sheet, {2: "SUM", 3: "HELD"}).reason == "one_way_only"
+    assert checked(sheet, {2: "SUM", 3: "HELD"}).reason == "whose_balance_untold"
 
 
 def test_the_printed_opening_balance_tells_the_first_row():
@@ -84,10 +84,10 @@ def test_the_printed_opening_balance_tells_the_first_row():
         assert checked(sheet, {2: "SUM", 3: "HELD"}).moved[3] == first
 
 
-def test_a_table_of_one_way_may_name_its_sum_by_it():
+def test_a_table_of_one_way_never_shows_that_its_balance_is_money_held():
     sums = [(text, -1) for text, _ in SUMS]
     sheet = titled({"付方": SUM, "余额": AFTER}, sums)
-    assert list(checked(sheet, {2: "OUT", 3: "HELD"}).moved.values()) == [-Decimal(text) for text, _ in SUMS]
+    assert checked(sheet, {2: "OUT", 3: "HELD"}).reason == "whose_balance_untold"
     assert checked(sheet, {2: "IN", 3: "HELD"}).state == "open" and checked(sheet, {2: "SUM", 3: "HELD"}).state == "suggest"
 
 
@@ -196,7 +196,7 @@ def test_no_three_wrong_answers_turn_or_invent_a_payment(kind):
 
 
 def test_whose_book_it_is_is_asked_without_a_figure_and_settled_by_all_three():
-    sheet = titled({**NAMES, "说明": lambda text, way, before, after, place: f"{'转入' if way > 0 else '转出'}货款{place} {text}"})
+    sheet = titled({**NAMES, "说明": lambda text, way, before, after, place: f"{'工资' if way > 0 else '消费'}{place} {text}"})
     ask = question.ask_document(table_shape.read(sheet), sheet)
     assert ask.column == question.DOCUMENT and "合成银行" in ask.material and "说明" in ask.material
     assert not any(text in ask.material for text, _ in SUMS) and set(ask.options) == set(question.DOCUMENTS)
@@ -205,7 +205,7 @@ def test_whose_book_it_is_is_asked_without_a_figure_and_settled_by_all_three():
         for one, two in ((other, "BANK"), ("BANK", other), (other, other)):
             found = checked(sheet, {**SAID, question.DOCUMENT: one}, reviewed={**SAID, question.DOCUMENT: two})
             assert (found.state == "supported") == (one == two == "BANK")
-    assert checked({**sheet, 1: {1: "合成公司 银行存款日记账 账号：甲"}}, {**SAID, question.DOCUMENT: "CASH"}).state == "suggest"
+    assert checked({**sheet, 1: {1: "合成公司 银行存款日记账 账号：甲"}}, {**SAID, question.DOCUMENT: "CASH"}).state == "supported"
 
 
 def test_a_side_beside_each_payment_has_to_go_with_the_balance():
@@ -214,7 +214,7 @@ def test_a_side_beside_each_payment_has_to_go_with_the_balance():
 
 
 def test_a_balance_under_an_unknown_heading_counts_where_the_rows_state_their_way():
-    text = {1: "工资转入", -1: "转出"}
+    text = {1: "工资转入", -1: "转出消费"}
     for words, state in ((lambda _, way, *__: text[way], "supported"), (lambda _, way, *__: text[-way], "suggest"), (lambda *_: "工资", "suggest"),
                          (lambda _, way, *__: "转入" if way > 0 else "购物", "suggest")):
         sheet = titled({"付方": OUT, "收方": IN, "Book": AFTER, "说明": words})

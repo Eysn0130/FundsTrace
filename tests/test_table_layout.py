@@ -9,7 +9,7 @@ from test_import_column_decision import repreview
 from test_table_shape import AFTER, IN, OUT, SUM, SUMS, rows
 
 PROFILE = table_import.VOUCHER_REFERENCE_PROFILE
-WAYS = {"说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
+WAYS = {"说明": lambda _, way, *__: "工资转入" if way > 0 else "转出消费"}
 
 
 def sheet(columns, title="合成银行 账户明细 户名：合成乙 账号：6200000000000000001"):

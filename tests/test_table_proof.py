@@ -16,7 +16,7 @@ DEBT = lambda text, way, before, after, place: str(Decimal("90000.00") - after)
 SHORT = DEBT  # the account is short by this much
 
 
-WAYS = {"说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
+WAYS = {"说明": lambda _, way, *__: "工资" if way > 0 else "消费"}
 
 
 def say(word):
@@ -40,9 +40,11 @@ def stands(sheet, said, book="BANK"):
 
 @pytest.mark.parametrize("title, columns, said", [
     (BANK, {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
-    ("活期存款 对账", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
-    ("", {"支出": OUT, "收入": IN, "余额": AFTER}, {2: "OUT", 3: "IN", 4: "HELD"}),
-    ("", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "工资" if way > 0 else "购物"}, {2: "SUM", 3: "HELD"}),
+    ("", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    ("产品名称：个人活期储蓄", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    ("", {"划付": OUT, "划收": IN, "余额": AFTER, "说明": lambda *row: ("汇入", "取现", "应付账款")[2 if row[4] > 3 else row[1] < 0]}, {2: "OUT", 3: "IN", 4: "HELD"}),
+    ("合成小额贷款有限公司 活期账户明细 户名：合成小额贷款有限公司", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    ("", {"划转": SUM, "余额": AFTER, "对方账号": say("6200000000000000002"), "说明": lambda _, way, *__: "转入" if way > 0 else "转出"}, {2: "SUM", 3: "HELD"}),
     (BANK + " 单位：元", {"划转(人民币元)": SUM, "余额(元)": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
     (BANK.replace("合成甲", "合成百万（以千计）贸易"), {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
     (BANK + " 币种：美元", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
@@ -98,6 +100,16 @@ def test_a_balance_overdrawn_throughout_stops(side, gap):
     (BANK, {"支出": OUT, "收入": IN, "余额": AFTER, "对象": lambda _, way, *__: "合成超市" if way > 0 else "本人"}, {2: "OUT", 3: "IN", 4: "HELD"}),
     (BANK, {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
     ("活期存款 明细", {"划转": SUM, "余额": AFTER, "说明": lambda *row: f"货款{row[4]}"}, {2: "SUM", 3: "HELD"}),
+    ("资金账户 融资融券明细", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "融资买入" if way > 0 else "卖券还款"}, {2: "SUM", 3: "HELD"}),
+    ("张三 明细", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "分配工资" if way > 0 else "银行付款手续费"}, {2: "SUM", 3: "HELD"}),
+    ("张三 明细", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "预提工资" if way > 0 else "银行付款"}, {2: "SUM", 3: "HELD"}),
+    ("监管账户 未付工程款明细", {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
+    ("托管账户 债券变动", {"转入": IN, "转出": OUT, "余额": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
+    ("合成商店 账", {"划转": SUM, "余额": AFTER, "说明": lambda *row: {0: "购物", 1: "归还借款"}.get(row[4], "")}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"支出": OUT, "收入": IN, "余额": AFTER}, {2: "OUT", 3: "IN", 4: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "工资" if way > 0 else ""}, {2: "SUM", 3: "HELD"}),
+    *((name, {"转入数": IN, "转出数": OUT, "结存": AFTER, "说明": lambda _, way, *__: "转入" if way > 0 else "转出"}, {2: "IN", 3: "OUT", 4: "HELD"})
+      for name in ("备件台账", "固定资产明细", "礼品券明细", "工时明细", "会员积点明细", "半成品明细账")),
     ("库存账", {"入库": IN, "出库": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
     ("材料账", {"收": IN, "付": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
     ("往来", {"收方": IN, "付方": OUT, "余额": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
