@@ -5,6 +5,7 @@ that could mean something else are read only where their cells agree. ``region_r
 header line alone: the region decides again with its rows.
 """
 from collections import Counter
+from decimal import Decimal
 from functools import lru_cache
 import re
 import unicodedata
@@ -268,8 +269,8 @@ def _identity_card(number):
     return "10X98765432"[sum(int(digit) * 2 ** (17 - at) for at, digit in enumerate(number[:17])) % 11] == number[17]
 
 
-_NAMES_CLOCK = re.compile(r"时间|時間|时刻|時刻|时点|时分|钟|(?<![a-z])(?:time|clock|hms)(?![a-z])|time$", re.I)
-_NAMES_A_SUM = re.compile(r"额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
+_NAMES_CLOCK = re.compile(r"时间|時間|时刻|時刻|时分|钟|(?<![a-z])(?:time|clock|hms)(?![a-z])|time$", re.I)
+_NAMES_A_SUM = re.compile(r"存|额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
 
 
 def _clock_columns(parser, rows, headers, found):
@@ -372,6 +373,8 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
                            **own, "index": clock, "time_role": new, "basis": parser.table_structure_reading.CLOCK_BASIS}]
 
 
+# Columns of places, banks and shops: a word of a reversal in their names says nothing of the payment.
+_PLACE = re.compile(r"网点|網點|机构|機構|[支分银总]行|銀行|行[名号]|柜[员台面]|地$|地[区点址]|城市|省|国家|商户|商家|商店|branch|bank|teller|address|city|place|location|country|merchant|shop", re.I)
 _NO_NOTE = re.compile(r"[账帐卡]号|户名|余额|金额|日期|时间|币种|状态|标[志识记]|是否|流水|网点|柜员|机构|编号|代码", re.I)
 
 
@@ -387,7 +390,7 @@ def read_reversing_note(parser, headers, found, dated):
     sign = parser.table_amount_sign
     for index, header in enumerate(headers):
         name = parser._norm(parser._text(header))
-        if index in placed or index in named or not name or _NO_NOTE.search(name) or names_someone(name):
+        if index in placed or index in named or not name or _NO_NOTE.search(name) or _PLACE.search(name) or _TAKEN_BACK.search(name) or names_someone(name):
             continue
         if any(sign.reversal(text) or sign.offset(text) for row in dated() if (text := parser._text(row[index]).strip())):
             found["summary"] = [*found["summary"], {**summary[0], "index": index, "basis": parser.table_structure_reading.SYNONYM_BASIS}]
@@ -471,9 +474,50 @@ _CODE_OF_ELSE = re.compile(
     r"bank|card|account|class|kind|mode|side|direction|dr|cr|amount|balance|name|party|remark|no\b|number|source", re.I)
 _BARE_CODE = re.compile(r"[0-9]{1,4}|[A-Za-z]{1,2}|[A-Za-z][0-9]{1,3}")
 # A payment taken back, in words that a column no rule reads may write.
-_TAKEN_BACK = re.compile(r"撤[销銷消回单單]|取消|冲\s*[正销账帐抵补红回]|沖\s*[正銷賬帳回]|红\s*冲|抹[账帐]|作废|作廢|revers|cancel|void|revok", re.I)
+_TAKEN_BACK = re.compile(r"撤[销銷消回单單]|取消|错账|錯賬|更正|返销|反向|退[回汇匯票]|冲\s*[正销账帐抵补红回]|沖\s*[正銷賬帳回]|红\s*冲|抹[账帐]|作废|作廢|revers|cancel|void|revok|storno|undo|correct|returned", re.I)
 _NOT_TAKEN_BACK = re.compile(r"(?:未|无|没有|不|不可|可|反|非|不得|不予)(?:被|曾|能|可以)?(?:撤|取消|冲|沖|抹|作|红)|(?:撤|取消|冲|沖|抹).{0,4}(?:失败|不成功|未成功)|(?:not|non|ir|un)[- ]?(?:be )?(?:revers|cancel|revok)|"
                              r"(?:revers|cancel|revok)(?:a|i)ble", re.I)
+
+_HOLDER_LABEL = re.compile(r"(?:本方|账户|帐户|客户|单位)?(?:户名|名称|姓名)|客户|持有人|account ?name|name", re.I)
+
+
+def owner_above(parser, preamble, candidates, rows):
+    """The own account of a table of payers and payees, where a line above names it: a number or a holder that stands
+    on one side of every payment, and no second one. None where nothing above tells whose book it is."""
+    from .table_structure_reading import OWN_ACCOUNT_BASIS, cited
+    text = lambda row, field: next((value for item in candidates.get(field, ()) if (value := parser._text(parser._value(row, item)).strip())), "")
+    payments = [[(text(row, side + "_account"), text(row, side + "_name")) for side in ("payer", "payee")] for row in rows
+                if row and any(parser._time(parser._value(row, item)) is not None for item in candidates.get("trade_time", ()))]
+    if not payments:
+        return None
+    every = set.intersection(*({number for number, _name in ends if _NUMBER.fullmatch(number)} for ends in payments))
+    holders = {}
+    for ends in payments:
+        for number, name in ends:
+            holders.setdefault(number, set()).add(re.sub(r"\s", "", name))
+    told = {}
+    for at, row in enumerate(preamble, 1):
+        before = ""
+        for column, cell in enumerate(row or (), 1):
+            said = unicodedata.normalize("NFKC", parser._text(cell)).strip()
+            if not said:
+                continue
+            label, _colon, value = said.rpartition(":")
+            label, value = label.strip() or before.rstrip(": "), re.sub(r"\s", "", value)
+            if not re.search("对方|对手|收款|付款|往来|开户行|查询|经办|打印", label + value):
+                for number in every:
+                    names = holders[number]
+                    if re.search(rf"(?<!\d){number}(?!\d)", value) or (
+                            _HOLDER_LABEL.fullmatch(label) and names == {value} and sum(value in others for others in holders.values()) == 1):
+                        told.setdefault(number, {"row": at, "column": column, "value": value})
+            before = said
+    if len(told) != 1:
+        return None
+    [(number, cell)] = told.items()
+    return {"candidates": {"self_account": [{"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+                                             "basis": OWN_ACCOUNT_BASIS, "source_name": cited(cell), "source_component": number, "identity_kind": "account"}]},
+            "source": cited(cell), "cell": cell}
+
 
 UNREAD_COLUMNS = "unread_columns"
 
@@ -494,14 +538,15 @@ class Unsaid:
         key = path, tuple(map(parser._text, headers))  # The next page repeats its heading.
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [], "ends": None,
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
             placed = {item[name] for items in candidates.values() for item in items for name in ("index", "row_count") if name in item}
             stated = {index: parser.table_status.outcome_heading(heading) for index, heading in parser._status_columns(headers)[0]}
-            placed |= {index for index, kind in stated.items() if kind != "reply"}  # 应答 tells of failures in words only.
-            placed |= {*parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers)}
+            placed |= {index for index, kind in stated.items() if kind == "state"}  # 应答 and 处理说明 tell of failures alone.
+            kinds = set(parser._posting_kind_columns(headers))
+            placed |= {*parser._reversal_mark_columns(headers)}
             asked = {index for index, *_rest in parser._open_parties(candidates)}
             open_columns = [index for index in range(len(headers)) if index not in placed]
             if not open_columns:
@@ -513,12 +558,13 @@ class Unsaid:
                 cells = [(text, row) for text, row in cells if text and not parser._no_entry(text)]
                 if not cells:
                     continue
-                if not _HARMLESS.search(heading) and index not in stated:
+                worded = not _PLACE.search(heading) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells)
+                if worded or not _HARMLESS.search(heading) and index not in stated and index not in kinds:
                     found["left"][index] = heading
-                if index not in asked and heading and not _CODE_OF_ELSE.search(heading) and self._codes(cells, payments, candidates):
-                    found["codes"][index] = heading
-                elif not _HARMLESS.search(heading) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells):
+                if worded:
                     found["words"].append(index)
+                elif index not in asked and index not in kinds and heading and not _CODE_OF_ELSE.search(heading) and self._codes(cells, payments, candidates):
+                    found["codes"][index] = heading
         return found
 
     def _codes(self, cells, payments, candidates):
@@ -537,12 +583,11 @@ class Unsaid:
     def counted(self, record, result, row, region, candidates):
         """Note a counted row where its table leaves something to ask."""
         own, payer, payee = (result.get(field) or "" for field in ("self_account", "payer_account", "payee_account"))
-        if not own and payer and payee:
+        if not own:
             region["ended"] += 1
             region["first"] = region["first"] or (record, [
                 {"role": "own", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": self.parser._text(self.parser._value(row, item))[:80]}
-                for field in ("payer_account", "payee_account") for item in candidates.get(field, ())[:1] if "index" in item])
-            region["ends"] = {payer, payee} if region["ends"] is None else region["ends"] & {payer, payee}
+                for side in ("payer", "payee") for item in [*candidates.get(side + "_account", ()), *candidates.get(side + "_name", ())][:1] if "index" in item])
         if region["words"]:
             told = next(((index, text) for index in region["words"] if index < len(row) and _taken_back(text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
@@ -569,7 +614,7 @@ class Unsaid:
             if document is not None and region["left"]:
                 document.setdefault(UNREAD_COLUMNS, []).extend(
                     {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in list(region["left"].items())[:64])
-            if region["ended"] > 1 and len(region["ends"]) != 1 and region["first"][1]:
+            if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
             for record, told, other in _returns(region["rows"]):

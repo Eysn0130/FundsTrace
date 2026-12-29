@@ -132,7 +132,7 @@ SUMS = (("990.00", "1015.00", "1010.00"), ("15000.00", "15025.00", "15020.00"), 
 
 def test_figures_alone_are_no_clock(upload):
     """100000.00 is the ten o'clock of a workbook and a credit line: only a heading or a colon tells."""
-    for heading in ("授信额度", "可用额度", "留存数", "备用栏", "说明一"):
+    for heading in ("授信额度", "可用额度", "留存数", "备用栏", "说明一", "时点结存", "时点存款", "时点存量", "时点", "存款时间"):
         for cells in (["100000.00"] * 3, ["12000.00"] * 3, ["12000"] * 3, ["100000"] * 3, ["10100.00", "20200.00", "123400.00"]):
             for balances in SUMS:
                 counted, waits, records = upload(*with_balances("交易日期", heading, balances, cells))
@@ -529,6 +529,33 @@ def ends(*pairs):
 def test_payers_and_payees_without_an_owner_are_asked_whose_they_are(upload):
     third = PARTY[:-1] + "9"
     for pairs, expected in ((((OWN, PARTY), (PARTY, OWN), (OWN, PARTY)), [1]), (((OWN, PARTY), (PARTY, third), (third, OWN)), [1]),
-                            (((OWN, PARTY), (third, OWN)), []), (((OWN, PARTY),), [])):
+                            (((OWN, PARTY), (third, OWN)), [1]), (((OWN, PARTY),), [])):
         counted, waits, records = upload(*ends(*pairs), above=[["转账明细"]])
         assert (len(counted), waits, asked(records, "party_account_question")) == (len(pairs), {}, expected), pairs
+
+
+def test_a_line_above_payers_and_payees_names_the_owner(upload):
+    two = ((OWN, PARTY), (PARTY, OWN), (OWN, PARTY))
+    for line in ([f"账号：{OWN}"], ["户名：合成甲"], ["账户名称", "合成甲"], [f"户名：合成甲  账号：{OWN}"]):
+        lines = ends(*two)
+        lines[2][2], lines[2][4] = "合成乙", "合成甲"
+        counted, waits, records = upload(*lines, above=[["转账明细"], line])
+        assert (sums(counted), waits, asked(records, "party_account_question")) == ({1: "-1.00", 2: "2.00", 3: "-3.00"}, {}, []), line
+    # The number of the other side, both numbers, one that isn't on every row, a name both sides bear.
+    for line, pairs in (([f"对方账号：{PARTY}"], two), ([f"账号：{OWN}", f"账号：{PARTY}"], two), ([f"账号：{OWN}"], (*two, (PARTY, PARTY[:-1] + "9"))),
+                        (["户名：合成丙"], two), (["经办：合成甲"], two)):
+        lines = ends(*pairs)
+        lines[2][2], lines[2][4] = "合成乙", "合成甲"
+        counted, waits, records = upload(*lines, above=[["转账明细"], line])
+        assert (len(counted), waits, asked(records, "party_account_question")) == (len(pairs), {}, [1]), line
+
+
+def test_a_reversal_in_a_column_of_any_name_is_asked_about_but_no_place(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for heading in ("处理说明", "渠道附注", "凭证说明", "流水附记", "错误信息", "Type text"):
+        for said in ("客户撤单退回", "错账更正", "returned to sender"):
+            counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
+            assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (heading, said)
+    for heading in ("交易发生地", "交易网点名称", "商户名称", "交易地点"):
+        counted, waits, records = upload(*reversed_book("转账", "合成撤销冲正", heading=heading))
+        assert (sums(counted), waits, asked(records)) == (whole, {}, []), heading
