@@ -363,13 +363,15 @@ from .cases import ServiceError
 #  86  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
 #      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
 #      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
-REREAD_GENERATION = 86
+#  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
+#      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
+REREAD_GENERATION = 92
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {86: "55d25ffa0a1c9311743288f86493bc99"}
+READINGS_PINNED = {92: "55d25ffa0a1c9311743288f86493bc99"}
 
 
 def readings_digest():

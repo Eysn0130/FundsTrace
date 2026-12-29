@@ -14826,6 +14826,8 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
     by stating the unit or stands as one in the currency column. The remark of a
     transaction, whole or broken, never does, nor what a line says of itself alone (table_movement_units.outweighed). Read once for all regions of one layout."""
     from .table_movement_units import _record_row, outweighed
+    from .unit_captions import of_row
+    captioned = table_structure_reading.clocks_and_parties()
     named = headers
     money, times, columns, currencies = places
     records = money | times
@@ -14841,7 +14843,11 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
             whole = not times or _record_row(row, money) and _record_row(row, times)
         else:
             whole = False
+        captions = of_row(row, rows[number] or () if number < len(rows) else ()) if captioned and not whole else {}
         for index, cell in enumerate(row):
+            if index + 1 in captions:
+                found.add(_UNIT.get(captions[index + 1][1]))  # 单位 | 万元, 交易明细（万元）
+                continue
             text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
             if number > first and (index in columns or index in records and re.match(r"[-+(¥]?\d", text)
                                    or index in currencies and _names_currency(cell)):
@@ -17941,7 +17947,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # This operation-local hint never enters documents or persisted notes.
         plan["_csv_format"] = {key: sheets[0][key] for key in ("encoding", "delimiter")}
     recheck_enabled = profile in ({table_direction_recheck.PROFILE} | TIERED_PROFILES) and mode is None and mapping is None
-    from . import table_movement_units
+    from . import table_movement_units, unit_captions
     # Ordinary repreview submits the complete user-selected map. A
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
@@ -18329,11 +18335,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers}, foreign_rows)
         flag_header = _printed_header(raw_rows[header_no]) if header_no is not None else []
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
+        unit_names = ()
+        if structure and table_structure_reading.clocks_and_parties():
+            places = (_MEMBER_SCOPE.get() or table_structure_reading.source_name() or "").replace("\\", "/").split("/")
+            unit_names = tuple((label, said) for label, name in (
+                ("工作表名称", sheet.get("name")), ("文件名称", places[-1]), *(("所在文件夹名称", place) for place in places[-2::-1]),
+                ("压缩包名称", table_structure_reading.package_name())) if (said := unit_captions.of_name(name)))
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
-            endpoint_notes=direct_endpoint_notes, tiers=tiers))
+            endpoint_notes=direct_endpoint_notes, tiers=tiers, names=unit_names))
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
