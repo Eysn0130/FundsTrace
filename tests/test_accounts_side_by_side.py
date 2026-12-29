@@ -175,3 +175,52 @@ def test_an_account_of_a_debt_among_deposits_holds_back_no_other_account():
     above, below = _long(below=lambda rows: [row._replace(signed=-row.signed) if row.own == "N7" else row for row in rows])
     waits = part.apart([*above, *below])
     assert not {row.index for row in below[6:] if row.own != "N7"} & waits.keys() or len(waits) <= 20
+
+
+# Money in and out exchanged further down (review of 4d0f4d09, 2026-12-29) -------------------------------------------
+
+def _sheet(seed, exchanged, behind, owns, debt=False, shuffled=False, above=40):
+    """(rows, the lines whose sides are exchanged): ``above`` right ones of one account, the stretch, ``behind`` right ones."""
+    draw, left, rows, turned = random.Random(seed), {}, [], set()
+    order = [("A", False)] * above + [(draw.choice(owns), True) for _ in range(exchanged)] + [("A", False)] * behind
+    for own, wrong in order:
+        amount, way = Decimal(draw.randint(100, 999999)) / 100, draw.choice((-1, 1))
+        left[own] = left.get(own, Decimal(3000000)) + way * amount
+        # A debt writes money in where its balance falls: its rows look right in an exchanged stretch.
+        rows.append((own, amount, left[own], way * amount * (-1 if wrong else 1) * (-1 if debt and own == owns[-1] else 1), wrong))
+    if shuffled:
+        for at in range(above + 6, above + exchanged - 3, 9):
+            rows[at], rows[at + 1] = rows[at + 1], rows[at]
+    made = [Row(at, own, f"peer{at % 11}", amount, balance, ("number", "number", "figure"), signed)
+            for at, (own, amount, balance, signed, _wrong) in enumerate(rows, 2)]
+    return made, {at for at, row in enumerate(rows, 2) if row[4]}
+
+
+FOUR_NEW, FIFTEEN_NEW = [f"N{at}" for at in range(4)], [f"M{at}" for at in range(15)]
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("exchanged,owns", [(4, ["A"]), (25, ["A"]), (4, ["B"]), (25, ["B"]), (25, FOUR_NEW)], ids=str)
+def test_every_row_of_an_exchanged_stretch_waits_and_none_behind_it(seed, exchanged, owns):
+    rows, turned = _sheet(seed, exchanged, 60, owns)
+    assert part.apart(rows).keys() == turned
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("shuffled", [False, True])
+@pytest.mark.parametrize("debt", [False, True])
+@pytest.mark.parametrize("owns", [FOUR_NEW, FIFTEEN_NEW], ids=["four", "fifteen"])
+def test_a_whole_exchanged_table_of_new_accounts_waits(seed, shuffled, debt, owns):
+    rows, turned = _sheet(seed, 60, 0, owns, debt=debt, shuffled=shuffled)
+    assert part.apart(rows).keys() >= turned
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_debt_that_takes_turns_with_deposits_holds_nothing_back(seed):
+    draw, left, rows = random.Random(seed), {}, []
+    for at in range(200):
+        own = draw.choice("ABC" if at < 100 else "ABCDE")
+        amount, way = Decimal(draw.randint(100, 9999)), draw.choice((-1, 1))
+        left[own] = left.get(own, Decimal(3000000)) + way * amount
+        rows.append(Row(at, own, f"peer{at % 11}", amount, left[own], ("number", "number", "figure"), way * amount * (-1 if own == "E" else 1)))
+    assert part.apart(rows) == {}
