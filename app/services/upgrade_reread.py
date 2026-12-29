@@ -357,13 +357,16 @@ from .cases import ServiceError
 #      date, formerly held. 账号 is the own account beside 主账号, a number beside a name in the account columns is the
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
-REREAD_GENERATION = 85
+#  86  table-structure-reading-v26: 主户名 names the holder of the own account of its row, formerly read only in one
+#      complete layout; the name a bank was asked about (姓名(查询条件), 企业名称(查询条件)) is noted beside a row that
+#      names no holder, shown as such and never read as the holder.
+REREAD_GENERATION = 86
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {85: "55d25ffa0a1c9311743288f86493bc99"}
+READINGS_PINNED = {86: "568de4c8d502ea245f4833b0ce533b9b"}
 
 
 def readings_digest():

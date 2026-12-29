@@ -3,6 +3,8 @@ export type AccountContext = Readonly<{ caseId: string; name: string; generation
 export type AccountRow = Readonly<{
   account: string; display_account?: string; account_number?: string; cards?: string[]; names?: string[];
   bank?: string; kind?: string; status?: string;
+  /** Whom the bank was asked about, for an account no record names: no statement of its holder. */
+  queried_name?: string;
   name: string; id_no: string | null; identity_updated_at: string | null; photo_at: string | null;
   is_main: boolean; main_source: 'auto' | 'manual' | null; main_marked_at: string | null; has_flows: boolean;
   /** Per-account totals in the list; an older service leaves them out. */
@@ -17,7 +19,7 @@ export type AccountProfile = AccountRow & Readonly<{
   cnt: number | null; in_cnt: number | null; out_cnt: number | null;
   funds?: Readonly<{ observation_count: number }>; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[];
   in_amt: string | null; out_amt: string | null; tmin: string | null; tmax: string | null;
-  top_counterparties: ReadonlyArray<{ acct: string; display_account?: string; name: string; in_cnt: number | null; out_cnt: number | null; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[] }>;
+  top_counterparties: ReadonlyArray<{ acct: string; display_account?: string; name: string; queried_name?: string; in_cnt: number | null; out_cnt: number | null; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[] }>;
 }>;
 export type PhotoCrop = Readonly<{ cx: number; cy: number; r: number }>;
 export type AccountMutation =

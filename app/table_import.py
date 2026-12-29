@@ -32,7 +32,7 @@ from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import counterparty, direction_totals, import_progress, money
 from .table_mapping import (
-    ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
+    ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS, QUERY_SUBJECT_NAMES,
     counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
@@ -3427,10 +3427,13 @@ _REAL_PARTIES = {_norm(name): field for field, names in {
     "payer_account": ("真实付款人账号",), "payee_account": ("真实收款人账号",),
     "payer_name": ("真实付款人账户名称", "真实付款人名称", "真实付款人账户名称/汇款人名称", "付款人账号名称", "付款人账户名称"),
     "payee_name": ("真实收款人账户名称", "真实收款人名称", "收款人账号名称", "收款人账户名称")}.items() for name in names}
+# The holder of the own account of the row, beside that account (v26).
+_MAIN_HOLDER = "主户名"
 _DEFINED_PARTIES = {_norm("通用对方客户账号"): "counter_account", _norm("通用对方客户"): "counter_name"}
 _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
                "trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
+               "self_name": ("self_name", "payer_name", "payee_name"),
                "payer_name": ("payer_name", "counter_name"), "payee_name": ("payee_name", "counter_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
@@ -3465,6 +3468,8 @@ def _late_headings(headers, profile, found):
         fields = {**fields, **_DEFINED_PARTIES, **_END_NAMES}
         if not any(found.get(name) for name in ("counter_account", "counter_card", "counter_name")):
             fields.update(_REAL_PARTIES)
+    if table_structure_reading.main_holder() and (found.get("self_account") or found.get("self_card")):
+        fields = {**fields, _MAIN_HOLDER: "self_name"}
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
     if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
@@ -12952,6 +12957,40 @@ def _holder_name_column(headers, candidates, profile, region_rows):
                                     **proof}]
 
 
+# Another name of the own side, or the subject of a query: what 主户名 must not contradict within its row.
+_OWN_NAME = re.compile(r"(?:本方|本端|我方|本人|客户|账户|帐户|账号|帐号|开户|持卡人?|存款人?|查询.*)?(?:中文)?(?:户名|姓名|名称|人名称)(?:[(]查询条件[)])?")
+
+
+def _name_written(cell):
+    name = _ordinary_value("self_name", _MAIN_HOLDER, _literal_tier_cell(cell))
+    return name if name and _endpoint_state(name) == "原报实值" and name not in {"不详", "未提供", "未填写"} else ""
+
+
+def _without_disputed_holder(row, candidates, headers):
+    """The row without its 主户名 where that cell is no name, or another name column of the own side says otherwise."""
+    [item] = candidates.get("self_name") or [{}]
+    if not table_structure_reading.main_holder() or item.get("basis") != table_structure_reading.SYNONYM_BASIS or (
+            _norm(_text(headers[item["index"]])) != _MAIN_HOLDER) or not 0 <= (at := item["index"]) < len(row):
+        return row
+    holder = _name_written(row[at])
+    others = {_norm(_name_written(row[index])) for index, heading in enumerate(headers[:len(row)])
+              if index != at and _OWN_NAME.fullmatch(_norm(_text(heading)))} - {""}
+    if holder and others <= {_norm(holder)}:
+        return row
+    return type(row)((*row[:at], "", *row[at + 1:]))
+
+
+def _queried_name(row, headers):
+    """The one name a bank was asked about, and its place, or None. It says whose records were asked for, not who holds
+    the account of the row, so it is shown as that and enters no reading."""
+    found = [(index, name) for index, heading in enumerate(headers[:len(row)])
+             if unicodedata.normalize("NFKC", _text(heading)).strip() in QUERY_SUBJECT_NAMES and (name := _name_written(row[index]))]
+    if len({name for _, name in found}) != 1:
+        return None
+    index, name = found[0]
+    return {"name": name[:200], "heading": _text(headers[index]), "column": index + 1}
+
+
 def _pending_query_names(document, headers, candidates, profile, header_row, *, manual_choice=False):
     if (not table_structure_reading.holder_names() or profile not in READING_PROFILES or not header_row
             or candidates.get("self_name") or not candidates.get("direction") or _shape(candidates, profile) != "B"
@@ -17248,6 +17287,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 continue
             if fixed_layout:
                 row = _without_stored_results(row, candidates)
+            named = row
+            if structure and candidates.get("self_name"):
+                row = _without_disputed_holder(row, candidates, headers)
             number = len(plan["records"]) + 1
             key = record_key(sheet["path"], sheet["sha256"], index)
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
@@ -17856,6 +17898,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, candidates))[0]):
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[beside[0]['index']], profile))}"
                     structure_notes["clock"] = f"原表的时刻「{beside[1]}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"
+                if (structure and table_structure_reading.main_holder() and result is not None and not result.get("self_name")
+                        and row is named and (queried := _queried_name(row, headers))):
+                    structure_notes["queried_name"] = queried
                 if structure and result is not None and any(
                         "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
                     structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"

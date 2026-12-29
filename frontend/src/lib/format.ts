@@ -55,3 +55,8 @@ export function formatImportDuration(milliseconds: number | undefined): string {
   if (rounded < 1000) return `${rounded} ms`;
   return `${(milliseconds / 1000).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} s`;
 }
+
+/** The holder's name; else whom the bank was asked about, said as that: a query proves no holder. */
+export function shownName(name?: string | null, queried?: string | null, none = '未提供户名'): string {
+  return name || (queried ? `${queried}（查询户名）` : none);
+}

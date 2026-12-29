@@ -1230,7 +1230,8 @@ def decorate(case_id, rows):
     for row in rows:
         if str(row["id"]) in entries:
             row["source_ledger"] = entries[str(row["id"])]
-    return rows
+    from . import queried_names
+    return queried_names.decorate_flows(case_id, rows)
 
 
 # The columns whose value the effective projection sets (db.py): every other one is the record's own.

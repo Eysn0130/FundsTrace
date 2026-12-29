@@ -292,7 +292,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                        "event_id": events.get(str(row["id"]), {}).get("event_id"),
                        "event_state": events.get(str(row["id"]), {}).get("status", "unknown"),
                        "batch_id": str(row["batch_id"]) if row["batch_id"] is not None else None,
-                       **{field: row.get(field) or "" for field in ("payer_display_account", "payee_display_account", "self_display_account", "raw_payer_account", "raw_payee_account", "raw_self_account",
+                       **{field: row.get(field) or "" for field in ("payer_queried_name", "payee_queried_name", "payer_display_account", "payee_display_account", "self_display_account", "raw_payer_account", "raw_payee_account", "raw_self_account",
                            "payer_card", "payee_card", "self_card", "payer_source_account", "payee_source_account", "self_source_account",
                            "payer_card_state", "payee_card_state", "self_card_state")}} for row in rows]}
 

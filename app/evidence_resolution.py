@@ -1928,6 +1928,8 @@ def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=N
     rows = representative_cards.decorate(case_id, rows, key=key,
         source_sql=source_sql or "select * from effective_flows where case_id=?",
         params=[case_id] if source_sql is None else params)
+    from . import queried_names
+    queried_names.decorate_accounts(case_id, rows, key=key)
     for row in rows:
         # Only a card display alias needs the underlying account beside it.
         if row.get("display_account") and row.get("account") and row["display_account"] != row["account"]:

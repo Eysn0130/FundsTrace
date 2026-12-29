@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
-import { formatMoney, displayTime, displayTradeTime } from '../lib/format';
+import { formatMoney, displayTime, displayTradeTime, shownName } from '../lib/format';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
@@ -295,10 +295,10 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               setSelectedFlow(row);
             }}>
               <td className="mono time-cell">{displayTradeTime(row)}</td>
-              <td className="party-cell" title={row.payer_name}>{row.payer_name || '未标注户名'}</td>
+              <td className="party-cell" title={shownName(row.payer_name, row.payer_queried_name, '')}>{shownName(row.payer_name, row.payer_queried_name, '未标注户名')}</td>
               <td className="mono account-cell" title={row.payer_display_account || row.payer_account}>{row.payer_display_account || row.payer_account}</td>
               <td className="flow-arrow">{row.source_ledger?.direction === 'unknown' ? <span aria-label="方向未提供">—</span> : <span aria-label="付给">→</span>}</td>
-              <td className="party-cell" title={row.payee_name}>{row.payee_name || '未标注户名'}</td>
+              <td className="party-cell" title={shownName(row.payee_name, row.payee_queried_name, '')}>{shownName(row.payee_name, row.payee_queried_name, '未标注户名')}</td>
               <td className="mono account-cell" title={row.payee_display_account || row.payee_account}>{row.payee_display_account || row.payee_account}</td>
               <td className="align-right mono balance-cell">{row.balance == null ? '' : formatMoney(row.balance)}</td>
               <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
@@ -339,8 +339,8 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {row.trade_time_utc && field('来源偏移', row.trade_time_offset, true)}
     </dl>
     <dl className="flow-details flow-parties" aria-label="收付双方">
-      {field('付款户名', row.payer_name)}
-      {field('收款户名', row.payee_name)}
+      {field('付款户名', shownName(row.payer_name, row.payer_queried_name, ''))}
+      {field('收款户名', shownName(row.payee_name, row.payee_queried_name, ''))}
       {field('付款账号／卡号', row.payer_display_account || row.payer_account, true)}
       {field('收款账号／卡号', row.payee_display_account || row.payee_account, true)}
       {field('来源付款标识', row.raw_payer_account || row.payer_account, true)}

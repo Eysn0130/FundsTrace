@@ -269,6 +269,9 @@ class Flow(PreviewFlow):
     same_side_role: Literal["kept", "folded"] | None = None
     same_side_kept_id: Identifier | None = None
     analysis_revision: str | None = None
+    # The name the bank was asked about, for an end without a name: a query column, no statement of the holder.
+    payer_queried_name: str = ""
+    payee_queried_name: str = ""
     payer_display_account: str = ""
     payee_display_account: str = ""
     self_display_account: str = ""

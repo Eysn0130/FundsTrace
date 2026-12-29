@@ -3,7 +3,7 @@
 from collections import defaultdict
 import unicodedata
 
-from app import analysis_snapshot, db, transaction_time, evidence_resolution
+from app import analysis_snapshot, db, transaction_time, evidence_resolution, queried_names
 from .cases import ServiceError, require_case
 
 
@@ -51,7 +51,8 @@ def _metadata(source):
 
 
 def _item(row):
-    return {key: row[key] for key in (*_ITEM_KEYS, "display_account", "account_number", "bank", "kind", "cards", "names", "status") if key in row}
+    return {key: row[key] for key in (*_ITEM_KEYS, "display_account", "account_number", "bank", "kind", "cards", "names", "status",
+                                         queried_names.FIELD) if key in row}
 
 
 SORTS = ("account", "count", "in_amount", "out_amount")
@@ -176,13 +177,14 @@ def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_e
             predicate = """where contains(lower(a.account), ?) or contains(lower(coalesce(i.id_no,'')), ?)
               or contains(lower(coalesce(m.name,'')), ?)
               or exists (select 1 from flow_names n where n.account=a.account and contains(lower(n.name), ?))
+              or list_contains(?::varchar[],a.account)
               or exists (select 1 from own_card_names oc where oc.account=a.account and contains(lower(array_to_string(oc.cards,' ')), ?))
               or exists (select 1 from counterparty_other_numbers o where o.case_id=? and o.account=a.account and contains(lower(o.other),?))
               or exists (select 1 from resolution_entities e where e.case_id=? and e.entity_id=a.account and
                 (contains(lower(e.account_number),?) or contains(lower(e.display_account),?)
                 or contains(lower(array_to_string(json_extract_string(e.details_json,'$.cards[*]'),' ')),?)
                 or contains(lower(array_to_string(json_extract_string(e.details_json,'$.names[*]'),' ')),?)))"""
-            params += [keyword] * 5 + [cid, keyword, cid] + [keyword] * 4
+            params += [keyword] * 4 + [queried_names.accounts_like(cid, keyword), keyword] + [cid, keyword, cid] + [keyword] * 4
         query = _FLOW_ACCOUNTS + ", registry as (" + _metadata(source_sql) + predicate + ") "
         if sort != "account":
             accounts = [row["account"] for row in db.q_raw(query + "select account from registry", params)]

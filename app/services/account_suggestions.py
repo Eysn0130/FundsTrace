@@ -2,7 +2,7 @@
 
 import unicodedata
 
-from app import analysis_snapshot, db, evidence_resolution
+from app import analysis_snapshot, db, evidence_resolution, queried_names
 from .cases import ServiceError, require_case
 
 
@@ -55,6 +55,9 @@ with flow_names as materialized (
     join eligible_accounts a on a.account=n.account where trim(n.name)<>''
     union
     select account, name, 'name', 2 from metadata where trim(name)<>''
+    union
+    -- The name the bank was asked about, for an account no record names.
+    select q.account, q.name, 'name', 2 from (select unnest(?::varchar[]) account, unnest(?::varchar[]) name) q join metadata m on m.account=q.account
 ), matches as (
     select *, case when lower(trim(matched_text))=? then 0
                    when starts_with(lower(trim(matched_text)), ?) then 1 else 2 end as match_order
@@ -93,8 +96,9 @@ def suggest_accounts(case_id, q="", source="flows", page_size=30, offset=0):
             "all": "select account from flow_accounts union select account from identity_accounts",
         }[source]
         keyword = query.lower()
+        queried = queried_names.of_case(cid)
         rows = db.q_raw(_CANDIDATES.format(source_sql=source_sql),
-                        [cid] * 9 + [keyword] * 3 + [page_size + 1, offset])
+                        [cid] * 9 + [list(queried), [found["name"] for found in queried.values()]] + [keyword] * 3 + [page_size + 1, offset])
         evidence_resolution.decorate_accounts(cid, rows)
         result["items"] = rows[:page_size]
         result["has_more"] = len(rows) > page_size

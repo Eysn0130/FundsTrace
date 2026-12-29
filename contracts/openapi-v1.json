@@ -2549,6 +2549,11 @@
             "title": "Payee Name",
             "type": "string"
           },
+          "payee_queried_name": {
+            "default": "",
+            "title": "Payee Queried Name",
+            "type": "string"
+          },
           "payee_source_account": {
             "default": "",
             "title": "Payee Source Account",
@@ -2579,6 +2584,11 @@
           },
           "payer_name": {
             "title": "Payer Name",
+            "type": "string"
+          },
+          "payer_queried_name": {
+            "default": "",
+            "title": "Payer Queried Name",
             "type": "string"
           },
           "payer_source_account": {

@@ -18,7 +18,7 @@
         || (item.id_no != null && typeof item.id_no !== 'string') || (item.display_account != null && typeof item.display_account !== 'string') || typeof item.matched_text !== 'string'
         || !['account', 'id', 'name'].includes(item.matched_field) || seen.has(item.account)) throw new Error('候选格式不正确');
       seen.add(item.account);
-      return { key: String(caseId) + ':' + item.account, label: item.name || item.display_account || item.account, value: item.display_account || item.account,
+      return { key: String(caseId) + ':' + item.account, label: item.name || (item.queried_name && `${item.queried_name}（查询户名）`) || item.display_account || item.account, value: item.display_account || item.account,
         account: item.account, displayAccount: item.display_account, idNo: item.id_no || undefined, matchedText: item.matched_text,
         matchedField: { account: 'account', id: 'idNo', name: 'label' }[item.matched_field],
         detail: item.matched_field === 'name' && item.matched_text !== item.name ? item.matched_text : undefined };

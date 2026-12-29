@@ -557,6 +557,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     def like(v):
         return f"%{v.strip()}%"
 
+    from . import queried_names
     leaf = account_exact and account.startswith(counterparty.LEAF_PREFIX)
     if account.strip() and not leaf:
         entities = entity_condition(("payer_account", "payee_account", "self_account"), "{} ilike ?", like(account), case_id)
@@ -581,11 +582,13 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
             or {entities[0]}
             or payer_account in {identities} or payee_account in {identities}
+            or list_contains(?::varchar[],payer_account) or list_contains(?::varchar[],payee_account)
         )""")
         params += [entity_query] * 6 + [case_id, entity_query] * 2 + entities[1] + [case_id, entity_query] * 2
+        params += [queried_names.accounts_like(case_id, entity_query)] * 2
     if name.strip():
-        conds.append("(payer_name ilike ? or payee_name ilike ?)")
-        params += [like(name)] * 2
+        conds.append("(payer_name ilike ? or payee_name ilike ? or list_contains(?::varchar[],payer_account) or list_contains(?::varchar[],payee_account))")
+        params += [like(name)] * 2 + [queried_names.accounts_like(case_id, name)] * 2
     if counter.strip():
         if counter_exact:
             conds.append("(payer_account = ? or payee_account = ?)")
@@ -596,8 +599,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             conds.append(f"""(payer_name ilike ? or payer_account ilike ? or payee_name ilike ? or payee_account ilike ?
                 or id in (select o.flow_id from counterparty_other_numbers o where o.case_id=? and contains(lower(o.other), ?))
                 or {entities[0]}
-                or payer_account in {identities} or payee_account in {identities})""")
+                or payer_account in {identities} or payee_account in {identities}
+                or list_contains(?::varchar[],payer_account) or list_contains(?::varchar[],payee_account))""")
             params += [like(counter)] * 4 + [case_id, wanted] + entities[1] + [case_id, wanted] * 2
+            params += [queried_names.accounts_like(case_id, wanted)] * 2
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
