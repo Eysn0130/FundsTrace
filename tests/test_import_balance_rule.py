@@ -356,12 +356,12 @@ def test_one_account_whose_times_move_is_enough_beside_one_of_a_single_second(cl
     assert {field for field, *_ in frozen(view)} == {"balance", "direction"} and view["table_summary"]["accepted"] == 27
 
 
-@pytest.mark.parametrize("change", [("交易金额", "数目"), ("交易金额", "交易金额(账面)")])
-def test_accounts_that_repeat_one_payment_still_prove_the_amount_beside_a_known_balance(client, make_case, change):
+@pytest.mark.parametrize("change, accepted", [(("交易金额", "交易金额(账面)"), 25), (("交易金额", "数目"), 0)])
+def test_accounts_that_repeat_one_payment_still_prove_the_amount_beside_a_known_balance(client, make_case, change, accepted):
     unit = "余额(元)" if "账面" in change[1] else "余额"
     lines = [_written([move] * 5, clock=True, day=n + 1, own=f"SYN-{n}") for n, move in enumerate((10, -11, 12, -13, 14))]
     view = preview(client, make_case(), _of(OPEN_BALANCE.replace("当前余额", unit).replace(*change), *lines))
-    assert view["table_summary"]["accepted"] == 25
+    assert view["table_summary"]["accepted"] == accepted
 
 
 def test_reverse_physical_order_closes_too(client, make_case):
@@ -503,19 +503,17 @@ def test_an_upgrade_re_read_leaves_a_rule_import_for_review(client, make_case):
     assert not imports._fresh_upload_reproduces({"surface": "v1", "filename": "synthetic.csv"}, request)
 
 
-@pytest.mark.parametrize("currency, amounts, proved", [
-    ("", "钱数", True), ("币种", "钱数", True), ("币种", "折人民币", False)])
-def test_a_chain_names_the_amount_of_a_table_opened_without_one_unless_the_currency_may_be_another_sums(
-        client, make_case, currency, amounts, proved):
-    """F93 opens a ledger whose amount is headed in words no rule knows; what closes the balance is that amount. Beside
-    原币金额 a currency column may be the original sum's, so 折人民币 is never booked in it."""
+@pytest.mark.parametrize("currency, amounts", [("", "钱数"), ("币种", "钱数"), ("币种", "折人民币")])
+def test_a_chain_leaves_an_amount_under_words_no_rule_knows_to_the_question(client, make_case, currency, amounts):
+    """F93 opens a ledger whose amount is headed in words no rule knows. What closes the balance may be the principal of
+    a payment or the difference of two sub-accounts as well, so it is asked about and nothing counts until then."""
     original = amounts == "折人民币"
     heading = f"交易时间,{amounts},收付标志,账号,对方,余额" + (",原币金额" if original else "") + (f",{currency}" if currency else "")
     view = preview(client, make_case(f"opened {amounts} {currency}"), ledger(heading, extra=lambda n, amount, side, balance: [
         *([str(amount / 5)] if original else []), *(["USD"] if currency else [])]))
     assert view["table_summary"]["documents"][0]["header_row"] == 1
-    assert evidence(view, "amount") == ([(2, "rule_verified")] if proved else [])
-    assert view["table_summary"]["accepted"] == (24 if proved else 0)
+    assert evidence(view, "amount") == [] and view["table_summary"]["accepted"] == 0
+    assert [(place["field"], place["rows"]) for place in view["table_summary"]["documents"][0]["open_columns"]] == [("amount", 24)]
 
 
 def _seven(amount, value):
@@ -534,7 +532,7 @@ def _seven(amount, value):
     # The account's own currency is written, and differently.
     ("钱数", "交易币种,账户币种", ("USD", "CNY"), 0),
     # A row number is no sum.
-    ("钱数", "序号,币种", ("12", "USD"), 24), ("钱数", "柜员,币种", ("0012", "USD"), 24),
+    ("记账金额", "序号,币种", ("12", "USD"), 24), ("记账金额", "柜员,币种", ("0012", "USD"), 24),
     # A second column of figures no rule reads may be the payment of which the sum that moves the balance is a part.
     ("钱数", "款项,币种", (None, "CNY"), 0)])
 def test_a_chain_never_books_an_amount_in_a_currency_that_may_be_another_sums(
@@ -665,34 +663,34 @@ def test_a_sum_that_moves_the_balance_is_not_booked_beside_another_that_may_be_t
     assert (2, "rule_verified") not in evidence(view, "amount") and frozen(view) == []
 
 
-@pytest.mark.parametrize("amount", ("动用款项", "MOV_VAL", "数目", "款数A", "本行数额", "动用数", "本次数额差", "应还数额", "日合计数额"))
+@pytest.mark.parametrize("amount", ("动用款项", "MOV_VAL", "数目", "款数A", "钱数", "本笔款额", "划付数额", "本次发生钱数", "本行数额", "动用数", "本次数额差", "应还数额", "日合计数额"))
 def test_a_heading_with_a_word_the_rules_do_not_know_is_never_the_amount_by_the_balances_alone(client, make_case, amount):
     view = preview(client, make_case(amount), ledger(NAMELESS.format(amount=amount)))
     assert evidence(view, "amount") == [] and view["table_summary"]["accepted"] == 0
 
 
-@pytest.mark.parametrize("amount", ("钱数", "本笔款额", "划付数额", "本次发生钱数"))
-def test_a_heading_that_says_the_sum_of_the_posting_in_known_words_is_the_amount_the_balances_prove(client, make_case, amount):
+@pytest.mark.parametrize("amount", ("记账金额",))
+def test_a_heading_the_rules_know_for_the_amount_is_the_amount_the_balances_prove(client, make_case, amount):
     view = preview(client, make_case(amount), ledger(NAMELESS.format(amount=amount)))
     assert evidence(view, "amount") == [(2, "rule_verified")] and view["table_summary"]["accepted"] == 24
 
 
 @pytest.mark.parametrize("extra", ("借据号", "剩余本金", "子账户序号"))
 def test_a_table_that_speaks_of_another_book_books_no_amount_by_its_balances(client, make_case, extra):
-    raw = ledger(NAMELESS.format(amount="钱数") + f",{extra}", extra=lambda n, amount, side, balance: ["SYN-L1"])
+    raw = ledger(NAMELESS.format(amount="记账金额") + f",{extra}", extra=lambda n, amount, side, balance: ["SYN-L1"])
     view = preview(client, make_case(extra), raw)
     assert evidence(view, "amount") == [] and view["table_summary"]["accepted"] == 0
 
 
 def test_one_line_a_day_and_side_may_be_the_totals_of_days(client, make_case):
-    lines = ledger(NAMELESS.format(amount="钱数")).decode().splitlines()
+    lines = ledger(NAMELESS.format(amount="记账金额")).decode().splitlines()
     raw = "\n".join([lines[0], *(line.replace("2026-01-01", f"2026-01-{n + 1:02d}") for n, line in enumerate(lines[1:]))])
     view = preview(client, make_case("totals of days"), (raw + "\n").encode())
     assert evidence(view, "amount") == [] and view["table_summary"]["accepted"] == 0
 
 
 def test_two_lines_a_day_at_the_same_two_hours_may_be_the_totals_of_half_days(client, make_case):
-    lines = ledger(NAMELESS.format(amount="划付数额")).decode().splitlines()
+    lines = ledger(NAMELESS.format(amount="记账金额")).decode().splitlines()
     raw = "\n".join([lines[0], *(re.sub(r"^[^,]*", f"2026-01-{n // 2 + 1:02d} {('12:00:00', '23:59:59')[n % 2]}", line)
                                  for n, line in enumerate(lines[1:]))])
     view = preview(client, make_case("totals of half days"), (raw + "\n").encode())
