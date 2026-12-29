@@ -1518,13 +1518,11 @@ def one_by_balance(case, pairs, vouched=()):
     return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
 
 
-def told_nothing_by_balance(case, flow_ids):
-    """``balance_tells_nothing`` of registered flows."""
-    if not flow_ids:
-        return set()
-    by_position = dict(enumerate(db.q_raw(f"""select id flow_id,{",".join(FIELDS)},trade_time_utc from flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case, sorted(flow_ids)]), 1))
-    return {by_position[pos]["flow_id"] for pos in balance_tells_nothing(case, by_position, list(by_position))}
+def unmoved(case, accounts):
+    """Own accounts of the case whose written balance never follows their postings (``still_accounts``)."""
+    return {row["own"] for row in db.q_raw("""select self_account own from flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        and balance is not null and amount<>0 group by 1 having min(balance)=max(balance) and (max(balance)=0
+          or count(distinct (trade_time_utc is not null,coalesce(trade_time_utc,trade_time),amount,payer_account=self_account))>1)""", [case, sorted(accounts)])}
 
 
 def balance_tells_nothing(case, by_position, positions, excluded=()):

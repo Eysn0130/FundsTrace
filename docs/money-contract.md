@@ -79,7 +79,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 
 | What the rows write | Payments | Question |
 | --- | --- | --- |
-| 1. Two different transaction numbers, two different balances, two different holders, or two different counterparties without a number in common | two | none, but these are asked: two transaction numbers of two files where the balance after both is one, not zero; two such numbers where a balance is missing and one file writes one of them beside a different payment too, unless they name two counterparties; two holders of one account; two counterparties of two files where the balance after both is one, not zero, unless either file lists both, the balance never moves, or the amount came back within the time the rows write (`same-side-pending-v36`, 2026-12-29) |
+| 1. Two different transaction numbers, two different balances, two different holders, or two different counterparties without a number in common | two | none, but these are asked: two transaction numbers of two files where the balance after both is one, not zero; two such numbers where a balance is missing and one file writes one of them beside a different payment too, unless they name two counterparties; two holders of one account; two counterparties of two files that write one second, or one moving balance, or a day alone where the two files agree in nine of ten rows of the days both cover; not where either file lists both, a balance or a number of one kind differs, or the amount came back between the two in the order both files list them (`same-side-pending-v36`, 2026-12-29) |
 | 2. One transaction number and one balance after the payment | one, whatever else differs. Two where another issued number of one kind differs between two files, or where the balances of a table show that the account paid twice | none for one; two are asked |
 | 3. One transaction number, a balance missing | one, where the second is written or the ends agree, no issued number differs, and the table does not list the return under that number | the others |
 | 4. One balance, a number missing | one, where the balance is not zero, the counterparties agree, and the account cannot have come back to that balance: the second is written, or the day (the minute) the row writes holds less moved the other way than the amount. In one file, two rows that differ (another card, a blank type) need the second written and one counterparty that both write, or another number of their own that is one, such as the log number | the others |
@@ -329,7 +329,7 @@ v27 对同一来源、成员和表头范围的流水号分本方账号、发号�
 | 钱进了同一人的一个账户，同一秒又转到这个人的另一个账户：两笔收款的编号、时刻、金额、余额都可能相同 | 两笔 | 不问，两份时钟差几秒也一样（2026-12-29，`_not_passed_on`）：两行中有一行就是这笔转账：它写着另一个账户是对方，或没写对方而另一个账户记着转给它。两行写着同一个对方的，不论是谁，不算这种情形，照样问。同一张表里第二笔没写对方、同一秒而编号相同的，照 2026-12-26 裁定问 |
 | 同一本方号码、同一时刻、方向和金额，两份都没写余额，一份只有编号没有对方，另一份只有对方没有编号，或一份两样都有、另一份都没有 | 各计 | 问，三份文件也一样（2026-12-29，`_number_or_party`）。同一份文件自己写的两行不因此问 |
 | 要比对原件每一格才认得出是一本的两个号码，有一份原件缺失或读不出 | 此前比对过同样的行的，照那次的结果；没比对过的各计 | 各计的问（2026-12-29）。读不到原件不证明两份不同 |
-| 两个不同的编号，表头是同一种、都是银行逐笔发的，或两个完整的不同对方 | 各计 | 照原规则；同一本方号码、同一时刻、余额也相同而对方写成两个的，问（2026-12-29，`_numbers_apart`）：账户付了两笔，余额不会还是同一个数，除非银行在同一秒各行都印期末余额，那样每份文件都会把两笔都列出来。计数器、批次号和短号码（如一份写 11 位编号、另一份写 2 位行号）不证明是两笔，余额或时刻相同的照上面各行问（2026-12-29） |
+| 两个不同的编号，表头是同一种、都是银行逐笔发的，或两个完整的不同对方 | 各计 | 照原规则。两份文件同一本方号码、同一时刻、金额和方向也相同，只有对方写成两个的，问（2026-12-29，`_two_named`）：一份可能写支付机构，另一份写商户。余额相同且会变动的一律问；没写余额、余额为零或从不变动的，两行都写到秒就问，只写日期或分钟的，两份文件在共同日期里有九成以上的行一致才问。两份都列有同额退回，而且按各自原表的顺序正好夹在这两行之间的，是两笔，不问。每份文件都列出两行的（批量付款）也不问。计数器、批次号和短号码（如一份写 11 位编号、另一份写 2 位行号）不证明是两笔，余额或时刻相同的照上面各行问（2026-12-29） |
 | 两个不同的编号，表头不是同一种（一份写交易流水号，一份写凭证号或订单号），或有一边的表头不清楚 | 当作两边都没写编号：原来凭余额等认得出是一笔的照旧一次，其余各计 | 各计的问（2026-12-29，`same_side_pairs._two_of_a_kind`）。种类只看原件表头：交易流水号、银行流水号等是一种，凭证、传票是一种，订单是一种，核心流水号、只写“流水号”的和其余各自算一种。一份写了几种编号的，同种的互相比；银行流水号或核心流水号有一个相同，别的编号不同也不证明是两笔 |
 | 两个本方号码的行，都没有余额，时刻不在同一秒（相差几十秒），编号没写或种类不同 | 各计 | 不问：两个本方号码先当两个账户，这里没有一项依据指向同一本。已知限制，2026-12-29 裁定 |
 
@@ -355,7 +355,7 @@ v27 对同一来源、成员和表头范围的流水号分本方账号、发号�
 
 **一张表里几乎逐行相同的两个号码，只问一次**（`same_side_pairs._alike_listed`、`_by_listing`，2026-12-29）。两边各有九成以上的行（重复出现的也计）与对方除本方号码外全同，又没有两行只差在两个不同的流水号上（只差整一天、余额也相同的两行，一份写付款那天、一份写记账那天，算同一行），而且没有证据认作一本的，用户在任何一行上答“同一笔”或“不是同一笔”，两边出现次数相同的相同行全部照此计；一行在两边各出现两次的也一样，同一边的两行算不算一笔仍另问；在其中任何一行上撤回，这些行全部恢复待认定。追踪核对在每一对下写明是哪两个号码、这一次认定用于多少行。只有一边有的行、两边出现次数不同的行不受影响，自己有问题的仍各自问。不到九成的、写在两份文件里的，仍逐笔问。三个号码的，第一与第二、第一与第三都答了“同一笔”，第二与第三随之认定；撤回其中一次，只恢复那一次用于的行和由它连带的行。
 
-**两份文件的编号种类或对方不同，也只问一次**（`_alike_by_kind`，2026-12-29）。两份文件（各取一个本方号码）在共同日期里各有九成以上的行，与对方一行对一行、金额方向相同、只因编号种类不同、或时刻和余额相同而对方写成两个而待认定的，一次认定或撤回用于全部这样的行，待核里写明多少行。一行可能对应两行的、不到九成的，仍逐笔问。
+**两份文件的编号种类或对方不同，也只问一次**（`_alike_by_kind`，2026-12-29）。两份文件（各取一个本方号码）在共同日期里各有九成以上的行，两份都列出（同一笔），或与对方一行对一行、金额方向相同、只因编号种类不同或对方写成两个而待认定的，一次认定或撤回用于全部这样待认定的行，待核里写明多少行、共多少金额；两份都列出的行只用来算九成，不受认定影响。一行可能对应两行的、不到九成的，仍逐笔问。
 
 **留给下一版：开户和销户日期**（2026-12-29，没有实现）。账户表给一个账户列出历次换过的每张卡时，某个号码的开户日期晚于它名下最后一行，或销户日期早于第一行，这个号码就付不出这些款，两个号码是一本账，工资对半分的也不例外。现在导入只保留账户表每行的账号、卡号、银行、户名和币种，不保留日期和证件号码。两种做法：导入时存下来，要改登记格式和案件包校验，并让所有案件重读一次；或比较账户时只对逐行全同而没有别的证据的两个号码回读账户表原件，读不到就照旧问。还没有弄清的一点：银行补发、重开账户时会不会沿用原号码而写新的开户日期。若会，它以前自己付的款也都早于“开户”，对半分的一半就会丢。做之前先查账户表里有没有号码在开户日期之前有自己的、与别的号码不同的行；还要排除日期没写或是占位值（1900、9999）、日期恰是首行或末行当天、户名不同的。
 
