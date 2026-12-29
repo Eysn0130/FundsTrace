@@ -138,15 +138,16 @@ def _unread(records, attachment):
 
 
 def unread_by_batch(case_id):
-    """{batch: (files not read, sheets not read, how many of the files its skipped rows count as one)} where there are any."""
+    """{batch: (files not read, sheets not read, how many files its skipped rows count as one, system files too)} where there are any."""
     return {row["batch_id"]: (row["files"], row["sheets"], row["kept"]) for row in db.q_raw(f"""
         with unread as (
           select r.source_id,r.member_path,min({_unread('r', "m.role='attachment'")}) kind,min(r.reason_code) reason,bool_or({_SHEET}) sheet
           from import_records r join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
           where r.case_id=? and (m.role='attachment' or exists (select 1 from import_records f where f.case_id=r.case_id
             and f.source_id=r.source_id and f.member_path=r.member_path and f.reason_code='unknown_table'))
-          group by all having kind>0)
-        select o.batch_id,count(*) filter (where not u.sheet) files,count(*) filter (where u.sheet) sheets,count(*) filter (where u.kind=2 and u.reason in ('{table_archive.UNREADABLE_REASON}','unsupported_attachment')) kept
+          group by all having kind>0 or reason='non_business_attachment')
+        select o.batch_id,count(*) filter (where u.kind>0 and not u.sheet) files,count(*) filter (where u.kind>0 and u.sheet) sheets,
+          count(*) filter (where u.reason in ('{table_archive.UNREADABLE_REASON}','unsupported_attachment','non_business_attachment')) kept
         from unread u join import_source_operations o on o.case_id=? and o.source_id=u.source_id and o.active
         group by o.batch_id""", [case_id] * 2)}
 

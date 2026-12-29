@@ -258,7 +258,7 @@ describe('bank feedback ZIP import dialog', () => {
     const record = (name: string, count: number): ImportSession => ({ case_id: '1', import_id: `SYN-${count}`, filename: name, surface: 'v1', mode: 'B', mapping: preview.mapping,
       stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
       error_code: null, attempt: 1, request: null, result: { ...result(), feedback: undefined, table_summary: { ...table,
-        reason_counts: count > 2 ? { intake_member_unreadable: 1 } : {}, member_failures: failures.slice(0, count) } } });
+        record_total: count > 2 ? 10 : 9, reason_counts: count > 2 ? { intake_member_unreadable: 1, non_business_attachment: 1 } : {}, member_failures: failures.slice(0, count) } } });
     const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record('five.zip', 5), record('three.zip', 3), record('none.zip', 0)] }));
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     await screen.findByText('five.zip');

@@ -69,7 +69,8 @@ def test_a_broken_file_is_counted_as_a_file_until_its_import_is_withdrawn(client
 
 def test_a_case_whose_files_were_all_read_says_nothing_of_files(client, make_case):
     case = make_case("SYN read")
-    bring_in(client, case, "a.zip", zipped(**{"一.csv": payments(8), "二.csv": payments(5, 100)}))
+    # What the system puts into a ZIP is neither an unread file nor a skipped row.
+    bring_in(client, case, "a.zip", zipped(**{"一.csv": payments(8), "二.csv": payments(5, 100), "Thumbs.db": b"x", "__MACOSX/._一.csv": b"y"}))
     case_figures, batches, cover = shown(client, case)
     assert case_figures == (13, 0, 0) and batches == [(13, 0, 0)]
     assert not {"unread_files", "unread_file_records"} & set(cover)
