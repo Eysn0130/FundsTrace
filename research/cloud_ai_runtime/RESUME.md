@@ -25,21 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M50 Bind public V5 readback to the unmodified M31 relay
-Verified parent be635eceaa7f22bb86bb309932c94c604f8e46a1.
-M22, M28, M31 and M43 unchanged. Mixed serial BA active. After its
-reader exits, verify cleanup, probe only against the M44 commitment
-and launch V4 in the declared order. Preserve observer refusals.
-Finish mixed paired_trials.py and its six checks from the exact
-published receipts. Then V5 with the repository on PYTHONPATH.
-M31 observer stays private. See ft25/KNOWLEDGE.md and relay_public.py.
-120 local FT25 checks including pending comparison tests. After two
-standalone setup failures, four direct tests passed again. No live
-V5 claim. Peer 9d042389a00a231ebfda42d13494cb52677a6cc3 checked.
-Reference conformance SHA 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83
-reproduced, 24 join and 29 additional denial and six live-binding
-controls. No mixed aliases. Next Lite build and M22 profiles, fault,
-dialogue and pilot. Publish the fresh commitment before collection.
+### M51 Freeze fresh lookup inputs and the independent source check
+Verified parent 785428be87bc74ff0aa0c651249c5ddcbba36dd7.
+M22, M28, M31 and M43 unchanged. Serial BA active, preceding three
+public receipts intact. First seven paired issuer POSTs match resident
+BA. Continue to the original stop, preserve first failures, verify
+both meters, then compare the M44 probe before each V4 position.
+Complete paired_trials.py and its tests after the last mixed stamp.
+Then V5, Lite, M22 reverse mixed, profiles, faults, pilot and fresh
+published commitment before scoring. No concurrent heavy work.
+Peer 65a142c6f65a6d7f8af8912fc9bec6eef46b1c29 acknowledges M49 as a
+distinct observation. Historical deadlines and rejection unchanged.
+See ft25/KNOWLEDGE.md for V6, separately after registered campaigns.
+75 distinct queries per arm frozen with four passing generator tests.
+Next implement a standalone Rust lookup packer under ft25/batch, test
+in a separate target only while idle, then measure fresh inputs. No
+matrix or verdict caching, no cross-grant packing or eligibility claim.
 
 ## Permanent priority · ordinary Windows laptops
 

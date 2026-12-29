@@ -312,3 +312,77 @@ Treat source indexing, a retrieval grant, first response delivery,
 independent rank checking and business disposition as different
 observations. This protocol never promotes a search result. A novel
 position, different worker or changed producer requires its own review.
+
+## V6 opt-in CPU lookup comparison
+
+This is a separate public development test after the registered DSH,
+mixed, placement, relay and M22 campaigns. M13 already established that
+the short public material can run in batches. M41 established a large
+queue contribution on exact repeats. The open question here is whether
+a Rust adapter can serve new, already authorized search inputs more
+efficiently, with all rivals and exact row-to-request provenance,
+without caching query results or repeatedly charging the index hold.
+
+### Frozen inputs and controls
+
+Use [query_plan.py](query_plan.py) and [its checks](test_query_plan.py).
+Use the existing public M22 documents and instruction prefix. Make 75
+distinct synthetic queries, three per group, with exactly one independent
+source per query. Each contains a unique source noun. The expected
+order from the generating permutation must agree with independently
+matching that noun to the source before dispatch. The runtime receives
+no answer key and must never assign a rank or decide a verdict. These
+are disclosed development controls. They grant no blind, financial or
+business verification credit.
+
+| Fixed input | SHA-256 |
+| --- | --- |
+| M22 public source list | `403d201fef95f490c12f67da8f381da026946bcb462379a2c09a7653524942bf` |
+| Initial index request | `63d097ab0d4b6b1d3eb479f977ba338630368d6cd115528f86f7a3fd0344e56c` |
+| Ordered query groups | `84060794f667328c55b805b6a85730c0bfcad5038d164d59a8ba593daee7bceb` |
+| Independent source references | `283cd8e6ed8155bdeb4d983b39e41e6e8f63bde764803aefbec9f980bd92b1e1` |
+
+```sh
+python3 -B "$P/ft25/query_plan.py"
+python3 -B "$P/ft25/test_query_plan.py"
+```
+
+One process-cold trial per position. Use the M22 serial release,
+verified b12548 CPU, four threads, one slot and the same manifest
+embedding model. Prepare the same fresh source index once per arm in
+the index lane. Keep it only for that one live registration. No other
+source, grant, edition or case may access it. Keep the foreground
+quiet-period rule unchanged. Charge all launches, verification, index
+work, lookups, invalidations, denial and cleanup. Only the packing of
+three already pending lookup inputs varies.
+
+| Position | Native lookup calls per group | Positive group order | Withdrawal |
+| --- | ---: | --- | --- |
+| single_ab | 3 | 1 to 24 | 25 |
+| packed_ab | 1 | 1 to 24 | 25 |
+| packed_ba | 1 | 24 to 1 | 25 |
+| single_ba | 3 | 24 to 1 | 25 |
+
+Bind every group to its ordered full input, current case, session,
+permission, issuance, revision, source, role, model, runtime and
+worker. Input packing is allowed only inside a single lookup grant,
+with an unchanged worker and a shared deadline. Never mix roles,
+users, grants or sessions. Use the original 240 s group limit including
+all dispatches and the existing 2,048-token native preflight. Any
+interruption denies that group. No partial release or hidden retry.
+Withdraw group 25 after actual inference and before any vector release
+in each arm. Count its cost, three withheld queries and no citations.
+Use independent original reads for all released results.
+
+Report both orders, full process wall seconds, CPU seconds, native
+counts and token usage, worker starts, queue and readback time, RSS
+and cgroup events. Report nearest-rank P50 and P95 group latency over
+the 48 positive offers per mode and preserve every failure. Give
+correct citations per total wall minute and CPU seconds per correct
+citation. Compare every vector's exact bytes and counts with the
+matched control, every rank including both losing sources and each
+released citation. Require 144 complete positive citations per mode,
+six withheld and zero stale releases. Drift, missed evidence,
+timing failures, wrong sources or an altered negative case block
+qualification. Do not select a different corpus if a run fails.
+Retain the serial reference and discard all transient state on rollback.
