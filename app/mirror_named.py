@@ -1,4 +1,4 @@
-"""Transfers of which one row names the other's book, and that book, being whole, holds only one row they can be (``named``, v68).
+"""Transfers of which one row names the other's book, and that book, being whole, holds only one row they can be (``named``, v71).
 
 B's book writes "from A, 300"; A's book paid 300 at that moment and writes nothing of the other end, or a number nothing in the
 case explains. If A's book lacks no row there, A's payment to B stands in it. If one row alone can be that payment, it is that
@@ -278,7 +278,7 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
         census[why] += 1
     # The unnamed row's book must list its transfers one by one: else the true one may lie in a sum of it.
     decided = {one for one, other in peers.items() if other is not None}
-    signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided, case.known)
+    signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided)
     for pair in kept:
         if sign := signs.get(pair["silent"]):
             census["a sum beside it" if sign == "sum" else "book not singly listed"] += 1

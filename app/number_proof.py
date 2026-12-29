@@ -315,7 +315,7 @@ class Case:
             return
         decided = ({one for one, other in self.settled.items() if other is not None} if self.settled is not None else
                    {row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>peer_id", [self.case_id])})
-        signs = mirror_sums.signs(self.case_id, writers, classes or mirror_pairs._Classes(self.case_id), decided - writers.keys(), self.known)
+        signs = mirror_sums.signs(self.case_id, writers, classes or mirror_pairs._Classes(self.case_id), decided - writers.keys())
         for number, met in self.pairs.items():
             self.pairs[number] = [(pair._replace(in_sum=pair.writer in signs), against) for pair, against in met]
 

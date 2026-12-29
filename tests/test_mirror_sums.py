@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 
 from app import db, mirror_pairs, mirror_sums, number_proof
-from test_mirror_cards import A, B, D, SHOP, _book, _case, _state
+from test_mirror_cards import A, B, D, SHOP, _book, _case, _holders, _state
 from test_number_proof import E, N, PAYMENTS, _members
 
 CLEAN = ["number"] * 4
@@ -35,6 +35,12 @@ def test_payments_that_may_lie_in_a_sum_are_asked(client, make_case, sums):
     assert (rules, counted) == ([], 12) and waiting >= 4
 
 
+def test_a_sum_paid_to_a_company_the_case_knows_is_a_sum_too(client, make_case):
+    members = [*_members(extra=_sums(number=SHOP)), _holders((SHOP, "", "合成代发公司"))]
+    rules, counted, waiting = _state(client, _case(client, make_case, *members))
+    assert (rules, counted) == ([], 12) and waiting >= 4
+
+
 # Beside one payment only: the three others, on three days, of three amounts and from two books, still prove the number.
 @pytest.mark.parametrize("beside,folded", [((0,), 4), ((3,), 4), ((0, 1), 0), ((0, 2), 0)], ids=["first", "last", "two-days-left", "one-book-left"])
 def test_a_sum_takes_the_evidence_and_not_the_match(client, make_case, beside, folded):
@@ -48,6 +54,16 @@ def test_a_sum_takes_the_evidence_and_not_the_match(client, make_case, beside, f
 ], ids=["far", "smaller", "same-number", "to-a-book"])
 def test_other_rows_take_nothing_away(client, make_case, sums):
     assert _state(client, _case(client, make_case, *_members(extra=sums), _book(D, "", ("2041-06-01 10:00:00", "进", SHOP, "5.00"))))[0] == CLEAN
+
+
+@pytest.mark.parametrize("number", [B, SHOP], ids=["to-the-receiver", "to-a-known-company"])
+def test_a_right_match_beside_such_a_row_stays_where_the_others_prove_the_number(client, make_case, number):
+    members = [*_members(extra=_sums(number=number, beside=(1,))), _holders((SHOP, "", "合成代发公司"))]
+    cid = _case(client, make_case, *members)
+    writers = {row["id"]: B for row in db.q_raw("select id from flows where case_id=? and self_account in (?,?) and amount in (300,410,520,630)", [cid, A, E])}
+    # The sign is there, on that one payment, and all four are matched.
+    assert list(mirror_sums.signs(cid, writers, mirror_pairs._Classes(cid), ()).values()) == ["sum"]
+    assert _state(client, cid)[0] == CLEAN
 
 
 def _balanced(book, moves):
@@ -90,8 +106,8 @@ def test_the_signs_by_themselves(client, make_case):
     writers = [row["id"] for row in db.q_raw("select id from flows where case_id=? and payee_account=?", [cid, N])]
     classes = mirror_pairs._Classes(cid)
     writers = dict.fromkeys(writers, B)
-    assert mirror_sums.signs(cid, writers, classes, (), ()) == dict.fromkeys(writers, "sum")
+    assert mirror_sums.signs(cid, writers, classes, ()) == dict.fromkeys(writers, "sum")
     # A sum that is one transfer with another row holds nothing else.
     larger = [row["id"] for row in db.q_raw("select id from flows where case_id=? and coalesce(payee_account,'')='' and amount>1000", [cid])]
-    assert len(larger) == 4 and mirror_sums.signs(cid, writers, classes, larger, ()) == {}
+    assert len(larger) == 4 and mirror_sums.signs(cid, writers, classes, larger) == {}
     assert not number_proof.prove(cid, N, B).proved
