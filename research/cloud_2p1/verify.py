@@ -35,6 +35,17 @@ def unique_keys(pairs):
     return result
 
 
+def choice_schema(domain):
+    return {"type": "object", "properties": {"choice": {"type": "string", "enum": ORDERS[domain]}},
+            "required": ["choice"], "additionalProperties": False}
+
+
+REVIEW_CASES = {"refute_both": ("RANGE", 1, "review_vote_unmeasured"),
+                "locator_only": ("RANGE", 0, "review_evidence_missing"),
+                "no_read": ("RANGE", 0, "review_evidence_missing"),
+                "wrong": ("ALL", 1, "proof_failed"), "abstain": ("DEFER", 1, "review_abstained")}
+
+
 def validate_wire(probe, domain="import"):
     receipts = probe["transport"]
     require(set(receipts) == {"d1-2b", "d3-nano"}, "missing native request")
@@ -128,15 +139,11 @@ def collect(report, live, manual, lifecycle, harness):
             all(v["baseline"] is None for v in twins.values()) and
             len({v["original"] for v in twins.values()}) == 12 and
             len({v["full"] for v in twins.values()}) == 24, "holdout identity or coverage")
-    require(set(harness) == {"refute_both", "locator_only", "no_read", "wrong", "abstain"}, "CLI denominator")
+    require(set(harness) == set(REVIEW_CASES), "CLI denominator")
     schema = harness["refute_both"]
     reviews = {}
-    expected_reviews = {"refute_both": ("RANGE", 1, "review_vote_unmeasured"),
-                        "locator_only": ("RANGE", 0, "review_evidence_missing"),
-                        "no_read": ("RANGE", 0, "review_evidence_missing"),
-                        "wrong": ("ALL", 1, "proof_failed"), "abstain": ("DEFER", 1, "review_abstained")}
     for name, run in harness.items():
-        require((run["proposal"], run["cited"], run["review_gate"]["reason"]) == expected_reviews[name]
+        require((run["proposal"], run["cited"], run["review_gate"]["reason"]) == REVIEW_CASES[name]
                 and run["terminal"] and run["scripted"] and run["blind"] == "RANGE"
                 and run["original_reaches_followup"] == (name != "no_read")
                 and run["calls"] == (["submit_verdict"] if name == "no_read" else ["read_window", "submit_verdict"]),
@@ -178,9 +185,13 @@ def registered(imports, pair, trace, fault):
                 "request_sha256": run["native_sha256"], "request_bytes": run["native_bytes"]}
                 for name in ("d1-2b", "d3-nano")}, "single path changed")
         domain = "import" if key in imports else key
-        require(run["blind_schema"] == {"type": "object", "properties": {"choice": {
-                "type": "string", "enum": ORDERS[domain]}}, "required": ["choice"], "additionalProperties": False},
-                "unexpected blind choice schema")
+        procedure, blind = {"import": ("import-column", "direction"), "pair": ("pair-correspondence", "DEFER"),
+                            "trace": ("trace-destination", "RANGE")}[domain]
+        require(run["blind_schema"] == choice_schema(domain) and run["procedure"] == procedure
+                and run["blind"] == run["proposal"] == blind, "unexpected blind choice schema or outcome")
+        require(type(run["native_bytes"]) is int and run["native_bytes"] > 0
+                and run["review_gate"]["choice"] is None and run["adopted"] is False,
+                "unmeasured or unauthorized decision")
         require(len(run["request_sha256"]) == run["review_turns"] == len(run["calls"])+1+(domain == "import")
                 and len(run["delivered"]) == (2 if domain == "pair" else 1)
                 and all(re.fullmatch("[0-9a-f]{64}", item) for item in
@@ -200,9 +211,13 @@ def registered(imports, pair, trace, fault):
             and [good["refused"], conflict["refused"], denied["refused"]] == [0, 0, 1]
             and good["agreement"] == denied["agreement"] == "proposed_only"
             and conflict["agreement"] == "direction_balance_conflict", "original contradiction")
-    for run in (pair, trace):
-        require(run["hand_in"] == "submit_verdict" and run["inactive_production_path"]
-                and not run["post_review_change"] and run["stale_denials"] > 0, "dormant path")
+    require([good["invalid_attempt"], conflict["invalid_attempt"], denied["invalid_attempt"]] ==
+            [False, False, True], "missing identity denial control")
+    for run, tool, count in ((pair, "compare_cells", 4), (trace, "route_bounds", 1)):
+        require(run["tool_names"] == ["case_db_drill", "case_db_query", "case_db_schema", "case_db_summary",
+                                      tool, "submit_verdict"] and run["hand_in"] == "submit_verdict"
+                and run["inactive_production_path"] and not run["post_review_change"]
+                and run["stale_denials"] == count, "dormant path")
     require(pair["calls"] == ["compare_cells", "compare_cells", "submit_verdict"] and
             trace["calls"] == ["route_bounds", "submit_verdict"], "unrequested review operation")
     require(pair["rivals"] == ["outside:rows", "row:R2", "row:R3", "two:separate"]
@@ -214,39 +229,52 @@ def registered(imports, pair, trace, fault):
     return {"import": imports, "pair": pair, "trace": trace, "invalid_status": fault}
 
 
-def run_stage(name, work):
+def run_stage(name, archive):
     print("checking", name, file=sys.stderr, flush=True)
-    env = dict(os.environ, TMPDIR=work, FUND_DATA_DIR=work, MPLCONFIGDIR=work,
-               PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     module, *args = name.split()
-    raw = subprocess.check_output([sys.executable, "-B", "-m", "research.cloud_2p1."+module, *args], env=env)
-    return json.loads(raw)
+    stage = archive / (name.replace(" ", "-")+".json")
+    with tempfile.TemporaryDirectory(dir=archive) as work, stage.open("xb") as raw:
+        env = dict(os.environ, TMPDIR=work, FUND_DATA_DIR=work, MPLCONFIGDIR=work,
+                   npm_config_cache=str(ROOT/".local/npm"), npm_config_update_notifier="false",
+                   PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+        subprocess.run([sys.executable, "-B", "-m", "research.cloud_2p1."+module, *args],
+                       env=env, stdout=raw, check=True)
+    return json.loads(stage.read_bytes(), object_pairs_hook=unique_keys)
 
 
 def main():
+    from . import evidence
+    if sys.argv[1:] not in ([], ["--check"]):
+        raise SystemExit("usage: python -m research.cloud_2p1.verify [--check]")
     if not __debug__:
         raise RuntimeError("assertions required by repository fixtures")
     scratch = ROOT / ".local"
     scratch.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=scratch) as work:
-        result = collect(*(run_stage(name, work)
-                           for name in ("report", "live", "apply_mapping", "lifecycle", "harness")))
-        result["registered"] = registered(*(run_stage(name, work) for name in (
-            "domain_review", "pair_review", "trace_review", "harness status-regression")))
-        result["restart"] = run_stage("cold", work)
-        fresh = result["restart"]["cases"]
-        require(fresh["confirmed"]["amounts"] == result["manual"]["amounts"] and
-                fresh["i02"]["digest"] == result["registered"]["import"]["i02"]["source_sha256"] and
-                fresh["i03"]["digest"] == result["registered"]["import"]["i03"]["source_sha256"],
-                "changed import input or amount")
-        for key in ("mixed", "exact"):
-            require(fresh[key]["route"] == result["live_trace"][key]["proof"]
-                    and fresh[key]["digest"] == result["live_trace"][key]["original"], "route changed")
-        require(result["registered"]["trace"]["source_sha256"] == result["live_trace"]["mixed"]["original"],
-                "trace fixture drift")
-        require(result["registered"]["import"]["i02"]["native_sha256"] == result["import"]["i02"]["sample"],
-                "import fixture drift")
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+    archive = Path(tempfile.mkdtemp(prefix="verify-", dir=scratch))
+    print("local receipts in", archive.name, file=sys.stderr, flush=True)
+    runtime = run_stage("runtime_facts", archive)
+    result = collect(*(run_stage(name, archive) for name in (
+        "report", "live", "apply_mapping", "lifecycle", "harness")))
+    result["runtime"] = runtime
+    result["registered"] = registered(*(run_stage(name, archive) for name in (
+        "domain_review", "pair_review", "trace_review", "harness status-regression")))
+    result["restart"] = run_stage("cold", archive)
+    result["columns"] = run_stage("registered_columns", archive)
+    result["context"] = run_stage("coverage", archive)
+    result["journal"] = run_stage("proof_replay", archive)
+    result["declared_balance"] = run_stage("balance_conflict", archive)
+    result["cross_books"] = run_stage("cross_books", archive)
+    result["routes"] = run_stage("registered_routes", archive)
+    output = evidence.pack(result)
+    text = evidence.encoded(output)
+    with (archive / "evidence.json").open("x") as receipt:
+        receipt.write(text)
+    evidence.audit(json.loads(text, object_pairs_hook=unique_keys))
+    if sys.argv[1:] == ["--check"]:
+        require(text.encode() == evidence.PUBLISHED.read_bytes(), "fresh evidence differs from publication")
+        print("verified", output["sha256"])
+    else:
+        print(text, end="")
 
 
 if __name__ == "__main__":
