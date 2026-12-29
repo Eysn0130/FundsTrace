@@ -54,11 +54,13 @@ def worker(folder, phase):
                 receipts = []
                 for index, rows in enumerate(files):
                     blob = books.csv(rows)
-                    source = register(client, case, (f"book{index}.csv", blob))
+                    source = register(client, case, (f"book{index}.csv", blob), timeout=180)
                     receipts.append({"batch_id": source["batch_id"], "source_id": source["source_id"],
                                      "digest": sha256(blob).hexdigest(),
+                                     "dispositions": {n: [item["disposition"], item.get("reason_code")] for n, item in source["rows"].items()},
                                      "links": {n: item["flow_id"] for n, item in source["rows"].items()}})
                 cases[key] = {"case": case, "receipts": receipts, "snapshot": snapshot(client, case)}
+                inventory.write_text(json.dumps(cases))
                 print(key, cases[key]["snapshot"]["amounts"], flush=True)
             inventory.write_text(json.dumps(cases))
         else:
@@ -82,7 +84,7 @@ def run():
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         for phase in ("commit", "withdraw", "verify"):
             subprocess.run([sys.executable, "-B", "-m", "research.cloud_2p1.lifecycle", directory, phase],
-                           stdout=sys.stderr, check=True, timeout=600)
+                           stdout=sys.stderr, check=True, timeout=2400)
         return json.loads((Path(directory) / "cases.json").read_text())
 
 
