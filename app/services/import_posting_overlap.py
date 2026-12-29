@@ -549,7 +549,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             # Use only a uniquely named transaction reference for the
                             # independent-row control, never a memo or a voucher alias.
                             references = [item["index"] for item in columns.get("trade_no", ())
-                                          if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
+                                          if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号"}]
                             headings = tuple(table._text(cell) for cell in head)
                             ref = references[0] if len(references)==1 else None
                             card = (_own_card_columns(columns,headings) if sheet.get("encoding") in

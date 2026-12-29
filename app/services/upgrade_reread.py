@@ -383,6 +383,9 @@ from .cases import ServiceError
 #      between the payments no longer does where every row names its account, and one full 账号 under two 主账号 in two files
 #      is one account. In payroll, fee and shop lists the numbers of the persons listed are no own accounts until the user
 #      says so, and a list of days and figures below the payments waits; formerly both counted.
+#      A 冲正标志 written as 1 pairs only with its one proven partner, else its row counts and asks; headings the administrator's
+#      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
+#      runs on across them is not the own account; an order number is not the bank's number of a payment.
 REREAD_GENERATION = 95
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
