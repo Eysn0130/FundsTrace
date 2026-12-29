@@ -82,8 +82,10 @@ from .services.import_posting_overlap import vector_relation
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
-# v30 (the same day; v29 was a trial): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_by_listing``).
-POLICY = "same-side-pending-v30"
+# v32 (the same day): rows of two own numbers alike in all but a day are asked.
+# v33 (the same day; v29 to v31 were trials): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_by_listing``).
+# v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
+POLICY = "same-side-pending-v34"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -2809,7 +2811,10 @@ def _run_alike(case_id, bank, asked):
     (``asked``: {flow: the own numbers beside which it is asked or joined already}), where the two books run alike and nothing tells them apart: they share
     ``RUN_BALANCES`` moving balances with side, amount and currency, less than a day apart, or a stretch of rows with time, side
     and amount (``account_identity._alike_stretch``), to the minute where one of the two writes no seconds. A balance of
-    zero or of the amount itself (money that comes to an empty account) says nothing. Two numbers of the bank's own, two
+    zero or of the amount itself (money that comes to an empty account) says nothing. One listing may give the day the bank
+    booked a payment, the other the day it was made: rows exactly one day apart that are alike in all else, the balance and the
+    number included, are asked as well where they bear a number or the books share those balances (ruling of 2026-12-29); what is paid every day
+    leaves another balance. Two numbers of the bank's own, two
     counterparties, two holders, or money that went from the one number to the other make two payments. Each row counts, and is asked."""
     from . import account_identity
     base = f"""
@@ -2840,14 +2845,19 @@ def _run_alike(case_id, bank, asked):
               having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
             ) """ + pair.format(keys="paid,utc,amount,minute_of", near="""(a.moment=b.moment or second(a.moment)=0 or second(b.moment)=0)
               and coalesce(a.balance=b.balance,true)""", told="a.amount", least=account_identity.RUN_AMOUNTS), [case_id, case_id])
-    books = defaultdict(lambda: ([], []))
-    for kind, found in enumerate((by_balance, by_time)):
+    by_day = db.q_raw(base + """, shared as (
+              select paid,utc,amount,balance,number,peer,called from legs where balance is not null and (number<>'' or balance<>0 and balance<>amount) group by all
+              having count(distinct own) between 2 and """ + f"""{account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
+            ) """ + pair.format(keys="paid,utc,amount,balance,number,peer,called", near="abs(epoch(a.moment)-epoch(b.moment))=86400", told="a.id", least=1),
+                       [case_id, case_id])
+    books = defaultdict(lambda: ([], [], []))
+    for kind, found in enumerate((by_balance, by_time, by_day)):
         for row in _read_ends(bank, _not_passed_on(case_id, found)):
             if (not settled(row["own"], row["own2"])
                     and account_identity.same_party((row["peer"], row["called"]), (row["peer2"], row["called2"])) != "apart"
                     and not account_identity._holder_conflict({row["holder"], row["holder2"]}) and not bank.two(*_ends(row))):
                 books[row["own"], row["own2"]][kind].append(row)
-    timed = {own for couple, (_, by_clock) in books.items() if by_clock for own in couple}
+    timed = {own for couple, (_, by_clock, _) in books.items() if by_clock for own in couple}
     legs, whole = defaultdict(list), set()
     for row in db.q_raw(f"""select self_account own,payer_account=self_account paid,amount,coalesce(trade_time_utc,trade_time) moment
             from {_spelled(case_id, _book(case_id))} where case_id=? and self_account in (select unnest(?::varchar[])) and amount<>0
@@ -2865,9 +2875,9 @@ def _run_alike(case_id, bank, asked):
             for row in legs[own]] for own in couple))
 
     taken = []
-    for couple, (by_held, by_clock) in books.items():
-        if len({row["balance"] for row in by_held}) >= RUN_BALANCES:
-            taken += by_held
+    for couple, (by_held, by_clock, by_day) in books.items():
+        alike = len({row["balance"] for row in (*by_held, *by_day)} - {0}) >= RUN_BALANCES
+        taken += [*(by_held if alike else ()), *(row for row in by_day if alike or row["number"])]
         if by_clock and stretch(couple):
             taken += by_clock
     taken = [row for row in taken if row["own2"] not in asked.get(row["one"], ()) and row["own"] not in asked.get(row["other"], ())]
@@ -3298,7 +3308,10 @@ def _alike_listed(case_id, groups, pairs, cliques=()):
     """``{couple of own numbers: the asked pairs one answer decides}`` for the couples ``pairs`` stand in, where one table lists
     nearly the same rows under two own numbers (coordinator rulings of 2026-12-29): ``ALIKE_SHARE`` of either's rows stand in the
     other, cell for cell but for the own number, and no two rows are alike but for two different transaction numbers. A row
-    that stands twice may be either of two, and an odd one is no copy of anything: those keep their own questions."""
+    one day from the other's, alike in all else with its balance, is that row: one listing gives the day of the payment, the other
+    the day it was booked. Rows that stand as often in either go along where each is asked beside one of the other's; whether the two of one list
+    are one payment stays a question of its own. An odd one is no copy of
+    anything, and keeps its own question."""
     members = {flow_id for group in groups if len(group["members"]) <= GROUP_LIMIT for flow_id in group["members"]}
     own = {row["id"]: row["own"] for row in db.q_raw("""select id,self_account own from flows where case_id=? and coalesce(self_account,'')<>''
         and id in (select unnest(?::bigint[]))""", [case_id, sorted(members | {flow_id for pair in pairs for flow_id in pair})])}
@@ -3318,25 +3331,51 @@ def _alike_listed(case_id, groups, pairs, cliques=()):
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row and r.disposition in ('imported','duplicate')
             where f.case_id=? and f.self_account in (select unnest(?::varchar[]))""", [case_id, keys]):
         tables[row["own"]].add((row["source_id"], row["member_path"]))
-    found = {}
+    found, beside = {}, {}
     for couple in couples:
         ours, theirs = (listed[key] for key in couple)
+        odd, shifted = (ours - theirs, theirs - ours), set()
+        for cell in odd[0]:
+            number, at, utc, _, balance, *_ = cell
+            for step in (datetime.timedelta(days=1), datetime.timedelta(days=-1)) if balance is not None and (number or balance) and at is not None else ():
+                other = number, at + step, utc and utc + step, *cell[3:]
+                if (ours[cell], theirs[cell], theirs[other], ours[other]) == (1, 0, 1, 0) and shifted.isdisjoint({cell, other}):
+                    shifted |= {cell, other}
+                    beside[couple, cell], beside[couple, other] = other, cell
         numbers = [defaultdict(set), defaultdict(set)]
-        for held, odd in zip(numbers, (ours - theirs, theirs - ours)):
+        for held, odd in zip(numbers, odd):
             for number, *rest in odd:
                 held[tuple(rest)].add(number)
-        if (tables[min(couple)] == tables[max(couple)] and (ours & theirs).total() >= ALIKE_SHARE * max(ours.total(), theirs.total())
+        if (tables[min(couple)] == tables[max(couple)] and (ours & theirs).total() + len(shifted) // 2 >= ALIKE_SHARE * max(ours.total(), theirs.total())
                 and not any(numbers[0][rest] - {""} and numbers[1][rest] - {""} for rest in numbers[0].keys() & numbers[1].keys())):
             found[couple] = set()
+    asked, clumps = set(), defaultdict(lambda: defaultdict(set))
     for group in groups:
         if len(group["members"]) > GROUP_LIMIT:
             continue
         for left, right in combinations(sorted(group["members"]), 2):
-            couple = frozenset((own.get(left), own.get(right)))
-            if (couple in found and cells.get(left) is not None and cells[left] == cells.get(right)
-                    and all(listed[key][cells[left]] == 1 for key in couple) and _pair_relation(group, left, right) is not None
-                    and not any(left in flows and right in flows for _, _, flows in cliques)):
-                found[couple].add(frozenset((left, right)))
+            couple, pair = frozenset((own.get(left), own.get(right))), frozenset((left, right))
+            if (cells.get(left) is None or cells.get(right) is None or _pair_relation(group, left, right) is None
+                    or any(left in flows and right in flows for _, _, flows in cliques)):
+                continue
+            asked.add(pair)
+            if couple not in found:
+                continue
+            if beside.get((couple, cells[left])) == cells[right]:
+                found[couple].add(pair)
+            elif cells[left] == cells[right] and len(times := {listed[key][cells[left]] for key in couple}) == 1:
+                if times == {1}:
+                    found[couple].add(pair)
+                else:
+                    for flow_id in pair:
+                        clumps[couple, cells[left]][own[flow_id]].add(flow_id)
+    for (couple, cell), rows in clumps.items():
+        ours, theirs = (sorted(rows[key]) for key in sorted(couple))
+        if not len(ours) == len(theirs) == listed[min(couple)][cell]:
+            continue
+        linked = {pair for pair in map(frozenset, product(ours, theirs)) if pair in asked}
+        if len(linked) == len(ours) and len(frozenset().union(*linked)) == 2 * len(ours):
+            found[couple] |= linked
     return found
 
 

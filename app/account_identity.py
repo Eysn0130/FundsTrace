@@ -956,8 +956,8 @@ def _hours_paid(legs):
     """The hours of the day at which ``legs``, none of them in a run (``_singly``), pay beside a balance, and on how many days.
     What stands with one counterparty (``STANDING_AMOUNT``) tells none, nor what leaves again the balance it left before,
     as a sweep does, unless as many counterparties as a sweep never has are paid so: an account that passes everything on
-    leaves nothing each time."""
-    paid = [leg for leg in legs if leg.direction < 0 and leg.amount and leg.balance is not None and _to_second(leg)]
+    leaves nothing each time. A time written to the minute tells its hour."""
+    paid = [leg for leg in legs if leg.direction < 0 and leg.amount and leg.balance is not None and not leg.clock[2]]
     amounts, left = Counter((leg.currency, leg.counter.strip(), leg.amount) for leg in paid), {}
     for leg in paid:
         left.setdefault((leg.currency, leg.balance), []).append(leg.counter.strip())

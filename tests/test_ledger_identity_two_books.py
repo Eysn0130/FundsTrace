@@ -21,6 +21,11 @@ def _book(count=60):
     return [(*row, "王五") for row in _busy(count)]
 
 
+def _few(count=60):
+    """Receipts from three parties, payments to three others: that proves no one book (2026-12-29)."""
+    return [(at, COUNTERS[n % 6], *rest) for n, (at, _, *rest) in enumerate(_book(count))]
+
+
 def _write(rows, places, counter=None, name=None):
     return [(at, party if counter is None or n not in places else counter, *rest, holder if name is None or n not in places else name)
             for n, (at, party, *rest, holder) in enumerate(rows)]
@@ -96,7 +101,9 @@ CASES = {
     "one row in twenty blank on one side": (_shares(60, range(0, 60, 20)), 63, 3, False),
     "one in six": (_shares(60, range(0, 60, 6)), 70, 10, False),
     "one in six of a longer book": (_shares(120, range(0, 120, 6)), 140, 20, False),
-    "half": (_shares(60, range(0, 60, 2)), 120, 60, False),
+    "one in six, and three are paid": (lambda: [_table(_few(), _blank(_few(), range(0, 60, 6)))], 120, 60, False),
+    "half, and three are paid": (lambda: [_table(_few(), _blank(_few(), range(0, 60, 2)))], 120, 60, False),
+    "half": (_shares(60, range(0, 60, 2)), 90, 30, False),
     "nearly all": (_shares(60, range(57)), 120, 60, False),
     "one in six without the number alone": (lambda: [_table(_book(), _write(_book(), range(0, 60, 6), ""))], 70, 10, False),
     "one in six, and a row of its own each": (lambda: [_table(

@@ -7941,7 +7941,8 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
         item.judged && item.withdrawable ? answer('open', '撤回认定') : ''}</span>`;
       const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
         ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
-      const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
+      const [first, second] = [item.left, item.right].map(row => Date.parse(`${String(row.trade_time || '').replace(' ', 'T')}Z`));
+      const tags = [SAME_SIDE_RELATIONS[item.relation], Math.abs(first - second) === 864e5 && '相差 1 天', judged[item.judged], via].filter(Boolean);
       /* F47 item 3: a pair whose amounts differ says which record's amount
        * counts once it is judged one payment (the kept record, by the stable
        * content key) and the exact difference left uncounted. */
