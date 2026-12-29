@@ -265,6 +265,12 @@ def main():
     result["declared_balance"] = run_stage("balance_conflict", archive)
     result["cross_books"] = run_stage("cross_books", archive)
     result["routes"] = run_stage("registered_routes", archive)
+    from . import open_scores
+    result["open_readers"] = {}
+    for group in open_scores.STUDIES:
+        rows = run_stage("open_readers "+group, archive)
+        open_scores.evaluate(group, rows)
+        result["open_readers"][group] = rows
     output = evidence.pack(result)
     text = evidence.encoded(output)
     with (archive / "evidence.json").open("x") as receipt:

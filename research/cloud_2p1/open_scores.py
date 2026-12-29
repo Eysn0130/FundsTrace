@@ -90,6 +90,29 @@ def issuer(files, expected, row):
     return "complete"
 
 
+def stored_route(row, source, expected, individual):
+    """A completed mixed route is a committed rule range with no remaining graph question."""
+    draw = expected["draw"]
+    route = "destination" if draw else "range"
+    require(row.get("revalidated") is True and row.get("actor") == "rule"
+            and row.get("trace_pending") is False and row.get("kind") == route
+            and row.get("settled_range") is (not draw)
+            and row["status"] == ("proven" if draw else "pending") and row["selected"] == draw,
+            "unsettled rule route or premature draw")
+    by_source = {v: k for k, v in row["ids"].items()}
+    ids = [by_source[key] for key in source.manifest[1:]]
+    require(row["row_ids"] == ids and row["allocations"] == [
+        {"flow_id": ident, "source_row": n, "lower": bounds["min"], "upper": bounds["max"]}
+        for n, (ident, bounds) in enumerate(zip(ids, individual, strict=True), 4)],
+        "missing or redirected physical allocation")
+    lo, hi = expected["joint"]
+    grade = "balance_proven" if draw else "balance_partial" if lo else "balance_range"
+    require(row["proof"] == dict(grade=grade, basis="balance_certain" if draw else "balance_range",
+                                 lower=money(lo), upper=money(hi), currency=source.currency),
+            "wrong settled interval")
+    return "complete" if row["principal"]["status"] == "ok" else "no_unit_bounds"
+
+
 def interval(source, expected, row):
     from . import joint, tracing
     trial = tracing.trace(source)
@@ -125,6 +148,8 @@ def interval(source, expected, row):
             require(dict(item, id=links[item["id"]]) in expected_rows, "changed displayed shares")
     else:
         require(principal["reasons"] and not principal["targets"], "unexplained principal")
+    if row.get("kind") or row.get("actor"):
+        return stored_route(row, source, expected, expected_rows)
     claim = row.get("proof", {})
     if claim.get("lower") is None:
         require(claim.get("upper") is None, "incomplete bound")
@@ -143,7 +168,8 @@ def interval(source, expected, row):
             "wrong selected bound or certainty")
     if set(selected) != set(targets):
         return "subset_only"
-    require([lo, hi] == expected["joint"], "wrong three-debit joint bound")
+    require(row.get("trace_pending") is False and [links[i] for i in row["row_ids"]] == selected
+            and [lo, hi] == expected["joint"], "wrong three-debit joint bound or outstanding question")
     return "complete" if principal["status"] == "ok" else "no_unit_bounds"
 
 

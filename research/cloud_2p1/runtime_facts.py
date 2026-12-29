@@ -27,6 +27,30 @@ def version(binary):
     return subprocess.check_output([binary, "--version"], text=True).strip().removeprefix("v")
 
 
+def original_repository():
+    """Pin the unchanged product tree and only the imported public test fixtures."""
+    fixtures = ["cross_source_support", "decisions_import_proofs", "official_review_mcp",
+                "official_review_tools", "proven_destinations", "trace_proof_grades", "trace_review"]
+    paths = ["app", "desktop/package.json", "desktop/harness/runtime", "desktop/review-runtime/profile",
+             "resources/review-skills", "requirements-dev.lock", "scripts/test.py",
+             *("tests/test_"+item+".py" for item in fixtures)]
+
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=PROJECT)
+
+    require(git("rev-list", "--count", BASE+".."+RECOVERED).strip() == b"11", "recovery count")
+    git("merge-base", "--is-ancestor", BASE, RECOVERED)
+    git("merge-base", "--is-ancestor", RECOVERED, "HEAD")
+    git("diff", "--no-ext-diff", "--quiet", BASE, "--", *paths)
+    manifest = git("ls-tree", BASE, "--", *paths)
+    require(len(manifest.splitlines()) == len(paths) and manifest == git("ls-tree", "HEAD", "--", *paths),
+            "application or fixture changed")
+    version = json.loads((PROJECT/"desktop/package.json").read_text())["version"]
+    require(version == "0.2.1", "desktop version")
+    return {"desktop_version": version, "recovered_commits": 11, "paths": paths,
+            "git_entries_sha256": sha256(manifest).hexdigest()}
+
+
 def inventory():
     from app.services import official_review_runtime as runtime
     from app.services.decisions import calibration, card_queue, gates, import_columns, pair_group, trace_route
@@ -47,7 +71,7 @@ def inventory():
     require(not (pair_group.MODEL_PATH or trace_route.MODEL_PATH or card_queue.PAIR_MODEL_PATH)
             and not calibration.ENTRIES, "re-evaluate model availability")
     require(import_columns.THRESHOLD == card_queue._THRESHOLD == .75, "threshold changed")
-    return {"system": platform.system(), "machine": platform.machine(),
+    return {"system": platform.system(), "machine": platform.machine(), "inputs": original_repository(),
             "python": platform.python_version(), "python_lock": hash_file(PROJECT/"requirements-dev.lock"),
             "dsh": {"package": installed["version"], **engines, "cli": hash_file(fixture / runtime.CLI),
                     "lock": hash_file(path/"package-lock.json"), "profile": digests, "packaged_platform": False},

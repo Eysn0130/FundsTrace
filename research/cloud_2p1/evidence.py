@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import challenges, conditional, examples, holdout, metrics, route_scores, runtime_facts, verify
+from . import challenges, conditional, examples, holdout, metrics, open_scores, route_scores, runtime_facts, verify
 from .verify import ROOT, require
 
 PUBLISHED = ROOT / "evidence.json"
@@ -130,6 +130,7 @@ def linked(result):
             and runtime["models"]["calibrated_units"] == 0
             and all(runtime["models"][k] is False for k in ("pair_card", "pair_group", "trace_route")),
             "unsupported model claim")
+    require(runtime["inputs"] == runtime_facts.original_repository(), "application inputs")
     require(runtime["models"]["first"] == result["native"]["endpoints"]
             and runtime["models"]["providers"] == "scripted loopback" and runtime["models"]["inference"] is False
             and runtime["models"]["first_vote_threshold"] == .75 and runtime["dsh"]["packaged_platform"] is False,
@@ -234,10 +235,22 @@ def score(result):
     for key, source in windows.sample().items():
         if key not in route_scores.UNREPRESENTED:
             expected = {r.id: chronology.original(r.clock)["precision"] for r in source.rows}
-            require(result["routes"][key]["precision"] == expected, "missing clock precision "+key)
+            entry = result["routes"][key]
+            require(entry["precision"] == expected, "missing clock precision "+key)
+            if key in route_scores.EXACT | route_scores.RANGES:
+                require(entry["trace_pending"] is False and
+                        [entry["ids"][i] for i in entry["row_ids"]] == entry["selected"],
+                        "unresolved original route "+key)
     scores = {"import": metrics.direction(result), "pair": metrics.correspondence(result),
               "trace": route_scores.adjudicate(result)}
     journal(result["journal"], scores)
+    require(result["open_readers"].keys() == open_scores.STUDIES.keys(), "additional reader groups")
+    extra = scores["additional_controls"] = {}
+    for group, records in result["open_readers"].items():
+        measured = extra[group] = open_scores.evaluate(group, records)
+        saved = result["journal"]["groups"]["unseen_"+group]
+        require(measured["positions"] == saved["total"] and measured["proof_only"] == saved["verified_ids"],
+                "research proof and registration comparison drift")
     return scores
 
 

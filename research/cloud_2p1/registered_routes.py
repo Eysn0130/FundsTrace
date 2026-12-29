@@ -43,16 +43,27 @@ def receipt(client, case, anchor):
     data = context["trace_steps"]
     steps = [item for item in data if item["direction"] == "target"]
     require(len(steps) <= 1, "duplicate trace result")
-    observed = {"tracked": sorted(map(str, graph(client, case)["tracked_ids"])),
+    canvas = graph(client, case)
+    observed = {"tracked": sorted(map(str, canvas["tracked_ids"])),
+                "trace_pending": bool(canvas["trace_pending"]),
                 "visible_shares": [{k: row[k] for k in ("id", "amount", "min", "max")}
                                    for row in principal.get("targets", [])],
                 "visible_status": principal["status"]}
     if steps:
         step, = steps
         proof = step.get("proof") or {}
+        if step.get("route_result"):
+            from app.services import tracing
+            from app.services.decisions import trace_route
+            current = tracing.route_receipt(case, 0, int(anchor), reread=True)
+            require(current and current.get("actor") == step.get("route_actor") == "rule"
+                    and current["result"] == step["route_result"] and current["row_ids"] == step["row_ids"]
+                    and current["proof"] == proof, "unverified stored rule result")
+            observed.update(revalidated=True, settled_range=trace_route.settled_range(current))
         observed.update(status=step["status"], actor=step.get("route_actor"), kind=step.get("route_result"),
+                        row_ids=step.get("row_ids", []),
                         proof={k: proof.get(k) for k in ("grade", "basis", "lower", "upper", "currency")},
-                        allocations=[{k: part.get(k) for k in ("source_row", "lower", "upper")}
+                        allocations=[{k: part.get(k) for k in ("flow_id", "source_row", "lower", "upper")}
                                      for part in (proof.get("allocations") or [])])
     return observed
 
