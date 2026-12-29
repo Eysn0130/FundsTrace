@@ -2069,7 +2069,8 @@ def apply_rules(case_id, import_id, preview):
                 not _waits(preview, result,
                            json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
             preview = result
-    suggest_layouts(case_id, import_id, preview)
+    if suggest_layouts(case_id, import_id, preview) and preview.get("automatic") is True:
+        preview["automatic"] = False  # nothing of it counts yet, and one confirmation completes it
     return preview
 
 
@@ -2093,7 +2094,7 @@ def suggest_layouts(case_id, import_id, preview):
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return 0
-    session, manifest, revision, members, _regions, _reserved, open_cells = layout
+    session, _manifest, revision, members, regions, _reserved, _open_cells = layout
     summary = preview.get("table_summary") or {}
     if summary.get("accepted"):
         return 0  # some table of this file counts already: which one cannot be told from here
@@ -2101,7 +2102,7 @@ def suggest_layouts(case_id, import_id, preview):
     for document in summary.get("documents", ()):
         if len(document.get("header_rows") or ()) == 1 and type(document.get("source_rows")) is int:
             single[document["member_path"], document["header_rows"][0]] = document
-    asked = [key for key, fields, *_rest in open_cells if key in single and set(fields) & {"amount", "income_amt", "expense_amt"}]
+    asked = sorted(regions.keys() & single.keys(), key=lambda key: (members.index(key[0]), key[1]))
     count, cells, started, profile = 0, 0, time.monotonic(), imports._table_profile(session)
     if not asked:
         return 0

@@ -7,13 +7,14 @@
   mapping form. Nothing here enters by itself, and the balance-chain rule leaves these tables alone too: a balance
   alone never chooses an amount column.
 
-Nothing is suggested where a balance closes as well for another meaning: a debt, a running total, a balance from
-before the posting, or a heading that says the other way in plain words.
+Nothing is suggested where a balance closes as well for another meaning: a debt, a running total, a balance that is not
+plainly money on an account, a further figure beside the payment (units, interest, points), a balance from before the
+posting, or a heading that says the other way in plain words. There the words have to be asked (table_question).
 """
 import re
 
 from app import table_import
-from . import table_shape
+from . import table_question, table_shape
 
 BASIS = "table_layout"
 KIND = "table_layout"
@@ -66,7 +67,9 @@ def columns(rows, profile, at):
     if shape is None or shape.header != at or not _alone(shape, rows, profile):
         return {}
     reading = shape.reading
-    if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 1:
+    if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 100 or not table_question.money_held(
+            shape, rows, shape.moved) or set(table_question.figures(shape, rows)) - {
+            reading.amount, reading.received, reading.paid, reading.balance}:
         return {}
     chosen = ({"income_amt": reading.received, "expense_amt": reading.paid} if reading.kind == "split"
               else {"amount": reading.amount})
