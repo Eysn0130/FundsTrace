@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only /workspace/FundsTrace on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `2323fd25ada118c622f2611dfc66063a85de8f26`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `69486ce8470aad422b4ac09f087d331aabf7234f`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld is not a confirmed negative. t08 and t15 were untested through CSV. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -17,10 +17,10 @@ Goal: settle all 33 prior supported gaps through real product writes with cold, 
 
 **Pending** Rerun all 127 on final code, separate inference and application workloads. Save milestones, precommit code and all 24 observations before opening truth. Preserve failures, cold readbacks and original independent replay. Finish guide and handoff.
 
-**Evidence** Prior 36 columns, 11 trace applies, first 3 priority windows. 97017 interruption1 recovered all five physical rows, equal receipts and original batch on isolated-51g8jbn9. robust1 four additional controls passed. All weights and harness verified. No blind key or seed opened. Both renewal tests passed. Extra live inventory blocks an obsolete amount match.
+**Evidence** Prior 36 columns, 11 trace applies, first 3 priority windows. 97017 interruption1 recovered all five physical rows, equal receipts and original batch on isolated-51g8jbn9. robust1 four additional controls passed. All weights and harness verified. No blind key or seed opened. Both renewal tests passed. Extra live inventory blocks an obsolete amount match. All 16 issuer priority applied on first run. combined1 isolated-fl3dkxpv passed all, auto-preview1 169 automatic previews, no payments. 55 existing source handles revalidated.
 
 **First failures** routes-all1 case 13 aborted after 240s while running model work. Keep isolated-mb_b5pee unchanged. product-dev1 issuer full 3348 bytes reached the 180s first limit. Window blind native_http_timeout. Program refused damaged direction despite strong agreement. renew-before1 obsolete scope.
 
-**Active jobs** 60966 issuer-all1 isolated-_fzdcv2k, 23105 compare-dev2, 79234 combined1 isolated-fl3dkxpv. Read .local/phase2/logs/*.log for current status.
+**Active jobs** 60966 issuer-all1 isolated-_fzdcv2k, 23105 compare-dev2, 59621 auto-preview2. Read .local/phase2/logs/*.log.
 
-**Next** Finish combined and development tests. Inspect logs and rerun cases with new stores on failures. Run observe --development window issuer direction with no competing model jobs. Lock wires, scorer and fresh experiments.
+**Next** Verify preview_spec (auto-preview2) checks on native mode and mapping. Extend combined repeat requests. Finish development tests and run compact real system alone. Lock the independent trial before any fresh inference.

@@ -1,6 +1,7 @@
 """In-process client for FundsTrace's actual upload, commit, progress and withdrawal API."""
 from dataclasses import dataclass
 from hashlib import sha256
+import re
 import time
 from uuid import uuid4
 
@@ -19,9 +20,17 @@ def new_case(client):
     return int(checked(client.post("/api/cases", json={"name": "synthetic-" + uuid4().hex[:16]}))["id"])
 
 
+def case_id(value):
+    require(type(value) is int and 0 < value <= 2**31-1, "case identifier")
+    return value
+
+
 def preview(client, case, data, name):
     controlled()
-    require(isinstance(data, bytes) and len(data) <= 2**21, "source budget")
+    case_id(case)
+    require(isinstance(data, bytes) and 0 < len(data) <= 2**21, "source budget")
+    require(isinstance(name, str) and 4 < len(name) <= 180 and name.lower().endswith(".csv")
+            and name.isprintable() and not set('/\\:"') & set(name), "expected a CSV filename")
     return checked(client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": (name, data)}))
 
 
@@ -32,11 +41,18 @@ class Source:
     batch: str
     digest: str
 
+    def __post_init__(self):
+        case_id(self.case)
+        for value, pattern in ((self.upload, "[a-f0-9]{32}"), (self.digest, "[a-f0-9]{64}"),
+                               (self.batch, "[1-9][0-9]{0,18}")):
+            require(isinstance(value, str) and re.fullmatch(pattern, value), "source identifier")
+
     @property
     def url(self):
         return f"/api/v1/cases/{self.case}/imports/{self.upload}"
 
     def records(self, client):
+        controlled()
         page = checked(client.get(self.url + "/records", params={"member_path": "table.csv",
                        "include_preview": False, "page_size": 100}))
         require(len(page["items"]) == page["total"], "incomplete journal")
@@ -58,6 +74,8 @@ def request(view):
 def commit(client, case, view, data, timeout=240):
     controlled()
     from app.services import imports
+    case_id(case)
+    require(view.get("automatic") is True, "native preview requires confirmation")
     upload = view["import_id"]
     digest = sha256(data).hexdigest()
     session = imports._session(case, upload)
