@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v14``).
+"""Which identifiers name one ledger (``ledger-identity-v16``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -56,8 +56,9 @@ from . import account_keys, balance_chain, counterparty
 #     payments made prove one book only beside balances both listings write alike.
 # v12 (the same day): one book pays at many hours of the day, and what is paid in one run is left out (``_own_book``, ``_singly``).
 # v13 (the same day): in one table those hours count over all days, and a balance of 0 is a balance (``_hours_paid``).
-# v14 (the same day): the bank's own numbers on payments outside runs prove one book as well (``_own_serials``).
-POLICY = "ledger-identity-v14"
+# v15 (the same day): in one table the holder pays four parties, by whichever proof (``_own_book``). v14 was a trial.
+# v16 (the same day): the bank's own numbers on payments outside runs prove one book as well (``_own_serials``).
+POLICY = "ledger-identity-v16"
 
 
 class Bar(NamedTuple):
@@ -965,15 +966,14 @@ def _own_book(matched, sides):
     """Whether the rows two listings share are the dealings of one holder, and not what a batch may pay or debit two accounts
     alike (rulings of 2026-12-29). The holder pays at many hours of the day (``_hours_paid``; a row without a clock tells
     none), a balance beside each payment, 0 as well, and what is paid in one run (``_singly``) is left out: a company may pay a payroll in
-    halves from two accounts it funds alike, and every balance agrees. Beside that either many amounts paid to several
-    counterparties (``PAID_AMOUNTS``), or dealings both ways (``_kin_book``) whose balances the amounts alone do not explain in
+    halves from two accounts it funds alike, and every balance agrees. Two or three people make no run, and are paid once a month:
+    so the rest goes to ``PAID_PARTIES`` counterparties. Beside that either many amounts (``PAID_AMOUNTS``), or dealings both ways (``_kin_book``) whose balances the amounts alone do not explain in
     either listing (``_unexplained``)."""
     single = _singly(matched)
     paid = [leg for leg in single if leg.direction < 0 and leg.amount and leg.balance is not None]
-    if not all(map(ge, _hours_paid(paid), (OWN_HOURS, OWN_DAYS))):
+    if not all(map(ge, _hours_paid(paid), (OWN_HOURS, OWN_DAYS))) or len(_sides(paid)[1]) < PAID_PARTIES:
         return False
-    if (_amounts(paid) >= PAID_AMOUNTS and len(_sides(paid)[1]) >= PAID_PARTIES
-            and len({leg.balance for leg in single} - {None}) >= LISTED_BALANCES):
+    if _amounts(paid) >= PAID_AMOUNTS and len({leg.balance for leg in single} - {None}) >= LISTED_BALANCES:
         return True
     told = [{(leg.clock, leg.direction, leg.amount, leg.balance) for leg in _unexplained(side)} for side in sides]
     return _kin_book([leg for leg in single if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
