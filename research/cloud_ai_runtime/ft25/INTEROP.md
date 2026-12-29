@@ -234,3 +234,46 @@ one failed proof and one unmatched partial. The peer rejected 212
 mutations. Zero measured writes in this aggregate means there is no
 measured write receipt. Preserve each individual unknown. The later
 mixed runs have distinct archives and cannot inherit any reference ID.
+
+## Single-use comparison · typed alias controls
+
+The [public ID controls](https://github.com/Eysn0130/FundsTrace/blob/13d84805bd285594c657edebc9c60ba452b55e75/research/cloud_2p1/phase2/know_v1/alias_vectors.json)
+extend the synthetic tests for the same `ft25-attempt/1` crosswalk.
+Keep the pinned [semantic definition](https://github.com/Eysn0130/FundsTrace/blob/2ddc9b69273a8044fef76da60eebcf12917d9c4b/research/cloud_2p1/phase2/know_v1/SEMANTICS.md)
+and the original five peer files above. Set `ALIAS` to an unused
+file outside the checkout and retain the original transport.
+
+```sh
+set -eC
+r=13d84805bd285594c657edebc9c60ba452b55e75
+gh api -H 'Accept: application/vnd.github.raw+json' "$base/alias_vectors.json?ref=$r" > "$ALIAS"
+test "$(git hash-object "$ALIAS")" = 20cb151d38fb288861f909aa38c174f6a45390f4
+python3 -B "$P/ft25/alias_once.py" "$V" "$TRANSPORT" "$ALIAS" | sha256sum
+```
+
+The 492 bytes have SHA-256
+`2d9d2ae9158dd390da1f581baaaa542b6c51c05d53447055c234e1096d58f7e5`.
+The [additional boundary](alias_once.py) spends a read before calling
+the original reader, takes a detached snapshot after the grant check
+and compares the source again before return. Keep the caller's read
+lock through handoff. Each new comparison needs its own current grant.
+The original reader still preserves its first refusal. Only the new
+outer operation reports `unsupported_scope` on reuse.
+
+The Python output including newline hashes to
+`416edc06f2dacfa163e993510bac83af2531d8149df2723aa5f4bec77706f32c`.
+All four histories reproduced the single published receipt byte for
+byte. Across eight ID positions the reader refused 80 present invalid
+values with `unsupported_scope` and eight absent fields with
+`missing_constraint`. Preserve the historical peer `malformed` code
+for the 16 container examples. Three more tests covered pre-read
+revocation, mutation during use and late withdrawal. Each of these
+91 refusals and the valid comparison denied a second read. The 24,
+29 and six original controls passed again. Runtime verification and
+financial writes remain unknown. No application permission was issued.
+
+[Typed header probe](typed_headers/src/main.rs) checks the same
+examples at three independent offer positions against the unmodified
+M42 library. Its predeclared counts are 33 denials per position and
+three compatible offers. Build in a fresh target only after the serial
+measurement has exited.

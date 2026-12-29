@@ -1,0 +1,11 @@
+[package]
+name = "ft25-typed-headers"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ft25-interop = { path = "../interop" }
+serde_json = { version = "=1.0.145", features = ["preserve_order"] }

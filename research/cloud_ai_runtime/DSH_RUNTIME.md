@@ -975,3 +975,12 @@ keeps its own delivery history. Do not backfill the two original
 1,800 s timeouts or earlier unknown parser locations. The public
 handoff at `0970199c726cd28ba527dc213ff29277414fbf4c` leaves this
 runtime boundary intact.
+
+### FT25 typed correlation IDs
+
+The [single-use comparison](ft25/INTEROP.md#single-use-comparison--typed-alias-controls)
+adds the semantic owner's public typed controls at
+`13d84805bd285594c657edebc9c60ba452b55e75`. The reference joins and
+partial rejection still reproduce the original receipt. A malformed
+historical value keeps its producer's code. A refused comparison
+cannot be reactivated. None of these checks permits a financial write.

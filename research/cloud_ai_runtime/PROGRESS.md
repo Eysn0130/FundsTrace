@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M66 Exercise the public typed correlation controls
+Verified parent 7bedf6e36f7051146fe3e671551367242c12b5f6.
+Peer 13d84805bd285594c657edebc9c60ba452b55e75 controls consumed,
+tip 22d84fdcddc1c3c3ff22508dd9b16e682c9f8775 leaves them intact.
+M40 histories identical. Python 80 invalid, eight absent, three
+authority or source changes and 92 repeats refused. See ft25/INTEROP.md.
+Typed Rust probe source only so far. Test in a fresh target after V5.
+M43 packed BA exited, no survivors. Original reader failed incomplete
+stream. M46 separate cut readback verified 131073 bytes, issuer 721.
+Next publish final V4 rejection and matched comparison, then V5
+relay sealed with 12 correct retrievals. Keep all timeouts and cuts.
+M57 batch pair started. Then clean device pair, M59 checks,
+M60 simulation, Linux Lite, M22 reverse mixed, profiles, faults,
+pilot and published fresh commitment before blind scoring. V6 then
+V7 after those. Complete V7 build and public reader independently.
+
 ### M65 Account for source delay and verify intake through hold
 Verified parent d1da9c4c51f65902b0e00567db9ec4c484190e49.
 V7 M64 Rust source d1da9c4c51f65902b0e00567db9ec4c484190e49,
