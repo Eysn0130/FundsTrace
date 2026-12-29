@@ -88,6 +88,8 @@ def test_a_payment_that_comes_back_right_after_counts_as_money_in(party, clock):
 def test_only_a_return_by_its_own_word_is_not_asked_about():
     assert _judged([PAID, _return(text="退款")]) == [OUT_AS_WRITTEN, TURNED]
     assert _judged([(*PAID, "退款"), _return(text="退款")]) == [OUT_AS_WRITTEN, LIKELY]  # a shop that pays two refunds out
+    for paid_out in ("退货付款", "退款支出", "付退款", "退款转出"):  # a shop's own refund says the word as well
+        assert _judged([PAID, _return(text=paid_out)]) == [OUT_AS_WRITTEN, LIKELY]
     assert _judged([PAID, _return(text="退款")], before=130, after=10) == [OUT_AS_WRITTEN, LIKELY]
 
 
@@ -210,7 +212,7 @@ def _three(text="转账"):
 def test_returns_in_a_row_need_one_payment_or_a_word_on_each():
     assert _judged([PAID, *_three()]) == [OUT_AS_WRITTEN] + [TURNED] * 3
     assert _judged(_three("退款")) == [TURNED] * 3
-    assert _judged(_three()) == [ASKED] * 3
+    assert _judged(_three()) == _judged(_three("退货付款")) == [ASKED] * 3
     assert _judged([*_three("退款")[:2], *_three()[2:]]) == [ASKED] * 3
     twice = _three("退款")
     assert _judged([twice[0], (twice[1][0], *twice[0][1:]), twice[2]]) == [TURNED] * 3

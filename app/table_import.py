@@ -12167,6 +12167,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
+        "came_back": table_amount_sign.came_back(text),
         # F69: the one reversal recognition and the original its text names.
         "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),

@@ -375,6 +375,7 @@ _REVOKED = re.compile(r"撤销|撤銷")
 # A refund reversed (退货撤销) is a reversal, not a refund.
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
+_PAID_OUT = re.compile("付|支出|支取|[转轉划劃汇匯]出|扣|给|給")
 _NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS + REFUND_WORDS) + ")")
 _OFFSET = re.compile("(?:" + "|".join(OFFSET_WORDS) + ")(?![户戶])")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
@@ -429,6 +430,11 @@ def _either(cell):
 
 def refund(text):
     return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _NEGATED.sub(" ", text or ""))))
+
+
+def came_back(text):
+    """Whether text says that money came back, and nothing that a refund paid out says as well (退货付款, 付退款)."""
+    return refund(text) and not _PAID_OUT.search(text)
 
 
 def original_number(text):

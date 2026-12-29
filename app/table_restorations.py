@@ -511,10 +511,10 @@ class _Book:
             words, shape = {fact["flag"] for fact in run}, (len(run), len({Decimal(fact["amount"]) for fact in run}))
             exchanged = len(words) == 2 and all(map(ge, shape, EXCHANGED))
             in_a_row = (len(words) == 1 and all(map(ge, shape, IN_A_ROW)) and (
-                all(fact["refund"] for fact in run) or self._one_paid(first, run)))
+                all(fact["came_back"] for fact in run) or self._one_paid(first, run)))
             before = None if exchanged or in_a_row else self._came_back(first, run)
             if (exchanged or in_a_row or before) and not any(map(self._halved, run)):
-                asks = bool(before) and not (all(fact["refund"] for fact in run) and not any(fact["refund"] for fact in before)
+                asks = bool(before) and not (all(fact["came_back"] for fact in run) and not any(fact["refund"] for fact in before)
                                              and last + AROUND < len(self.times))
                 signed.append((first, last, run, exchanged, asks))
                 if not (exchanged or in_a_row):
