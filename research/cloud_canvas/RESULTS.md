@@ -98,9 +98,11 @@ Every page passed. The last pages had 49, 50, 1 and 1 entries respectively. Sepa
 
 ## Cancellation and owner lifetime
 
-`cancel_lab.py --rounds 20 --relations --retirement` held the first ASGI response body after the actual database read. The controller alternated a 50-row middle page and a one-row final page as the replacement. Each row summarizes 20 trials in **median / p95 / worst ms**. Read runs from the first request through the controller learning that the body is held. Signal and settled run from starting its replacement to delivery of the old signal and settlement of the stale promise respectively. Disconnect uses a different clock, from the server beginning its hold to ASGI disconnect. Ready includes the replacement responses and two frame callbacks. The harness also checks exact order, the visible table and active mode.
+**Correction. The disconnect timing column below is withdrawn.** In this run the test middleware started its timer on every body message. Starlette can relay a payload and a separate empty completion message. A receive on that final message can complete immediately after an earlier disconnect and overwrite the measurement for the first payload. The values below are retained to identify the affected trial. Use neither these server intervals nor their apparent relation to the browser intervals as evidence of cancellation latency. The abort signal, promise settlement, replacement and row checks came from separate browser observations.
 
-| Source | Read | Signal | Settled | Disconnect | Ready |
+`cancel_lab.py --rounds 20 --relations --retirement` held the first ASGI response body after the actual database read. The controller alternated a 50-row middle page and a one-row final page as the replacement. Each row summarizes 20 trials in **median / p95 / worst ms**. Read runs from the first request through the controller learning that the body is held. Signal and settled run from starting its replacement to delivery of the old signal and settlement of the stale promise respectively. The original disconnect column used its own server clock. Ready includes the replacement responses and two frame callbacks. The harness also checks exact order, the visible table and active mode.
+
+| Source | Read | Signal | Settled | Disconnect (withdrawn) | Ready |
 |---|---:|---:|---:|---:|---:|
 | Edge, events | 1216.35 / 1894.20 / 2107.60 | 0.20 / 2.50 / 5.00 | 25.00 / 54.60 / 55.80 | 0.18 / 3.43 / 3.66 | 2253.95 / 2942.30 / 3245.90 |
 | Edge, observations | 1182.40 / 1444.80 / 1936.50 | 0.20 / 1.40 / 1.70 | 25.40 / 42.60 / 91.70 | 0.13 / 2.21 / 5.69 | 1224.70 / 1638.50 / 2148.90 |
@@ -108,7 +110,7 @@ Every page passed. The last pages had 49, 50, 1 and 1 entries respectively. Sepa
 | Node, observations | 1725.85 / 2442.70 / 3339.80 | 0.20 / 1.50 / 1.80 | 36.25 / 82.30 / 88.20 | 0.09 / 0.28 / 0.43 | 1671.95 / 2120.50 / 2330.80 |
 | Node, relationships | 1774.90 / 2222.40 / 2938.30 | 0.20 / 2.90 / 33.70 | 34.75 / 97.00 / 169.70 | 0.09 / 0.64 / 1.15 | 3433.05 / 4275.60 / 4619.70 |
 
-All 100 old fetches were aborted and all 100 older promises were stale. Each disconnect reached the held ASGI response. The new page and its exact rendered order matched in every trial. The slowest delivery of the abort signal took 33.70 ms and the earlier promise took up to 169.70 ms to settle. One node event replacement took 5192.70 ms. These limits describe the observed cases only. Disconnect after the query cannot recover the cost of the read already completed.
+All 100 old fetches were aborted and all 100 older promises were stale. ASGI reported disconnects in each exchange. The timing of the initial body must be checked separately. The new page and its exact rendered order matched in every trial. The slowest delivery of the abort signal took 33.70 ms and the earlier promise took up to 169.70 ms to settle. One node event replacement took 5192.70 ms. These limits describe the observed cases only. Disconnect after the query cannot recover the cost of the read already completed.
 
 After closing both drawers and two explicit collections, no watched old drawer, root, list, row, action or page response remained accessible. The live graph still owns relationship records, so the response-object check covers only event and observation data. Used JS heap went from 23459812 to 22961272 bytes, event listeners stayed at 874 and DOM nodes went from 6704 to 6705. Across 2837 sweeps, peak Chromium RSS was 778.5 MiB, runner 382.7 MiB and the largest simultaneous sum 1158.1 MiB. The longest sampling gap was 487.02 ms.
 
