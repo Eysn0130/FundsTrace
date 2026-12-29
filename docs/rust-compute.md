@@ -43,6 +43,7 @@ Linux 运行时取进程亲和性、可见逻辑核心和各级 cgroup v2 CPU �
 .venv/bin/python scripts/build_native.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_native_*.py tests/test_wallet_statement.py tests/test_wallet_examples.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py tests/test_trace_identity_priority.py tests/test_financial_membership.py
+FT_BENCH_WALLET_ROWS=10000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_wallet_lifecycle_scale.py -s
 FT_BENCH_OLD_LEDGER_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_first_open.py -s
 FT_BENCH_REREAD_ROWS=1600000 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py::test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_chat -s
 FT_BENCH_BANK_ROWS=32800 FT_BENCH_LINKED_ROWS=1567200 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_journal_replay.py -s
@@ -54,6 +55,8 @@ out=$(mktemp -d)
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --lifecycle --output "$out/lifecycle.json"
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --tied-ledgers --output "$out/tied.json"
 ```
+
+支付规模试验逐笔对照同一生成器的微信和支付宝个人 CSV，逐条使用相同的订单号、时刻与金额。把第 12 笔各自标记到画布，再登记三条同额、同秒、同号的合成银行流水。一条明确写财付通，一条写支付宝，一条都未写。冷开后每笔只能找到自己平台的银行线索，画布和资金仍分开计。撤回银行后两份旧查询均应失效，依次撤回两个钱包，每次冷开检查留下的原行、链接和精确金额。默认每表 12 行，沿用原有 30 秒提交限时。选用更大文件时按容量试验计时，不代替默认回归。
 
 旧库重开试验用两个合成原件分别按账号和卡号登记同一组 60 笔账，标记全部 120 行，再加生成的带来源记录至指定总行数。只把同账派生结果与卡号投影等版本退到待升级状态。第一次实际同账认定后，在同一事务内改两条金额、核对改动并抛错。重开前只读核对库中未留改动。然后连续两次从应用入口检查首屏、后台补画、正式认定、原行和来源逐表摘要、分币种统计及标记的画布。嵌套耗时不可相加。中断模拟的是事务中异常，未模拟突然断电或历史版文件格式。默认 32,768 行。
 
