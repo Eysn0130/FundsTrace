@@ -2520,7 +2520,7 @@ def _written_clock(details):
 def _written_clocks(plan):
     """``{(member, row): clock}`` of ``_written_clock`` for the counted rows of this upload."""
     return {(record["member_path"], int(record["source_row"])): clock for record in plan["records"]
-            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record["details"]))}
+            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record.get("details") or {}))}
 
 
 def _with_clocks(clocks, found):

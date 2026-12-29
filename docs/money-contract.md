@@ -90,7 +90,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 9. As 7, but both rows write a summary and the summaries differ | two | yes |
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
-**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v29`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first. A row that takes a payment back (冲正, 冲账) is not compared with that payment, even where it repeats its number and balance; where a second earlier row may be the payment as well, the two are asked about.
+**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v29`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first. A row that says 冲正 and nothing else of it, or 冲账 with a minus and the payment's own number, is not compared with the payment it takes back, even where it repeats number and balance. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stays asked, and so does a pair where a second earlier row may be the payment.
 
 | What the two rows write | Payments | Question |
 | --- | --- | --- |
