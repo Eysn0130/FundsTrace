@@ -843,6 +843,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         return import_assessed.check(case_id, region, field, target_column, policy)
 
+    def may_adopt(result):
+        """Whether what the review rests on allows more than an offer (`evidence_lines.adoptable`)."""
+        return evidence_lines.adoptable(result.verdict.basis if result.verdict else (), [
+            code for code in investigate.HANDED_BACK if result.counts.get(f"review_handed_back_{code}")])
+
     def reviewed(result):
         """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
         read in the investigation and the program's whole-column check. Otherwise the answer keeps the
@@ -855,6 +860,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return check
         found = calibration.checked_unit(DOMAIN, check, *unit[1:])
         if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        if not may_adopt(result):
             return False
         granted[result.answer] = found
         return True
@@ -1012,9 +1019,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if reason and result.unread and found.failure is None:
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
-        if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"]:
+        if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"] and may_adopt(result):
             granted[PARTY_FIELD] = entry_
         accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        if accepts and not may_adopt(result):  # what the path would write, and this it would only offer
+            accepts, counts = False, {**counts, "review_path_offer_only": 1}
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 

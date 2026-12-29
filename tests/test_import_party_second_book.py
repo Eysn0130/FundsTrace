@@ -504,7 +504,7 @@ def reviewer(monkeypatch):
     this file, since no answer is given without it; it names the other party unless a test says otherwise."""
     from app.services.decisions import investigate, review
     said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": [],
-            "cited": ("HEADING", "BOOKS"), "cards": []}
+            "cited": ("HEADING", "BOOKS"), "cards": [], "handed_back": ()}
 
     def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
         found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
@@ -514,8 +514,9 @@ def reviewer(monkeypatch):
             more["trace"]("tool", tool="column_profile", result=found.text, summary={"finding_sha256": "0" * 64})
         said["cards"].append(more["verdict"])
         return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
+                                       paths={f"review_handed_back_{code}": 1 for code in said["handed_back"]},
                                        witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"],
-                                       verdict=investigate.Verdict(tuple(said["cited"] if said["cited"] is not None else more["verdict"].citable["PARTY"]), ()))
+                                       verdict=investigate.Verdict(tuple(said["cited"] if said["cited"] is not None else more["verdict"].requires["PARTY"]), ()))
 
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
@@ -622,6 +623,34 @@ def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
 
 
+@pytest.mark.parametrize("handed_back,admission", [
+    # Asked only to read first, the answer is its own. Told that its basis didn't carry, the next one is an offer.
+    ("read_first", "auto"), ("basis_unsupported", "confirm_required")])
+def test_a_yes_on_a_basis_that_was_given_back_is_offered_and_never_adopted_alone(
+        client, make_case, models, reviewer, monkeypatch, handed_back, admission):
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
+    monkeypatch.setattr(calibration, "ENTRIES", tuple(
+        entry._replace(review_threshold=None, review_measure="both_orders") for entry in calibration.ENTRIES))
+    reviewer["handed_back"] = (handed_back,)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+
+
+def test_a_held_out_run_counts_such_a_yes_as_an_offer_only(client, make_case, models, reviewer, monkeypatch):
+    monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
+    models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    reviewer["handed_back"] = ("basis_unsupported",)
+    case = make_case()
+    asked(client, case, MADE, (0, 1, 2))
+    assert import_queue.settle(client.app, 30)
+    _, _, counts = _attempt(case)
+    assert (counts["review_path_accepts"], counts["review_path_offer_only"]) == (0, 1)
+
+
 SURE = (("PARTY", .99), ("PARTY", .99))
 # At the unraised gate, but below what another computer would need.
 NEAR = (("PARTY", .76), ("PARTY", .95))
@@ -665,7 +694,7 @@ def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
     from app.services.decisions import review
     models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
-    reviewer["cited"] = None  # every line that speaks for it in that look: with a book gone they are others
+    reviewer["cited"] = None  # what the lines of that look ask for: with a book gone they are others
     case, batches, choice = make_case(), [], review.choice
     for party in (0, 1, 2):
         batches.append(book(client, case, MADE, party))

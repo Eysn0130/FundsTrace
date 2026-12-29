@@ -488,27 +488,3 @@ def test_a_basis_that_does_not_carry_its_answer_is_given_back_once_with_what_wou
     answer, provider, _seen = _review([calls(GROUP, "G1"), say(["HEADING", "SIGN", "CLOSE"], "call_2"), say(["HEADING", "SIGN", "CLOSE"], "call_3")],
                                       (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
     assert set(answer["basis"]) == {"HEADING", "SIGN", "CLOSE"}
-
-
-def test_the_heading_alone_is_given_back_and_then_refused_by_the_domain():
-    from app.services.decisions import evidence_lines
-    tool, _ran = _original()
-    lines = {"HELD": (evidence_lines.Line("CLOSE", evidence_lines.UNKNOWN, "x"),),
-             "OWED": (evidence_lines.Line("CLOSE", evidence_lines.UNKNOWN, "x"), evidence_lines.Line("SIGN", evidence_lines.FOR, "x"))}
-    needs = lambda said: ("HEADING",)
-    submission = investigate.Submission(("HELD", "OWED", "OPEN"), evidence_lines.spec(lines, needs), False)
-
-    def review(*hands):
-        turns = [calls(wire.SUBMIT, {"answer": answer, "basis": basis}, f"call_{at}") for at, (answer, basis) in enumerate(hands, 2)]
-        answer, _provider, seen = _review([calls(GROUP, "G1"), *turns], (tool, _submit(submission=submission)),
-                                          answer_schema=investigate.submission_schema(submission))
-        said = lines.get(answer["answer"])
-        return answer["answer"], said and evidence_lines.refusal(said, answer["basis"], needs(said)), len(seen)
-
-    # Given back once; dropping the code that carried nothing, or saying the same again, doesn't make it enough.
-    for first in (["HEADING"], ["HEADING", "CLOSE"]):
-        for answer in ("HELD", "OWED"):
-            assert review(("HELD", first), (answer, ["HEADING"]))[:2] == (answer, evidence_lines.UNCITED)
-        assert review(("HELD", first), ("OWED", ["HEADING", "SIGN"]))[:2] == ("OWED", None)
-        assert review(("HELD", first), ("OPEN", ["HEADING"]))[:2] == ("OPEN", None)
-    assert review(("OPEN", ["HEADING"]))[0] == "OPEN"  # saying it can't be told needs no comparison

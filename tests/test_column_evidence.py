@@ -106,27 +106,11 @@ LINES = (Line("BALANCE", FOR, "一"), Line("ONLY", UNKNOWN, "二"))
     (LINES, ("BALANCE",), ("BALANCE",), None), (LINES, ("BALANCE", "HEADING"), ("BALANCE",), None),
     (LINES, (), (), evidence_lines.UNCITED), (LINES, ("HEADING",), ("BALANCE",), evidence_lines.UNCITED),
     (LINES, ("BALANCE", "ONLY"), ("BALANCE",), evidence_lines.UNCITED), (LINES, ("BALANCE", "DAYS"), ("BALANCE",), evidence_lines.UNCITED),
-    # Where the domain asks for the heading only, the heading alone is still not enough; one line that speaks for it is.
-    (LINES[1:], ("HEADING",), ("HEADING",), evidence_lines.UNCITED), (LINES, ("HEADING",), ("HEADING",), evidence_lines.UNCITED),
-    (LINES, ("HEADING", "BALANCE"), ("HEADING",), None),
     # One line against ends it, whatever is cited.
     ((*LINES, Line("DAYS", AGAINST, "三")), ("BALANCE",), ("BALANCE",), evidence_lines.CONTRADICTED),
 ])
 def test_an_answer_stands_only_on_lines_that_speak_for_it(lines, cited, needed, reason):
     assert evidence_lines.refusal(lines, cited, needed) == reason
-
-
-def test_an_answer_the_program_shows_no_lines_for_may_rest_on_the_heading_and_the_card_says_so():
-    lines = {"PARTY": (Line("ALONE", FOR, "一"), Line("BOOKS", UNKNOWN, "二"))}
-    options = {"PARTY": "对方的号码", "OWN": "本账户", "THIRD": "别的人或单位", "NOT": "不是账号", "NEW": "不属于以上"}
-    card = evidence_lines.cards(lines, options)
-    assert "没有列出核对行的答案不受此限" in card and "没有列出核对行的答案不受此限" in investigate.HANDED_BACK["basis_unsupported"]
-    # Neither text sends the review to one answer: no option is named but the one whose lines follow.
-    assert [name for name in options.values() if name in card] == ["对方的号码"]
-    assert not any(said in text for said in ("判不出", *options.values()) for text in (evidence_lines.CARD, investigate.HANDED_BACK["basis_unsupported"]))
-    asked = investigate.Submission((*options, "OPEN"), evidence_lines.spec(lines, told.needs), False)
-    given_back = {answer for answer in asked.options if investigate.unsupported({"answer": answer, "basis": ["HEADING"]}, asked)}
-    assert given_back == {"PARTY"}
 
 
 def test_the_hand_in_names_lines_and_has_no_field_for_rivals():
@@ -233,3 +217,11 @@ def test_the_name_lines_follow_the_proof_in_force(monkeypatch, split, stands):
     lines = {line.code: line.stands for line in told.party_lines(0, region, 1)}
     assert lines["PAIRS"] == stands and lines["NAMES"] == UNKNOWN
     assert (stands == AGAINST) == told.party.names_against(region, 1, {})
+
+
+@pytest.mark.parametrize("basis,handed_back,allowed", [
+    (("HEADING",), (), False), ((), (), False), (("HEADING", "BALANCE"), (), True), (("BALANCE",), (), True),
+    (("HEADING", "BALANCE"), ("read_first",), True), (("HEADING", "BALANCE"), ("basis_unsupported",), False)])
+def test_the_heading_alone_carries_an_offer_but_nothing_adopted_without_the_user(basis, handed_back, allowed):
+    assert evidence_lines.refusal(LINES[1:], ("HEADING",), ("HEADING",)) is None
+    assert evidence_lines.adoptable(basis, handed_back) is allowed
