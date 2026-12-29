@@ -14005,6 +14005,13 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
 
 
+def _names_a_unit(candidates):
+    """Whether a table names the unit of its amounts itself, in a heading or a column: 金额(元), 单位 of each row."""
+    money = ("amount", "income_amt", "expense_amt")
+    return any(item.get("unit") not in (None, "", "元/默认基础单位") for field in money for item in candidates.get(field, ())) or any(
+        candidates.get(field + "_unit") for field in money)
+
+
 def _question_cells(row, candidates, status_columns=None, currency=False):
     """The original cells a question on a row names; ``status_columns``: given for a question on its status;
     ``currency``: for one on its currency."""
@@ -15138,6 +15145,8 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
     by stating the unit or stands as one in the currency column. The remark of a
     transaction, whole or broken, never does, nor what a line says of itself alone (table_movement_units.outweighed). Read once for all regions of one layout."""
     from .table_movement_units import _record_row, outweighed
+    from .unit_captions import of_row
+    captioned = table_structure_reading.clocks_and_parties()
     named = headers
     money, times, columns, currencies = places
     records = money | times
@@ -15153,7 +15162,11 @@ def _unit_speech(rows, header_rows, places, headers, first, candidates):
             whole = not times or _record_row(row, money) and _record_row(row, times)
         else:
             whole = False
+        captions = of_row(row, rows[number] or () if number < len(rows) else ()) if captioned and not whole else {}
         for index, cell in enumerate(row):
+            if index + 1 in captions:
+                found.add(_UNIT.get(captions[index + 1][1]))  # 单位 | 万元, 交易明细（万元）
+                continue
             text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
             if number > first and (index in columns or index in records and re.match(r"[-+(¥]?\d", text)
                                    or index in currencies and _names_currency(cell)):
@@ -18428,11 +18441,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # This operation-local hint never enters documents or persisted notes.
         plan["_csv_format"] = {key: sheets[0][key] for key in ("encoding", "delimiter")}
     recheck_enabled = profile in ({table_direction_recheck.PROFILE} | TIERED_PROFILES) and mode is None and mapping is None
-    from . import table_movement_units
+    from . import table_movement_units, unit_captions
     # Ordinary repreview submits the complete user-selected map. A
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
     workbook_money_issues = table_movement_units.unbound_workbook_units(sheets, profile)
+    # 单位：万元 on a sheet of its own may speak for every table beside it.
+    unit_notes = {sheet["path"]: (sheet["name"] or sheet["path"], found) for sheet in sheets
+                  if table_structure_reading.active() and table_structure_reading.clocks_and_parties() and (len(sheets) > 1 or report_currency_notes)
+                  and (found := unit_captions.of_notes(sheet["rows"]))}
+    # 单位：万元 above one payment sheet of a workbook and nothing above another: the other counts as written and is asked about once.
+    sheet_units = {sheet["path"]: (sheet["name"] or sheet["path"], unit_captions.above_payments(sheet["rows"])) for sheet in sheets
+                   } if len(sheets) > 1 and table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
+    if any(said for _, said in sheet_units.values()):
+        sheet_units.update({sheet["path"]: ("", ()) for sheet in sheets if sheet_units[sheet["path"]][1] is None and (
+            unit_captions.says_yuan([[sheet["name"]], *sheet["rows"]]))})
+    asked_units = set()
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
@@ -18831,11 +18855,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             raw_rows, header_no + 1, candidates, profile, {*sections, *stated_headers}, foreign_rows)
         flag_header = _printed_header(raw_rows[header_no]) if header_no is not None else []
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
+        unit_names = ()
+        if structure and table_structure_reading.clocks_and_parties():
+            places = (_MEMBER_SCOPE.get() or table_structure_reading.source_name() or "").replace("\\", "/").split("/")
+            unit_names = tuple((label, said) for label, name in (
+                ("工作表名称", sheet.get("name")), ("文件名称", places[-1]), *(("所在文件夹名称", place) for place in places[-2::-1]),
+                ("压缩包名称", table_structure_reading.package_name())) if (said := unit_captions.of_name(name)))
+            unit_names += (*((f"工作表「{name}」第 {line} 行", (unit_captions.ASK, unit)) for path, (name, (line, unit)) in unit_notes.items()
+                             if path != sheet["path"]), *unit_captions.ELSEWHERE.get())
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
-            endpoint_notes=direct_endpoint_notes, tiers=tiers))
+            endpoint_notes=direct_endpoint_notes, tiers=tiers, names=unit_names))
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
@@ -20212,6 +20244,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if (disposition == "accepted" and sheet_units.get(sheet["path"], ("", ()))[1] is None and not unit_names and sheet["path"] not in asked_units
+                    and table_amount_sign.QUESTION not in details and (other := next((said for said in sheet_units.values() if said[1]), None))
+                    and not _names_a_unit(candidates)):
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"元", other[1][1]}, _question_cells(row, row_candidates),
+                    f"同一工作簿的工作表「{other[0][:40]}」第 {other[1][0]} 行写明单位是{other[1][1]}，本表没有写金额单位，已按元计入，请核对", field="unit")
+                asked_units.add(sheet["path"])
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
@@ -20573,6 +20612,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
         plan["_pinyin"] = pinyin_facts
+        plan["_unit_note"] = next((unit for _, (_, unit) in unit_notes.values()), None)
     if text_columns is not None:
         text_columns.finish(plan)
     if posting_evidence is not None:

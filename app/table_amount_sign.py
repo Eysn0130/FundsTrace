@@ -1332,7 +1332,8 @@ def question(candidates, cells, reason, field="direction"):
     whether a two-ended row moved as listed (payer to payee) or reversed;
     "currency" whether the money is CNY; "account" whose the rows are, the
     account's of the part above or the one stated between the two; "party" which
-    column's number is the other party's own."""
+    column's number is the other party's own; "unit" what the amounts of a sheet
+    are counted in where another sheet of its workbook names a unit."""
     return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1399,6 +1400,9 @@ def valid_question(value):
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
             and all(isinstance(cell, dict) for cell in item["cells"])):
         choices = {f"column_{cell.get('column')}" for cell in item["cells"]}
+    if isinstance(item, dict) and item.get("field") == "unit" and isinstance(item.get("candidates"), list) and "元" in item["candidates"] and all(
+            isinstance(unit, str) and 0 < len(unit) <= 40 for unit in item["candidates"]):
+        choices = set(item["candidates"])   # 元, as counted, and the unit the other sheet names.
     return (isinstance(item, dict) and item.get("policy") == QUESTION_POLICY and choices is not None
             and isinstance(item.get("candidates"), list) and set(item["candidates"]) <= choices
             and len(item["candidates"]) >= 1 and isinstance(item.get("cells"), list))
