@@ -141,6 +141,9 @@ test('Issuer uses the shared packaged icon for its page, window and macOS dock w
       return require(name);
     }, __dirname: path.resolve(__dirname, '../issuer'), process: { platform } });
     await new Promise(resolve => setImmediate(resolve));
+    const spelling = [];
+    app.emit('session-created', { setSpellCheckerLanguages: value => spelling.push(value.length), setSpellCheckerEnabled: value => spelling.push(value) });
+    assert.deepEqual(spelling, [0, false]);
     const relative = `assets/icon.${platform === 'win32' ? 'ico' : 'png'}`;
     const icon = path.resolve(__dirname, '..', relative);
     assert.ok(builder.files.includes(relative));
