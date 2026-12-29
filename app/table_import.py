@@ -13347,7 +13347,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
-        "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text),
+        "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text), "drawn": owed_tables.drawn(text),
         "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"), "parties": book.get("parties"),
         "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))

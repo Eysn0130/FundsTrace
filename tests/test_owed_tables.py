@@ -357,13 +357,15 @@ def test_a_debt_under_a_name_nobody_listed_is_never_silent(client, database, mak
 @pytest.mark.parametrize("titles,headers,words", [
     ([["活期存款账户"], [f"账号：{OWN}"]], None, None),
     ([["中国银行账户明细"], ["户名：合成贸易有限公司"], [f"账号：{OWN}"]], None, None),
-    ([["明细"], [f"账号：{OWN}"]], None, True),
+    ([["明细"], [f"账号：{OWN}"]], None, {2: "存款利息", 5: "工资"}),
+    ([["明细"], [f"账号：{OWN}"]], None, {1: "消费", 3: "取现"}),
+    ([["明细"]], ["日期", "摘要", "本方账号", "对方户名", "金额", "余额"], None),
     ([["明细"]], ["日期", "摘要", "本方账号", "对方账号", "金额", "余额"], None),
 ])
 def test_a_sign_of_money_held_leaves_nothing_to_ask(client, make_case, titles, headers, words):
-    rows = _rows([({2: "存款利息", 5: "工资"}.get(number, word) if words else word, money) for number, (word, money) in enumerate(PLAIN)])
+    rows = _rows([((words or {}).get(number, word), money) for number, (word, money) in enumerate(PLAIN)])
     if headers:
-        rows = [[*row[:2], OWN, f"95588012345678901{number:02d}", *row[2:]] for number, row in enumerate(rows)]
+        rows = [[*row[:2], OWN, f"95588012345678901{number:02d}" if "对方账号" in headers else "合成贸易有限公司", *row[2:]] for number, row in enumerate(rows)]
     ways, waits, _, records, _ = _read(client, make_case, titles, headers or ["日期", "摘要", "金额", "余额"], rows)
     assert _says_money(records) and len(waits) <= 1 and ways.items() <= _truth(PLAIN).items()
 

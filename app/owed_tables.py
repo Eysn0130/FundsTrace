@@ -74,7 +74,7 @@ _OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总)(?:分类)?{_ACCOU
                        r"|科目.{0,14}银行存款|(?<!\d)1002\d{0,8}[\s\-_:.]*银行存款")
 _ANY_BOOK = re.compile(rf"明细{_ACCOUNT}(?!户)")
 _DIARY = re.compile(rf"日记{_ACCOUNT}")
-_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水|回单|储蓄|活期|银行存款|\b(?:bank|account|card) statement|\bcard\b", re.I)
+_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水|回单|储蓄|活期|银行存款|银行往来|\b(?:bank|account|card) statement|\bcard\b", re.I)
 # The signs that the balance is money held, as the import's question on whole tables reads them (PR 910, table_question.money_held).
 HOLDING = re.compile(r"活期|储蓄|儲蓄|存折|存款(?:账户|帐户|户)|(?:结算|結算|基本存款|一般存款|专用存款|备付金|监管|托管|资金|第三方存管)(?:账户|帐户|賬戶|专户|户(?![名口]))|借记卡|一卡通"
                      r"|savings|(?:current|checking|chequing|deposit) account|debit card", re.I)
@@ -146,10 +146,17 @@ def received(text):
     return bool(PAID_IN.search(text or "")) and not (SAYS_NOTHING.search(text) or LENT.search(text))
 
 
+def drawn(text):
+    """Whether the row says what a holder spends or draws: a debt rises by it, money held falls."""
+    return bool(re.search(r"消费|消費|购物|购買|取现|取現|取款|年费|purchase|withdrawal|\batm\b", text or "", re.I)) and not re.search(
+        "退|返|冲|沖|撤|refund|revers", text, re.I)
+
+
 def held(rows, moved):
     """Whether the table itself shows that its balance is money held: a debt or another party's book closes as well with
     every way turned, and no list of their names is ever whole."""
-    return bool(rows[0].get("money") or all(fact.get("own_written") for fact in rows) and (
+    fell = Counter(moved[fact["row"]] < 0 for fact in rows if fact.get("drawn") and fact["row"] in moved)
+    return bool(rows[0].get("money") or fell[True] >= 2 and fell[True] > 3 * fell[False] or all(fact.get("own_written") for fact in rows) and (
                     rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows))
                 or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
