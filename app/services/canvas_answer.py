@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
+from . import canvas_asked, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -151,9 +151,17 @@ def _condition(block):
 def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
+    numbered = canvas_asked.of_numbers(facts)
+    if facts.only and numbered:
+        # Nothing but this payment was asked for. Whatever else was searched says nothing of it.
+        return "\n\n".join(_whole(numbered, facts))
     shorter = [*canvas_hours.fuller(facts), *canvas_limits.dropped(facts), *canvas_named.aside(facts)]
     longer = [one for one in facts.searches if one not in shorter]
-    most = {key: text for key, text in facts.most.items() if not any(one.most == key for one in shorter) or any(one.most == key for one in longer)}
+    # The whole case is no answer to what was named, and never stands before one.
+    broad = {one.block for one in facts.searches if canvas_asked.everything(one)} - {one.block for one in facts.searches if not canvas_asked.everything(one)}
+    fits = {one.block for one in facts.searches if canvas_asked.named(facts, one)}
+    wide = {one.most for one in facts.searches if one.block in broad} - {one.most for one in facts.searches if one.block not in broad} if fits else ()
+    most = {key: text for key, text in facts.most.items() if key not in wide and not any(one.most == key for one in shorter) or key not in wide and any(one.most == key for one in longer)}
     shorter = {one.block for one in shorter} - {one.block for one in longer}
     every = _whole([one for one in dict.fromkeys(facts.blocks) if one not in shorter and not (held and one in facts.carried)], facts)
     # What a longer one took in is told by it, and keeps its place.
@@ -167,15 +175,19 @@ def _results(facts, cited, held=False):
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
-            *first}
+            *first, *numbered}
+    if found and {*found} <= broad:
+        kept |= {*[one for one in empty if one in fits][-SHOWN:]}
     shown = [one for one in every if one in kept]
     if (listed := canvas_flows.listing(facts)) and canvas_claims.unasked(facts, listed):
         aside, listed = [*aside, listed], ""
     if listed:
-        shown = ([] if not found else [one for one in shown if one not in facts.documents]) + [listed] + [
+        shown = [one for one in shown if one not in facts.documents and (found or one in fits)] + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
-    shown.sort(key=lambda one: one not in first)
+    # So does the payment whose number it names. The whole case comes after what was named.
+    apart = broad if any(one in fits for one in shown) else ()
+    shown.sort(key=lambda one: (one not in numbered, one not in first, one in apart))
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found() or one not in facts.blocks]
     for one in shown:
         room -= len(one.encode())

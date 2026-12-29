@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_dates, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_asked, canvas_dates, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -179,6 +179,9 @@ class Facts:
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     books: tuple = ()  # The first and last day of the ledgers.
     spoken: bool = False  # Whether an amount was named earlier in the session (canvas_limits).
+    numbers: list = field(default_factory=list)  # Of payments, as the question names them (canvas_asked).
+    only: bool = False  # It asks for nothing but these payments.
+    weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
@@ -681,8 +684,8 @@ class Flows:
                 f"这个结果是 [[R{len(self.facts.blocks)}]]。"
                 + (f"另外已经写给用户：{''.join(self.facts.most.values())}" if self.facts.most else "")
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
-                + ("先看条件是否填错，填错就改条件再查。" + (
-                    self._parties()) if empty else ""))
+                + ("" if not empty else "用户说的流水号本案没有，这就是答案，不要改查别的，直接结束。" if str(target.get("trade_no", "")).strip().upper() in self.facts.numbers
+                   else "先看条件是否填错，填错就改条件再查。" + self._parties()))
         return unlinked(block) + note
 
     def rows(self, snap, target, each=False, named=None):
@@ -939,6 +942,8 @@ class Flows:
                 self._called(db, given)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
+        if (number := given.get("trade_no", "").upper()) in facts.numbers:
+            given = {**given, "trade_no": number}  # syn0119 and SYN0119 are one search.
         given = canvas_limits.edges(facts, given)
         if "when" in given and re.search("月中(?=[付转收支花])", re.sub(r"\s", "", facts.question)):
             given = {**given, "when": re.sub("月中(?!旬)", "月中旬", re.sub(r"\s", "", given["when"]))}
@@ -954,6 +959,7 @@ class Flows:
                     "select source_id from import_sources where case_id=? and contains(lower(filename),lower(?))", [self.snap.case_id, given["file"]])]
         self._people(db, given)
         self._checked(db, given)
+        given = canvas_asked.rows(facts.question, given)
         if self.named_alone:
             facts.objected.add("alone")  # Asked back, the same is read again of the next try.
         if given.get("by") == RETURNED:
@@ -981,6 +987,7 @@ class Flows:
         accounts, first, last = db.execute(
             "select count(distinct nullif(trim(own_account),'')),min(\"time\")::date::varchar,max(\"time\")::date::varchar from ledger_rows").fetchone()
         span = f"（本案本方账户 {accounts} 个，流水 {first} 至 {last}）" if first else f"（本案本方账户 {accounts} 个）"
+        span += canvas_asked.reading(facts, given)
         notes = self._left_out(db, given, where, params)
         if not found:
             facts.empties += 1
@@ -1847,9 +1854,14 @@ class Flows:
             self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
                                           "冲突" if conflicted else "待核" if pending else "")
 
-    def queried(self, snap, columns, rows):
+    def queried(self, snap, columns, rows, sql=""):
         """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown."""
         self.facts.used = True
+        if "周" in self.facts.question and not self.facts.own:
+            with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
+                who(snap.connection, self.facts)
+        if canvas_asked.by_weekday(self.facts, sql):
+            return  # 周二 is a person of the case. What was paid on Tuesdays is no answer.
         names = [name.lower() for name in columns]
         if not rows:
             self.facts.empties += 1
@@ -1891,6 +1903,8 @@ def who(db, facts):
             _BASE + """, others as (select case when payer_several then nullif(trim(payer_name),'') else payer_label end label from base where payer_key is not null and not payer_own
                 union all select case when payee_several then nullif(trim(payee_name),'') else payee_label end from base where payee_key is not null and not payee_own)
             select label from others where label is not null group by 1 order by count(*) desc,1 limit 20""").fetchall()]
+        facts.weekdays = canvas_asked.people(facts, [row[0] for row in db.execute(
+            "select distinct trim(name) from party_names where contains(name,'周')").fetchall()])
 
 
 def listing(facts):

@@ -143,7 +143,7 @@ def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
         # Said with the result itself: the note in the full schema is no longer read first.
         result.text += case_database.next_page(result, ROW_LIMIT)
     if canvas:
-        canvas.queried(snap, result.columns, result.rows)
+        canvas.queried(snap, result.columns, result.rows, target["sql"])
         # No row, or the one row a count and a total give over none.
         numbers["nothing"] = int(not result.total or result.empty)
     if canvas:
@@ -165,8 +165,8 @@ _SUMMARY = {"type": "object", "additionalProperties": False, "required": ["sql",
 _DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"],
           "properties": {"handle": {"type": "string", "pattern": "^[GDP][a-f0-9]{12}$", "maxLength": 13}}}
 # On the canvas a record may also be opened by its number, as listed by any query.
-_CANVAS_DRILL = {**_DRILL, "properties": {"handle": {
-    "type": "string", "pattern": "^([GDP][a-f0-9]{12}|[1-9][0-9]{0,14})$", "maxLength": 15}}}
+HANDLE = "^([GDP][a-f0-9]{12}|[1-9][0-9]{0,14})$"
+_CANVAS_DRILL = {**_DRILL, "properties": {"handle": {"type": "string", "pattern": HANDLE, "maxLength": 15}}}
 
 _GUIDE = """
 用 case_db_summary 按组下钻，例如 sql 为 SELECT flow_no FROM ledger_rows WHERE way='出'，by 为 currency,way,amount。
@@ -251,6 +251,19 @@ def stands(case_id, revision, facts, payer, payee, amount, currency):
     try:
         with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=canvas_flows.SECONDS):
             return canvas_flows.counted(snap.connection, given), canvas_flows.times(snap.connection, same)
+    except case_database.SnapshotError as error:
+        raise evidence.Unavailable(error.code) from None
+
+
+def numbered(case_id, revision, facts, numbers):
+    """Which of these numbers, in capitals, a payment has for its own."""
+    snap = _snapshot(case_id, facts)
+    if snap.revision != revision or snap.closed:
+        raise evidence.Unavailable("stale")
+    try:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+            return {row[0] for row in snap.connection.execute(
+                "select distinct upper(trim(trade_no)) from ledger_rows where upper(trim(trade_no)) in (select unnest(?::varchar[]))", [numbers]).fetchall()}
     except case_database.SnapshotError as error:
         raise evidence.Unavailable(error.code) from None
 
