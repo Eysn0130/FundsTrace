@@ -1350,17 +1350,25 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     return booked
 
 
+def two_customers(mine, rows, told, others):
+    """Whether one account number stands under two 主账号 and under plainly two holders: two customers', whatever number
+    or balance the rows share. ``told``, ``others``: the numbers the rows write, 主账号 among them."""
+    main = (told or {}).get(overlap.WRITTEN_MAIN)
+    return bool(main) and any((other or {}).get(overlap.WRITTEN_MAIN, main) != main for other in others) and any(
+        two_names(own[1], other[1]) for row in rows for own in mine["own"] for other in row["own"])
+
+
 def _renumbered(mine, rows, told, others):
     """Whether one of ``rows`` writes another transaction number than ``mine``, or another issued number of one kind, or
     is of another holder (``two_holders``)."""
-    return any(meet_two_holders(mine["own"], row["own"]) or mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
+    return two_customers(mine, rows, told, others) or any(meet_two_holders(mine["own"], row["own"]) or mine["digits"] and row["digits"] and mine["digits"] != row["digits"] for row in rows) or not _told("number", told, others)
 
 
 def _reason(mine, rows, told, others, timed, turned, sheets=False):
     """Why a row is the posting that ``rows`` state, or None (``posting_prints.agree_all``). ``told``, ``others``: the
     issued numbers no field reads. ``timed``: both write the second. ``turned()``: whether the account may have come
     back to the balance within the day or the minute. ``sheets``: see ``between_sheets``."""
-    if any(meet_two_holders(mine["own"], row["own"]) for row in rows):
+    if any(meet_two_holders(mine["own"], row["own"]) for row in rows) or two_customers(mine, rows, told, others):
         return None
     account, accounts = mine["account"], posting_prints.joined(rows)["account"]
     reason = posting_prints.agree_all(mine, rows)

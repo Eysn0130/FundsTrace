@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, import_staging, importer, pdf_tables, rar_archive, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import account_keys, balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, import_staging, importer, pdf_tables, rar_archive, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -1311,6 +1311,10 @@ _TRANSACTION_CODE = "交易唯一编码"
 # The clock a row writes that its time does not use, stored beside its numbers: two rows of one day that write two
 # clocks are never one payment without a question.
 WRITTEN_CLOCK = "未用作交易时间的原表时刻"
+# The 主账号 a row writes beside the account it is booked under, stored likewise: one account number under two main
+# accounts may be two customers', so that only a number or a balance of its own makes two such rows one payment.
+WRITTEN_MAIN = "本行账号所属的原表主账号"
+_BESIDE_NUMBERS = frozenset((WRITTEN_CLOCK, WRITTEN_MAIN))
 # The role of an issued number (F47, coordinator ruling 2026-12-04): the
 # record's own number (every heading not named below), a parent number (the
 # order a refund returns, 原订单号 ...) or a related number (the record of
@@ -1461,7 +1465,7 @@ def _unnamed_differences(left, right):
 
 @lru_cache(maxsize=4096)
 def _issued(name):
-    if name in (_TRANSACTION_CODE, WRITTEN_CLOCK):
+    if name == _TRANSACTION_CODE or name in _BESIDE_NUMBERS:
         return True
     return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
 
@@ -1580,8 +1584,9 @@ def _same_number(name, left, right):
 
 @lru_cache(maxsize=4096)
 def number_role(name):
-    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47); ``clock`` for the clock."""
-    if name == WRITTEN_CLOCK:
+    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47); ``clock`` for the clock and
+    the main account."""
+    if name in _BESIDE_NUMBERS:
         return CLOCK
     if _PARENT_NUMBER.search(name):
         return PARENT
@@ -1599,7 +1604,7 @@ def key_role(key):
 def _inherited(readings, reading):
     """The role a generic number takes: that of the specific columns stating it, else the record's own."""
     roles = {number_role(name) for name, value in readings.items()
-             if name not in _GENERIC_NUMBER and name != WRITTEN_CLOCK and value == reading}
+             if name not in _GENERIC_NUMBER and name not in _BESIDE_NUMBERS and value == reading}
     return roles.pop() if len(roles) == 1 else OWN
 
 
@@ -1644,7 +1649,7 @@ def trade_role(trade_no, numbers, heading=None):
         return None
     reading = _number_reading(trade_no)
     roles = {key_role(key) for key, value in numbers.items()
-             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER and key != WRITTEN_CLOCK}
+             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER and key not in _BESIDE_NUMBERS}
     if len(roles) == 1:
         return roles.pop()
     if heading and heading not in _GENERIC_NUMBER and _issued(heading):
@@ -1670,9 +1675,9 @@ def _row_ordinals(cells):
 
 
 def _compared(left, right):
-    """The headings of either row; the clock only where both write one, as a table without clocks says nothing of it."""
-    names = left.keys() | right.keys()
-    return names if WRITTEN_CLOCK in left and WRITTEN_CLOCK in right else names - {WRITTEN_CLOCK}
+    """The headings of either row; the clock and the main account only where both write one, as a table
+    without them says nothing of it."""
+    return (left.keys() | right.keys()) - {name for name in _BESIDE_NUMBERS if not (name in left and name in right)}
 
 
 def vector_relation(left, right):
@@ -2521,14 +2526,33 @@ def _written_clocks(plan):
             if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record["details"]))}
 
 
-def _with_clocks(clocks, found):
-    """Original rows of this upload with ``WRITTEN_CLOCK`` as one more cell where the row writes such a clock."""
-    for place in clocks.keys() & found.keys():
+def _main_members(plan):
+    """The members in which 主账号 stands beside the account of the rows."""
+    return {document["member_path"] for document in plan["documents"]
+            if any(table._norm(name) == _MAIN_HEADING for name in document.get("columns") or ()) or len(document.get("header_rows") or ()) > 1}
+
+
+_MAIN_HEADING = "主账号"
+
+
+def _with_clocks(clocks, found, mains=frozenset()):
+    """Original rows of this upload with ``WRITTEN_CLOCK`` as one more cell where the row writes such a clock, and
+    ``WRITTEN_MAIN`` where a member of ``mains`` writes a whole 主账号 beside another account column."""
+    for place in found.keys() if mains else clocks.keys() & found.keys():
         original = found[place]
-        if original and original[2] is not None and WRITTEN_CLOCK not in original[2][0]:
-            headings, literals = original[2]
+        if not original or original[2] is None or _BESIDE_NUMBERS.intersection(original[2][0]):
+            continue
+        headings, literals = original[2]
+        more = {WRITTEN_CLOCK: clocks[place]} if place in clocks else {}
+        names = [table._norm(name or "") for name in headings] if place[0] in mains else []
+        if names.count(_MAIN_HEADING) == 1 and "账号" in names and (at := names.index(_MAIN_HEADING)) < len(literals):
+            number = account_keys.spelling_key(str(literals[at] or ""))
+            if evidence_resolution._whole_number(number) and len(number) >= 12:
+                # In words, so that two of them may be two customers' or one's, as clocks nobody can read.
+                more[WRITTEN_MAIN] = f"主账号 {number}"
+        if more:
             blank = (None,) * (len(headings) - len(literals))
-            found[place] = (*original[:2], ((*headings, WRITTEN_CLOCK), (*literals, *blank, clocks[place])), *original[3:])
+            found[place] = (*original[:2], ((*headings, *more), (*literals, *blank, *more.values())), *original[3:])
     return found
 
 
@@ -2542,7 +2566,8 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
     clocks = _written_clocks(plan)
-    dated = {path for path, _number in clocks}
+    mains = _main_members(plan)
+    dated = {path for path, _number in clocks} | mains
     wanted_members = {path for path, d in docs.items()
                       if len(d.get("header_rows") or ()) > 1 or may_hold_unnamed(d.get("columns") or ())
                       or path in dated
@@ -2566,7 +2591,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     read, counted = {}, Counter()
 
     def take(found):
-        for (path, number), original in _with_clocks(clocks, found).items():
+        for (path, number), original in _with_clocks(clocks, found, mains).items():
             # Named cells and the cells no heading names (H-b): a row with text
             # under a blank or repeated heading is read too, its member complete.
             named = _named_cells(original, frozenset(roles.get((path, original[0]), ())))
@@ -3449,7 +3474,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan))
-    _with_clocks(_written_clocks(plan), actual)
+    _with_clocks(_written_clocks(plan), actual, _main_members(plan))
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = {}

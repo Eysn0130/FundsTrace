@@ -1948,8 +1948,10 @@ def _numbers_apart(case_id):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
-        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there):
-            # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
+        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there) or any(
+                import_reprints.two_customers(left, there, row["issued"], [other_row["issued"] for other_row in rows[other["id"]]])
+                for left in here for row in rows[one["id"]]):
+            # Two holders and no whole account number of both, or that number under two 主账号: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
             continue
