@@ -125,7 +125,7 @@ def _line(clock, own, peer, sign, amount, balance, note=""):
             "", "转账", note]
 
 
-def test_a_case_row_lists_the_number_its_note_writes_and_its_ledger(client, make_case):
+def test_a_case_row_lists_the_number_its_note_writes_and_its_ledger(client, make_case, monkeypatch):
     from test_cross_source_support import register
     from test_mirror_second_review import book
     from app.services.decisions import evidence_trace
@@ -154,11 +154,16 @@ def test_a_case_row_lists_the_number_its_note_writes_and_its_ledger(client, make
     # Without the import's mapping of the area no column's use is known: the row is not read.
     from app.services import trace_review
     layout = trace_review._original_layout
-    trace_review._original_layout = lambda *args: (layout(*args)[0], [])
-    try:
-        assert numbers.external_numbers(cid, record) is None
-    finally:
-        trace_review._original_layout = layout
+    inspected = []
+
+    def without_mapping(case_id, locator, *, layouts=None):
+        document, evidence = layout(case_id, locator, layouts=layouts)
+        inspected.append((case_id, bool(evidence)))
+        return document, []
+
+    monkeypatch.setattr(trace_review, "_original_layout", without_mapping)
+    assert numbers.external_numbers(cid, record) is None
+    assert (cid, True) in inspected
 
 
 def test_a_number_written_full_width_under_another_name_makes_it_reused(client, make_case):

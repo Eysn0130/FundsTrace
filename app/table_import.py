@@ -6470,6 +6470,8 @@ def _identity_placeholder(value):
     A placeholder ("-", "/", 无, N/A, zeros ...) states no number: it never keys
     a row, and an endpoint whose account cell holds one is keyed by its card.
     """
+    if native.core is not None and (value is None or type(value) is str and not value):
+        return False
     from . import counterparty
     return (table_structure_reading.own_identity_headings() or table_structure_reading.fixed_headings()) and counterparty.is_placeholder(
         unicodedata.normalize("NFKC", "" if value is None else _text(value)))
@@ -6477,6 +6479,8 @@ def _identity_placeholder(value):
 
 def _stated_pair(pair):
     """The account and card a row states: a placeholder states none, as a blank cell does (F85)."""
+    if native.core is not None and pair == ("", ""):
+        return pair
     if not table_structure_reading.fixed_headings():
         return pair
     return tuple("" if _identity_placeholder(value) else value for value in pair)
@@ -6667,6 +6671,11 @@ def _own_mixed_hold(value):
 
 def _identity_pair(row, candidates, field, issues, trace=None):
     """Validate each identifier kind; new contracts retain typed overrides."""
+    if native.core is not None and not candidates.get(field):
+        # The only companion mappings consulted by _identity_columns or
+        # _ranked are the own and counterparty cards. A card alone counts.
+        if field not in {"self_account", "counter_account"} or not candidates.get(field.replace("account", "card")):
+            return "", ""
     mixed = [item for item in candidates.get(field, ()) if item.get("own_mixed")]
     if mixed:
         # Each value of a joined own column is registered by its own kind, apart.
@@ -13496,6 +13505,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if "·" in label or table_structure_reading.stated_totals_and_parties()
                     and (column >= len(first_tiers[1]) or label != first_tiers[1][column])]}
             elif (header_no is not None and index > header_no + 1 and index < len(raw_rows)
+                  and (native.core is None or native.core.may_name_party(row))
                   and table_structure_reading.party_upper_row(row, raw_rows[index], _text)
                   and (reprinted := party_labels(row, raw_rows[index])) is not None
                   and _later_header(reprinted, candidates, profile)):

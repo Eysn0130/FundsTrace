@@ -816,6 +816,10 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     for pos, row in enumerate(rows, 1):
         if pos == first + 1 or not row or included is not None and pos not in included:
             continue
+        # The entire row must be ordinary, including adjacent caption cells
+        # and free-form notes. The versioned grammar still settles every hit.
+        if source.native.core is not None and not source.native.core.may_state_unit(row):
+            continue
         for col, cell in enumerate(row, 1):
             if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
                 continue

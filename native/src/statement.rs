@@ -107,6 +107,17 @@ fn ascii_placeholder(
     words.contains(core)
 }
 
+/// Python's isalnum and casefold preserve these unified ideographs.
+/// Even one absent from the complete placeholder vocabulary proves
+/// the original spelling has a nonzero core that cannot be a placeholder.
+#[pyfunction]
+fn outside_placeholders(value: &Bound<'_, PyString>, vocabulary: &str) -> bool {
+    value.to_str().is_ok_and(|text| {
+        text.chars()
+            .any(|ch| matches!(ch, '\u{4e00}'..='\u{9fff}') && !vocabulary.contains(ch))
+    })
+}
+
 /// Only a complete, literal wallet identifier can bind an endpoint. Text
 /// outside this grammar remains available for display and source lookup.
 #[pyfunction]
@@ -175,6 +186,91 @@ fn statement_language(rows: &Bound<'_, PyAny>) -> Option<(bool, bool, bool)> {
         }
     }
     Some((declaration, perspective, receipt))
+}
+
+/// Only skip rows whose original cells cannot contain a declaration.
+/// Nonliteral cells (including worksheet errors) and characters requiring
+/// Unicode normalization always get the complete versioned reading.
+fn any_statement_cell(row: &Bound<'_, PyAny>, possible: fn(&str) -> bool) -> bool {
+    let Ok(row) = row.cast_exact::<PyList>() else {
+        return true;
+    };
+    for cell in row.iter() {
+        if cell.is_none() {
+            continue;
+        }
+        let Ok(text) = cell.cast_exact::<PyString>() else {
+            return true;
+        };
+        if text.to_str().map_or(true, possible) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stable_word_char(ch: char) -> bool {
+    matches!(ch, '\0'..='\u{7f}' | '¥' | '·' | '\u{3000}'..='\u{3003}' | '\u{4e00}'..='\u{9fff}')
+}
+
+/// Necessary markers for table_movement_units._statement, adjacent
+/// captions and note-only cues. No unit or conversion factor is inferred.
+#[pyfunction]
+fn may_state_unit(row: &Bound<'_, PyAny>) -> bool {
+    any_statement_cell(row, |text| {
+        let mut recent = [0u8; 4];
+        for ch in text.chars() {
+            if !stable_word_char(ch) {
+                return true;
+            }
+            if python_space(ch) {
+                continue;
+            }
+            // A Chinese scale, measure, note or assignment needs at least one
+            // of these characters. Multiplication also permits '*10...'.
+            if matches!(
+                ch,
+                '额' | '額'
+                    | '位'
+                    | '值'
+                    | '计'
+                    | '分'
+                    | '按'
+                    | '以'
+                    | '万'
+                    | '千'
+                    | '数'
+                    | '乘'
+                    | '大'
+                    | '本'
+            ) {
+                return true;
+            }
+            if ch.is_ascii() {
+                recent.rotate_left(1);
+                recent[3] = (ch as u8).to_ascii_lowercase();
+                // amount, cent, currency, denominat..., scale, *10/100/...
+                if matches!(&recent, b"amou" | b"cent" | b"curr" | b"deno" | b"scal")
+                    || &recent[1..] == b"*10"
+                {
+                    return true;
+                }
+            } else {
+                recent = [0; 4];
+            }
+        }
+        false
+    })
+}
+
+/// Every party group or free-text party label in an upper heading
+/// contains one of 方, 端, 手 or 款. Check the row *after* reconstruction.
+#[pyfunction]
+fn may_name_party(row: &Bound<'_, PyAny>) -> bool {
+    any_statement_cell(row, |text| {
+        text.chars()
+            .any(|ch| !stable_word_char(ch) || matches!(ch, '方' | '端' | '手' | '款'))
+    })
 }
 
 /// Ordinary strings only, after row merges. Unrecognized cells including
@@ -351,7 +447,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(statement_language, m)?)?;
     m.add_function(wrap_pyfunction!(statement_literals, m)?)?;
     m.add_function(wrap_pyfunction!(statement_row, m)?)?;
+    m.add_function(wrap_pyfunction!(may_state_unit, m)?)?;
+    m.add_function(wrap_pyfunction!(may_name_party, m)?)?;
     m.add_function(wrap_pyfunction!(ascii_placeholder, m)?)?;
+    m.add_function(wrap_pyfunction!(outside_placeholders, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_identifier, m)?)?;
     m.add_function(wrap_pyfunction!(statement_amount, m)?)?;
     m.add_function(wrap_pyfunction!(statement_clock, m)?)?;

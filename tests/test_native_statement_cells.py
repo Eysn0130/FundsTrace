@@ -460,3 +460,90 @@ def test_both_statement_readers_use_only_proven_literals_for_the_shortcut(monkey
         assert len(actual["rows"]) == 1 and actual["rows"][0]["amount"] == Decimal("108.03")
         for section in ("rows", "records"):
             assert actual[section] == expected[section]
+
+
+def test_unit_and_upper_header_scans_defer_all_claims_and_unknown_cells():
+    import unicodedata
+    from app import table_movement_units as units, table_structure_reading as structure
+
+    for label in [*structure._PARTY_GROUPS, "交易对手明细", "收付款人", "入账对端说明"]:
+        assert structure._names_party(label)
+        assert native.core.may_name_party(["", " \t".join(label)])
+    for claim in ("币种以美分表示", "美分", "份数为千元", "数值=值/100", "金額", "餘額", "余额",
+                  "①金額單位：萬元", "注：单位万元", "本表以分计", "存入按美元计价", "利息计量:元",
+                  "金额为分", "交易金额（人民币分）", "扩大100倍", "减半后乘100", "×100", "* 1 0 0",
+                  "表内C E N T S", "Cents", "A\u001cM o U n T in millions", "单\u3000位:元", "币额说明",
+                  "currency", "denomination", "SCaled", "本笔金额", "面额", "本文件", "计数", "本行美元"):
+        assert native.core.may_state_unit(["", claim])
+    for label in ("金额×100", "单位:分", "usd amounts in thousands", "amounts in 1000s", "交易金额(万元)",
+                  "说明:本表以角计", "SYN-scaled", "计价", "本行声明为美分", "currency", "单位万元"):
+        if units._statement(label) or units._note_unit_cue(label):
+            assert native.core.may_state_unit([label])
+    for cell in (table_import._XlsxError("error"), "\ud800", 100, dt.datetime(2040, 1, 1), "㎏", "Ａ", "㍚"):
+        assert native.core.may_state_unit([cell])
+        assert native.core.may_name_party([cell])
+    # No single character accepted as stable by the scanners can normalize
+    # to a hidden caption, a party label or an English scale prefix.
+    for start, end in ((0, 128), (165, 166), (183, 184), (0x3000, 0x3004), (0x4e00, 0xa000)):
+        for ordinal in range(start, end):
+            ch = chr(ordinal)
+            assert unicodedata.normalize("NFKC", ch) == (" " if ordinal == 0x3000 else ch)
+    for text in ("SYN-issued", "CNY", "SYN-CHANNEL", "¥108.03", "13****7001", "合成商户"):
+        assert not native.core.may_state_unit([None, text])
+        assert not native.core.may_name_party([None, text])
+
+
+def test_complete_readers_use_the_scans_including_spanning_captions(monkeypatch):
+    counts = {}
+    outside = native.core.outside_placeholders
+
+    def named(value, words):
+        result = outside(value, words)
+        counts["named", result] = counts.get(("named", result), 0) + 1
+        return result
+
+    monkeypatch.setattr(native.core, "outside_placeholders", named)
+    for name in ("may_state_unit", "may_name_party"):
+        def observed(row, fn=getattr(native.core, name), key=name):
+            answer = fn(row)
+            counts[key, answer] = counts.get((key, answer), 0) + 1
+            return answer
+        monkeypatch.setattr(native.core, name, observed)
+    bank = ["交易时间", "本方账号", "收付标志", "交易金额", "摘要说明"]
+    postings = [[f"2042-03-01 10:00:{i:02}", "SYN-001", "出", "11.00", "日常"] for i in range(5)]
+    upper, lower = ["", "本方", "对方"], ["交易时间", "账号", "户名", "交易金额"]
+    # A short repeated header must still fail before interpretation.
+    with monkeypatch.context() as reference, pytest.raises(table_import._RecognizedCSVWidthMismatch) as expected_error:
+        reference.setattr(native, "core", None)
+        raw(bank, *postings, upper, lower)
+    with pytest.raises(table_import._RecognizedCSVWidthMismatch) as actual_error:
+        raw(bank, *postings, upper, lower)
+    assert str(actual_error.value) == str(expected_error.value)
+    for rows in ([bank, *postings], [bank, *postings, ["", "", "", "金额", "(万元)"]],
+                 [bank, *postings, ["", "", "", "", "本表以角计"]],
+                 [bank, *postings, [*upper, "", ""], [*lower, ""]],
+                 [WX, WX_OUT, WX_OUT], [ALI, ALI_OUT, ALI_OUT]):
+        with monkeypatch.context() as reference:
+            reference.setattr(native, "core", None)
+            expected = raw(*rows)
+        actual = raw(*rows)
+        for field in ("rows", "records"):
+            assert actual[field] == expected[field]
+    for name in ("may_state_unit", "may_name_party"):
+        assert counts[name, False] >= 3 and counts[name, True] >= 1
+    assert counts["named", True] >= 1
+
+
+def test_unified_ideographs_outside_the_vocabulary_cannot_be_placeholders(monkeypatch):
+    from app import counterparty
+    letters = "".join(counterparty.WORDS)
+    for codepoint in range(0x4e00, 0xa000):
+        ch = chr(codepoint)
+        assert ch.isalnum() and ch.casefold() == ch
+        assert native.core.outside_placeholders(ch, letters) == (ch not in letters)
+    cells = [*counterparty.WORDS, "  0０0  ", " N / A ", "无·无", "０-合成甲", "ＮＡ", "N.Ａ.",
+             "０-无", "神", "SYN-\ud800", "\ud800甲", "\u3000", "無", "·", "?", "", None]
+    with monkeypatch.context() as reference:
+        reference.setattr(native, "core", None)
+        expected = [counterparty.is_placeholder(value, name=name) for name in (True, False) for value in cells]
+    assert [counterparty.is_placeholder(value, name=name) for name in (True, False) for value in cells] == expected
