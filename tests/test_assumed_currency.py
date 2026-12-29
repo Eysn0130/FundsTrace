@@ -454,3 +454,20 @@ def test_a_silent_copy_of_the_payers_file_leaves_the_payees_book_its_currency(cl
         results.append(db.q_raw(f"select currency,count(*) n from {db.case_flows(case)} where case_id=? and self_account=? group by 1", [case, payee]))
         assert two_books(case)[0].keys() == {"USD"}
     assert results == [[{"currency": "USD", "n": 5}]] * 2
+
+
+@pytest.mark.parametrize("says", [("balance",), ("number",)], ids=" ".join)
+def test_the_answer_reaches_rows_compared_with_another_payment_of_the_amount(client, make_case, says):
+    """Payments of one amount: those the stated file lists beside a different one follow the answer as well."""
+    case, own, held, found = int(make_case("told, equal amounts")), account(0), 900_000, rows(11)
+    for turn, row in enumerate(found):
+        held -= 500
+        row.update(amount=500, balance=held, at=DAY + timedelta(hours=5 * turn))
+    brought(client, case, {own: written(own, found[3:7], "USD", says)}, {own: written(own, found, NONE, says)})
+    before, asked = two_books(case), len(source_ledger.open_questions(case))
+    assert before == ({"USD": 4, "CNY": 7}, 0) and asked == 7
+    [item] = client.get(f"/api/v1/cases/{case}/currency-questions").json()["items"]
+    for value, expected, left in (("USD", ({"USD": 11}, 0), 0), (None, before, asked)):
+        client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
+            {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": value}]}).raise_for_status()
+        assert two_books(case) == expected and len(source_ledger.open_questions(case)) == left

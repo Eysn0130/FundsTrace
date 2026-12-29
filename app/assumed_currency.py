@@ -303,8 +303,8 @@ def lend(case_id):
     blank, foreign = sorted(BLANK_CURRENCY), list(KNOWN_CURRENCIES)
     found = db.q_raw(f"""with rows as materialized (
           -- A copy without a currency goes by the one it is compared in: it holds no payment for CNY against its own original.
-          select id,self_account own,payer_account=self_account paid,amount,coalesce((select a.currency from assumed_currencies a
-                     where a.case_id=$1 and a.flow_id=f.id),f.currency,'') currency,trade_time_utc is not null utc,
+          select id,self_account own,payer_account=self_account paid,amount,coalesce(case when f.currency='CNY' then (select a.currency
+                     from assumed_currencies a where a.case_id=$1 and a.flow_id=f.id) end,f.currency,'') currency,trade_time_utc is not null utc,
                  coalesce(trade_time_utc,trade_time) moment,
                  coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
           from {db.case_flows(case_id)} f where case_id=$1 and amount>0 and trade_time is not null and coalesce(self_account,'')<>''
@@ -440,7 +440,8 @@ def _told(case_id):
     said = {book: row for book, row in answers(case_id).items() if row["value"] != AS_COUNTED}
     if not said:
         return {}
-    held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=? and (compared or settled)", [case_id])}
+    # A row only compared with another file's may have turned out another payment: it is told as the rest is.
+    held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=? and settled", [case_id])}
     return {flow_id: said[book]["value"] for book, flows in _silent_books(case_id, _all_of(case_id, said)).items() if book in said
             for flow_id in flows - held}
 
