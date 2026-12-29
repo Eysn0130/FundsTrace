@@ -364,9 +364,13 @@ def test_a_currency_cell_that_names_cny_in_other_words_is_cny(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", "CNY", None)]
 
 
-@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "840"])
+@pytest.mark.parametrize("word", ["未知", "外币", "人民币/美元", "13"])
 def test_a_currency_cell_that_names_none_or_another_counts_open_and_is_asked(word):
     assert read(COINS[:-1], coins(("出", "5.00", word, ""))) == [("out", "5.00", word, "currency")]
+
+
+def test_a_currency_cell_with_the_number_of_a_currency_is_that_currency():
+    assert read(COINS[:-1], coins(("出", "5.00", "840", ""))) == [("out", "5.00", "USD", None)]
 
 
 @pytest.mark.parametrize("word", ["人民币万元", "人民币千元", "人民币亿元", "人民币分", "人民币角", "CNY万",
