@@ -24,7 +24,7 @@ import uuid
 
 import duckdb
 
-from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
+from .. import analysis_snapshot, case_derivation, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -350,14 +350,19 @@ from .cases import ServiceError
 #  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
 #      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
 #      (82, posting-identity-v19, was a candidate that did not join.)
-#  84  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
+#  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
+#      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
+#  86  amount-sign-reading-v28: such a return counts as the balances say, with its question, where the payment is made again
+#      after it; formerly as written, with a question.
+#      (87 was not used: 88 holds the readings of PR 873 and PR 876.)
+#  88  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
 #      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
 #      amounts. The reread adds the missing side by itself where every row counted before stays exactly as it was
 #      (_adds_the_other_side); otherwise the original is listed as lacking a side (ONE_SIDE). A zero beside money
 #      nobody has read waits, and so does one whose balance moves by a figure beside it, a fee included. D beside J
 #      is 贷 and J 借, and all their rows wait where a balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
 #      its heading or its table leaves room for a principal or a total.
-#  85  table-structure-reading-v25: a clock written 093005000, 93005.0, 09：30：05 or as a part of the day is read where
+#      table-structure-reading-v25: a clock written 093005000, 93005.0, 09：30：05 or as a part of the day is read where
 #      its column proves it, and any other counts its row by the day; so does a clock without a date beside a posting
 #      date, formerly held. 账号 is the own account beside 主账号, a number beside a name in the account columns is the
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
@@ -368,17 +373,23 @@ from .cases import ServiceError
 #      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
 #  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
-#  93  The same reading: a line that names another account in any words makes the rows below wait, an account's own block
+#  93  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
+#      支出时收款人账号) is read as that account; formerly the column was left open.
+#  94  table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
+#      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
+#      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
+#      J, and whose own balances prove no direction. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
+#  95  The same reading: a line that names another account in any words makes the rows below wait, an account's own block
 #      between the payments no longer does where every row names its account, and one full 账号 under two 主账号 in two files
 #      is one account. In payroll, fee and shop lists the numbers of the persons listed are no own accounts until the user
 #      says so, and a list of days and figures below the payments waits; formerly both counted.
-REREAD_GENERATION = 93
+REREAD_GENERATION = 95
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {93: "bbc51b1949e03672ae78ea27e4473098"}
+READINGS_PINNED = {95: "cbe5e7c3eaaabd9c62ab16ff4f385a74"}
 
 
 def readings_digest():
@@ -673,7 +684,9 @@ def _candidate_ids(candidates):
 
 
 def _busy(case_id, own=()):
-    return bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+    """Whether an import of the case runs, or the case waits to be derived after an update: read again before, it would
+    lose the user's marks on accounts the new rules name otherwise (``case_derivation``)."""
+    return case_derivation.waits(case_id) or bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
         and import_id not in (select unnest(?::varchar[])) limit 1""", [case_id, list(own)]))
 
 
@@ -1497,7 +1510,8 @@ class _GivesWay(import_progress.Rows):
         watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
         watcher.start()
         try:
-            yield
+            with foreground.giving_way(self.check):
+                yield
         except BaseException as error:
             if self.asked.is_set():
                 raise foreground.GaveWay() from error
@@ -2317,9 +2331,9 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user(gave_way=0, since=0.0):
+def _yield_to_user(gave_way=0, since=0.0, *, requested=True):
     """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
-    case the user asks for meanwhile comes first.
+    case the user asks for meanwhile comes first (not unless ``requested``).
 
     One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
@@ -2331,7 +2345,7 @@ def _yield_to_user(gave_way=0, since=0.0):
                                 and import_intake_queue.unread()) or (
             gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
             and time.monotonic() - since < RETRY_LIMIT):
-        if gave_way and _requeued:
+        if requested and gave_way and _requeued:
             return False
         time.sleep(0.1)
     return True
@@ -2400,6 +2414,7 @@ def run_pending():
     if REREAD_GENERATION <= 0:
         return {"reread": 0, "skipped": 0}
     from . import imports
+    case_derivation.settle_all()  # before the interrupted imports, which wait for their own case
     try:
         imports.wait_resumed()  # interrupted imports are redone first (F45)
     except Exception as error:  # noqa: BLE001 - the re-read still runs; each case checks for busy imports itself
@@ -2712,6 +2727,7 @@ def apply(case_id, force_large=False):
         row = _row(case_id) or {}
         if row.get("state") not in ("reverted", "pending", "failed", "review", "deferred", "waiting"):
             raise ServiceError(409, "reread_apply_unavailable", "当前没有可以重新应用的升级重读")
+        case_derivation.require(case_id)
         if _busy(case_id):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后再按新版本重读。")
         sources, missing = _candidates(case_id)

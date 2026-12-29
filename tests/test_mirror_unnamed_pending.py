@@ -213,6 +213,19 @@ def test_the_background_check_asks_about_the_pair_and_folds_nothing_unproved(cli
     assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
 
 
+def test_a_pair_that_writes_nothing_to_compare_asks_no_model(client, make_case, local, monkeypatch):
+    monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    cid = _case(client, make_case, [BEFORE, _blank(PAID, _9=""), AFTER], [_blank(GOT, _9=""), SPENT])
+    assert _groups(cid) == [_flows(cid)]
+    runtime = local()
+    review(client, cid, _flows(cid)[0])
+    assert _settled(client, cid, "pair")["reason"] == "pair_nothing_written" and not runtime.seen
+    # Opened again, the card says the same.
+    again = review(client, cid, _flows(cid)[0])["review"]["model_check"]
+    assert (again["state"], again["reason"], again["reason_class"]) == ("unresolved", "pair_nothing_written", "undecidable")
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
+
+
 def test_a_payment_judged_one_of_two_copies_keeps_its_money_on_the_line_that_names_both(client, make_case):
     from test_same_side_mirror_b2 import PAYEE, PAYER
     from test_same_side_pending import _decide
@@ -264,6 +277,24 @@ def test_the_number_of_a_payment_may_stand_on_either_of_its_prints(client, make_
     [group] = db.q_raw("""select count(*) members,json_extract_string(any_value(g.facts_json),'$.unnamed') unnamed
         from mirror_group_members m join mirror_groups g using(case_id,group_key) where case_id=? group by group_key""", [cid])
     assert (group["members"], group["unnamed"]) == (2, None if named else "same_number")
+
+
+@pytest.mark.parametrize("numbers,asked", [(("", "SYN-XFER-77"), "same_number"), (("SYN-XFER-77", ""), "same_number"),
+                                           (("", "SYN-1"), None), (("SYN-1", ""), None)])
+def test_what_either_print_writes_counts_for_the_payment(client, make_case, numbers, asked):
+    """Nobody is named. The receipt's number on one print ties the pair, though the other print writes none; a different
+    number on one print keeps it apart, though the other print writes none."""
+    from test_same_side_mirror_b2 import PAYEE, PAYER
+    from test_same_side_pending import _decide
+    head, *rows = PAYER[1].decode().splitlines()
+    payer = "\n".join([head + ",交易流水号", *(f"{row},{number}" for row, number in zip(rows, numbers, strict=True)), ""])
+    head, row = PAYEE[1].decode().splitlines()
+    cid = make_case("Synthetic prints that differ")
+    register(client, cid, (PAYER[0], payer.replace(",SYN-B-0002,", ",,").encode()))
+    register(client, cid, (PAYEE[0], f"{head},交易流水号\n{row},SYN-XFER-77\n".replace(",SYN-A-0001,", ",,").encode()))
+    assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
+    found = db.q_raw("select json_extract_string(facts_json,'$.unnamed') unnamed from mirror_groups where case_id=?", [cid])
+    assert [group["unnamed"] for group in found] == ([asked] if asked else [])
 
 
 @pytest.mark.parametrize("written", ["不详", "-", ""])

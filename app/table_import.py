@@ -6,7 +6,7 @@ The uploaded file is the original evidence, rather than a second raw-cell table.
 """
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 import contextlib
 import contextvars
@@ -30,7 +30,7 @@ import zipfile
 
 from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import counterparty, direction_totals, import_progress, money
+from . import counterparty, direction_totals, import_progress, money, party_sides
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -3458,6 +3458,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         found["trade_time"][0]["others_numbers"] = told, next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
         for field in ("self_account", "self_card"):
             found.pop(field, None)
+    if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and not query_owner:
+        _said_party(headers, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
@@ -3820,6 +3822,69 @@ def _listed_numbers(headers, found, region_rows):
     return table_structure_reading.LISTED_ONE_BOOK if several and runs(across) else table_structure_reading.LISTED_NUMBERS
 
 
+def _said_party(headers, found, region_rows):
+    """The one unread column whose heading says by its own words that it holds the other party's account.
+
+    Either 对方银行账号, 交易对手本次完整账号 (party_sides.names_the_other_party), or 收入时付款人账号/支出时收款人账号:
+    whatever way a row moves money, the party that is not the holder. A heading fixes what its column holds, so no
+    question is asked; a row whose direction is not proved waits for that. The column is left to the user, who is told
+    and may choose (``_open_parties``), where something speaks against it: the row's own account may stand in it,
+    however spelled, or no own account is known to tell; two such headings, or another column of the other party's
+    account; or no cell that writes a number."""
+    if any(found.get(field) for field in ("payer_account", "payee_account")) or not found.get("trade_time"):
+        return
+    if (either := found.get("counter_account")) and all("index" in item and party_sides.names_either_side(_text(headers[item["index"]])) for item in either):
+        del found["counter_account"]  # An older alias read 收付方账号 as it stands; it takes the proofs below.
+    placed = {item.get("index") for items in found.values() for item in items}
+    named = [index for index, header in enumerate(headers) if index not in placed and (text := _text(header)) and (
+        party_sides.names_payer_and_payee(text) or party_sides.names_the_other_party(text) or party_sides.names_either_side(text))]
+    if not named:
+        return
+    open_already = {column[0] for item in found["trade_time"] for column in (*([item["open_party"]] if "open_party" in item else ()),
+                                                                             *item.get("unread_parties", ()))}
+    found["trade_time"][0]["sided_parties"] = tuple((index, _text(headers[index]), ("counter_account", "counter_card"))
+                                                    for index in named if index not in open_already)
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
+    from . import counterparty
+    rows, first = region_rows[:2]
+    # Without a column of its own the account may stand above the table.
+    above = [] if own else [run for row in rows[:first - 1] for cell in row or () for run in re.findall(r"[0-9*][0-9* \-]{6,}[0-9]", unicodedata.normalize("NFKC", _text(cell)))]
+    if (len(named) != 1 or not (own or above) or found.get("counter_account") or found.get("counter_card")
+            or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
+        return
+    column, numbers, beside, same = named[0], 0, defaultdict(set), None
+    names = [[item for item in found.get(field, ()) if "index" in item] for field in ("counter_name", "self_name")]
+    others = {index for index in range(len(headers)) if index != column and _text(headers[index])}
+    held = compared = words = 0
+    for row in rows[first:]:
+        if not row or len(row) <= column or not (text := _text(row[column])) or _no_entry(text) or text == _text(headers[column]):
+            continue
+        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            continue  # A foot or a sum is no payment.
+        if sum(map(str.isdigit, text)) < 4 and not counterparty.is_placeholder(text):
+            words += 1
+            continue
+        if any(party_sides.may_be_one_number(text, _text(_value(row, item))) for item in own) or any(
+                party_sides.may_be_one_number(text, number) for number in above):
+            return
+        numbers += _party_number(text) or party_sides.writes_number(text)
+        same = others if same is None else same
+        same = {index for index in same if index < len(row) and _text(row[index]) == text}
+        party, holder = (next((name for item in items if (name := _text(_value(row, item)))), "") for items in names)
+        if party:
+            beside[_spelling_key(text) or text].add(party)
+            if holder:
+                compared += 1
+                held += _norm(party) == _norm(holder)
+    if same or compared and held == compared or any(len(parties) > 1 for parties in beside.values()) or words > numbers:
+        # The holder's own card: another column that names no party repeats it, the holder's name stands beside it on
+        # every row, or one number stands beside several people. Nor is it a column of accounts where most cells write names.
+        return
+    if numbers or either and same is not None and not words:  # Under the older alias a short code (SYN-0002) was read before.
+        found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                                     "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
+
+
 def _party_account(headers, profile, found, region_rows):
     """The other party's account under a heading of no known meaning, told by its heading and its values together (F85).
 
@@ -3957,6 +4022,48 @@ def _party_parts(text):
     return number, "" if name in {"无", "空", "不详", "未知"} or not _states_someone(name) or _no_entry(name) or name.upper() in {"人民币", *_CURRENCY_CODES} else name
 
 
+def _party_cells(headers, profile, found, region_rows, index):
+    """How many payments of the table write a number, a name, both or neither for sure in this column, and how many a
+    number with a label or a currency beside it."""
+    rows, first = region_rows[:2]
+    numbers = words = both = unclear = beside = 0
+    for row in rows[first:]:
+        if not row or len(row) != len(headers):
+            continue
+        if not any(_posted_day(_value(row, item)) is not None for item in found["trade_time"]):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        # A name may hold a few figures of its own (a shop's number, a month); an account's are more.
+        parts = _party_parts(_text(row[index]))
+        unclear += parts is None
+        number, name = parts or ("", "")
+        both += bool(number and name)
+        beside += bool(number) and _spelling_key(number) != _spelling_key(_text(row[index]))
+        numbers += bool(number)
+        words += bool(name)
+    return numbers, words, both, unclear, beside
+
+
+def _named_party_part(headers, profile, candidates, region_rows, index, field, accounts=()):
+    """{"party_part": …} where the user names a column whose cells write the other party's number and name together: the
+    account reads the number and the name the name, also when a later preview repeats that choice (v25). A name keeps the
+    whole cell where the number would be read nowhere. ``accounts``: the columns the user names as the account."""
+    if (field not in {"counter_account", "counter_name"} or region_rows is None or not candidates.get("trade_time")
+            or not table_structure_reading.clocks_and_parties()):
+        return {}
+    read = [item for items in candidates.values() for item in items if item.get("index") == index]
+    if field == "counter_name" and index not in accounts and not any(
+            item.get("index") == index for item in candidates.get("counter_account", ())):
+        return {}
+    if read:
+        together = any("party_part" in item for item in read)
+    else:
+        _numbers, _words, both, unclear, beside = _party_cells(headers, profile, candidates, region_rows, index)
+        together = (both or beside) and not unclear
+    return {"party_part": field == "counter_name"} if together else {}
+
+
 def _bare_party(headers, profile, found, region_rows):
     """A column headed 对方 or 对手 and nothing more: its cells say whether it numbers the party or names it (v25).
 
@@ -3975,23 +4082,7 @@ def _bare_party(headers, profile, found, region_rows):
         found["trade_time"][0]["unread_parties"] = unread
     if len(at) != 1:
         return
-    rows, first = region_rows[:2]
-    numbers = words = both = unclear = beside = 0
-    for row in rows[first:]:
-        if not row or len(row) != len(headers):
-            continue
-        if not any(_posted_day(_value(row, item)) is not None for item in found["trade_time"]):
-            if _later_header(row, found, profile, checking_roles=True):
-                break
-            continue
-        # A name may hold a few figures of its own (a shop's number, a month); an account's are more.
-        parts = _party_parts(_text(row[at[0]]))
-        unclear += parts is None
-        number, name = parts or ("", "")
-        both += bool(number and name)
-        beside += bool(number) and _spelling_key(number) != _spelling_key(_text(row[at[0]]))
-        numbers += bool(number)
-        words += bool(name)
+    numbers, words, both, unclear, beside = _party_cells(headers, profile, found, region_rows, at[0])
     if not numbers and not words and not unclear:
         return
     taken = tuple(name for field in ("counter_account", "counter_name") for name in _LATE_TAKEN[field])
@@ -12918,6 +13009,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     from .services.import_posting_overlap import is_placeholder
     fields, identities = {}, {}
     candidates, account_names = _names_under_accounts(row, candidates)
+    unnamed_party, party_uses, party_left = candidates, _party_uses(candidates), {}
+    if party_uses:
+        candidates, party_left = _with_stated_parties(row, candidates, party_uses)
     identity_trace = {}
     has_reference_extension = False
     for field in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "counter_name", "counter_account", "counter_bank"):
@@ -13007,36 +13101,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         _rival_marks(row, candidates, identities, asked) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
     if marks:
         notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
-    if not asked and (open_party := next((item["open_party"] for item in candidates.get("trade_time", ()) if "open_party" in item), None)):
-        index, heading, places = open_party
-        told = [{_spelling_key(text) or text for field in fields for item in candidates.get(field, ()) if _states_someone(text := _text(_value(row, item)))}
-                for fields in ((places,) if places else (_LATE_TAKEN["counter_account"], _LATE_TAKEN["counter_name"]))]
-        if index < len(row) and _states_someone(text := _text(row[index])) and (
-                not all(told) or sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text))) and (_spelling_key(text) or text) not in set().union(*told):
-            notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
-                {f"column_{index + 1}"}, [{"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]}],
-                table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places else table_amount_sign.OPEN_PARTY_REASON, field="party")
-    elif not asked and (unsplit := next((item["unsplit_party"] for item in candidates.get("trade_time", ()) if "unsplit_party" in item), None)) and (
-            unsplit[0] < len(row) and _party_parts(text := _text(row[unsplit[0]])) is None):
-        notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
-            {f"column_{unsplit[0] + 1}"}, [{"role": "party", "column": unsplit[0] + 1, "heading": unsplit[1][:40], "raw": text[:80]}],
-            table_amount_sign.UNSPLIT_PARTY_REASON, field="party")
-    elif not asked and (unread := next((item["unread_parties"] for item in candidates.get("trade_time", ()) if "unread_parties" in item), None)):
-        account, name = (any(_states_someone(_text(_value(row, item))) for role in _LATE_TAKEN[field] for item in candidates.get(role, ()))
-                         for field in ("counter_account", "counter_name"))
-        cells = []
-        for index, heading in unread:
-            if index < len(row) and _states_someone(text := _text(row[index])):
-                parts = _party_parts(text)
-                if _ABOUT_PARTY.search(_norm(heading)):
-                    # 对方说明, 对方地区: only a whole account number is more than what the heading says.
-                    parts = (found[0], "") if (found := re.search(_NUMBER_IN_PARTY, _plain_spaces(text))) and sum(map(str.isdigit, found[0])) >= 12 \
-                        and not _FIGURES_ELSE.fullmatch(re.sub(r"[ \-]", "", found[0])) and not _NUMBERS_ELSE.search(text) else ("", "")
-                if not (account and name) and (parts is None or parts[0] and not account or parts[1] and not name):
-                    cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
-        if cells:
-            notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question({f"column_{cell['column']}" for cell in cells[:8]}, cells[:8],
-                                                                              table_amount_sign.UNREAD_PARTY_REASON, field="party")
+    if not asked and (question := _party_question(row, candidates, unnamed_party, party_uses, party_left)):
+        notes[table_amount_sign.PARTY_FIELD] = question
     if asked := asked[:8]:
         notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
             {f"column_{cell['column']}" for cell in asked}, asked, table_amount_sign.PARTY_REASON, field="party")
@@ -13652,6 +13718,9 @@ def _open_flags(seen, plan):
                 {"header_row": header_row, "column": column, "heading": heading, "values": values})
 
 
+_ANOTHER_FLAG = re.compile("现转|转现|钞汇|汇钞|冲正|冲补|补正|抹账|红蓝|红字|主动|被动|有效|是否|成功|本他行|境内|境外")
+
+
 def _heads_a_table(row, profile):
     """Whether a row stands over the columns of a table: it names two fields, or one and writes no digit at all."""
     texts = [_text(cell) for cell in row]
@@ -13668,11 +13737,22 @@ def _names_the_direction(heading, profile):
     return any(item.get("index") == 3 for item in _candidates(headers, profile, region_rows=(rows, 1)).get("direction", ()))
 
 
-def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
+def _headed_at(raw_rows, header, candidates, headers, cache, path, at):
+    """The last row, counted from 1, up to row ``at`` that writes the heading of the direction column in its place."""
+    columns = tuple(item["index"] for item in candidates.get("direction", ()) if "index" in item and item["index"] < len(headers))
+    key = path, columns, tuple(map(_text, headers)), "headings"
+    if key not in cache:
+        cache[key] = [number for number, cells in enumerate(raw_rows, 1) if columns and cells
+                      and all(index < len(cells) and _text(cells[index]) == _text(headers[index]) for index in columns)]
+    found = bisect_right(cache[key], at)
+    return max(header, cache[key][found - 1]) if found else header
+
+
+def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False, apart=False):
     """What ``told`` finds in the flags of the timed rows, up to a header that moves their column; ``whole``: and
-    again from where that column's own header returns."""
+    again from where that column's own header returns; ``apart``: only up to where that header returns."""
     columns = tuple(item["index"] for item in candidates.get("direction", ()) if "index" in item)
-    key = path, columns, tuple(map(_text, headers))
+    key = path, columns, tuple(map(_text, headers)), *((header,) if apart else ())
     if key not in cache:
         names = {_text(headers[index]) for index in columns if index < len(headers)}
 
@@ -13687,6 +13767,9 @@ def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current
                     moved = True
                 elif moved and columns and all(index < len(cells) and _text(cells[index]) == _text(headers[index]) for index in columns):
                     moved = False
+                elif apart and columns and cells is not current and all(
+                        index < min(len(cells), len(headers)) and _text(cells[index]) == _text(headers[index]) for index in columns):
+                    return
                 if moved:
                     continue
                 flags = [text for index in columns if index < len(cells) and (text := _text(cells[index])) and text not in names]
@@ -13694,6 +13777,18 @@ def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current
                     yield from flags
         cache[key] = told(written()) if columns else False
     return cache[key]
+
+
+def _letters_read(doubt, company, raw_rows, header, candidates, headers, cache, path, row, at):
+    """How a row's D or J is read (table_amount_sign.pinyin_letters), from its own table: a returning heading begins another."""
+    if doubt:
+        return doubt
+    apart = table_structure_reading.words_beside()
+    if apart:
+        header = _headed_at(raw_rows, header, candidates, headers, cache, path, at)
+    found = _flags_all(lambda flags: table_amount_sign.pinyin_letters(flags, company), raw_rows, header, candidates, headers, cache, path, row,
+                       apart=apart)
+    return f"{found}|{path}|{header}" if found == table_amount_sign.LONE_LETTER else found
 
 
 # Status values the reading before D1/F4 already counted.
@@ -14193,6 +14288,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
+        "came_back": table_amount_sign.came_back(text),
         # F69: the one reversal recognition and the original its text names.
         "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
@@ -14866,6 +14962,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     if proved_bank_roles:
         opening_bank_columns = {item["index"] for item in candidates.get("counter_bank", ())}
     pinned_mapping = {}
+    read_by_rule = {item.get("index") for items in candidates.values() for item in items}
+    named_accounts = {index for index, label in enumerate(labels) if label == (mapping or {}).get("counter_account")}
     # The column the preview shows for each own field of a class read by tier
     # (identity_complement); an explicit remap of either field reads only the
     # columns mapped (reviews of 48caec55, high 1 and medium 2).
@@ -14898,7 +14996,10 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             continue
         if profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS:
             if index not in {item["index"] for item in candidates.get(field, ())}:
-                raise TableImportError("端点提案与原列的账或卡职责不一致")
+                if not _unread_endpoint(candidates, index, field, region_rows, () if index in read_by_rule else ("counter_name",)):
+                    raise TableImportError("端点提案与原列的账或卡职责不一致")
+                _name_endpoint(candidates, headers, index, field,
+                               _named_party_part(headers, profile, candidates, region_rows, index, field))
             # Selection cannot discard other witnesses of the same role.
             pinned_mapping[field] = column
             # A whole-map repreview repeats the primary account shown by
@@ -15021,7 +15122,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             # Naming the column the preview shows keeps the choice each row makes (F86).
             candidates[field] = paired
         else:
-            candidates[field] = [explicit]
+            candidates[field] = [{**explicit, **_named_party_part(headers, profile, candidates, region_rows, index, field, named_accounts)}]
     _follow_counter_account(candidates)
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
@@ -15213,6 +15314,54 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=F
     return bool(old_time & new_time and old_money & new_money)
 
 
+# What a column's heading in English must say to stand for the Chinese one above it; other fields decide no payment.
+_ENGLISH_PARTY = r"part(?:y|ies)|counter|other|opp|payee|payer|peer|benef|remit"
+_IN_ENGLISH = {**dict.fromkeys(("counter_account", "counter_card"), rf"(?=.*(?:{_ENGLISH_PARTY}))(?=.*(?:acc|a/c|card|iban|no\b|number))"),
+               "counter_name": rf"(?=.*(?:{_ENGLISH_PARTY}))(?!.*(?:acc(?!ount name)|a/c|card|bank))", "self_name": r"(?=.*(?:name|holder))(?!.*bank)",
+               **dict.fromkeys(("self_account", "self_card"), r"(?=.*(?:acc|a/c|card))(?!.*name)"),
+               "balance": r"(?=.*bal)", "direction": r"(?=.*(?:d/?[cj]\b|debit|credit|dr\b|cr\b|direction|flag|sign|type|in/out))", "currency": r"(?=.*(?:cur|ccy))"}
+
+
+def _in_other_words(former, headers, held, found, rows, header_row):
+    """What a heading in Latin letters below one in Chinese words is: "same" columns, said in other words, of which the
+    rules read fewer (Party account below 对方账号), so that what the first proved still holds; "other" where it leaves
+    a column unread that the first one read and the columns are not shown to be the same; None: nothing is lost."""
+    texts = [_text(cell) for cell in headers]
+    if any(re.search(r"[\u4e00-\u9fff]", text) for text in texts) or not any(re.search(r"[\u4e00-\u9fff]", _text(cell)) for cell in former):
+        return None
+    bound = lambda candidates: {field: {item["index"] for item in items if isinstance(item, dict) and item.get("index") is not None}
+                                for field, items in candidates.items()}
+    above, below = bound(held), bound(found)
+    read = set().union(*below.values())
+    lost = {field: columns - read for field, columns in above.items() if field in _IN_ENGLISH and columns - read and any(
+        column < len(texts) and texts[column] for column in columns - read)}
+    if not lost:
+        return None
+    if len(texts) > len(former) and any(texts[len(former):]) or any(below[field] != above[field] for field in above.keys() & below.keys() if below[field]) or any(
+            _HEADING_UNIT.search(text) for text in texts) or any(
+            texts[column] and not re.match(_IN_ENGLISH[field], texts[column], re.I) for field, columns in lost.items() for column in columns):
+        return "other"
+
+    def kind(text):
+        digits = sum(map(str.isdigit, text))
+        return ("time" if _time(text) is not None and digits < 20 and re.search(r"[-/:年]", text) else
+                "sum" if re.fullmatch(r"[-+]?[\d,]{1,15}\.\d{1,2}", text) else "number" if digits >= 6 and digits * 2 > len(text) else "word")
+
+    def most(column, lines):
+        kinds = Counter(kind(text) for row in lines if row and column < len(row) and (text := _text(row[column])) and not _no_entry(text))
+        return kinds.most_common(1)[0][0] if kinds and kinds.most_common(1)[0][1] * 5 >= kinds.total() * 4 else None
+
+    before, after = [row for row in rows[max(header_row - 200, 0):header_row - 1] if row != former], rows[header_row:header_row + 200]
+    wanted = {"counter_account": "number", "counter_card": "number", "self_account": "number", "self_card": "number",
+              "counter_name": "word", "self_name": "word", "balance": "sum"}
+    for field, columns in lost.items():
+        for column in columns:
+            there = most(column, after)
+            if there != (most(column, before) or wanted.get(field)) or field in wanted and there != wanted[field]:
+                return "other"
+    return "same"
+
+
 def _overlapping_header(row, candidates, profile):
     """Opted-in profiles protect schemas reusing party coordinates.
 
@@ -15322,7 +15471,8 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values, row_directions):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None):
+        self.party_uses = dict(party_uses or {})
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
         self.flag_values = {place: {_enum(text): way for text, way in words.items()} for place, words in (flag_values or {}).items()}
         self.row_directions = dict(row_directions or {})
@@ -15450,7 +15600,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None):
+def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -15460,12 +15610,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     ``flag_values``: {(member_path, header_row, column): {a flag no rule reads: "in" or "out"}}, the user's word.
     ``row_directions``: {(member_path, source row): "in" or "out"}, the user's word for one row; it reads only a row the
     original leaves open, after ``flag_values``.
+    ``party_uses``: {(member_path, header_row, column): "account", "name", "both" or "none"}, what the user says a column
+    left open as the other party's holds (PARTY_USES).
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses else None)
     try:
         yield
     finally:
@@ -15615,6 +15767,138 @@ def _stated_flags(path, header_row, candidates):
     if not readings or not header_row or len(columns) != 1:
         return {}
     return readings.flag_values.get((_member_path(path), header_row, columns[0] + 1), {})
+
+
+# What the user may say of a column that names someone while no rule reads it: the other party's number, its name, each
+# cell by what it writes, or nobody.
+PARTY_USES = ("account", "name", "both", "none")
+OPEN_PARTIES = "party_columns"
+
+
+def _open_parties(candidates):
+    """The columns of this region left open as the other party's: (index, heading, the fields its cells would fill, or
+    None for one no rule reads at all). One the mapping names is open no more; one read cell by cell stays open, as some
+    of its cells cannot be split (``unsplit_party``)."""
+    found = [column for item in candidates.get("trade_time", ()) for column in (
+        *((item["open_party"],) if "open_party" in item else ()), *item.get("sided_parties", ()),
+        *((index, heading, None) for index, heading in item.get("unread_parties", ())))]
+    unsplit = _unsplit_party(candidates)
+    found = [column for column in found if not any(
+        item.get("index") == column[0] for items in candidates.values() for item in items)]
+    return (*(((*unsplit, None),) if unsplit else ()), *found)
+
+
+def _unsplit_party(candidates):
+    return next((item["unsplit_party"] for item in candidates.get("trade_time", ()) if "unsplit_party" in item), None)
+
+
+def _stated_parties(path, header_row, candidates):
+    """{column index: use} the user gave the open columns of this region."""
+    readings = _REGION_READINGS.get()
+    if not readings or not readings.party_uses or not header_row:
+        return {}
+    return {index: use for index, *_rest in _open_parties(candidates)
+            if (use := readings.party_uses.get((_member_path(path), header_row, index + 1)))}
+
+
+def _party_uses(candidates):
+    return next((item["party_uses"] for item in candidates.get("trade_time", ()) if "party_uses" in item), {})
+
+
+def _one_name(name, other):
+    """Whether two names a row writes may be one: alike but for spaces and signs, or what one shows of the other."""
+    left, right = _party_name_key(name), _party_name_key(other)
+    return left == right or len(name) == len(other) and all(one == two or "*" in (one, two) for one, two in zip(name, other))
+
+
+def _with_stated_parties(row, candidates, uses):
+    """(the candidates of this row with the columns the user named as the other party's, {column: why the answer leaves
+    the row open}). Such a column fills what the columns a rule reads leave blank in the row and never takes their
+    place. A cell the answer cannot read for sure fills nothing and keeps its question: another number or another name
+    read beside it, or in another column answered so, two numbers in one
+    cell, words in a column of accounts, or a table that writes payer and payee."""
+    from .account_keys import spelling_key
+    stated, added, left = [], {}, {}
+    for index, use in uses.items():
+        if use == "none" or not _states_someone(text := _text(_value(row, {"index": index}))):
+            continue
+        parts = _party_parts(text)
+        number, name = parts or ("", "")
+        if use == "account" and name and not number and re.fullmatch(r"[A-Za-z*_./@\- ]*\d[\w*./@\- ]*", name, re.A):
+            number, name = name, ""  # In a column of accounts a short one or a letter code is a number too.
+        if use == "name":
+            number, name = "", name or text  # Filled as it stands; only the name in it is compared.
+        if (not (number or use != "account" and name)
+                or any(candidates.get(field) for field in ("payer_account", "payee_account", "payer_name", "payee_name"))):
+            left[index] = None
+            continue
+        # A part is read from the cell where the cell writes more than it.
+        stated.append((index, number, "" if use == "account" else name, {} if use == "name" else {
+            field: {"party_part": place} for place, field in enumerate(("counter_account", "counter_name")) if parts[place] and parts[place] != text}))
+
+    def written(fields):
+        return [value for field in fields for item in candidates.get(field, ()) if _states_someone(value := _text(_value(row, item)))]
+    numbers, names = written(("counter_account", "counter_card")), written(("counter_name",))
+
+    def one_number(number, other):
+        return (spelling_key(number) or number) == (spelling_key(other) or other)
+    for index, number, name, _part in stated:
+        beside = [item for item in stated if item[0] != index]
+        if (number and (numbers and not any(one_number(number, value) for value in numbers)
+                        or any(item[1] and not one_number(number, item[1]) for item in beside))
+                or name and (names and not any(_one_name(name, value) for value in names)
+                             or any(item[2] and not _one_name(name, item[2]) for item in beside))):
+            left[index] = table_amount_sign.PARTY_REASON
+    for index, number, name, part in stated:
+        for field, value in (("counter_account", number), ("counter_name", name)):
+            if value and index not in left and not written(_LATE_TAKEN[field]):
+                added.setdefault(field, {
+                    "index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+                    "identity_kind": "account", "basis": table_structure_reading.PARTY_BASIS, **part.get(field, {})})
+    if added:
+        candidates = {**candidates, **{field: [*(entry for entry in candidates.get(field, ()) if not _identity_placeholder(_value(row, entry))), item]
+                                       for field, item in added.items()}}
+    return candidates, left
+
+
+def _party_question(row, candidates, unnamed, uses, left):
+    """What a row asks about the columns left open as the other party's, or None. ``unnamed``: its candidates before the
+    user's answers (``uses``) were read; of an answered column a row asks only what it asked before and the answer
+    leaves (``left``)."""
+    cells, reason = [], None
+    for index, heading, places in _open_parties(unnamed):
+        if index >= len(row) or not _states_someone(text := _text(row[index])) or index in uses and index not in left:
+            continue
+        if left.get(index):
+            # What the answer says of this cell and the row's other cells contradict each other.
+            cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
+            reason = reason or left[index]
+            continue
+        beside = unnamed if index in uses else candidates
+        told = [{_spelling_key(value) or value for field in fields for item in beside.get(field, ())
+                 if _states_someone(value := _text(_value(row, item)))}
+                for fields in ((places,) if places else (_LATE_TAKEN["counter_account"], _LATE_TAKEN["counter_name"]))]
+        if places is None:
+            account, name = map(bool, told)
+            parts = _party_parts(text)
+            if _ABOUT_PARTY.search(_norm(heading)):
+                # 对方说明, 对方地区: only a whole account number is more than what the heading says.
+                parts = (found[0], "") if (found := re.search(_NUMBER_IN_PARTY, _plain_spaces(text))) and sum(map(str.isdigit, found[0])) >= 12 \
+                    and not _FIGURES_ELSE.fullmatch(re.sub(r"[ \-]", "", found[0])) and not _NUMBERS_ELSE.search(text) else ("", "")
+            # A cell of the column read cell by cell that cannot be split asks until its own column is answered, whatever others filled.
+            unsplit = parts is None and index not in uses and (_unsplit_party(unnamed) or (None,))[0] == index
+            if not unsplit and (account and name or not (parts is None or parts[0] and not account or parts[1] and not name)):
+                continue
+            why = table_amount_sign.UNSPLIT_PARTY_REASON if unsplit else table_amount_sign.UNREAD_PARTY_REASON
+        else:
+            if (all(told) and not (sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text)))
+                    or (_spelling_key(text) or text) in set().union(*told)):
+                continue
+            why = (table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places
+                   else table_amount_sign.OPEN_PARTY_REASON)
+        cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
+        reason = reason or why
+    return table_amount_sign.question({f"column_{cell['column']}" for cell in cells[:8]}, cells[:8], reason, field="party") if cells else None
 
 
 def _model_region(path, header_row):
@@ -16843,6 +17127,43 @@ def _partition_endpoint_columns(candidates, headers):
                 candidates[field] = sorted(items, key=lambda item: item["index"])
             else:
                 candidates.pop(field, None)
+
+
+def _unread_endpoint(candidates, index, field, region_rows, named=()):
+    """Whether the user may name this column for an account or card field: no rule reads it in any role, and it contradicts no
+    number a rule reads in the same field. A heading that names a query or a former account is read as that.
+    ``named``: fields the user names in the same choice; a column may hold the party's number and its name."""
+    from .account_keys import spelling_key
+    scope = _counter_scope_from(candidates)
+    if (any(item.get("index") == index for role, items in candidates.items() if role not in named for item in items)
+            or index < len(scope) and scope[index] in {"query", "history"}):
+        return False
+    if not (read := candidates.get(field, ())):
+        return True
+    if not field.startswith("counter_") or region_rows is None:
+        return False
+    for row, _words in _region_rows(*region_rows[:2]):
+        chosen = _value(row, {"index": index})
+        if _text(chosen) and not _identity_placeholder(chosen) and any(
+                _text(value := _value(row, item)) and not _identity_placeholder(value) and _text(value) != _text(chosen)
+                and (spelling_key(value) is None or spelling_key(value) != spelling_key(chosen)) for item in read):
+            return False
+    return True
+
+
+def _name_endpoint(candidates, headers, index, field, part):
+    """Read an unread column as the account or card the user names it. The columns a rule reads as the same stay beside it:
+    they say the same or nothing (``_unread_endpoint``)."""
+    card = field.endswith("_card")
+    scope = _counter_scope_from(candidates)
+    candidates.setdefault(field, []).append({
+        "index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+        "source_name": _text(headers[index]), "identity_kind": "card" if card else "account", **part})
+    if scope:
+        named = ("card" if card else "account") if field.startswith("counter_") else "other"
+        for own in ("self_account", "self_card"):
+            for item in candidates.get(own, ()):
+                item["physical_counter_scope"] = (*scope[:index], named, *scope[index + 1:])
 
 
 def _counter_scope_from(candidates):
@@ -18488,9 +18809,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if mapping is not None:
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
-            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1, sheets[0].get("name") or ""))
+            native_rows = (sheets[0]["rows"], 1, sheets[0].get("name") or "")
+            native = _candidates(header, profile, region_rows=native_rows)
             _partition_endpoint_columns(native, header)
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
+                   and not (original_columns.count(column) == 1 and _unread_endpoint(native, original_columns.index(column), field, native_rows))
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
     if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
@@ -18554,8 +18877,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin = [], set(), set(), {}, {}, {}, {}, {}, {}
+    words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
-    seen_flags, first_headers = {}, {}
+    seen_flags, seen_parties, first_headers = {}, {}, {}
 
     def first_header(headers):
         """The first header row of this member that reads as this one does: a header printed again heads one column."""
@@ -19255,6 +19579,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                reason="本行可能是另一张表的表头，写法认不出；其下未能证明仍按上方表头排列的各行未计入资金统计。")
             elif index in second_parts:
                 above_it = second_parts[index]
+                if isinstance(above_it, tuple):
+                    plan.setdefault(table_structure_reading.BESIDE, []).append((sheet["path"], index, *above_it))
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason, reason=(
                     f"本行第 {above_it[0] + 1} 至 {above_it[1] + 1} 列另有内容，没有表头说明，可能是并排的另一张表；本行未计入资金统计。"
@@ -19293,6 +19619,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and _payer_role_columns(headers)):
                     raise TableImportError(f"原表第 {index} 行同时登记付款账号和卡号，当前版式尚未核准双列职责，请用原件重新预览")
                 region_mode, region_mapping = sections.get(index, (mode, mapping))
+                held = candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy
                 candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy = _region(
                     headers, region_mode, region_mapping, strict=False, reference_policy=reference_policy,
                     voucher_reference=voucher_reference, profile=profile,
@@ -19303,6 +19630,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          product_accounts.setdefault(sheet["path"], {})) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 candidates = _hundredth_clocks(candidates, raw_rows, index)
+                reworded = (_in_other_words(former, headers, held[0], candidates, raw_rows, index)
+                            if structure and index not in sections and index not in stated_headers and table_structure_reading.clocks_and_parties() else None)
+                if reworded == "same":
+                    candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy = held
                 # A page may print again both rows of a header or the lower one alone: a foreign flag before it goes on.
                 again = _printed_header(former) == _printed_header(headers) or flag_header == _printed_header(row)
                 foreign_flags = again and foreign_flags or bool(sign_reading) and _flags_name_foreign(
@@ -19367,6 +19698,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     lost_states = _lost_states(former, headers, states, candidates, lost_states)
                     states = _state_places(headers, candidates)
                 second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
+                if reworded == "other":
+                    second_parts = {line: index for line in range(index + 1, 1 + next((
+                        line - 1 for line in range(index + 1, len(raw_rows) + 1) if line in sections or line in stated_headers
+                        or raw_rows[line - 1] and _later_header(raw_rows[line - 1], candidates, profile)), len(raw_rows)))
+                        if any(_time(_value(raw_rows[line - 1] or [], item)) is not None for item in candidates.get("trade_time", ()))}
                 # Missing in a historical receipt is not proof of an identical heading.
                 document.setdefault("region_columns", {})[str(index)] = (
                     "same_as_first" if labels == document["columns"] else labels)
@@ -19537,6 +19873,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                          "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
+                if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
+                    row_money_candidates = {**row_money_candidates, "trade_time": [
+                        {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
+                    if (unsplit := _unsplit_party(candidates)) and unsplit[0] in party_uses:
+                        # What the user says of the column goes before what its own cells were read as.
+                        row_money_candidates = {field: kept for field, items in row_money_candidates.items() if (
+                            kept := [item for item in items if field not in ("counter_account", "counter_name") or item.get("index") != unsplit[0]]
+                            if isinstance(items, list) else items) or not items}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 if sign_reading and (sign_book is None or sign_book["header"] != document["header_rows"][-1:]):
                     # Another header, or the same one under a new title, starts another table.
@@ -19572,10 +19916,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "letters": exported_codes and not letters_turned and _flags_all(
                                      table_amount_sign.paired_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_letters, sheet["path"], row),
-                                 "pinyin": table_structure_reading.both_sides() and (
-                                     "djc" if pinyin_doubts and any((sheet["path"], sheet["name"], item.get("index")) in pinyin_doubts for item in candidates.get("direction", ())) else _flags_all(
-                                     lambda flags: table_amount_sign.pinyin_letters(flags, pinyin_file), raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
-                                     candidates, headers, flag_pinyin, sheet["path"], row)),
+                                 "pinyin": table_structure_reading.both_sides() and _letters_read(
+                                     "djc" if pinyin_doubts and any((sheet["path"], sheet["name"], item.get("index")) in pinyin_doubts for item in candidates.get("direction", ()))
+                                     else None, pinyin_file, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     candidates, headers, flag_pinyin, sheet["path"], row, index),
                                  "word_pair": _flags_all(
                                      lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
@@ -19657,6 +20001,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             words = seen_flags.setdefault(place, {})
                             # Two writings of one word (Ab, AB) are one value, shown as first written.
                             words.setdefault(_enum(flag), (flag, _stated_flags(place[0], place[1], candidates).get(_enum(flag)), []))[2].append(index)
+                if actual_mode and (columns := _open_parties(row_money_candidates)):
+                    asked = json.loads(parsed_details.get(table_amount_sign.PARTY_FIELD) or "{}").get("cells", ())
+                    for column, *_rest in columns:
+                        if _states_someone(_text(_value(money_row, {"index": column}))):
+                            place = sheet["path"], first_header(headers), column + 1, _text(headers[column])
+                            found = seen_parties.setdefault(place, {"rows": 0, "waiting": 0, "use": party_uses.get(column)})
+                            found["rows"] += 1
+                            found["waiting"] += any(cell["role"] == "party" and cell["column"] == column + 1 for cell in asked)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -19703,6 +20055,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if index in stands_beside and result is not None and disposition == "accepted":
                     # The payment counts; what stands beside it is named and asked about.
                     first, last = stands_beside[index]
+                    plan.setdefault(table_structure_reading.BESIDE, []).append((sheet["path"], index, first, last))
                     cells = [{"role": "beside", "column": place + 1, "heading": (_text(headers[place]) if place < len(headers) else "")[:40], "raw": text[:80]}
                              for place in range(first, min(last + 1, len(row))) if (text := _text(row[place]))][:8]
                     details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
@@ -20069,6 +20422,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
                             sign_unlocated.add(region)
                     elif fact is not None:
+                        if words_beside is not None and not fact["flag"] and not fact["column"]:
+                            read = {item["index"] for field, items in row_candidates.items() if field != "direction"
+                                    for item in items if "index" in item}
+                            columns = words_beside.setdefault(region, {})
+                            # 1 and 0 say a direction where the heading asks for one; without such a column, where it asks for
+                            # nothing else (现转标志 writes cash and transfer).
+                            asked = {item["index"] for item in row_candidates.get("direction", ()) if "index" in item}
+                            for place, cell in enumerate(row):
+                                if place in read or columns.get(place) is False or not (text := _text(cell).strip()):
+                                    continue
+                                if len(text) <= 6 and table_amount_sign.direction_word(text) and (
+                                        place in asked or not table_amount_sign.bare_code(text) or not asked and not (
+                                            place < len(headers) and _ANOTHER_FLAG.search(_text(headers[place])))):
+                                    columns.setdefault(place, {})[index] = text
+                                else:
+                                    columns[place] = False
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
@@ -20521,7 +20890,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
                     fact["unreached"] = True
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment,
+                                                 {region: found for region, columns in (words_beside or {}).items()
+                                                  if (found := {place: cells for place, cells in columns.items() if cells})})
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
@@ -20710,6 +21081,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _identity_balance_alert(plan, identity_rows)
     if seen_flags:
         _open_flags(seen_flags, plan)
+    for (path, header_row, column, heading), found in sorted(seen_parties.items()):
+        document = next((item for item in plan["documents"] if item["member_path"] == path), None)
+        if document is not None and (found["waiting"] or found["use"]):
+            document.setdefault(OPEN_PARTIES, []).append({"header_row": header_row, "column": column, "heading": heading, **found})
     refresh_stats(plan)
     if (prove_previous_money and plan["profile"] == VOUCHER_REFERENCE_PROFILE
             and len(plan["documents"]) == 1 and plan["documents"][0]["header_rows"] == [1]

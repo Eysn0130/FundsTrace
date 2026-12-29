@@ -25,7 +25,7 @@ import unicodedata
 from collections import defaultdict
 from decimal import Decimal
 from functools import lru_cache
-from itertools import combinations
+from itertools import product
 
 from . import db
 
@@ -119,53 +119,73 @@ def currency_ledger(value):
     return (key, found[1]) if found and found[2] in CURRENCY_CODES else None
 
 
-_HIDDEN = re.compile(r"[*×●•xXyY]+|…+|\.{2,}")
-_ENDING = re.compile(r"([0-9]{%d,})([A-Z]{3})[0-9]?" % FULL_DIGITS)
+_HIDDEN = re.compile(r"[*×●•#?]+|…+|\.{2,}|[xX]{2,}|(?<=[0-9])[xXyY]+(?=[0-9]|$)")
+_FIGURE = re.compile(r"(?<![A-Za-z])([A-Za-z]{3})[0-9]$")
+# What a cell shows of a number tells it from others by this many digits at least, and is no number beyond so many.
+SHOWN_DIGITS, LONGEST_CELL = 4, 40
 
 
 @lru_cache(maxsize=65536)
 def written_number(value):
-    """``(digits, currency)`` of an account number without what one export may write and another leave out: the zeros a
-    number column puts behind a decimal point, the zeros before it, the code of the currency behind it ("" where none is
-    named). Hidden digits are one ``*``. None where the cell states no such number."""
+    """``(digits, currencies)`` an account cell shows, whatever else stands in it (a bank, a name, a mark, brackets, the
+    code of a currency). Hidden digits are one ``*``. None where it shows fewer than ``SHOWN_DIGITS``, or zeros alone."""
     text = visible(unicodedata.normalize("NFKC", value)) if isinstance(value, str) else ""
-    text = re.sub(r"(?<=[0-9*])\.0+$", "", _unwrapped(text)) if text else ""
-    if masked(text):
-        shown = _HIDDEN.sub("*", _DECORATION.sub("", text))
-        return (shown, "") if re.fullmatch(r"[0-9]*\*[0-9]*", shown) and len(shown) > 4 else None
-    key, currency = (spelling_key(text) or "").upper(), ""
-    if (found := _ENDING.fullmatch(key)) and found[2] in CURRENCY_CODES:
-        key, currency = found[1], currency_code(found[2])
-    return (key.lstrip("0"), currency) if _whole_digits(key) and key.strip("0") else None
+    if (partial := partial_number(value)) and partial[0] == "damaged":
+        return None
+    # The zeros a number column puts behind the decimal sign, and the figure behind a currency's code, are none of the number.
+    text = re.sub(r"(?<=[^\s.,])[.,]0+$", "", _unwrapped(text)) if text else ""
+    bare = _FIGURE.sub(lambda found: found[1] if found[1].upper() in CURRENCY_CODES else found[0], _DECORATION.sub("", text))
+    shown = re.sub(r"\*+", "*", re.sub(r"[^0-9*]", "", _HIDDEN.sub("*", bare)))
+    if not SHOWN_DIGITS <= len(shown.replace("*", "")) <= LONGEST_CELL or not shown.strip("0*"):
+        return None
+    units = {currency_code(code) for code in re.findall(r"(?<![A-Z])[A-Z]{3}(?![A-Z])", f"{text} {bare}".upper()) if code in CURRENCY_CODES}
+    return shown, frozenset(units)
 
 
 def _shows(hidden, full):
-    """Whether a number with hidden digits may be ``full``, or another with hidden digits."""
-    head, tail = hidden.split("*")
+    """Whether a number with hidden digits may be ``full``, or another with hidden digits: what each shows before the first
+    hidden digit, but for zeros before it, and behind the last. A number too short to be the whole one may be its first or
+    its last digits."""
+    (head, tail), (start, end) = (((parts := text.split("*"))[0].lstrip("0"), parts[-1]) for text in (hidden, full))
     if "*" in full:
-        start, end = full.split("*")
         return (start.startswith(head) or head.startswith(start)) and (end.endswith(tail) or tail.endswith(end))
-    return len(full) >= len(head) + len(tail) + 2 and full.endswith(tail) and (full.startswith(head) or full.startswith(head.lstrip("0")))
+    if len(start) >= len(head) + len(tail) + 2:
+        return full.endswith(tail) and start.startswith(head)
+    return bool(tail) and (full.endswith(tail) or tail.endswith(full)) or bool(head and start) and (start.startswith(head) or head.startswith(start))
 
 
 def one_by_writing(values):
-    """The pairs of different account cells that may write one number (``written_number``), one that a spreadsheet turned into
-    scientific notation included (``partial_number``)."""
-    whole, hidden, damaged = defaultdict(list), [], []
+    """The pairs of different account cells that may write one number, by the digits they show (``written_number``): the same
+    ones but for zeros before them, or those of one are the beginning or the end of the other's. So may digits hidden, or
+    lost to scientific notation (``partial_number``). Two currencies named are two accounts. It proves nothing: -1, 01 or a
+    last digit left out may as well be another account."""
+    whole, hidden, damaged, units, forms = defaultdict(list), [], [], {}, defaultdict(set)
     for value in sorted(set(values)):
         if (number := written_number(value)) is not None:
-            hidden.append((value, number[0])) if "*" in number[0] else whole[number[0]].append((value, number[1]))
+            shown, units[value] = number
+            if "*" in shown:
+                hidden.append((value, shown))
+            else:
+                whole[shown].append(value)
         elif (partial := partial_number(value)) and partial[0] == "damaged":
             damaged.append((value, partial[2]))
-    found = {(one, other) for cells in whole.values() for (one, unit), (other, currency) in combinations(cells, 2)
-             if not (unit and currency) or unit == currency}
+    for shown in whole:
+        for form in {shown, shown.lstrip("0")}:
+            if len(form) >= SHOWN_DIGITS:
+                forms[form].add(shown)
+    found = set()
+    for shown, cells in whole.items():
+        near = {other for form in {shown, shown.lstrip("0")} for size in range(SHOWN_DIGITS, len(form) + 1)
+                for part in (form[:size], form[-size:]) for other in forms.get(part, ())}
+        found.update((min(pair), max(pair)) for other in near for pair in product(cells, whole[other]) if pair[0] != pair[1])
     for place, (one, shown) in enumerate(hidden):
-        others = [value for full, cells in whole.items() if _shows(shown, full) for value, _ in cells]
+        others = [value for full, cells in whole.items() if _shows(shown, full) for value in cells]
         others += [value for value, also in hidden[place + 1:] if _shows(shown, also)]
         found.update((min(one, other), max(one, other)) for other in others)
     for one, fits in damaged:
-        found.update((min(one, other), max(one, other)) for full, cells in whole.items() if fits(full) for other, _ in cells)
-    return found
+        found.update((min(one, other), max(one, other)) for full, cells in whole.items() if fits(full.lstrip("0")) for other in cells)
+    return {(one, other) for one, other in found
+            if not units.get(one) or not units.get(other) or units[one] & units[other]}
 
 
 def currency_code(value):

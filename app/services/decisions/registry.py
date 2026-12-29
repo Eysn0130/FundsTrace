@@ -70,6 +70,11 @@ def reason_class(code):
     return _CLASS[code]
 
 
+def why(code):
+    """What a card says about a question that ended open: its recorded reason, so a reopened card reads as the first."""
+    return {"reason": code, "reason_class": _CLASS.get(code, "unfinished")} if code else {}
+
+
 def _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
            runtime_revision):
     if domain not in DOMAINS or type(position) is not str or not _POSITION.fullmatch(position):

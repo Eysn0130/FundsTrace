@@ -153,6 +153,30 @@ export const memberFigures = (summary: TableSummaryData | null | undefined, memb
   summary && summary.members.length === 1 && summary.members[0].member_path === memberPath
     ? <ReconcileFigures summary={summary} duplicates={duplicates} /> : undefined;
 
+/** 「2 个文件、1 个工作表未导入」, or '' where everything was read. */
+export const unreadText = (files = 0, sheets = 0) => {
+  const parts = [[files, '文件'], [sheets, '工作表']].filter(([count]) => count).map(([count, name]) => `${count.toLocaleString('zh-CN')} 个${name}`);
+  return parts.length ? `${parts.join('、')}未导入` : '';
+};
+const isSheet = (memberPath: string) => /(^|\/)worksheets\/\d{4}$/.test(memberPath);
+/** How many of these members are sheets of a workbook that was read. */
+export const sheetsAmong = (members: { member_path: string }[]) => members.filter(member => isSheet(member.member_path)).length;
+
+/** A file or sheet that was not imported and why, as the receipt and the list of imports name it. */
+export const refusedMember = (summary: TableSummaryData, failure: NonNullable<TableSummaryData['member_failures']>[number]) =>
+  `未导入：${isSheet(failure.member_path) ? failure.reason
+    : `${summary.member_names?.[failure.member_path] ?? failure.member_path}（${failure.reason}）`}`;
+
+/** Where rows of a file or sheet wait because their own heading is not known, or a table beside the one read was left out. */
+export const unreadRegions = (summary: TableSummaryData) => (summary.unread_regions ?? []).map(region => {
+  const file = region.member_path.replace(/(^|\/)worksheets\/\d{4}$/, '');
+  const sheet = isSheet(region.member_path) ? summary.documents?.find(document => document.member_path === region.member_path)?.sheet : '';
+  const place = [file && (summary.members.length > 1 || file !== region.member_path) ? `${summary.member_names?.[file] ?? file} ` : '', sheet ? `工作表「${sheet}」` : ''].join('');
+  const rows = `未计入：${place}第 ${region.source_row} 行起 ${region.rows.toLocaleString('zh-CN')} 行`;
+  const [first, last] = region.columns ?? [];
+  return first ? `${rows}的第 ${first}${last !== first ? ` 至 ${last}` : ''} 列（可能是并排的另一张表）` : `${rows}（表头认不出）`;
+});
+
 export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;
   /** Counted rows of this import that repeat one already held (in the case or earlier in the file), known once it is committed. */
   duplicates?: number }) {
@@ -170,7 +194,8 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
     <ReconcileFigures summary={summary} duplicates={duplicates} />
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
-    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${shown(failure.member_path)}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>{refusedMember(summary, failure)}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.unread_regions ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未计入的表">{unreadRegions(summary).map(text => <li key={text}>{text}</li>)}</ul>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.export_limit_suspects ?? []).length > 0 && <p role="note">有 {summary.export_limit_suspects!.length} 处流水行数恰为整千，疑似受平台导出上限截断，请核对是否还有后续明细。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}

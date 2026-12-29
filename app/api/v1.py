@@ -14,7 +14,7 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
 from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
-from app import diagnostics, evidence_resolution, table_import
+from app import diagnostics, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
@@ -40,6 +40,8 @@ def error_response(status, code, message):
 
 
 def http_error_response(error):
+    if error.headers and error.headers.get("X-FundsTrace-Case") == "waits":
+        return error_response(error.status_code, "case_waits", error.detail)
     messages = {400: "请求无效，请检查输入", 403: "系统未激活，请先完成激活", 404: "资源不存在，请重新选择",
                 405: "请求方法不支持", 413: "文件过大，请拆分后重新上传"}
     response = error_response(error.status_code, f"http_{error.status_code}",
@@ -411,6 +413,8 @@ def intake_remove(case_id: CaseId, entry_id: IntakeEntryId):
 
 @router.post("/cases/{case_id}/imports/cleanup", response_model=CleanupResult, operation_id="v1_cleanup_uploads")
 def cleanup(case_id: CaseId, body: CleanupRequest):
+    if body.dry_run:
+        foreground.only_reads()
     return imports.cleanup_uploads(case_id=case_id, dry_run=body.dry_run)
 
 

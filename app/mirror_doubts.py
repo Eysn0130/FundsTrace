@@ -13,7 +13,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
 
-from . import account_identity, account_keys, counterparty, db, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, foreground, mirror_pairs, mirror_relations
 
 # An earlier transfer back that one book lacks is looked for this far before the pair.
 BACK_REACH = timedelta(days=31)
@@ -29,7 +29,7 @@ def doubted(case_id, groups, classes, numbers=None):
     books, names, joint = _books(case_id, pairs, classes, numbers)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair}, numbers)
     found = set()
-    for group in groups:
+    for group in foreground.steps(groups):
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
@@ -66,7 +66,7 @@ def _books(case_id, pairs, classes, numbers):
                     [accounts, amounts, currencies, *params, case_id])
     days = mirror_pairs._precision(case_id, rows)
     books, names, joint = defaultdict(list), defaultdict(set), set()
-    for row in sorted(rows, key=lambda row: (row["clock"], row["id"])):
+    for row in foreground.steps(sorted(rows, key=lambda row: (row["clock"], row["id"]))):
         own = row["self_account"]
         names[own].add(row["payer_name"] if own == row["payer_account"] else row["payee_name"])
         row["dated"], row["reach"] = row["id"] in days, mirror_pairs._reach(row, days)

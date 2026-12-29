@@ -229,6 +229,29 @@ def test_a_headerless_worksheet_names_its_workbook_and_sheet_inside_an_archive(c
         ("网银.xlsx 第2张表（说明）：未识别表头", 2)]
 
 
+@pytest.mark.parametrize("path", ["dir/登记表.csv", "登记表.txt", "table.csv"])
+def test_a_headerless_text_table_of_an_archive_is_listed_as_not_imported(client, make_case, path):
+    """The good table is imported and the other named, in the preview and in the receipt the list of imports shows."""
+    from test_intake_resilience import zipped
+    good = "\n".join(",".join(map(str, row)) for row in [HEADER, *rows("A", ("10.00", "20.00"))]).encode("utf-8-sig")
+    notes = "甲,乙,丙\n合成一,1,2\n合成二,3,4\n".encode("utf-8-sig")
+    blob, cid = zipped([("good.csv", good), (path, notes)]), make_case("SYN headerless text")
+    listed = [{"member_path": path, "reason": "未识别表头", "rows": 3}]
+    view = upload(client, cid, "bundle.zip", blob).json()
+    assert view["table_summary"]["accepted"] == 2 and view["table_summary"]["member_failures"] == listed
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [], "ready_revision": view["ready_evidence"]["revision"]}
+    assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=body).status_code == 200
+    deadline = time.monotonic() + 60
+    while (item := client.get(f"/api/v1/cases/{cid}/imports").json()["items"][0])["stage"] != "done" and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert item["result"]["ok"] == 2 and item["result"]["table_summary"]["member_failures"] == listed
+
+
+def test_a_headerless_text_file_uploaded_alone_is_no_refused_part(client, make_case):
+    view = upload(client, make_case("SYN headerless file"), "登记表.csv", "甲,乙,丙\n合成一,1,2\n".encode("utf-8-sig")).json()
+    assert view["table_summary"]["accepted"] == 0 and "member_failures" not in view["table_summary"]
+
+
 @pytest.mark.parametrize("large", [
     '<img src="data:image/png;base64,' + "A" * (9 * 1024 * 1024) + '">',
     "<script>var synthetic = '" + "x" * (9 * 1024 * 1024) + "';</script>",

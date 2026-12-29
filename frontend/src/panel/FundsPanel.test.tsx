@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import type { CaseStats, Flow, FlowPage, FundsProjection, ImportJob, ImportSession } from '../../../contracts/api-v1';
+import { ApiError } from '../lib/api';
 import { FundsPanel } from './FundsPanel';
 import { FUNDS_PANEL_VERSION, type FundsCaseClientV1, type FundsHostActionsV1, type FundsPanelSessionV1 } from './host';
 
@@ -128,6 +129,21 @@ describe('FundsPanel host isolation', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '收付待定 0' })));
   });
 
+  it('says how many files were not read apart from undecided rows, and nothing when all were read', async () => {
+    const facts = async (id: string, cover: object) => {
+      const view = render(<FundsPanel host={host(session('1', id, 0, { stats: async () => ({ ...stats('1'), import_coverage: { scope: 'source_reported_flows', non_monetary_records: 0,
+        financial_interpretation_complete: false, ...cover } }) as CaseStats }).value)} />);
+      await screen.findByRole('button', { name: '核对流水 HOST-1' });
+      const text = within(view.container.querySelector('.case-facts') as HTMLElement).getByText('导入批次').parentElement!.querySelector('small')?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await facts('file', { unresolved_records: 1, unread_files: 1, unread_file_records: 1 })).toBe('1 个文件未导入');
+    expect(await facts('both', { unresolved_records: 4, unread_files: 2, unread_sheets: 1, unread_file_records: 1 })).toBe('2 个文件、1 个工作表未导入 · 未解读 3');
+    expect(await facts('rows', { unresolved_records: 3 })).toBe('未解读 3');
+    expect(await facts('none', { unresolved_records: 0 })).toBeUndefined();
+  });
+
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
     const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };
@@ -173,6 +189,33 @@ describe('FundsPanel host isolation', () => {
       const calls = read.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60000);
       expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows the figures of a derived case while its books are still compared, and reads a refused page again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const earlier = { ...stats('1'), flows: 120, unjudged_files: 2, ledgers_pending: true, analysis_revision: 'r1' } as CaseStats;
+      let now = earlier, refuse = false;
+      const read = vi.fn(async () => now);
+      const flows = vi.fn(async () => {
+        if (refuse) throw new ApiError('case_waits', '后台正在核对本案流水，请稍后再试。', 409);
+        return { ...page('1'), analysis_revision: now.analysis_revision, items: page('1').items.map(item => ({ ...item, analysis_revision: now.analysis_revision })) };
+      });
+      const view = render(<FundsPanel host={host(session('1', 'derived', 0, { stats: read, flows }).value)} />);
+      await screen.findByText('120 笔');
+      now = { ...earlier, flows: 60, analysis_revision: 'r2' };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('60 笔');
+      expect(screen.getByText('待重新核对')).toBeTruthy();
+      refuse = true; now = { ...now, flows: 58, analysis_revision: 'r3' };
+      await vi.advanceTimersByTimeAsync(2100);
+      expect((await screen.findByRole('alert')).textContent).toContain('后台正在核对本案流水，请稍后再试。');
+      refuse = false; now = { ...now, unjudged_files: 0, ledgers_pending: false };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('58 笔');
+      expect(screen.queryByRole('alert')).toBeNull();
       view.unmount();
     } finally { vi.useRealTimers(); }
   });
