@@ -201,3 +201,101 @@ def test_the_rows_a_proven_book_lists_alone_ask_one_question_for_the_file(client
     assert "1 份原件没写币种，其他行已证明是外币，其中 4 条记录仍按人民币计入，币种待判定" in source_ledger.question_export_note(case)
     withdraw(client, case, jobs, True)
     assert not source_ledger.open_questions(case)
+
+
+def mirrored(own, other, found, currency, says, *, seconds=0, start=200_000):
+    """The other party's book of the same payments."""
+    held, there = start, []
+    for row in found:
+        held += row["amount"]
+        there.append({**row, "at": row["at"] + timedelta(seconds=seconds), "side": "贷", "balance": held, "peer": other})
+    return written(own, there, currency, says)
+
+
+def two_books(case):
+    """({currency: payments}, open questions between two books, their rows in every currency shown)."""
+    from app import funds_projection
+    totals = db.q_raw(f"""{funds_projection.cte(f"select * from {db.case_flows(case)} where case_id={int(case)}", unique=True)}
+        select currency,count(*) n from selected_facts group by all""")
+    return {row["currency"]: row["n"] for row in totals}, db.q_raw(
+        "select count(*) n from mirror_groups where case_id=? and verdict is null", [case])[0]["n"]
+
+
+@pytest.mark.parametrize("says", [("number", "balance"), ("balance",), ("number",), ()], ids=" ".join)
+def test_the_other_partys_book_without_a_currency_is_read_in_the_one_stated(client, make_case, says):
+    """As if both had written USD: joined where that is proven, asked otherwise, never two payments in silence."""
+    payer, payee, found, results = account(0), account(1), rows(8), []
+    for currency in ("USD", NONE):
+        case = int(make_case(f"two parties {currency}"))
+        paid = [{**row, "peer": payee} for row in found]
+        brought(client, case, {payer: written(payer, paid, "USD", says)}, {payee: mirrored(payee, payer, found, currency, says, seconds=2)})
+        results.append(two_books(case))
+    stated, silent = results
+    assert silent == stated and silent[0].keys() == {"USD"}
+    assert silent[0]["USD"] == 8 or silent[1]
+    assert not source_ledger.open_questions(case)
+
+
+def test_a_payment_between_books_answered_two_counts_in_the_assumed_currency_again(client, make_case):
+    case, payer, payee, found = int(make_case("answered")), account(0), account(1), rows(1)
+    jobs = brought(client, case, {payer: written(payer, [{**found[0], "peer": payee}], "USD")},
+                   {payee: mirrored(payee, payer, found, NONE, (), seconds=3 * 3600)})
+    assert two_books(case) == ({"USD": 2}, 1)
+    [silent] = db.q_raw("select flow_id from lent_currencies where case_id=?", [case])
+    [source] = client.get(f"/api/v1/cases/{case}/flows/{silent['flow_id']}/sources").raise_for_status().json()["items"]
+    assert source["observation_currency"] == "USD" and "对方账本中可能的同一笔写明 USD" in source["record_details"]["currency_note"]
+
+    def decide(verdict):
+        [group] = db.q_raw("select distinct group_key from mirror_groups where case_id=?", [case]) or [{"group_key": key}]
+        members = [str(row["id"]) for row in db.q_raw("select id from flows where case_id=? order by id", [case])]
+        answer = client.post(f"/api/v1/cases/{case}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": members, "verdict": verdict, "analysis_revision": analysis_snapshot.revision(case)})
+        assert answer.status_code == 200, answer.text
+        settle()
+        return two_books(case)
+
+    [key] = [row["group_key"] for row in db.q_raw("select group_key from mirror_groups where case_id=?", [case])]
+    assert decide("separate") == ({"USD": 1, "CNY": 1}, 0)
+    assert decide("open") == ({"USD": 2}, 1)
+    assert decide("same") == ({"USD": 1}, 0)
+    withdraw(client, case, jobs, True)
+    assert two_books(case) == ({"CNY": 1}, 0) and not db.q_raw("select 1 from lent_currencies where case_id=?", [case])
+
+
+def test_a_book_in_cny_keeps_the_rows_it_states_and_the_silent_file_asks_for_the_rest(client, make_case):
+    """The silent book lists payments of a USD book, of a CNY book, and of nobody the case knows."""
+    case, says = int(make_case("mixed")), ("number", "balance")
+    dollars, yuan, silent = account(0), account(1), account(2)
+    one, two, alone = rows(3), rows(3, first=1122, start=4), rows(2, first=1133, start=9)
+    there = [{**row, "peer": dollars} for row in one] + [{**row, "peer": yuan} for row in two] + alone
+    held = 300_000
+    for row in there:
+        held += row["amount"]
+        row.update(side="贷", balance=held)
+    brought(client, case, {dollars: written(dollars, [{**row, "peer": silent} for row in one], "USD", says)},
+            {yuan: written(yuan, [{**row, "peer": silent} for row in two], "CNY", says)}, {silent: written(silent, there, NONE, says)})
+    totals, asked = two_books(case)
+    assert (totals, asked) == ({"USD": 3, "CNY": 5}, 0)
+    questions = source_ledger.open_questions(case)
+    assert {str(row["id"]) for row in db.q_raw("select id from flows where case_id=? and amount in (select unnest(?::decimal(18,2)[]))",
+                                              [case, [row["amount"] for row in alone]])} == {item["flow_id"] for item in questions}
+    assert source_ledger.question_counts(questions) == {"CNY": 1}
+
+
+def test_one_proven_row_makes_the_file_ask_for_the_others(client, make_case):
+    case, own, found = int(make_case("first row")), account(0), rows(14)
+    brought(client, case, {own: written(own, found[:1], "USD", ("number",))}, {own: written(own, found, NONE, ("number",))})
+    assert counted(case)[own] == ({"USD": 1, "CNY": 13}, 0, 0)
+    asked = source_ledger.open_questions(case)
+    assert len(asked) == 13 and source_ledger.question_counts(asked) == {"CNY": 1}
+
+
+def test_an_answer_that_two_rows_are_one_payment_is_such_a_proof(client, make_case):
+    case, own, found = int(make_case("answer")), account(0), rows(4)
+    brought(client, case, {own: written(own, found[:1], "USD")}, {own: written(own, found, NONE)})
+    [pair] = db.q_raw("select group_key,left_id,right_id from same_side_group_pairs where case_id=? and judged is null", [case])
+    assert not source_ledger.open_questions(case)
+    for verdict, questions in (("same", 3), ("open", 0)):
+        same_side_pairs.decide(case, pair["group_key"], [pair["left_id"], pair["right_id"]], verdict, analysis_snapshot.revision(case))
+        settle()
+        assert len(source_ledger.open_questions(case)) == questions

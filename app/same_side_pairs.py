@@ -83,7 +83,8 @@ from .services.import_posting_overlap import vector_relation
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
 # v32 (the same day): a currency that an original does not state tells no two rows apart (``assumed_currency``).
-POLICY = "same-side-pending-v32"
+# v33 (the same day): nor does the other party's book (``lent_currencies``); one proven row makes its file ask for the rest.
+POLICY = "same-side-pending-v33"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -3834,6 +3835,7 @@ def rebuild(case_id):
     from . import case_derivation
     case_derivation.require(case_id)
     from . import assumed_currency
+    assumed_currency.take_back(case_id)
     unstated, _ = _in_assumed_currency(case_id)
     assumed_currency.store(case_id, unstated.compared)
     printed = []
@@ -3871,7 +3873,7 @@ def rebuild(case_id):
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
     folds = _with_copies(case_id, folds, _printed_again(printed, {flow_id for group in groups for flow_id in group["members"]}), apart)
     folds = _with_ledger_legs(case_id, folds, apart)
-    assumed_currency.settle(case_id, unstated, folds, {flow_id for *_, left, right, _, judged in pairs if judged is None for flow_id in (left, right)})
+    assumed_currency.settle(case_id, unstated.assumed, folds)
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
     # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
     # whose direction another file disproves stays asked about: the ledger does not tell which way its other number had it.

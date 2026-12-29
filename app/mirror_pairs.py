@@ -5302,8 +5302,10 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards
+    from . import account_identity, account_keys, assumed_currency, case_derivation, event_resolution, mirror_cards
     case_derivation.require(case_id)
+    unstated = assumed_currency.state(case_id)
+    assumed_currency.take_back(case_id)
     mirror_cards.clear(case_id)
     aliased = account_keys.refresh(case_id)
     # Whether an answer makes a card an account's is asked of the records as written: an alias that
@@ -5320,6 +5322,8 @@ def rebuild(case_id):
         if account_identity.readings_changed(case_id):
             event_resolution.rebuild(case_id, force_full=True)
             return True
+    # A row whose original states no currency is compared in the one the other book states.
+    lent = assumed_currency.lend(case_id)
     answers = _same_answers(case_id)
     contradicted = _contradicted(case_id, answers)
     mirror_cards.answer(case_id, [pair for pair in answers if frozenset(pair) not in contradicted])
@@ -5480,7 +5484,9 @@ def rebuild(case_id):
                     select ?,unnest(?::bigint[]),unnest(?::varchar[])""", [case_id, *map(list, zip(*sorted(joined)))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    return before != after or changed_groups or aliased or joined != stored
+    assumed_currency.keep(case_id, lent, [pair[:2] for pair in found], [group["members"] for group in groups if group["verdict"] is None])
+    assumed_currency.doubt(case_id)
+    return before != after or changed_groups or aliased or joined != stored or assumed_currency.state(case_id) != unstated
 
 
 def stale(case_id=None):

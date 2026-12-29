@@ -27,10 +27,11 @@ def derive(case_id):
 def main(case_id):
     from app import assumed_currency, db, same_side_pairs
     db.con()
-    plain, assumed_currency.read = assumed_currency.read, lambda *args: assumed_currency.NOTHING
+    plain = assumed_currency.read, assumed_currency.lend
+    assumed_currency.read, assumed_currency.lend = lambda *args: assumed_currency.NOTHING, lambda case: {}
     took = derive(case_id)
     before = counted(case_id)
-    assumed_currency.read = plain
+    assumed_currency.read, assumed_currency.lend = plain
     print(f"before: payments by currency {before[0]}  questions {before[1]}  open pairs {before[2]}  ({took:.0f} s)", flush=True)
     took = derive(case_id)
     after = counted(case_id)
@@ -39,8 +40,10 @@ def main(case_id):
     found, _ = same_side_pairs._in_assumed_currency(case_id)
     print(f"looking for them alone: {time.monotonic() - start:.1f} s")
     print("pairs counted once:", len(found.once), " pairs asked:", len(found.asked), " couples of files asked about:", len(set(found.asked.values())))
+    lent = {row["joined"]: row["n"] for row in db.q_raw("select joined,count(*) n from lent_currencies where case_id=? group by 1", [case_id])}
+    print("rows read in the currency of the other party's book: joined", lent.get(True, 0), " asked", lent.get(False, 0))
     [doubted] = db.q_raw("select count(*) n,count(distinct file) files from assumed_currencies where case_id=? and file is not null", [case_id])
-    print("rows a proven file lists alone, still in CNY:", doubted["n"], " questions for them, one a file:", doubted["files"])
+    print("rows a refuted file lists alone, still in CNY:", doubted["n"], " questions for them, one a file:", doubted["files"])
 
 
 if __name__ == "__main__":

@@ -708,12 +708,13 @@ def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="s
     # joined here too, every reader of either view would derive it twice.
     from . import counterparty_copies
     return f"""
-        select f.* replace(coalesce(twin.currency,assumed.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
+        select f.* replace(coalesce(twin.currency,assumed.currency,lent.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from {counterparty_copies.filled(flows)} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
         left join assumed_currencies assumed on assumed.case_id=f.case_id and assumed.flow_id=f.id and assumed.settled
+        left join lent_currencies lent on lent.case_id=f.case_id and lent.flow_id=f.id
         where l.flow_id is not null or exists (
             select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
           -- A pair of two files counts nowhere, and stays among the records it can be looked up in.
