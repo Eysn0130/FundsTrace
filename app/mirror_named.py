@@ -6,7 +6,8 @@ row, whatever number it writes: a card of B's the case has not been told of. The
 
 What must hold, each by the records and never by a remark:
 
-- The row names A's book by its account, written whole, and no two books here bear that number (``_names``).
+- The row names A's book by its account, written whole, and no two books here bear that number (``_names``); or by a card that
+  A's book alone prints and that nothing gives, or lists for, anybody else (``_cards``).
 - A's book, which is named, follows its own balances from the record before to the one after the time in which the other half may
   stand: ``mirror_pairs.WHOLE_REACH`` on the side it can be booked on, TOLERANCE on the other (``_whole_books``). Where the
   balances agree but a row could not be entered, has no time, stands twice, or took its way from those very balances, they prove
@@ -15,7 +16,7 @@ What must hold, each by the records and never by a remark:
   payment may lie in a sum, and the row that fits may have gone to a third party.
 - For REACH either side no other row of A's book may be the payment (``rival``): one counts that no proof has given its own
   counterpart and that does not name another book here, whatever it writes. So does one near it that may hold the amount with
-  its fee (``fee``), and one that brings the amount back (``back``). No other row claims it, in any book (``claim``).
+  its fee (``fee``), and one that brings the amount back, from A or from anyone who has no book here (``back``). No other row claims it, in any book (``claim``).
 - The number the row writes belongs to nobody the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
 - No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
 
@@ -43,8 +44,9 @@ def folds(case_id, links, classes, peers, apart, serials, withheld=frozenset(), 
     ``peers``: {record decided: its counterpart, None where that is not said}; ``written``: the ends the case reads already, the
     caller stores what is returned with them; ``census``: a Counter that takes why each pair looked at is not folded."""
     census = Counter() if census is None else census
-    met = _met(case_id, links, classes, peers)
-    pairs = _records(case_id, links, classes, met, apart, withheld, census)
+    cards = _cards(links)
+    met = _met(case_id, links, classes, peers, cards)
+    pairs = _records(case_id, links, classes, met, apart, withheld, census, cards)
     pairs = _numbers(case_id, links, classes, peers, apart, withheld, pairs, census)
     if not pairs:
         return [], {}
@@ -63,8 +65,15 @@ def folds(case_id, links, classes, peers, apart, serials, withheld=frozenset(), 
     return [], {}
 
 
-def _met(case_id, links, classes, peers):
-    """[{namer, silent, number, against}]: a row that names a book here by its account and a row of that book, the other way
+def _cards(links):
+    """{card: account} of the cards one book alone prints beside its account, which no other book lists or has for its own number,
+    and which the account table gives to nobody else."""
+    return {card: account for card, accounts in links.printed.items() if len(accounts) == 1 and card not in links.keyed
+            and links.listed.get(card, set()) | links.declared.get(card, set()) <= accounts for account in accounts}
+
+
+def _met(case_id, links, classes, peers, cards):
+    """[{namer, silent, number, against}]: a row that names a book here by its account, or by one of ``cards``, and a row of that book, the other way
     within two minutes, that names nobody the case knows. ``against``: what else of the two books or of others may be either."""
     tied, reach = links.pairs(), f"interval {REACH.days} day"
     first, third = classes.one_book, "far in (select book from books) and r.far<>r.book"
@@ -74,9 +83,11 @@ def _met(case_id, links, classes, peers):
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
             copies as (select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept),
-            placed as materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,m.other,'') far,
+            carded as (select unnest(?::varchar[]) card,unnest(?::varchar[]) book),
+            placed as materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
                     coalesce(m.number,'') number,m.inside,m.sure,m.paying,m.amount,m.currency,m.clock
-                from moves m left join copies c on c.copy=m.id left join head h on h.number=m.own left join head g on g.number=m.other),
+                from moves m left join copies c on c.copy=m.id left join head h on h.number=m.own left join head g on g.number=m.other
+                    left join carded k on k.card=m.number and m.other not in (select own from moves)),
             books as (select distinct book from placed),
             loose as materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
             met as materialized (select n.id namer,s.id silent,s.number,n.book,s.book named,s.amount,s.currency,s.clock,s.paying
@@ -91,7 +102,7 @@ def _met(case_id, links, classes, peers):
                     where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
                 union select m.namer,m.silent,'back' from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying<>m.paying and r.clock between m.clock-{reach} and m.clock+{reach}
-                    where not r.inside and (r.far=m.book or not regexp_matches(r.number,'[0-9]') or r.number=m.number)
+                    where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book,false)
                 union select m.namer,m.silent,'claim' from met m join (
                         select posting,book,far,amount,currency,paying,clock from open where not inside
                         union select o.posting,o.book,coalesce(h.book,t.account),o.amount,o.currency,o.paying,o.clock from open o join tied t on t.card=o.number
@@ -111,7 +122,8 @@ def _met(case_id, links, classes, peers):
         select m.namer,m.silent,m.number,m.named,m.amount,m.currency,m.paying,list(distinct a.kind) filter (where a.kind is not null) against
         from met m left join around a using (namer,silent) group by all order by all""",
                     [*mirror_cards._moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], list(first), list(first.values()),
-                     list(classes.kept), list(classes.kept.values()), sorted(peers), sorted(links.known), done, case_id])
+                     list(classes.kept), list(classes.kept.values()), list(cards), [first.get(book, book) for book in cards.values()],
+                     sorted(peers), sorted(links.known), done, case_id])
 
 
 def _possible(met):
@@ -123,7 +135,7 @@ def _possible(met):
     return {namer for graph in asked.values() if len(mirror_pairs._kuhn(graph, graph)) == len(graph) for namer in graph}
 
 
-def _records(case_id, links, classes, met, apart, withheld, census):
+def _records(case_id, links, classes, met, apart, withheld, census, cards):
     """The pairs, read whole, that nothing written on their own rows and nothing beside them speaks against."""
     pairs = []
     for one in met:
@@ -147,7 +159,7 @@ def _records(case_id, links, classes, met, apart, withheld, census):
         keyed[raw] |= accounts
         if key := mirror_cards._whole(raw):
             keyed[key] |= accounts
-    case, found = _Case(links, classes, mirror_cards._Names(links), keyed, left_out), []
+    case, found = _Case(links, classes, mirror_cards._Names(links), keyed, left_out, cards), []
     for one in pairs:
         namer, silent = rows.get(one["namer"]), rows.get(one["silent"])
         payer, payee = (silent, namer) if one["paying"] else (namer, silent)
@@ -168,7 +180,7 @@ def _records(case_id, links, classes, met, apart, withheld, census):
         if why:
             census[why] += 1
             continue
-        found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references,
+        found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references, "card": case.card(namer),
                       "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1})
     return found
 
@@ -176,11 +188,16 @@ def _records(case_id, links, classes, met, apart, withheld, census):
 class _Case:
     """What the case says of the names, numbers and banks two rows write of each other."""
 
-    def __init__(self, links, classes, names, keyed, left_out):
-        self.links, self.classes, self.names, self.keyed, self.left_out = links, classes, names, keyed, left_out
+    def __init__(self, links, classes, names, keyed, left_out, cards):
+        self.links, self.classes, self.names, self.keyed, self.left_out, self.cards = links, classes, names, keyed, left_out, cards
 
     def book(self, number):
         return self.classes.one_book.get(number, number)
+
+    def card(self, row):
+        """The card by which the row names a book, None where it writes its account."""
+        written = mirror_cards._whole(mirror_blank_end._other(row)[1])
+        return written if written in self.cards else None
 
     def against(self, namer, silent, number):
         """Why these two rows are not certain to be each other's, or None."""
@@ -204,10 +221,12 @@ class _Case:
         return None
 
     def _names(self, row, other):
-        """Whether what the row writes of its other end is the other's account, borne by no second book."""
+        """Whether what the row writes of its other end is the other's account, borne by no second book, or a card of its own."""
         _, written, _ = mirror_blank_end._other(row)
         if not written:
             return row["cls"] != row["id"]  # A print beside the one read may leave it blank.
+        if card := self.card(row):
+            return self.book(self.cards[card]) == self.book(other["self_account"])
         books = self.keyed.get(mirror_cards._whole(written)) or self.keyed.get(written, set())
         return {self.book(one) for one in books} == {self.book(other["self_account"])}
 
@@ -308,7 +327,12 @@ def _ends(pairs):
     for pair in pairs:
         silent, namer = pair["rows"][pair["at"]], pair["rows"][1 - pair["at"]]
         said = f"写的号码 {pair['number']} 本案没有别的资料说明" if pair["number"] else "没写对方账号"
+        named = f"账号 {silent['raw_self_account']}"
+        if pair["card"]:
+            named = f"卡号 {pair['card']} "
+            ends[namer["id"], "payer" if pair["at"] == 0 else "payee"] = silent["self_account"], (
+                f"只有账号 {silent['raw_self_account']} 的账本印有卡号 {pair['card']}，没有资料把它写给别的账号，这一笔读作该账号（规则）")
         ends[silent["id"], "payee" if pair["at"] == 0 else "payer"] = namer["self_account"], (
-            f"账号 {namer['raw_self_account']} 的账本写明这笔与账号 {silent['raw_self_account']} 往来；后者的账本余额前后连续、没有缺行，"
+            f"账号 {namer['raw_self_account']} 的账本写明这笔与{named}往来；账号 {silent['raw_self_account']} 的账本余额前后连续、没有缺行，"
             f"前后 {REACH.days} 天同额同向只有这一行可能是它；这一行{said}，这一笔读作账号 {namer['raw_self_account']}（规则）")
     return ends

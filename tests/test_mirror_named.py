@@ -110,7 +110,7 @@ NEAR = {
     "row-entered-twice": [_a(PAY, ("2041-03-15 11:00:00", "出", SHOP, "9.00", {"交易流水号": "SYNT1"}),
                              ("2041-03-15 11:00:00", "出", SHOP, "0.00", {"交易金额": "9.00", "交易流水号": "SYNT2"})), _book(B, "", GOT)],
     # A payment is missing; two rows of one second after it close in neither order.
-    "hole-beside-one-second": [_a(PAY, ("10:00:01", "出", SHOP, "300.00", {"skip": True}), ("11:00:00", "进", SHOP, "300.00"),
+    "hole-beside-one-second": [_a(PAY, ("10:00:01", "出", SHOP, "40.00", {"skip": True}), ("11:00:00", "进", SHOP, "40.00"),
                                   ("11:00:00", "出", SHOP, "50.00")), _book(B, "", GOT)],
     # A payment and an equal sum the other way are missing, and B's book writes that the sum went back.
     "hole-that-cancels-out": [_a(PAY), _book(B, "", GOT, ("10:30:00", "出", A, "300.00"))],
@@ -350,3 +350,33 @@ def test_equal_payments_on_a_steady_clock_are_not_crossed(client, make_case):
     got = [("09:57:52", "进", A, "300.00"), ("10:00:52", "进", A, "300.00")]
     cid = _case(client, make_case, _a(*pays), _book(B, "", *got))
     assert _state(client, cid)[0] == []
+
+
+FROM_CARD = ("10:00:02", "进", CA, "300.00")  # B's book writes the card A's book prints.
+
+
+def test_the_card_the_named_book_alone_prints_names_it(client, make_case):
+    cid = _case(client, make_case, _a(PAY), _book(B, "", FROM_CARD))
+    assert _facts(client, cid) == ONE
+    # Both rows are read as the two books, and say why.
+    ends = db.q_raw("select role,account,basis from mirror_card_ends where case_id=? order by role", [cid])
+    accounts = {row["raw_self_account"]: row["self_account"] for row in db.q_raw("select distinct raw_self_account,self_account from effective_flows where case_id=?", [cid])}
+    assert [(row["role"], row["account"]) for row in ends] == [("payee", accounts[B]), ("payer", accounts[A])]
+    assert CA in ends[0]["basis"] and CA in ends[1]["basis"]
+
+
+@pytest.mark.parametrize("members", [
+    # Another book prints the card as well, or lists it, or the account table gives it to somebody else.
+    [_a(PAY), _book(B, "", FROM_CARD), _book(D, CA)],
+    [_a(PAY), _book(B, "", FROM_CARD), _holders((SHOP, CA, ""))],
+    [_a(PAY), _book(B, "", FROM_CARD), _holders((A, CA, "合成甲"), (SHOP, CA, "合成丁"))],
+    # A second payment that may be the one, to a number nobody explains and in somebody else's name.
+    [_a(PAY, ("12:00:00", "出", CB2, "300.00", {"对手户名": "合成中间人"})), _book(B, "", FROM_CARD)],
+    # The amount comes back from another number.
+    [_a(PAY, ("15:00:00", "进", CB2, "300.00", {"对手户名": "合成中间人"})), _book(B, "", FROM_CARD)],
+    [_a(PAY, ("15:00:00", "进", CB2, "300.00", {"对手户名": "合成中间人"})), _book(B, "", GOT)],
+], ids=["two-print", "another-account", "two-accounts", "go-between", "back", "back-by-account"])
+def test_what_keeps_a_named_card_from_settling_it(client, make_case, members):
+    cid = _case(client, make_case, *members)
+    rules, _, waiting = _facts(client, cid)
+    assert rules == [] and waiting >= 1
