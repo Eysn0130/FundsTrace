@@ -972,3 +972,11 @@ Verified 917a0b98c8a0cfa7ab36283dd93e8ee51b03490e. No jobs active. The read-only
 The supplementary worker calls the original tracing adapter, validation, settlement, readback and last reopen in separate processes. Require committed code, exact incident binding and previously untouched windows. Prohibit reruns of incomplete financial attempts. The supplementary closure retains the six refusals, checks all nine application histories and separates the two unused stores. Original scoring stays closed. The public peer report at 2b97111114ddeb29fab5846faf4e889fa36a19ca with SHA-256 ea93810904f83647cab1ba9f04c8ef665fcdcf80276feb06ad12590246e3e0a9 documents the guard incident separately and does not recommend a new runtime.
 
 Next execute the first two steps of INCIDENT.md serially. Keep the separate native diagnostics waiting until all financial checks are complete.
+
+### Independent posting check registered before comparison closure · 23:08 UTC
+
+Verified 794c68d6b35bbc239f5a1b55781a86bdb334de7f. The single supplementary application passed the first stage on all eight untouched positions. Await cold, revoked and final empty checks. No completed work repeated. The original stopped store remains read-only. No live inference.
+
+The historical payment comparison allows an empty source unit to bypass a currency equality check. The new ledger audit requires the original bytes, physical positions, ordered rivals, surviving amounts, declared unit, clock precision, per-currency totals and prior-fund bounds. It retains a matching unexplained CNY residual as a discrepancy. The check operates on measured application records only after publication and never accesses the score key. The incident_ledger_spec module first passed 50 refusal checks. Extending the scope checks to the ordinary two-observation path added three, all 53 passed. No trial measurements or adoptions from those unit controls.
+
+Next verify all remaining application stages, the untouched original paired comparator and both publication barriers in INCIDENT.md before the independent aggregate audit in INCIDENT_LEDGER.md. Keep every unresolved case, failure and unchanged denominator. Then finish the separate native evaluation.
