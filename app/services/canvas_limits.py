@@ -147,13 +147,16 @@ def _asked(facts, searches):
     if ways:
         # Hours cut short are the business of canvas_hours. Here is only whether there were any.
         asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]])))
-    return asked, marks
+    return asked, (marks, next((one.held for one in asked if one.kind == "days"), None), ways and ways[0])
 
 
-def _held(facts, one, kind, marks):
-    """What a search takes in of this kind: all there is, where it has no such condition."""
+def _held(facts, one, kind, scale):
+    """What a search takes in of this kind: all there is, where it has no such condition. `scale`: as `_asked` gives it."""
+    marks, wanted, way = scale
     if kind == "amount":
         return _points(marks, one.given, facts.exact)
+    if way and one.timed and one.days is not None and wanted and not one.days <= wanted and (nights := canvas_hours._nights(one, way)) <= wanted:
+        return nights  # 5月6日 00:00 to 01:00 is the end of the night of the 5th.
     first, last = (day.toordinal() for day in facts.books)
     return frozenset(range(first, last + 1)) if one.days is None else frozenset(day for day in one.days if first <= day <= last)
 
@@ -172,14 +175,14 @@ def _month_end(words):
 
 def _look(facts, searches):
     """(the conditions no search keeps to, {position of a search: the kinds it has wrong})"""
-    asked, marks = _asked(facts, searches)
+    asked, scale = _asked(facts, searches)
     if not asked:
         return [], {}
 
     def inside(one, ask):
         if ask.kind == "hours":
             return one.timed
-        held = _held(facts, one, ask.kind, marks)
+        held = _held(facts, one, ask.kind, scale)
         return held <= ask.held or _monthly(one, ask, held)
     # One payment looked up by its number is no search for those of the question.
     looked = {at: one for at, one in enumerate(searches) if "trade_no" not in one.given}
@@ -189,7 +192,7 @@ def _look(facts, searches):
     def kept(ask):
         """Whether one search, or several together under no more conditions than it, went through the whole of it."""
         return any(ask.kind == "hours" or ask.held <= frozenset().union(*(
-            _held(facts, other, ask.kind, marks) for other in right if _rest(other, ask.kind) <= _rest(one, ask.kind))) for one in right)
+            _held(facts, other, ask.kind, scale) for other in right if _rest(other, ask.kind) <= _rest(one, ask.kind))) for one in right)
     missing = [ask for ask in asked if not kept(ask)]
     if missing:
         for at, one in looked.items():
@@ -229,7 +232,7 @@ def replaced(facts, cut):
 def dropped(facts):
     """The searches that missed a condition and were followed by the same one with it."""
     missing, wrong = _look(facts, facts.searches)
-    asked, marks = _asked(facts, facts.searches)
+    asked, scale = _asked(facts, facts.searches)
     if missing or not asked:
         return []
     kinds = [one.kind for one in asked if one.kind != "hours"]
@@ -240,10 +243,10 @@ def dropped(facts):
     for at, kind in [(at, kind) for at in range(len(facts.searches)) if at not in wrong for kind in kinds]:
         # 4月1日到4月10日 before 4月1日到4月15日 was a slip. 4月 and 5月 before 4月到5月 are its parts.
         one = facts.searches[at]
-        mine = _held(facts, one, kind, marks)
+        mine = _held(facts, one, kind, scale)
         for other in facts.searches[at + 1:]:
-            whole = _held(facts, other, kind, marks)
-            parts = [held for part in facts.searches if same(part, other, {kind}) and (held := _held(facts, part, kind, marks)) < whole]
+            whole = _held(facts, other, kind, scale)
+            parts = [held for part in facts.searches if same(part, other, {kind}) and (held := _held(facts, part, kind, scale)) < whole]
             if mine < whole and same(one, other, {kind}) and frozenset().union(*parts) != whole:
                 wrong[at] = {*wrong.get(at, ()), kind}
     return [facts.searches[at] for at, kinds in wrong.items() if any(

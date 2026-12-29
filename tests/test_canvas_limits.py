@@ -72,6 +72,9 @@ LARGE = {**OUT, "when": "5月", "over": "10000"}
     # The books hold nothing outside the year.
     ("2026年付出多少？", [OUT]), ("2026年付出多少？", [OUT, {**OUT, "when": "2026年"}]),
     ("五月份付出几笔？", [{**OUT, "when": "5月"}, {"trade_no": "SYN0007"}]),
+    # One night over its two days, and a month before and after midnight.
+    ("5月5日晚上十点到凌晨一点转过钱吗？", [{**CUT, "when": "5月5日"}, {"when": "5月6日", "clock_from": "00:00", "clock_to": "01:00"}]),
+    ("5月晚上十点到凌晨一点转过钱吗？", [{**CUT, "when": "5月"}, {"when": "5月", "clock_from": "00:00", "clock_to": "01:00"}]),
     # Not read to the last word: nothing is held to anything.
     ("今年付出多少？其中5月付出多少？", [{**OUT, "when": "2026年"}, MONTHS[1]]), ("一共付出多少？5月付出多少？", [OUT, MONTHS[1]]),
     ("最近三个月付出多少，5月付出多少？", [{**OUT, "when": "4月到6月"}, MONTHS[1]]), ("5月付出和今年付出多少？", [{**OUT, "when": "2026年"}, MONTHS[1]]),
