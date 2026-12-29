@@ -1,0 +1,342 @@
+"""Cross two real graph orders and two render paths. Untimed observer."""
+
+import argparse
+import base64
+from collections import Counter
+import io
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+import zlib
+
+from PIL import Image, ImageChops
+from playwright.sync_api import sync_playwright
+
+from interaction_lab import idle
+from lab import HERE, serve, stop_service
+from ledger_input import install, oracle, prepare
+from ledger_perf_lab import action, digest, emit, full
+from replay_lab import Permutations
+
+MODEL = 'id x y size type label fundsLabel controlPoints lane curvePolicy style labelStyle'.split()
+
+
+def capture(page, after, args):
+    row = page.evaluate('focusObserver.after()' if after else 'focusObserver.take()')
+    assert row['view']['mismatched'] == 0
+    assert len(row['incident']) == len(set(row['incident'])) == args.size
+    assert len(row['focused']) == len(set(row['focused']))
+    assert len(row['muted']) == len(set(row['muted']))
+    assert not set(row['focused']).intersection(row['muted'])
+    assert row['dense'] == (args.n > 1000)
+    if row['dense']:
+        assert len(row['muted']) + len(row['focused']) == args.n
+    else:
+        assert not row['muted']
+    assert row['png'].startswith('data:image/png')
+    row['png'] = base64.b64decode(row['png'].split(',', 1)[1], validate=True)
+    for name in ['model', 'surface']:
+        row[name] = zlib.compress(row[name].encode(), level=1)
+    return row
+
+
+def complete_rows(pages, kind, expected, complete):
+    # Compare every field and the actual table body in addition to the
+    # independent source and membership checks performed by action().
+    initial = 'events' if kind == 'edge' else 'observations'
+    modes = [initial]
+    if complete:
+        modes.append('observations' if kind == 'edge' else 'events')
+        if kind == 'fan':
+            modes.append('relations')
+    count = math.ceil(len(expected) / 50)
+    if not complete:
+        count = min(count, 2)
+    order = [(m, i) for m in modes for i in range(1, count + 1)]
+    parts = []
+    for raw, (mode, i) in zip(pages, order, strict=True):
+        value = json.loads(raw)
+        got = value['got']
+        assert (value['kind'], value['mode'], got['page']) == (kind, mode, i)
+        rows = value['rows']
+        assert value['table'] and len(rows) == len(got['rows']) == min(50, len(expected) - 50 * (i - 1))
+        if mode != 'relations':
+            for row, shown in zip(rows, got['rows'], strict=True):
+                assert str(row['id']) == shown[0]
+                source = expected[shown[0]]['fields']
+                for field, name in [
+                    ('amount', '交易金额'),
+                    ('currency', '交易币种'),
+                    ('trade_time', '交易时间'),
+                ]:
+                    assert row[field] == source[name], (mode, i, field)
+        parts.append((mode, i, digest(rows), digest(value['table']), digest(got)))
+    return parts
+
+
+def inspect(page, args, fixture, orders, label, replay, base, url):
+    accounts, records, peers, number = fixture
+    page.set_default_timeout(180000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    orders.arm(label + ' open', replay)
+    page.goto(url + ('/lab/ledger-control' if base else '/lab/'))
+    page.wait_for_function(
+        'n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob', arg=args.n
+    )
+    if not base:
+        page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+    assert page.evaluate("!!window.ledgerLab && G6.version==='4.8.19' && !!window.canvasExact")
+    assert page.evaluate('!!window.canvasDelta') != base
+    idle(page)
+    assert orders.selected is None
+    for name in ['check.js', 'paging_probe.js', 'focus_observer.js']:
+        page.add_script_tag(path=HERE / name)
+    page.add_script_tag(
+        content='window.describeFocusSurface=(\n' + (HERE / 'surface.js').read_text() + '\n);'
+    )
+    leaf = page.evaluate('o=>pagingProbe.setup(o)', dict(accounts=accounts, peers=peers, number=number))
+    idle(page)
+    nodes, edges = oracle(accounts.copy(), records, peers, number, leaf)
+    key = next(k for k, r in records.items() if r['tag'] == 'SYN-SINGLE-0000')
+    for include in [False, True]:
+        orders.arm(label + (' restore' if include else ' remove'), replay)
+        result = page.evaluate('([k,on])=>FundsCanvasEditor.membership.set([k],on)', [key, include])
+        assert result['ok'] and result['status'] == 'confirmed'
+        idle(page)
+        assert page.evaluate('k=>state.lastGraph.tracked_ids.map(String).includes(k)', key) == include
+        assert orders.selected is None
+    opening = full(page, records, nodes, edges, base)
+    assert opening['nodes'] == opening['edges'] == args.n
+    page.evaluate('account=>focusObserver.install(account)', accounts['fan'])
+    reads = {}
+    samples = {}
+    events = []
+    for walk in range(1, 1 + args.rounds):
+        for kind in ['mixed', 'edge', 'fan', 'unknown']:
+            selected = {k: r for k, r in records.items() if kind in r['who']}
+            assert len(selected) == (2 if kind == 'unknown' else args.size)
+            name = f'{walk} {kind}'
+            observed = action(page, events, kind, selected, args.all_pages)
+            sample = samples[name] = capture(page, False, args)
+            visual = observed.pop('view')
+            if visual:
+                assert sample['scene'] == visual['scene'] and sample['posture'] == visual['posture']
+            observed['allFields'] = complete_rows(sample.pop('pages'), kind, selected, args.all_pages)
+            reads[name] = observed
+            if kind == 'fan':
+                samples[name + ' selected'] = capture(page, True, args)
+            emit(
+                arm='JS' if base else 'Rust',
+                order=label,
+                replay=replay,
+                visit=name,
+                actions=len(events),
+                pages=len(observed['allFields']),
+                dense=sample['dense'],
+                focused=len(sample['focused']),
+                visible=sample['view']['visible'],
+                wrongOwner=sample['view']['wrongOwner'],
+            )
+    assert not errors, len(errors)
+    assert page.evaluate(
+        "!ledgerLab.current && ledgerLab.stats.denied===0 && !state.graphLoading && !document.querySelector('#labOriginal')"
+    )
+    closing = full(page, records, nodes, edges, base)
+    for field in ['content', 'models', 'nodes', 'edges', 'ids', 'streams', 'frame', 'updates']:
+        assert opening[field] == closing[field], field
+    return (
+        {k: opening[k] for k in ['content', 'models', 'nodes', 'edges', 'ids', 'streams', 'frame']},
+        reads,
+        samples,
+    )
+
+
+def unpack(raw, section):
+    groups = json.loads(zlib.decompress(raw))
+    assert len(groups) == 2
+    for group in groups:
+        if section == 'model':
+            group = [dict(zip(MODEL, row, strict=True)) for row in group]
+        keyed = {r['id']: r for r in group}
+        assert len(keyed) == len(group)
+        yield keyed
+
+
+def equal(a, b):
+    # Python would accept False and 0 anywhere inside a nested paint array.
+    if type(a) is not type(b) or a != b:
+        return False
+    if isinstance(a, list):
+        return all(equal(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, dict):
+        return all(equal(x, b[key]) for key, x in a.items())
+    return True
+
+
+def fields(a, b, prefix=''):
+    for key in a.keys() | b.keys():
+        field = prefix + key
+        if key not in a or key not in b:
+            yield field
+        elif isinstance(a[key], dict) and isinstance(b[key], dict):
+            yield from fields(a[key], b[key], field + '.')
+        elif not equal(a[key], b[key]):
+            yield field
+
+
+def changed(left, right, kind, current, history, expected=None):
+    result = {}
+    for name, a, b in zip(['nodes', 'edges'], unpack(left, kind), unpack(right, kind), strict=True):
+        assert a.keys() == b.keys(), 'item identity changed'
+        if expected is not None:
+            assert len(a) == expected
+        counts = Counter()
+        keys = set()
+        for key, x in a.items():
+            delta = list(fields(x, b[key]))
+            if delta:
+                keys.add(key)
+                counts.update(delta)
+        if keys:
+            values = dict(items=len(keys), fields=dict(sorted(counts.items())))
+            if name == 'edges':
+                values.update(inCurrent=len(keys & current), outsideSeen=len(keys - history))
+            result[name] = values
+    return result
+
+
+def pixels(left, right):
+    if left == right:
+        return 0
+    a, b = [Image.open(io.BytesIO(raw)).convert('RGBA') for raw in [left, right]]
+    assert a.size == b.size
+    diff = ImageChops.difference(a, b)
+    return sum(count for count, rgba in diff.getcolors(a.width * a.height) if any(rgba))
+
+
+def describe(row):
+    active = set(row['focused'])
+    local = [k for k in row['incident'] if k in active]
+    return dict(
+        dense=row['dense'],
+        local=row['local'],
+        active=len(active),
+        fan=len(local),
+        prefix=local == row['incident'][: len(local)],
+    )
+
+
+def compare(label, left, right):
+    a, ar, aa = left
+    b, br, bb = right
+    assert a == b and ar == br, 'facts, pages, articles or target labels differ'
+    assert aa.keys() == bb.keys()
+    history = set()
+    failures = []
+    for name, x in aa.items():
+        y = bb[name]
+        current = set(x['focused']) ^ set(y['focused'])
+        history.update(current)
+        delta = {}
+        for group in ['view', 'scene', 'posture', 'clarity']:
+            keys = sorted(fields(x[group], y[group]))
+            if keys:
+                delta[group] = keys
+        for attr in ['dense', 'local', 'incident', 'focused']:
+            if x[attr] != y[attr]:
+                delta[attr] = True
+        if set(x['muted']) != set(y['muted']):
+            delta['muted'] = len(set(x['muted']) ^ set(y['muted']))
+        for kind in ['model', 'surface']:
+            detail = changed(x[kind], y[kind], kind, current, history, a['nodes'])
+            if kind == 'model':
+                for group, key in [('nodes', 'nodeHash'), ('edges', 'edgeHash')]:
+                    assert (group in detail) == (x['scene'][key] != y['scene'][key]), (
+                        'unexplained model digest'
+                    )
+            if detail:
+                delta[kind] = detail
+        count = pixels(x['png'], y['png'])
+        assert bool(count) == (x['scene']['bitmap'] != y['scene']['bitmap'])
+        if count:
+            delta['pixels'] = count
+        emit(
+            pair=label,
+            visit=name,
+            first=describe(x),
+            second=describe(y),
+            focusDifference=len(current),
+            seen=len(history),
+            changed=delta,
+        )
+        if delta:
+            failures.append(name)
+    return failures
+
+
+def run(args):
+    from app import main
+
+    install(main.app)
+    server, thread, url, _ = serve(0, args.wasm)
+    original = main._graph
+    try:
+        fixture = prepare(url, args.n, args.size)
+        main._graph = orders = Permutations(original, False)
+        emit(accounts=args.n, size=args.size, rounds=args.rounds, allPages=args.all_pages)
+        pairs = {}
+        with sync_playwright() as pw:
+            for base, label, replay in [
+                (True, 'A', False),
+                (False, 'B', False),
+                (True, 'B', True),
+                (False, 'A', True),
+            ]:
+                browser = pw.chromium.launch(executable_path=args.browser)
+                try:
+                    page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+                    pairs[('JS' if base else 'Rust') + label] = inspect(
+                        page, args, fixture, orders, label, replay, base, url
+                    )
+                finally:
+                    browser.close()
+        assert orders.selected is None and len(orders.digests) == 6
+        results = {}
+        for a, b in [
+            ('JSA', 'RustB'),
+            ('JSA', 'JSB'),
+            ('RustA', 'RustB'),
+            ('JSA', 'RustA'),
+            ('JSB', 'RustB'),
+        ]:
+            key = a + '-' + b
+            results[key] = compare(key, pairs[a], pairs[b])
+        emit(differences=results)
+        assert not results['JSA-RustA'] and not results['JSB-RustB'], 'unequal matched-order output'
+        if args.strict and any(results.values()):
+            raise AssertionError('Preserved order differences')
+    finally:
+        try:
+            stop_service(server, thread)
+        finally:
+            main._graph = original
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--wasm', required=True, type=Path)
+    cli.add_argument('--browser', default='/usr/bin/chromium')
+    cli.add_argument('--n', type=int, default=1001)
+    cli.add_argument('--size', type=int, default=501)
+    cli.add_argument('--rounds', type=int, default=2)
+    cli.add_argument('--strict', action='store_true')
+    cli.add_argument('--all-pages', action='store_true')
+    args = cli.parse_args()
+    if not 5 <= args.size <= 1000 or args.n < args.size + 16 or args.rounds < 1:
+        cli.error('Use size 5..1000, at least size+16 accounts and positive rounds')
+    with tempfile.TemporaryDirectory(prefix='canvas-order-') as root:
+        os.environ['FUND_DATA_DIR'] = root
+        run(args)

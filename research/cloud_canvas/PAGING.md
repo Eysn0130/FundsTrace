@@ -180,3 +180,24 @@ The first completed block of the long run used the M70 browser code without the 
 Times are in ms. The ten-sample opening p95 values are maxima. The full-profile sampler gaps reached 355.1 and 584.5 ms respectively. Retained heap changed by +991160 and +1084684 bytes after the first walk. Document, node and listener counts stayed fixed between first use and the end.
 
 The independent comparison reproduced **127 paired differences**. All 40 camera pairs changed wire and draw order. All ten fan images differed. The sorted edge model digest also differed in all ten unknown views and in the mixed, edge and fan views on walks two through ten. The 37 digest differences do not identify a specific style or coordinate. None of the page memberships, sequences, labels, camera matrices, measured picks or original article fields differed between arms. In both profiles walks three through ten matched walk two. These first ten walks are part of the twenty-walk series. They must not be counted again.
+
+## Separating projected order from renderer choice
+
+```bash
+python -B "$R/test_replay.py"
+python -B "$R/test_focus_order.py"
+for n in 1000 1001
+do
+  python -B "$R/focus_order_lab.py" --wasm "$W" --n "$n" --size 501 --strict > "$RUN/focus-$n"
+done
+for n in 7999 8000
+do
+  python -B "$R/focus_order_lab.py" --wasm "$W" --n "$n" --size 501 --strict --all-pages > "$RUN/focus-$n"
+done
+```
+
+Run these individually when the shell stops on a strict difference. The workbench always recomputes the projection. The first JS visit records the order A of nodes and directed relationships on opening, withdrawal and restoration. The first Rust visit records B at those same three points. Two more fresh browsers cross the choices by replaying B on JS and A on Rust. The replay keeps its own facts and compares the whole recomputed projection with the order donor, sorting only the tracked ID list for that equality check. Server row order is the only intervention.
+
+The observer checks each camera immediately before the next pick, then the fan again after selection and drawer close. It compares model fields, shape attributes, label boxes, manual positions, ordered groups, camera, visibility, center picks and pixel differences. The colors include the alpha channel. InCurrent counts changed relationship keys among the current symmetric difference of focused edges. OutsideSeen counts changed keys outside the union of all those differences observed so far. Intermediate focus changes can go unobserved. Prefix checks whether the active fan links form a prefix of incidence order. The normal dense direction policy begins above 1000 relationships and reserves up to 80, also accounting for local directions.
+
+The same trusted visit checks still validate identity, direction, exact amounts, currencies, original cells and page sequence. The additional observer compares the entire published row objects and rendered table body for each checked page, and verifies transaction times against both the generated input and the visible table. The shorter runs check the initial mode and up to two pages per visit. The longer ones request all modes and pages. Both use two walks by default. The probe retains no images or raw rows on disk. These extra operations exclude this test from the latency and memory profiles. Equal-order discrepancies fail even without `--strict`. Strict mode also fails on different natural orders.

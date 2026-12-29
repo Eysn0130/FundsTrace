@@ -117,3 +117,9 @@ The unmodified serial natural comparisons continue at 7999. Next validate all th
 [The first 20 complete walks](PAGING.md#natural-7999-first-block) agreed on source membership and all 35110 row appearances and 20 originals per arm. The 127 paired differences included all fan images and 37 edge model digests. Later page p95 was 1793.6 ms for full JS and 1795.2 ms for Rust. The two ten-walk profiles are part of the ongoing comparison. No speed conclusion.
 
 The new account contract and direct Space-pan probes passed static checks only. Their live tests follow the serial queue. Next check the reversed block and other sizes, isolate model differences with the same wire order, and continue the remaining V6 verification. A separate feasibility check will test the existing exact-account request limit while keeping visible pages at 50. The primary comparisons are unchanged.
+
+## M73 · 2026-12-29 UTC · isolating the live order differences
+
+[The additional untimed comparison](PAGING.md#separating-projected-order-from-renderer-choice) pairs both renderers at each of two observed projection orders. It checks full page records and rendered table bodies alongside before-pick and selected-fan model, shape and pixel comparisons. Eight field, page and pixel tests and five existing order tests passed. Syntax, format and lint passed. The crossed live trials are pending. No edge difference has been assigned to a cause yet.
+
+The reversed 7999 block continues with the same code and protocol. Next verify the two-block comparison and the other sizes. Run the new diagnostic at 1000 and 1001 relationships, then at 7999 and 8000, serially after the existing queue. Keep the primary failures separate from the controlled replays. Continue the remaining verification plan.
