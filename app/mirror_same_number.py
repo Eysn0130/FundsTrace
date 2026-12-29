@@ -41,22 +41,25 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
     found = [pair for pair in found if dated.minute.isdisjoint(row["id"] for row in pair) or beside[minute(pair[0])] == 2]
     if not found:
         return []
-    alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
+    alone, (counting, uneven) = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
     extents = mirror_doubts._extents(case_id, {row["self_account"] for pair in found for row in pair}, classes.one_book)
-    alone |= _passed_on(case_id, [pair for pair in found if pair[0]["id"] not in alone], classes)
-    found = [pair for pair in found if pair[0]["id"] in alone and not _where_books_meet(*pair, dated, extents)
+    passed = _passed_on(case_id, [pair for pair in found if pair[0]["id"] not in alone], classes)
+    unsure = lambda pair: (pair[0]["self_account"], pair[1]["self_account"]) in uneven
+    found = [pair for pair in found if pair[0]["id"] in (passed if unsure(pair) else alone | passed) and not _where_books_meet(*pair, dated, extents)
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     gaps = mirror_pairs._reciprocal_gaps(case_id, found, references, classes)
     broken = mirror_pairs._broken(case_id, classes.listed(found), dated, classes.unposted, owed=classes.owed,
                                   account_claims=classes.ledger_claims[1], strict=True, numbers=classes.one_book)
     # Two transfers leave a row out of each book. Where one is proved to lack a row, only the other proved whole tells
-    # the two rows are one; and nothing does where a clock writes no seconds.
-    asked = [[pair] for pair, lacking in zip(found, broken) if any(lacking) and dated.minute.isdisjoint(row["id"] for row in pair)]
+    # the two rows are one; and nothing does where a clock writes no seconds. So it is where the rows of another number of the two
+    # books do not come out even: such a half is known to be left there.
+    short = [any(lacking) or unsure(pair) for pair, lacking in zip(found, broken)]
+    asked = [[pair] for pair, lacks in zip(found, short) if lacks and dated.minute.isdisjoint(row["id"] for row in pair)]
     whole = {payer["id"] for ((payer, _),) in mirror_pairs._one_whole(
         case_id, [classes.listed(group) for group in asked], dated, classes.unposted, owed=classes.owed,
         account_claims=classes.ledger_claims[1], numbers=classes.one_book)}
-    return [pair for pair, lacking in zip(found, broken) if pair[0]["id"] not in gaps and not all(lacking)
-            and (not any(lacking) or pair[0]["id"] in whole)]
+    return [pair for pair, lacking, lacks in zip(found, broken, short) if pair[0]["id"] not in gaps and not all(lacking)
+            and (not lacks or pair[0]["id"] in whole)]
 
 
 def _one_book(row, numbers):
@@ -196,7 +199,10 @@ def _passed_on(case_id, found, classes):
 def _own_counts(case_id, found, classes):
     """The (payer's book, payee's book) whose numbers say nothing of one transfer. Both write some number on records of
     neither one amount, out and in, nor one time to the second: each numbers its own rows. Or one of them writes a number on
-    several payments between the two, one way: it numbers batches. A clock at :00 may be all a coarser cell tells."""
+    several payments between the two, one way: it numbers batches. A clock at :00 may be all a coarser cell tells.
+
+    One number on several sums in one second is one movement in parts (v72): where each part has its one payment and its one receipt it
+    says nothing against the others; where they do not come out even, the two books are given apart, as the second set."""
     books = {(payer["self_account"], payee["self_account"]) for payer, payee in found}
     accounts = sorted({account for book in books for account in book})
     # A row read as another end's book (mirror_cards) keeps the ends it writes: what else is written so is between the two.
@@ -206,7 +212,7 @@ def _own_counts(case_id, found, classes):
             for ends in [*row.get("written", ()), (row["payer_account"], row["payee_account"])]:
                 between[ends].add((payer["self_account"], payee["self_account"]))
                 between[ends[::-1]].add((payee["self_account"], payer["self_account"]))
-    written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(set)
+    written, batches = defaultdict(lambda: defaultdict(set)), defaultdict(dict)
     source, params = mirror_relations.one_book_source(db.case_flows(case_id), [], classes.one_book)
     # One posting in several lists of a book is no number written twice.
     copies = sorted(classes.kept) if classes.one_book else []
@@ -224,9 +230,18 @@ def _own_counts(case_id, found, classes):
             continue
         written[row["number"]][row["own"]].add((row["amount"], row["currency"], row["paying"], row["clock"]))
         for ends in between.get((row["payer_account"], row["payee_account"]), ()):
-            batches[row["own"], *ends, row["number"]].add(classes.rep(row["id"]))
-    counting = {ends for (_, payer, payee, _), records in batches.items() if len(records) > 1
-                for ends in ((payer, payee), (payee, payer))}
+            batches[row["own"], *ends, row["number"]][classes.rep(row["id"])] = row["amount"], row["currency"], row["clock"]
+    counting, uneven = set(), set()
+    for (own, payer, payee, number), records in batches.items():
+        if len(records) < 2:
+            continue
+        theirs = batches.get((payee if own == payer else payer, payer, payee, number), {})
+        clocks = {clock for *_, clock in (*records.values(), *theirs.values())}
+        parts, others = Counter(records.values()), Counter(theirs.values())
+        if len(clocks) > 1 or not all(clock and clock.second for clock in clocks) or len(parts) < 2:
+            counting |= {(payer, payee), (payee, payer)}
+        elif parts != others or max(parts.values()) > 1:
+            uneven |= {(payer, payee), (payee, payer)}
     for by_book in written.values():
         for ours, theirs in books & {(ours, theirs) for ours in by_book for theirs in by_book}:
             moves = {(amount, currency, paying) for amount, currency, paying, _ in by_book[theirs]}
@@ -234,7 +249,7 @@ def _own_counts(case_id, found, classes):
             if not any((amount, currency, not paying) in moves or clock in clocks
                        for amount, currency, paying, clock in by_book[ours]):
                 counting.add((ours, theirs))
-    return counting
+    return counting, uneven - counting
 
 
 def _where_books_meet(payer, payee, dated, extents):

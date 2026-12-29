@@ -287,3 +287,54 @@ def test_money_passed_on_under_one_number_is_still_one_transfer(client, make_cas
 def test_a_further_row_that_may_be_a_half_leaves_the_number_unproven(client, make_case, ours, theirs):
     cid = _case(client, make_case, ours, theirs)
     assert "serial" not in _rules(cid)
+
+
+PART = "2041-03-01 10:00:07"  # Two weeks before, B is paid 30 and 2 in one second under one number of their own.
+
+
+def _parts(own, *sums, clocks=(PART,) * 3):
+    left, rows = (100 if own == A else 0), []
+    for clock, amount in zip(clocks, sums):
+        left += amount if own == B else -amount
+        rows.append(_row(own, B if own == A else A, 1 if own == B else -1, clock, f"{amount}.00", f"{left}.00", "SYN-P001"))
+    return rows
+
+
+def _with_parts(ours, theirs, *, chain=True, balances=True):
+    """A's book: its parts, then 43 taken in and paid on. B's: its parts, the 43, and two rows of its own."""
+    start, held = _row(A, OTHER, 1, "2041-02-20 09:00:00", "100.00", "100.00", "SYN-Z011"), sum(int(row[6][:-3]) for row in theirs)
+    left = 100 - sum(int(row[6][:-3]) for row in ours)
+    got = _but(GOT, _7=f"{held + 43}.00" if balances else ""), _but(SPENT, _7=f"{held + 40}.00" if balances else "")
+    last = _row(B, OTHER, -1, "2041-03-25 11:00:00", "1.00", f"{held + 39}.00" if balances else "", "SYN-Z012")
+    if chain:
+        rows = [_but(row, _7=f"{left + int(row[7][:-3])}.00") for row in (EMPTY, IN, ON, LATER)]
+        if not balances:  # Only the two rows of the chain state one: they adjoin, and nothing tells the book is whole there.
+            rows[0], rows[3] = _but(rows[0], _7=""), _but(rows[3], _7="")
+    else:
+        rows = [BEFORE, PAID, AFTER]
+    return [start, *ours, *rows], [*theirs, *got, last]
+
+
+@pytest.mark.parametrize("ours,theirs,options,folds", [
+    # Each part has its payment and its receipt.
+    ((30, 2), (30, 2), {}, True),
+    ((30, 2), (30, 2), {"chain": False}, True),
+    # B's statement has the small one twice, A's once: a half is missing somewhere. Whole balances tell that none is missing beside the 43.
+    ((30, 2), (30, 2, 2), {}, True),
+    ((30, 2), (30, 2), {"balances": False}, True),
+    ((30, 2), (30, 2, 2), {"balances": False}, False),
+    ((30, 2, 2), (30, 2), {"balances": False}, False),
+    # The 43 stand under a number that no money coming in explains.
+    ((30, 2), (30, 2, 2), {"chain": False}, False),
+    # Equal sums under one number, or a number used again at another time, are batches.
+    ((30, 30), (30, 30), {}, False),
+    ((30, 2), (30, 2), {"clocks": (PART, "2041-03-01 11:00:07")}, False),
+    ((30, 2), (30, 2), {"clocks": ("2041-03-01 10:00",) * 2}, False),
+], ids=["even", "even-without-a-chain", "uneven-whole", "even-not-shown-whole", "uneven-receipts", "uneven-payments", "uneven-without-a-chain", "equal-sums", "two-times", "minute"])
+def test_a_movement_in_parts_is_no_batch_where_each_part_has_both_halves(client, make_case, ours, theirs, options, folds):
+    options = dict(options)
+    clocks = options.pop("clocks", (PART,) * 3)
+    a, b = _with_parts(_parts(A, *ours, clocks=clocks), _parts(B, *theirs, clocks=clocks), **options)
+    cid = _case(client, make_case, a, b)
+    rules = [row["rule"] for row in db.q_raw("select m.rule from mirror_pairs m join flows f on f.id=m.flow_id where m.case_id=? and m.flow_id<>m.kept_id and f.amount=43", [cid])]
+    assert ("serial" in rules) is folds

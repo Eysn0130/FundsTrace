@@ -54,7 +54,7 @@ def folds(case_id, classes, settled, apart, withheld=frozenset()):
     if not pairs:
         return []
     alone = mirror_same_number._written_once(case_id, pairs, classes)
-    counting = mirror_same_number._own_counts(case_id, pairs, classes)
+    counting = set().union(*mirror_same_number._own_counts(case_id, pairs, classes))
     pairs = [pair for pair in pairs if pair[0]["id"] in alone
              and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
     batching = _batching(case_id, pairs, classes)
