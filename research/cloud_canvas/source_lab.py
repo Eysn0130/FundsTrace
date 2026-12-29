@@ -3,15 +3,19 @@
 import argparse
 from datetime import datetime, timedelta
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
+from statistics import median
 import sys
 import tempfile
+import time
 
 import httpx
 from playwright.sync_api import sync_playwright
 
-from lab import HERE, serve, stop_service
+from lab import HERE, Peak, serve, stop_service
+from summarize import p95
 from workbench import mount
 
 
@@ -65,10 +69,12 @@ def population(url, count, fan):
 
 def check_record(page, key, expected):
     row_number, source = expected[key]
+    start = time.perf_counter()
     page.locator(f'#labLedger tr[data-flow="{key}"] button').click()
     page.wait_for_function("state.ctx?.phase==='ready' || state.ctx?.phase==='error'")
     assert page.evaluate("state.ctx.phase==='ready'")
     assert page.evaluate("String(state.ctx.flowId)") == key
+    context_ready = time.perf_counter()
     button = page.locator(f'.ctx-record[data-id="{key}"],.ctx-peer-record[data-id="{key}"]').first
     with page.expect_response(
         lambda r: f'/record/{key}?' in r.url and 'check_only=true' not in r.url
@@ -94,9 +100,21 @@ def check_record(page, key, expected):
     assert shown == [
         part for field, value in source.items() for part in (['DT', field], ['DD', value or '—'])
     ], (key, shown)
+    page.evaluate("()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))")
+    article_ready = time.perf_counter()
     page.click('#ctxDetailBack')
     page.click('#ctxClose')
+    closed = time.perf_counter()
     print('verified source row', row_number, 'for', key, flush=True)
+    return [
+        1000 * (right - left)
+        for left, right in [
+            (start, context_ready),
+            (context_ready, article_ready),
+            (start, article_ready),
+            (start, closed),
+        ]
+    ]
 
 
 def verify_all(page, expected):
@@ -142,7 +160,43 @@ def verify_all(page, expected):
     assert seen == set(expected)
 
 
-def pages(page, expected, kind, count, fan, visit=False):
+class OriginalVisits:
+    """Controller-side timing includes response, independent checks and DOM work."""
+
+    def __init__(self, page):
+        self.page = page
+        self.session = page.context.new_cdp_session(page)
+        self.session.send('Performance.enable')
+        self.rows = []
+        self.memory(True)
+
+    def memory(self, collect):
+        if collect:
+            self.session.send('HeapProfiler.collectGarbage')
+            self.session.send('HeapProfiler.collectGarbage')
+        metrics = self.session.send('Performance.getMetrics')['metrics']
+        live = {
+            r['name']: int(r['value'])
+            for r in metrics
+            if r['name'] in ('JSHeapUsedSize', 'Nodes', 'JSEventListeners')
+        }
+        assert len(live) == 3
+        print(json.dumps(dict(visited=len(self.rows), collected=collect, **live)), flush=True)
+
+    def report(self, expected, peak):
+        assert len(self.rows) == len(expected)
+        self.memory(True)
+        summary = {
+            k: [median(v), p95(v), max(v)]
+            for k, v in zip(
+                ('context', 'original', 'present', 'close'), zip(*self.rows, strict=True), strict=True
+            )
+        }
+        print(json.dumps(dict(originals=len(self.rows), ms=summary, **peak.results())), flush=True)
+        self.session.detach()
+
+
+def pages(page, expected, kind, count, fan, visit=None):
     seen = set()
     refs = set()
     for n in range(1, (count + 49) // 50 + 1):
@@ -174,7 +228,7 @@ def pages(page, expected, kind, count, fan, visit=False):
             # The native aggregate authority is intentionally bounded. Open
             # the current observation through the visible drawer each time.
             for row in rows:
-                check_record(page, str(row['id']), expected)
+                visit.rows.append(check_record(page, str(row['id']), expected))
                 assert page.evaluate(
                     'p=>ledgerLab.current?.page===p && state.ctx?.closed && state.ctx?.phase==="closed"', n
                 )
@@ -183,6 +237,8 @@ def pages(page, expected, kind, count, fan, visit=False):
             ]
         elif kind == 'observations' and (n == 1 or n == (count + 49) // 50):
             check_record(page, str(rows[-1]['id']), expected)
+        if visit:
+            visit.memory(False)
         print(kind, n, 'complete', len(seen), flush=True)
     assert seen == set(expected)
     if kind == 'events':
@@ -235,7 +291,55 @@ def follow_incidence(page, expected, count):
     print('source-backed incident relationships', len(directed), 'complete', len(covered), flush=True)
 
 
-def removal_history(page, expected, events, fan):
+def open_remove_menu(page, trigger, align):
+    """Observe the native menu without intercepting clicks, focus or scroll."""
+    trigger.evaluate("""button=>{
+      const panel=document.querySelector('#drawerBody'),menu=document.querySelector('#edgeMenu');
+      const events=[],started=performance.now(),scope=new AbortController();
+      function note(what,element) {
+        const r=button.getBoundingClientRect();
+        events.push([Math.round(performance.now()-started),what,
+          element?.id||element?.tagName||'-',Math.round(r.top),Math.round(r.right),
+          panel.scrollTop,document.querySelector('#edgeTableScroll')?.scrollTop,
+          menu.hidden,button.getAttribute('aria-expanded')]);
+      }
+      for(const kind of ['pointerdown','click','focusin','scroll','resize'])
+        window.addEventListener(kind,e=>note(kind,e.target),
+          {passive:true,capture:true,signal:scope.signal});
+      const observer=new MutationObserver(records=>{
+        for (const change of records) note('hidden from '+change.oldValue,menu);
+      });
+      observer.observe(menu,{attributeFilter:['hidden'],attributeOldValue:true});
+      note('before',button);
+      window.sourceMenuResult=()=>{
+        scope.abort();observer.disconnect();note('after',document.activeElement);
+        const active=edgeWorkspace?.menu;
+        return {events,hidden:menu.hidden,focus:document.activeElement?.id,
+          bound:edgeWorkspaceIsCurrent(edgeWorkspace),phase:edgeWorkspace?.phase,
+          expected:button.dataset.id,actual:String(active?.row.id),same:active?.trigger===button};
+      };
+    }""")
+    if align:
+        # A trusted pointer can target a previously clipped row only after
+        # scrolling it into view. The app closes menus when the drawer scrolls.
+        trigger.scroll_into_view_if_needed()
+        page.evaluate(
+            "()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))"
+        )
+    trigger.click()
+    state = page.evaluate("""async()=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const result=window.sourceMenuResult();
+      delete window.sourceMenuResult;
+      return result;
+    }""")
+    print('source menu', 'aligned' if align else 'ordinary', state, flush=True)
+    if not state['hidden']:
+        assert state['actual'] == state['expected'] and state['same'] and state['bound'], state
+        assert state['phase'] == 'ready' and state['focus'] == 'edgeRemove', state
+
+
+def removal_history(page, expected, events, fan, align):
     """Exercise the native later-page menu and editor history on a paired event."""
     from interaction_lab import idle
 
@@ -300,7 +404,7 @@ def removal_history(page, expected, events, fan):
             lambda r: r.url.endswith('/api/track/state') and r.request.method == 'PUT'
         ) as pending:
             if action == 'remove':
-                item.locator('.edge-more').click()
+                open_remove_menu(page, item.locator('.edge-more'), align)
                 page.locator('#edgeRemove').click()
             else:
                 assert page.evaluate(f'FundsCanvasEditor.history.{action}()') is True
@@ -410,11 +514,17 @@ def run(args):
                 page.click('#ctxClose')
                 print('complete aggregate edge review', len(expected), flush=True)
             pages(page, expected, 'events', args.events, args.fan)
-            pages(page, expected, 'observations', len(expected), args.fan, args.visit_originals)
+            if args.visit_originals:
+                visits = OriginalVisits(page)
+                with Peak() as peak:
+                    pages(page, expected, 'observations', len(expected), args.fan, visits)
+                visits.report(expected, peak)
+            else:
+                pages(page, expected, 'observations', len(expected), args.fan)
             if args.fan:
                 follow_incidence(page, expected, args.events)
             if args.history:
-                removal_history(page, expected, args.events, args.fan)
+                removal_history(page, expected, args.events, args.fan, args.align_menu)
             assert not errors, errors
             browser.close()
     finally:
@@ -435,6 +545,11 @@ if __name__ == '__main__':
         '--history',
         action='store_true',
         help='remove a paired event through its menu and travel through membership history',
+    )
+    cli.add_argument(
+        '--align-menu',
+        action='store_true',
+        help='Scroll the intended native action into view before clicking',
     )
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--wasm', type=Path, required=True)

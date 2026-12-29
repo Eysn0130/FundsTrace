@@ -63,7 +63,7 @@ python -B "$R/source_lab.py" --wasm "$W" --fan
 python -B "$R/source_lab.py" --wasm "$W" --events 501 --all-originals
 python -B "$R/source_lab.py" --wasm "$W" --events 513
 python -B "$R/source_lab.py" --wasm "$W" --events 5 --history --visit-originals
-python -B "$R/source_lab.py" --wasm "$W" --events 5 --fan --history --visit-originals
+python -B "$R/source_lab.py" --wasm "$W" --events 5 --fan --history --visit-originals --align-menu
 python -B "$R/source_lab.py" --wasm "$W" --events 51 --history
 python -B "$R/source_lab.py" --wasm "$W" --events 501 --history
 python -B "$R/precision_lab.py" --wasm "$W"
@@ -164,6 +164,8 @@ With `--relations`, the interruption test also covers the account's directed rel
 Add `--history` to the source test with at least two synthetic pairs to remove one displayed event using the native row menu. On one large relationship this targets the last event on the last page. In fan mode it targets the final link in the node list. The test derives the pair from the source event reference, verifies both sides of each real compare-and-set and checks the receipt, every live edge ID, totals, graph publication, camera and geometry across removal, undo, redo and undo. The source observations must remain readable. `--fan` also checks the provenance of each grouping and reopens both original rows of the last relationship.
 
 For the source import test, `--all-originals` uses the current aggregate review to read every original in sequence from the server, then verifies archive, member path, source row and every column in order. Use one relationship with at most 512 paired events. The separate 513-event check exercises the server limit and the individual pages without requesting a partial aggregate. The exhaustive run can take a long time.
+
+For history trials `--align-menu` positions the final More control in view and waits two animation-frame callbacks before the normal button click. The harness observes scroll, focus, pointer, menu state and bound ID. Timings with `--visit-originals` include real context and record reads, the DOM assertions, two frame callbacks and a return to the original drawer. It also samples Chromium and runner RSS during the observation pages. See [the interaction evidence](INTERACTION.md).
 
 Use `--visit-originals` to open the context of **every** observation through its drawer button and request the original with the native review control. This path works without a whole-edge aggregate. It compares the returned archive, member, row and ordered cells with the fixture. It separately reads the rendered heading and each term and value in order. It closes the context and checks the original page and row order before continuing. Each visit makes multiple service calls. Use small counts for a first check, then use `--events 501 --fan` for all 1002 observations on 501 directed links.
 
