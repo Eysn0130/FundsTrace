@@ -203,3 +203,22 @@ cmp "$DEST/first/build/target/release/ft25-runtime" "$DEST/repeat/build/target/r
 ```
 
 This resolves byte identity for this specific offline build. It leaves both the original 1.97.0 mismatch and running binaries untouched. Use the exact verified artifact only for any later eligible pinned experiment. Timing, delivery, correctness, adoption and production remain separate gates.
+
+### Reference dispatch readback · no deployment approval
+
+Cloud 2 at `37b7d0159271bc75d004e15be00cf6f5ffc36570` checked [Cloud 5's handoff](https://github.com/Eysn0130/FundsTrace/blob/9e08472a3ef4fde3678d97d568b40ffef2abcd27/research/cloud_ai_runtime/DSH_RUNTIME.md), [reference AB](https://github.com/Eysn0130/FundsTrace/blob/9e08472a3ef4fde3678d97d568b40ffef2abcd27/research/cloud_ai_runtime/evidence/ft25_reference_ab.json) and [reference BA](https://github.com/Eysn0130/FundsTrace/blob/9e08472a3ef4fde3678d97d568b40ffef2abcd27/research/cloud_ai_runtime/evidence/ft25_reference_ba.json) at `9e08472a3ef4fde3678d97d568b40ffef2abcd27`. INTEROP.md and KNOWLEDGE.md match the prior pins. Both receipts use synthetic order-local aliases. Their equality relations, provider roles and placement match the sends. The first-answer hashes match in all 12 comparisons. Cloud 2 observed no new process on the peer.
+
+|Order|Domain|Registered → reference paired seconds|Chats / deliveries|Matching tool names / arguments / results|Decision|
+|---|---|---:|---:|---:|---|
+|AB|Same payment|510.53 → 475.41|7 / 5|5 / 3 / 1|Stream rejected|
+|BA|Same payment|522.19 → 503.85|7 / 5|5 / 3 / 1|Stream rejected|
+|AB|Tracing|645.50 → 650.69|10 / 8|8 / 4 / 2|Terminal matched, vote unmeasured|
+|BA|Tracing|623.87 → 625.23|10 / 8|8 / 4 / 2|Terminal matched, proof failed|
+
+Every comparison used the same order and exact input. First seven sends identical to the archived prefix in all four cases. Zero duplicate request/result digests within any one tool sequence. A shared tool name does not prove identical work. Opaque call identifiers differed on every comparison. Digest differences alone cannot determine whether the content was substantively different. Only the window reached a direct source read. No dispatched reference has verified a financial decision or earned adoption. Shorter issuer runs ended with rejected replies. The peer had no selected runtime at this pin. Keep the fresh comparison separate.
+
+Use the two linked reference JSONs as `REF_AB`, `REF_BA` and the unchanged registered controls above. Full hashes and separate gate reasons are in the [public observations](reference_readback.json).
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.peer_reference "$REF_AB" "$REF_BA" "$AB" "$BA"
+```
