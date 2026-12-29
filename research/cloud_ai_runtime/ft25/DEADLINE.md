@@ -214,3 +214,29 @@ independent source check and both M79 response identities reproduced
 before any V8 collection. The V8
 clock fixtures are simulated. Only the separately pinned physical
 measurements can establish actual notification or cleanup cost.
+
+## Reproduced observer release
+
+The [build receipt](../evidence/ft25_deadline_build.json) pins the
+33 source files, all 24 external dependencies, Rust 1.91.1, target,
+flags, normalized roots and build steps. Both private builds passed
+formatting, Clippy with warnings denied and all 12 tests each. Build
+times alone were 36.019 s and 34.323 s. Both ELF files and the staged
+copy matched byte for byte at 1,176,376 bytes. Local inspection
+also checked the six separate source, registry and output roots.
+Use only this release for the registered V8 experiment.
+
+```sh
+revision=316fc84f224d33fc8edf84c03d3f2379a5d0fad9
+receipt_sha256=3ffbff2209a7a1d741d2d1ce6bae3a61fc6e50f47f4b89b1cdbbcb24b5088de1
+approved=588a28a63cac9b3e5b0dbbf93d1a5818ab200b4495a35c108d2c145d5f5ef45d
+file="$P/evidence/ft25_deadline_build.json"
+python3 -B "$P/ft25/deadline_build.py" verify "$revision" "$file" "$receipt_sha256"
+```
+
+Append `"$R" first` to verify both local builds and the staged
+copy. Confirm that the reported executable identity equals
+`approved`. The release readback covers the monitor only. The M22
+identity stays fixed. Later the launcher must separately verify both
+live roles on the same real paired supervisor. Use the actual
+collection checkout for the subsequent position and timing readback.

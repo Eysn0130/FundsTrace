@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M89 Pin V8 release and preserve the M22 pilot
+Verified parent 6064e5bd39dc50ad8a30eb3f3afb5b0809904801.
+V8 316fc84f224d33fc8edf84c03d3f2379a5d0fad9, 12 tests per clean build.
+Both and staged copy match. See ft25/DEADLINE.md for executable and
+receipt digests. Peer 794c68d6b35bbc239f5a1b55781a86bdb334de7f.
+Only panel-dev active, eight positions on M22 45d5ddae4, no failures
+so far. Wait for all eight pins, then reveal and check via RUN.md.
+Retain any partial arm without replacement. Publish only the safe
+pilot summary. Next publish and verify fresh commitment BEFORE blind
+collection, keep results closed until all 80 pins. Then V6, V7, V8.
+Preserve prior Git 401, pressure, timeouts, mixed denials, bounded cuts,
+CLI and blind misses. No physical hardware or adoption qualification.
+
 ### M88 Close the M22 six-position 2+1 comparison
 Verified parent 2b97111114ddeb29fab5846faf4e889fa36a19ca.
 Paired native legs overlapped. Both answer stages matched in all
