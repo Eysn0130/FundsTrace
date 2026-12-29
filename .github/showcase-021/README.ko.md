@@ -29,6 +29,10 @@
 
 예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Canvas의 카드 아홉 장과 연결선 여덟 개로 초안의 차액과 요율 근거, 입금 두 건을 검토 의견에 연결했습니다." width="1200"></a></p>
+
+<p align="center"><sub>검토서와 보드, 슬라이드 세 장 미리 보기<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## Wiki 인용에서 원문까지
@@ -109,13 +113,26 @@
 
 </details>
 
-## 자금이 갈라지고 모이는 지점
+## 돈을 받은 두 계좌는 어디에 송금했을까요?
 
-화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.
+FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 모두 FT-8603에 돈을 보냈습니다. 16행은 3,340.96위안, 18행은 4,240.27위안입니다.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="계좌 A가 B와 C에 각각 이체하고, B와 C는 각각 D에 이체합니다. 화살표는 지급 방향만 나타냅니다."></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="가운데 FT-8603의 왼쪽에 각각 3,340.96위안과 4,240.27위안을 받은 화살표가 있습니다. 오른쪽은 별도의 송금입니다." width="1200"></a></p>
 
-<p align="center"><sub>지급 방향 도식 · 분기와 합류</sub></p>
+<p align="center"><sub>운송비 관계도에서 계좌를 차례로 다섯 번 더블 클릭합니다. 두 번은 화살표를 따라서, 두 번은 거슬러 FT-3917로 돌아옵니다.<br><a href="assets/meeting.mp4?raw=1">다섯 번의 더블 클릭 보기 · 26초</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">원본 크기로 보기</a></sub></p>
+
+<details>
+<summary>화살표 네 개를 명세서와 대조하기</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/fork-dark.svg"><img src="assets/figures/ko/fork.svg" width="596" alt="위안 기준 지급 관계도입니다. FT-3917에서 FT-8046으로 14,291.65, FT-9381로 5,100.10을 보냈습니다. 두 계좌는 FT-8603에 각각 3,340.96과 4,240.27을 송금했습니다."></picture></p>
+
+<p align="center"><sub>운송비 명세서에서 추린 네 쌍의 거래 관계입니다. 단위는 위안이며 금색 원은 공통 수취인입니다.</sub></p>
+
+나머지 세 계좌에서 보기 &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다.
 
 시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.
 
@@ -123,7 +140,7 @@
 
 <p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/dates.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">화면 녹화 보기</a></sub></p>
 
-경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
+경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
 
 캔버스마다 계좌를 묶고 메모를 추가하며 배치를 저장할 수 있습니다. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 

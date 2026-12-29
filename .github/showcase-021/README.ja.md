@@ -29,6 +29,10 @@
 
 サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Canvas のボード。9 枚のカードと 8 本の線が、初稿の差額、運賃の根拠、入金 2 件と照合結果を結んでいます。" width="1200"></a></p>
+
+<p align="center"><sub>報告書、ボード、スライド 3 枚を確認<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## Wiki の引用から原文へ
@@ -109,13 +113,26 @@
 
 </details>
 
-## 資金の分岐と合流をたどる
+## 2 つの口座に共通する振込先は？
 
-矢印をたどって振込先の分岐を、逆にたどって入金元を調べます。複数の経路から入金を受けた口座も探せます。
+FT-3917 から入金のあった FT-8046 と FT-9381 は、どちらも後日 FT-8603 に振り込んでいます。16 行目は 3,340.96 元、18 行目は 4,240.27 元です。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="口座 A から B と C に、B と C からそれぞれ D に支払いがある例。矢印は支払いの向きだけを表します。"></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="中央は FT-8603。左から 3,340.96 元と 4,240.27 元の入金があり、右へ別の送金が出ています。" width="1200"></a></p>
 
-<p align="center"><sub>支払いの向きを示す図 · 分岐と合流</sub></p>
+<p align="center"><sub>運賃の取引図で口座を 5 回続けてダブルクリック。矢印に沿って 2 回移動し、今度は逆にたどって FT-3917 に戻ります。<br><a href="assets/meeting.mp4?raw=1">5 回のダブルクリックを見る（26 秒）</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">原寸で見る</a></sub></p>
+
+<details>
+<summary>4 本の矢印を明細と照合</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/fork-dark.svg"><img src="assets/figures/ja/fork.svg" width="596" alt="送金関係の図。FT-3917 から FT-8046 に 14,291.65 元、FT-9381 に 5,100.10 元。両口座から FT-8603 にそれぞれ 3,340.96 元と 4,240.27 元が支払われました。"></picture></p>
+
+<p align="center"><sub>運賃の明細から抜き出した 4 組の送金関係。単位は人民元。金色の輪は共通の振込先です。</sub></p>
+
+ほかの 3 口座から見る &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。
 
 時系列で再生すると振込の前後関係がわかります。出発点に戻る経路は循環検出で探せます。
 
@@ -123,7 +140,7 @@
 
 <p align="center"><sub>取引時刻の順に再生して、どの関係が先に現れたかを確認します。<br><a href="assets/dates.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作を見る</a></sub></p>
 
-経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。
+経路と循環の探索には対象範囲、経由数、結果件数の上限があります。
 
 キャンバスごとに口座をまとめ、注釈を付け、配置を保存できます。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 

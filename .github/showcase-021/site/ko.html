@@ -44,10 +44,17 @@
 <div class="point"><h2>청구서 초안에는 왜 320위안이 더 적혀 있었을까요?</h2><p>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 찾은 8행과 11행의 합계는 14,291.65위안인데 초안에는 14,611.65위안이 적혀 있습니다.</p><a class="onward" data-start="agent" href="#agent">세 번의 문답 보기 · 42초</a></div></section>
 
 <section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">원본 명세서</div><h2>운임 지급 내역 두 건 대조하기</h2><p>야간 운행 두 건 모두 운임에 상하차비가 포함돼 있었습니다. 초안에서 건당 160위안씩 더해진 320위안을 빼면 최종 청구액과 지급액이 일치합니다.</p><a class="subtle" href="../assets/original.webp">원본 행 대조</a></div><figure class="sum"><figcaption>지급 총액 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8행</dt><dd>12,430.86</dd></div><div><dt>11행</dt><dd>1,860.79</dd></div></dl></figure>
-<div class="bundle"><div class="documents" role="group" aria-label="샘플 다운로드"><a download href="../samples/北仓运费.csv"><span>거래 22건(CSV)</span></a><a download href="../samples/review.docx"><span>검토 의견서(Word)</span></a><a download href="../samples/review.canvas"><span>대조 근거(Canvas)</span></a><a download href="../samples/briefing.pptx"><span>슬라이드 3장(PPT)</span></a></div><p>예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.</p></div></div></section>
+<div class="bundle"><div class="documents" role="group" aria-label="샘플 다운로드"><a download href="../samples/北仓运费.csv"><span>거래 22건(CSV)</span></a><a download href="../samples/review.docx"><span>검토 의견서(Word)</span></a><a download href="../samples/review.canvas"><span>대조 근거(Canvas)</span></a><a download href="../samples/briefing.pptx"><span>슬라이드 3장(PPT)</span></a></div><p>예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.</p><details class="pages" id="sheets">
+<summary>검토서와 보드, 슬라이드 세 장 미리 보기</summary>
+<div class="documents-proof"><figure><a href="../assets/sheets/review.webp"><img src="../assets/sheets/review.webp" alt="요율과 배차 전표 두 장, 입금 두 건을 정리한 한 페이지 분량의 Word 검토서입니다. 최종 청구액은 14,291.65위안입니다." width="1158" loading="lazy" decoding="async" height="1638"></a><figcaption>Word</figcaption></figure>
+<figure><a href="../assets/sheets/canvas.webp"><img src="../assets/sheets/canvas.webp" alt="Canvas의 카드 아홉 장과 연결선 여덟 개로 초안의 차액과 요율 근거, 입금 두 건을 검토 의견에 연결했습니다." width="2816" loading="lazy" decoding="async" height="1584"></a><figcaption>Canvas</figcaption></figure>
+<figure><a href="../assets/sheets/rate.webp"><img src="../assets/sheets/rate.webp" alt="슬라이드 1. 전체 20회 중 야간 운행은 두 번입니다. 상하차비 320위안이 차감되었습니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 1</figcaption></figure>
+<figure><a href="../assets/sheets/dispatch.webp"><img src="../assets/sheets/dispatch.webp" alt="슬라이드 2. 4월 22일 22시 18분과 27일 22시 43분에 출발해 모두 야간 요금이 적용됩니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 2</figcaption></figure>
+<figure><a href="../assets/sheets/paid.webp"><img src="../assets/sheets/paid.webp" alt="슬라이드 3. 8행과 11행의 합은 14,291.65위안으로 최종 명세서와 일치합니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 3</figcaption></figure></div>
+</details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>실제 작업 화면</h2><p>모든 영상은 소리가 없습니다. 기능 시연에는 가상 데이터를 사용했으며 일부 장면을 편집하거나 재생 속도를 조정했습니다.</p></div>
-<div class="chooser" aria-label="실제 작업 화면"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a><a id="tab-export" href="#export">내보내기</a></div>
+<div class="chooser" aria-label="실제 작업 화면"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a><a id="tab-meeting" href="#meeting">공통 수취인</a><a id="tab-export" href="#export">내보내기</a></div>
 <section id="agent" class="module">
 <h3 id="title-agent">그래프 옆에서 Agent에 질문하기</h3>
 <div class="viewer" id="watch-agent">
@@ -160,6 +167,33 @@
 </details>
 </div>
 </section>
+<section id="meeting" class="module">
+<h3 id="title-meeting">돈을 받은 두 계좌는 어디에 송금했을까요?</h3>
+<div class="viewer" id="watch-meeting">
+<video width="1920" height="1080" src="../assets/meeting.mp4" poster="../assets/warehouse-centre.webp" controls playsinline preload="none" aria-labelledby="title-meeting" aria-describedby="basis-meeting">
+  <track kind="captions" src="tracks/ko/meeting.vtt" srclang="ko" label="한국어">
+  <a href="../assets/meeting.mp4">다섯 번의 더블 클릭 보기 · 26초</a>
+</video>
+<div class="legend"><span id="basis-meeting">운송비 관계도에서 계좌를 차례로 다섯 번 더블 클릭합니다. 두 번은 화살표를 따라서, 두 번은 거슬러 FT-3917로 돌아옵니다.</span>
+<div class="resource"><time datetime="PT26S">0:26</time> <a href="../assets/warehouse-centre.webp">원본 크기의 정지 화면</a> <a href="../assets/meeting.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 3.917" data-cue="가상 계좌 16개 중&#10;FT-3917을 더블 클릭합니다."><time datetime="PT0S">00:00</time> <span>운송비 그래프에 가상 계좌 16개와 방향을 구분한 거래 관계 17개가 보입니다. FT-3917을 더블 클릭합니다.</span></li>
+  <li data-range="3.917 8.042" data-cue="FT-8046과 FT-9381이 모두&#10;송금한 계좌는 어디일까요?"><time datetime="PT3.917S">00:03</time> <span>선택한 계좌와 직접 거래한 계좌 다섯 개가 남습니다. FT-3917은 FT-8046에 14,291.65위안, FT-9381에 5,100.10위안을 보냈습니다. FT-8046을 더블 클릭합니다.</span></li>
+  <li data-range="8.042 12.542" data-cue="FT-8046에서 FT-8603으로&#10;3,340.96위안이 이체됐습니다."><time datetime="PT8.042S">00:08</time> <span>FT-8046을 중심으로 네 계좌가 보입니다. 16행에서 5월 9일 FT-8603으로 보낸 3,340.96위안을 확인하고 FT-8603을 더블 클릭합니다.</span></li>
+  <li data-range="12.542 17.708" data-cue="FT-8603은 FT-9381에서도&#10;4,240.27위안을 받았습니다."><time datetime="PT12.542S">00:12</time> <span>FT-8603으로 들어오는 화살표가 왼쪽에 두 개 있습니다. 다른 하나는 FT-9381에서 보낸 돈입니다. 18행을 보면 5월 11일에 4,240.27위안이 들어왔습니다.</span></li>
+  <li data-range="17.708 23.125" data-cue="화살표를 거슬러 FT-9381,&#10;FT-3917 순으로 돌아갑니다."><time datetime="PT17.708S">00:17</time> <span>화살표를 거슬러 FT-9381을 더블 클릭하면 계좌 다섯 개가 보입니다. 왼쪽 위 FT-3917에서도 이 계좌에 송금했습니다. FT-3917을 다시 더블 클릭합니다.</span></li>
+  <li data-range="23.125 26" data-cue="같은 돈이 이동했다고 볼 근거는 부족합니다."><time datetime="PT23.125S">00:23</time> <span>처음의 여섯 계좌가 보입니다. 두 계좌 모두 FT-8603으로 송금했지만, 그 돈이 FT-3917에서 받은 돈인지는 이 경로만으로 알 수 없습니다.</span></li>
+</ol>
+<a href="tracks/ko/meeting.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 모두 FT-8603에 돈을 보냈습니다. 16행은 3,340.96위안, 18행은 4,240.27위안입니다.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ko/fork-dark.svg"><img src="../assets/figures/ko/fork.svg" width="590" alt="위안 기준 지급 관계도입니다. FT-3917에서 FT-8046으로 14,291.65, FT-9381로 5,100.10을 보냈습니다. 두 계좌는 FT-8603에 각각 3,340.96과 4,240.27을 송금했습니다." loading="lazy"></picture></figure><p>운송비 명세서에서 추린 네 쌍의 거래 관계입니다. 단위는 위안이며 금색 원은 공통 수취인입니다.</p><p>경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다.</p><h4>나머지 세 계좌에서 보기</h4><div class="links"><a href="../assets/warehouse-origin.webp">FT-3917</a> <a href="../assets/warehouse-in.webp">FT-8046</a> <a href="../assets/warehouse-out.webp">FT-9381</a></div></div>
+</details>
+</div>
+</section>
 <section id="export" class="module">
 <h3 id="title-export">형식에 따라 달라지는 내보내기 범위</h3>
 <div class="viewer" id="watch-export">
@@ -196,8 +230,8 @@
 <div class="detail-body"><p>Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.</p><p>모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.</p><p>가져오기와 추적에는 모델이 필요 없습니다. 로컬 추론용 모델은 별도로 내려받거나 오프라인으로 가져올 수 있습니다.</p><p>내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">사건 조회 권한</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent 권한</a> <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a></div></div>
 </details>
 <details class="">
-<summary>자금이 갈라지고 모이는 지점</summary>
-<div class="detail-body"><p>화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="계좌 A가 B와 C에 각각 이체하고, B와 C는 각각 D에 이체합니다. 화살표는 지급 방향만 나타냅니다." loading="lazy"></picture></figure><p>시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.</p><p>경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.</p><div class="links"><a href="../assets/chronology.webp">화면 녹화 보기</a> <a href="../assets/dates.webp">원본 크기의 정지 화면</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">작업 공간 안내</a></div></div>
+<summary>어떤 송금이 먼저였을까요?</summary>
+<div class="detail-body"><p>시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.</p><p>경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.</p><div class="links"><a href="../assets/chronology.webp">화면 녹화 보기</a> <a href="../assets/dates.webp">원본 크기의 정지 화면</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">작업 공간 안내</a></div></div>
 </details>
 <details class="">
 <summary>두 거래 명세서에 기록된 한 건의 이체</summary>

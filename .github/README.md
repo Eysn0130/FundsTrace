@@ -29,6 +29,10 @@
 
 中文合成样张。复核意见、白板和幻灯片按同一份账单预先编制。
 
+<p align="center"><a href="showcase-021/assets/sheets/canvas.webp"><img src="showcase-021/assets/sheets/canvas.webp" alt="Canvas 白板。九张卡片、八条连线，把初稿差额、计价依据和两笔付款连到复核意见。" width="1200"></a></p>
+
+<p align="center"><sub>翻看复核意见、白板与三页简报<br><a href="showcase-021/assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## 读完 Wiki，回到原文
@@ -109,13 +113,26 @@
 
 </details>
 
-## 沿箭头看分流与汇合
+## 两个收款方，后来都给谁付了款？
 
-沿箭头往前看分流，往回查来源，找出多条路径汇入的账户。
+岚汀食品分别向汐桥冷运和泊川包材付款。沿两条线往下查，沐岸仓储都收到了款。第 16 行记着 3,340.96 元，第 18 行是 4,240.27 元。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/branches-dark.svg"><img src="showcase-021/assets/branches.svg" width="710" alt="付款方向示意。账户 A 分别向 B 和 C 转账，B 和 C 又分别向 D 转账。箭头只表示付款方向。"></picture></p>
+<p align="center"><a href="showcase-021/assets/meeting.mp4?raw=1"><img src="showcase-021/assets/warehouse-centre.webp" alt="沐岸仓储在图中央，左侧汐桥冷运和泊川包材分别汇入 3,340.96 元和 4,240.27 元，右侧另有支出。" width="1200"></a></p>
 
-<p align="center"><sub>付款方向示意 · 分流与汇合</sub></p>
+<p align="center"><sub>在北仓图上连续双击五次，沿着付款方向看两次，再逆着箭头回到岚汀食品。<br><a href="showcase-021/assets/meeting.mp4?raw=1">看五次双击 · 26 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/warehouse-centre.webp?raw=1">查看原图</a></sub></p>
+
+<details>
+<summary>用账单复核这四条连线</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/fork-dark.svg"><img src="showcase-021/assets/figures/zh-CN/fork.svg" width="596" alt="付款关系示意，金额为人民币元。FT-3917 付给 FT-8046 共 14,291.65，付给 FT-9381 共 5,100.10。两户分别向 FT-8603 支付 3,340.96 和 4,240.27。"></picture></p>
+
+<p align="center"><sub>北仓账单中的四组收付款，单位为人民币元。金圈标出共同收款方。</sub></p>
+
+从三个账户分别查看 &nbsp; <a href="showcase-021/assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="showcase-021/assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="showcase-021/assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+路径相连不代表流转的是同一笔钱，也不能据此判断资金性质。
 
 按时间回放，核对转账的先后顺序。用环路检测找出回到起点的路径。
 
@@ -123,7 +140,7 @@
 
 <p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/dates.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/chronology.webp?raw=1">操作录像</a></sub></p>
 
-路径相连不代表流转的是同一笔钱，也不能据此判断资金性质。路径和环路的结果受搜索范围、跳数和结果上限约束。
+路径和环路的结果受搜索范围、跳数和结果上限约束。
 
 每张画布都能单独整理账户、添加注释、保留布局。 <a href="../docs/workspace-guide.md">工作台指南</a>
 

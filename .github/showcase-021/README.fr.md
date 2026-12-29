@@ -29,6 +29,10 @@ Additionnez les lignes 8 et 11 du relevé. Les versements de 12 430,86 et de 1
 
 Ces exemples sont en chinois. La note, le tableau et les diapositives ont été préparés à partir du même relevé fictif.
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Sur le tableau Canvas, neuf fiches et huit liens associent l’écart, les tarifs et les deux règlements à l’avis de contrôle." width="1200"></a></p>
+
+<p align="center"><sub>Voir la note, le tableau et les trois diapositives<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## Du Wiki au document d’origine
@@ -109,13 +113,26 @@ Double-cliquez sur un compte pour ne garder que ses liens directs. Choisissez la
 
 </details>
 
-## Où les flux se séparent et se rejoignent
+## Quel compte les deux bénéficiaires ont-ils payé ?
 
-Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez le trajet pour voir d’où proviennent les versements reçus par un même compte.
+FT-3917 a payé FT-8046 et FT-9381. Ces deux comptes ont ensuite envoyé de l’argent à FT-8603. On retrouve 3 340,96 CNY à la ligne 16 et 4 240,27 CNY à la ligne 18.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="A verse des fonds à B et à C. B et C font chacun un versement à D. Les flèches indiquent uniquement le sens du paiement."></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="Au centre, FT-8603 reçoit de la gauche 3 340,96 et 4 240,27 CNY. Une autre flèche indique des paiements sortants vers la droite." width="1200"></a></p>
 
-<p align="center"><sub>Sens des paiements · Séparation et convergence des flux</sub></p>
+<p align="center"><sub>Cinq doubles-clics dans le graphe du transport. On suit deux flèches, puis on remonte les deux autres jusqu’à FT-3917.<br><a href="assets/meeting.mp4?raw=1">Voir les cinq doubles-clics · 26 s</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">Voir en grand</a></sub></p>
+
+<details>
+<summary>Vérifier les quatre flèches sur le relevé</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/fork-dark.svg"><img src="assets/figures/fr/fork.svg" width="596" alt="Schéma des paiements en CNY. FT-3917 verse 14 291,65 à FT-8046 et 5 100,10 à FT-9381. Ces comptes versent respectivement 3 340,96 et 4 240,27 à FT-8603."></picture></p>
+
+<p align="center"><sub>Quatre relations de paiement du relevé de transport, en CNY. Le cercle doré signale le bénéficiaire commun.</sub></p>
+
+Voir les trois autres comptes &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements.
 
 Rejouez les opérations dans l’ordre chronologique. La recherche de cycles repère les trajets qui reviennent au compte de départ.
 
@@ -123,7 +140,7 @@ Rejouez les opérations dans l’ordre chronologique. La recherche de cycles rep
 
 <p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/dates.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Voir l’enregistrement</a></sub></p>
 
-Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements. La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
+La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
 
 Chaque canevas garde ses propres groupes de comptes, ses notes et sa disposition. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 

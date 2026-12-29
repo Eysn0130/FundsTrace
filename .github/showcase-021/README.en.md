@@ -29,6 +29,10 @@ Add rows 8 and 11 in the statement. CNY 12,430.86 plus CNY 1,860.79 matches the 
 
 These samples are in Chinese. We prepared the review, board and slides from the same synthetic statement.
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Nine cards and eight links on the Canvas board connect the discrepancy, rates and two payments to the review." width="1200"></a></p>
+
+<p align="center"><sub>Preview the memo, board and three slides<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## From a Wiki citation to the original
@@ -109,13 +113,26 @@ Double-click an account to show just its direct connections. Switch to a layered
 
 </details>
 
-## Where payments split and converge
+## Who did both recipients pay?
 
-Follow outgoing payments to see where a path branches. Trace incoming payments to find accounts that receive transfers along several routes.
+FT-3917 paid FT-8046 and FT-9381. Both went on to pay FT-8603. Row 16 shows CNY 3,340.96 and row 18 shows CNY 4,240.27.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="Account A pays B and C. B and C each pay D. Arrows show payment direction only."></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="The graph centres on FT-8603. Two arrows from the left show payments of CNY 3,340.96 and CNY 4,240.27. A separate arrow on the right shows outgoing payments." width="1200"></a></p>
 
-<p align="center"><sub>Payment directions · Branching and convergence</sub></p>
+<p align="center"><sub>Five double-clicks in the freight graph. Follow the arrows twice, then work back to FT-3917 against the direction of payment.<br><a href="assets/meeting.mp4?raw=1">Watch five double-clicks · 26 s</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">Full size</a></sub></p>
+
+<details>
+<summary>Check four arrows against the statement</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/fork-dark.svg"><img src="assets/figures/en/fork.svg" width="596" alt="Payment diagram in CNY. FT-3917 paid 14,291.65 to FT-8046 and 5,100.10 to FT-9381. These accounts paid 3,340.96 and 4,240.27 respectively to FT-8603."></picture></p>
+
+<p align="center"><sub>Four payment relationships in the freight statement, in CNY. The gold ring marks the common recipient.</sub></p>
+
+See the other three accounts &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+A connected path alone cannot establish that the same funds moved through every account or what the payments were for.
 
 Replay transactions in time order. A separate cycle search finds paths that return to the starting account.
 
@@ -123,7 +140,7 @@ Replay transactions in time order. A separate cycle search finds paths that retu
 
 <p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/dates.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Watch the recording</a></sub></p>
 
-A connected path alone cannot establish that the same funds moved through every account or what the payments were for. Path and cycle searches are limited by scope, hop count and a cap on results.
+Path and cycle searches are limited by scope, hop count and a cap on results.
 
 Each canvas keeps its own account groups, notes and layout. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 

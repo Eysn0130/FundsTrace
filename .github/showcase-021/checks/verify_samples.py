@@ -25,6 +25,29 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def check_network(arcs):
+    """Follow the five changes of focus in meeting.mp4. Reversing a lookup never reverses a payment."""
+    start, carrier, packaging, warehouse = "FT-3917", "FT-8046", "FT-9381", "FT-8603"
+    selected = {
+        (start, carrier): [(8, FIRST), (11, SECOND)],
+        (start, packaging): [(12, Decimal("5100.10"))],
+        (carrier, warehouse): [(16, Decimal("3340.96"))],
+        (packaging, warehouse): [(18, Decimal("4240.27"))],
+    }
+    for relation, entries in selected.items():
+        require(arcs.get(relation) == entries, f"Entries for {relation}")
+
+    def payees(account):
+        return {right for left, right in arcs if left == account}
+
+    require(payees(carrier) & payees(packaging) == {warehouse}, "Common payee")
+    focuses = [start, carrier, warehouse, packaging, start]
+    for focus, count in zip(focuses, [6, 4, 4, 5, 6]):
+        incident = {pair for pair in arcs if focus in pair}
+        neighbors = {account for pair in incident for account in pair}
+        require((len(neighbors), len(incident)) == (count, count - 1), f"Focus on {focus}")
+
+
 def check_csv():
     statement = ROOT / "北仓运费.csv"
     data = statement.read_bytes().replace(b"\r\n", b"\n")
@@ -33,7 +56,7 @@ def check_csv():
     with statement.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle))
     require(len(rows) == len({r["交易流水号"] for r in rows}) == 22, "Transaction IDs")
-    accounts, edges, matched = set(), set(), []
+    accounts, arcs, matched = set(), defaultdict(list), []
     gross = Decimal(0)
     for line, row in enumerate(rows, 2):
         require(row["币种"] == "CNY", f"Currency on row {line}")
@@ -45,13 +68,14 @@ def check_csv():
         if row["收支标志"] == "收入":
             recipient, payer = payer, recipient
         accounts.update((payer, recipient))
-        edges.add((payer, recipient))
         amount = Decimal(row["交易金额"])
+        arcs[payer, recipient].append((line, amount))
         gross += amount
         if (payer, recipient) == ("FT-3917", "FT-8046"):
             require(REFERENCE in row["摘要"], f"Reference on row {line}")
             matched.append((line, row["交易时间"], row["交易流水号"], amount))
-    require(len(accounts) == 16 and len(edges) == 17, "Network size")
+    require(len(accounts) == 16 and len(arcs) == 17, "Network size")
+    check_network(arcs)
     require(gross == Decimal("145391.19"), "Gross sum across all 22 entries")
     require(
         matched == [
@@ -131,4 +155,5 @@ if __name__ == "__main__":
     check_office("review.docx")
     check_office("briefing.pptx")
     print("Verified 22 transactions, 16 accounts and 17 directed pairs.")
+    print("Verified five graph views. Rows 16 and 18 identify the same payee, FT-8603.")
     print("Rows 8 + 11 match the Word note, Canvas board and three slides. CNY 14,291.65.")

@@ -29,6 +29,10 @@
 
 簡體中文模擬資料。複核意見、白板和投影片都依同一份帳單預先編製。
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Canvas 白板上的九張卡片與八條連線將初稿差額、計價依據和兩筆入帳連到複核意見。" width="1200"></a></p>
+
+<p align="center"><sub>翻閱複核意見、白板和三張投影片<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## 沿 Wiki 引文查回原文
@@ -109,13 +113,26 @@
 
 </details>
 
-## 沿箭頭看資金分流與匯集
+## 兩個收款方後來都付了款給誰？
 
-順著箭頭查看款項轉往何處，反向追溯來源，找出多條路徑匯入的帳戶。
+嵐汀食品分別付款給汐橋冷運和泊川包材。沿兩條線往下查，沐岸倉儲都收到了款項。第 16 列是 3,340.96 元，第 18 列是 4,240.27 元。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="付款方向示意圖。帳戶 A 分別轉帳給 B 和 C，B 和 C 又分別轉帳給 D。箭頭只表示付款方向。"></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="沐岸倉儲在圖中央，左側汐橋冷運與泊川包材分別匯入人民幣 3,340.96 元和 4,240.27 元，右側另有支出。" width="1200"></a></p>
 
-<p align="center"><sub>付款方向示意圖 · 分流與匯集</sub></p>
+<p align="center"><sub>在北倉的關係圖依序按兩下五個位置。先沿著付款方向走兩步，再逆著箭頭回到嵐汀食品。<br><a href="assets/meeting.mp4?raw=1">看五次切換 · 26 秒</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">查看原圖</a></sub></p>
+
+<details>
+<summary>用帳單查核這四條連線</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/fork-dark.svg"><img src="assets/figures/zh-TW/fork.svg" width="596" alt="收付款關係示意，單位為人民幣元。FT-3917 付給 FT-8046 共 14,291.65，付給 FT-9381 共 5,100.10。兩個帳戶分別付給 FT-8603 共 3,340.96 與 4,240.27。"></picture></p>
+
+<p align="center"><sub>北倉帳單中的四組收付款關係，單位為人民幣元。金圈標出共同收款方。</sub></p>
+
+從其他三個帳戶查看 &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+路徑相連，無法證明沿途流動的是同一筆錢，也不能據此認定款項性質。
 
 依交易時間重播，核對轉帳的先後順序。也可用迴路偵測找出回到起點的路徑。
 
@@ -123,7 +140,7 @@
 
 <p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/dates.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作錄影</a></sub></p>
 
-路徑相連，無法證明沿途流動的是同一筆錢，也不能據此認定款項性質。路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
+路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
 
 每張畫布都能分別整理帳戶、加註說明與保留配置。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 

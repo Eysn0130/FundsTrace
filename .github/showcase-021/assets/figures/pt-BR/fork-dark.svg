@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="704" viewBox="0 0 1024 704" role="img" aria-labelledby="name desc" xml:lang="pt-BR">
+<title id="name">Quatro relações de pagamento no extrato de frete, em CNY. O círculo dourado marca o destinatário em comum.</title><desc id="desc">Diagrama em CNY. A conta FT-3917 pagou 14.291,65 à FT-8046 e 5.100,10 à FT-9381. Essas duas contas pagaram 3.340,96 e 4.240,27, respectivamente, à FT-8603.</desc>
+<defs>
+  <linearGradient id="light" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#97caf2"/><stop offset="25%" stop-color="#3975bd"/><stop offset="50%" stop-color="#8abef5"/><stop offset="75%" stop-color="#d6fff2"/><stop offset="100%" stop-color="#55d1b2"/></linearGradient>
+  <radialGradient id="paper" cx="40%" cy="20%" r="84%"><stop offset="0%" stop-color="#19232f"/><stop offset="100%" stop-color="#0d121a"/></radialGradient>
+</defs>
+<rect width="1024" height="704" fill="url(#paper)"/>
+<g stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M483 112 H253 Q116 112 116 229 V282" stroke-width="8" stroke="#303f56" opacity="0.42"/><path d="M483 112 H253 Q116 112 116 229 V282" stroke-width="5" stroke="url(#light)" opacity="1"/><path d="M483 112 H253 Q116 112 116 229 V282" stroke-width="1" stroke="#ffffff" opacity="0.34"/>
+  <path d="M-16 -16 L0 0 L-16 16" transform="translate(116 282) rotate(90)" stroke="#6ee5d7" stroke-width="5"/>
+  <path d="M541 112 H771 Q908 112 908 229 V282" stroke-width="8" stroke="#303f56" opacity="0.42"/><path d="M541 112 H771 Q908 112 908 229 V282" stroke-width="5" stroke="url(#light)" opacity="1"/><path d="M541 112 H771 Q908 112 908 229 V282" stroke-width="1" stroke="#ffffff" opacity="0.34"/>
+  <path d="M-16 -16 L0 0 L-16 16" transform="translate(908 282) rotate(90)" stroke="#6ee5d7" stroke-width="5"/>
+  <path d="M116 393 V461 Q116 580 253 580 H461" stroke-width="8" stroke="#303f56" opacity="0.42"/><path d="M116 393 V461 Q116 580 253 580 H461" stroke-width="5" stroke="url(#light)" opacity="1"/><path d="M116 393 V461 Q116 580 253 580 H461" stroke-width="1" stroke="#ffffff" opacity="0.34"/>
+  <path d="M-16 -16 L0 0 L-16 16" transform="translate(461 580) rotate(0)" stroke="#6ee5d7" stroke-width="5"/>
+  <path d="M908 393 V461 Q908 580 771 580 H563" stroke-width="8" stroke="#303f56" opacity="0.42"/><path d="M908 393 V461 Q908 580 771 580 H563" stroke-width="5" stroke="url(#light)" opacity="1"/><path d="M908 393 V461 Q908 580 771 580 H563" stroke-width="1" stroke="#ffffff" opacity="0.34"/>
+  <path d="M-16 -16 L0 0 L-16 16" transform="translate(563 580) rotate(180)" stroke="#6ee5d7" stroke-width="5"/>
+  <circle cx="512" cy="112" r="18" stroke="#84beff" stroke-width="2.6" opacity="0.39"/><circle cx="512" cy="112" r="12" fill="#f7f9fc"/>
+  <circle cx="512" cy="580" r="19" stroke="#84beff" stroke-width="2.6" opacity="0.39"/><circle cx="512" cy="580" r="13" fill="#f7f9fc"/>
+  <circle cx="116" cy="338" r="18" stroke="#84beff" stroke-width="2.6" opacity="0.39"/><circle cx="116" cy="338" r="12" fill="#f7f9fc"/>
+  <circle cx="908" cy="338" r="18" stroke="#84beff" stroke-width="2.6" opacity="0.39"/><circle cx="908" cy="338" r="12" fill="#f7f9fc"/>
+  <circle cx="512" cy="580" r="26" stroke="#e9b85b" stroke-width="3.5"/>
+</g>
+<g text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Helvetica, Arial, sans-serif">
+  <text x="512" y="67" font-size="51" fill="#f7f9fc" font-weight="650">FT-3917</text>
+  <text x="512" y="666" font-size="51" fill="#f7f9fc" font-weight="650">FT-8603</text>
+  <text x="99" y="68" font-size="38" fill="#a9bdcf" font-weight="560">CNY</text>
+  <text x="302" y="355" font-size="50" fill="#f7f9fc" font-weight="650">FT-8046</text>
+  <text x="722" y="355" font-size="50" fill="#f7f9fc" font-weight="650">FT-9381</text>
+  <text x="303" y="228" font-size="50" fill="#9cc9ff" font-weight="520">14.291,65</text>
+  <text x="721" y="228" font-size="50" fill="#9cc9ff" font-weight="520">5.100,10</text>
+  <text x="303" y="481" font-size="50" fill="#6ee5d7" font-weight="520">3.340,96</text>
+  <text x="721" y="481" font-size="50" fill="#6ee5d7" font-weight="520">4.240,27</text>
+</g>
+</svg>

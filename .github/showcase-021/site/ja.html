@@ -44,10 +44,17 @@
 <div class="point"><h2>請求書の初稿で 320 元多かったのはなぜ？</h2><p>1 本の矢印が運賃の支払い 2 件を表しています。Agent が示す明細の 8 行目と 11 行目の合計は 14,291.65 元。初稿は 14,611.65 元でした。</p><a class="onward" data-start="agent" href="#agent">3 往復のやりとりを見る（42 秒）</a></div></section>
 
 <section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">元の明細</div><h2>運賃の振込 2 件を照合する</h2><p>夜間の 2 便とも荷役料は運賃に含まれていました。初稿で 1 便につき 160 元ずつ加算された計 320 元を引くと、確定額と支払額が一致します。</p><a class="subtle" href="../assets/original.webp">元の行と照合</a></div><figure class="sum"><figcaption>支払総額 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8 行目</dt><dd>12,430.86</dd></div><div><dt>11 行目</dt><dd>1,860.79</dd></div></dl></figure>
-<div class="bundle"><div class="documents" role="group" aria-label="資料をダウンロード"><a download href="../samples/北仓运费.csv"><span>取引 22 件（CSV）</span></a><a download href="../samples/review.docx"><span>照合報告書（Word）</span></a><a download href="../samples/review.canvas"><span>照合の根拠（Canvas）</span></a><a download href="../samples/briefing.pptx"><span>スライド 3 枚（PPT）</span></a></div><p>サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。</p></div></div></section>
+<div class="bundle"><div class="documents" role="group" aria-label="資料をダウンロード"><a download href="../samples/北仓运费.csv"><span>取引 22 件（CSV）</span></a><a download href="../samples/review.docx"><span>照合報告書（Word）</span></a><a download href="../samples/review.canvas"><span>照合の根拠（Canvas）</span></a><a download href="../samples/briefing.pptx"><span>スライド 3 枚（PPT）</span></a></div><p>サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。</p><details class="pages" id="sheets">
+<summary>報告書、ボード、スライド 3 枚を確認</summary>
+<div class="documents-proof"><figure><a href="../assets/sheets/review.webp"><img src="../assets/sheets/review.webp" alt="Word の報告書 1 ページ。運賃条件、配車票 2 枚、入金 2 件が並び、確定額は 14,291.65 元です。" width="1158" loading="lazy" decoding="async" height="1638"></a><figcaption>Word</figcaption></figure>
+<figure><a href="../assets/sheets/canvas.webp"><img src="../assets/sheets/canvas.webp" alt="Canvas のボード。9 枚のカードと 8 本の線が、初稿の差額、運賃の根拠、入金 2 件と照合結果を結んでいます。" width="2816" loading="lazy" decoding="async" height="1584"></a><figcaption>Canvas</figcaption></figure>
+<figure><a href="../assets/sheets/rate.webp"><img src="../assets/sheets/rate.webp" alt="スライド 1。20 便中 2 便が夜間で、荷役料は合計 320 元減額されました。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 1</figcaption></figure>
+<figure><a href="../assets/sheets/dispatch.webp"><img src="../assets/sheets/dispatch.webp" alt="スライド 2。出発は 4 月 22 日 22 時 18 分と 27 日 22 時 43 分。どちらも夜間料金の対象です。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 2</figcaption></figure>
+<figure><a href="../assets/sheets/paid.webp"><img src="../assets/sheets/paid.webp" alt="スライド 3。8 行目と 11 行目の合計は 14,291.65 元で、確定額と一致します。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 3</figcaption></figure></div>
+</details></div></div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>操作画面</h2><p>映像はすべて無音です。操作の実演には架空のデータを使用し、一部を編集したり再生速度を調整したりしています。</p></div>
-<div class="chooser" aria-label="操作画面"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">ナレッジ</a><a id="tab-trace" href="#trace">追跡</a><a id="tab-coast" href="#coast">取引図</a><a id="tab-export" href="#export">書き出し</a></div>
+<div class="chooser" aria-label="操作画面"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">ナレッジ</a><a id="tab-trace" href="#trace">追跡</a><a id="tab-coast" href="#coast">取引図</a><a id="tab-meeting" href="#meeting">共通の振込先</a><a id="tab-export" href="#export">書き出し</a></div>
 <section id="agent" class="module">
 <h3 id="title-agent">グラフの横で Agent に質問</h3>
 <div class="viewer" id="watch-agent">
@@ -160,6 +167,33 @@
 </details>
 </div>
 </section>
+<section id="meeting" class="module">
+<h3 id="title-meeting">2 つの口座に共通する振込先は？</h3>
+<div class="viewer" id="watch-meeting">
+<video width="1920" height="1080" src="../assets/meeting.mp4" poster="../assets/warehouse-centre.webp" controls playsinline preload="none" aria-labelledby="title-meeting" aria-describedby="basis-meeting">
+  <track kind="captions" src="tracks/ja/meeting.vtt" srclang="ja" label="日本語">
+  <a href="../assets/meeting.mp4">5 回のダブルクリックを見る（26 秒）</a>
+</video>
+<div class="legend"><span id="basis-meeting">運賃の取引図で口座を 5 回続けてダブルクリック。矢印に沿って 2 回移動し、今度は逆にたどって FT-3917 に戻ります。</span>
+<div class="resource"><time datetime="PT26S">0:26</time> <a href="../assets/warehouse-centre.webp">原寸の静止画</a> <a href="../assets/meeting.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 3.917" data-cue="架空の 16 口座から&#10;FT-3917 をダブルクリック。"><time datetime="PT0S">00:00</time> <span>運賃の取引図に架空の 16 口座と、向きを区別した 17 組の取引関係が表示されます。FT-3917 をダブルクリックします。</span></li>
+  <li data-range="3.917 8.042" data-cue="FT-8046 と FT-9381 はそれ&#10;ぞれどこに振り込んだ？"><time datetime="PT3.917S">00:03</time> <span>FT-3917 と直接取引のある 5 口座が残ります。FT-8046 には 14,291.65 元、FT-9381 には 5,100.10 元を送金。FT-8046 をダブルクリックします。</span></li>
+  <li data-range="8.042 12.542" data-cue="FT-8046 から FT-8603 へ 3,340.96 元。"><time datetime="PT8.042S">00:08</time> <span>FT-8046 を中心に計 4 口座が並びます。16 行目には 5 月 9 日に FT-8603 へ送金した 3,340.96 元が記載されています。FT-8603 をダブルクリックします。</span></li>
+  <li data-range="12.542 17.708" data-cue="FT-8603 には FT-9381 か&#10;らも 4,240.27 元の入金。"><time datetime="PT12.542S">00:12</time> <span>FT-8603 に向かう矢印は左から 2 本。もう一方の FT-9381 からの入金は、18 行目の 5 月 11 日、4,240.27 元です。</span></li>
+  <li data-range="17.708 23.125" data-cue="矢印を逆にたどり、&#10;FT-9381 から FT-3917 へ。"><time datetime="PT17.708S">00:17</time> <span>矢印を逆にたどって FT-9381 をダブルクリック。5 口座のうち左上の FT-3917 からも入金があります。もう一度 FT-3917 をダブルクリックします。</span></li>
+  <li data-range="23.125 26" data-cue="同じ資金が移動したとは限りません。"><time datetime="PT23.125S">00:23</time> <span>元の 6 口座に戻ります。両者が FT-8603 に送金した事実だけでは、FT-3917 から受け取った資金を送ったとは断定できません。</span></li>
+</ol>
+<a href="tracks/ja/meeting.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>FT-3917 から入金のあった FT-8046 と FT-9381 は、どちらも後日 FT-8603 に振り込んでいます。16 行目は 3,340.96 元、18 行目は 4,240.27 元です。</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ja/fork-dark.svg"><img src="../assets/figures/ja/fork.svg" width="590" alt="送金関係の図。FT-3917 から FT-8046 に 14,291.65 元、FT-9381 に 5,100.10 元。両口座から FT-8603 にそれぞれ 3,340.96 元と 4,240.27 元が支払われました。" loading="lazy"></picture></figure><p>運賃の明細から抜き出した 4 組の送金関係。単位は人民元。金色の輪は共通の振込先です。</p><p>経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。</p><h4>ほかの 3 口座から見る</h4><div class="links"><a href="../assets/warehouse-origin.webp">FT-3917</a> <a href="../assets/warehouse-in.webp">FT-8046</a> <a href="../assets/warehouse-out.webp">FT-9381</a></div></div>
+</details>
+</div>
+</section>
 <section id="export" class="module">
 <h3 id="title-export">書き出す範囲は形式によって変わります</h3>
 <div class="viewer" id="watch-export">
@@ -196,8 +230,8 @@
 <div class="detail-body"><p>Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。</p><p>照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。</p><p>取り込みと追跡にはモデルが不要です。ローカル推論用のモデルは別途ダウンロードするか、オフラインで取り込めます。</p><p>書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件照会の権限</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent の権限</a> <a href="https://fundstrace.cn/docs.html#data">データとバックアップ</a></div></div>
 </details>
 <details class="">
-<summary>資金の分岐と合流をたどる</summary>
-<div class="detail-body"><p>矢印をたどって振込先の分岐を、逆にたどって入金元を調べます。複数の経路から入金を受けた口座も探せます。</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="口座 A から B と C に、B と C からそれぞれ D に支払いがある例。矢印は支払いの向きだけを表します。" loading="lazy"></picture></figure><p>時系列で再生すると振込の前後関係がわかります。出発点に戻る経路は循環検出で探せます。</p><p>経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。</p><div class="links"><a href="../assets/chronology.webp">操作を見る</a> <a href="../assets/dates.webp">原寸の静止画</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">ワークスペースの使い方</a></div></div>
+<summary>先に振り込まれたのはどちら？</summary>
+<div class="detail-body"><p>時系列で再生すると振込の前後関係がわかります。出発点に戻る経路は循環検出で探せます。</p><p>経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。</p><div class="links"><a href="../assets/chronology.webp">操作を見る</a> <a href="../assets/dates.webp">原寸の静止画</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">ワークスペースの使い方</a></div></div>
 </details>
 <details class="">
 <summary>二つの明細に載った一つの振込</summary>

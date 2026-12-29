@@ -29,6 +29,10 @@ Some os valores das linhas 8 e 11 do extrato. Os pagamentos de 12.430,86 e 1.860
 
 Os exemplos estão em chinês. O parecer, o quadro e os slides foram preparados com base no mesmo extrato fictício.
 
+<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Nove cartões e oito conexões no Canvas ligam a diferença, a tarifa e os dois pagamentos ao parecer." width="1200"></a></p>
+
+<p align="center"><sub>Ver o parecer, o quadro e os três slides<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
+
 </details>
 
 ## Da citação na Wiki ao original
@@ -109,13 +113,26 @@ Clique duas vezes em uma conta para ver apenas as conexões diretas. Escolha a d
 
 </details>
 
-## Onde os caminhos se dividem e se encontram
+## Para quem os dois destinatários pagaram?
 
-Siga as setas para ver como os pagamentos se distribuem. No sentido inverso, localize as origens dos depósitos que chegaram à mesma conta por caminhos diferentes.
+A conta FT-3917 pagou às contas FT-8046 e FT-9381. As duas fizeram pagamentos à FT-8603 depois. A linha 16 registra 3.340,96 CNY e a linha 18, 4.240,27 CNY.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/branches-dark.svg"><img src="assets/branches.svg" width="710" alt="A conta A paga a B e C. As contas B e C fazem pagamentos a D. As setas indicam apenas o sentido dos pagamentos."></picture></p>
+<p align="center"><a href="assets/meeting.mp4?raw=1"><img src="assets/warehouse-centre.webp" alt="FT-8603 no centro do grafo. À esquerda, duas entradas de 3.340,96 e 4.240,27 CNY. À direita, outra seta indica saídas." width="1200"></a></p>
 
-<p align="center"><sub>Sentido dos pagamentos · Divisão e convergência</sub></p>
+<p align="center"><sub>Cinco cliques duplos no grafo de frete. Siga duas setas no sentido do pagamento e volte à FT-3917 pelas outras duas, no sentido contrário.<br><a href="assets/meeting.mp4?raw=1">Ver os cinco cliques duplos · 26 s</a> &nbsp;·&nbsp; <a href="assets/warehouse-centre.webp?raw=1">Ver em tamanho real</a></sub></p>
+
+<details>
+<summary>Conferir as quatro setas no extrato</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/fork-dark.svg"><img src="assets/figures/pt-BR/fork.svg" width="596" alt="Diagrama em CNY. A conta FT-3917 pagou 14.291,65 à FT-8046 e 5.100,10 à FT-9381. Essas duas contas pagaram 3.340,96 e 4.240,27, respectivamente, à FT-8603."></picture></p>
+
+<p align="center"><sub>Quatro relações de pagamento no extrato de frete, em CNY. O círculo dourado marca o destinatário em comum.</sub></p>
+
+Ver as outras três contas &nbsp; <a href="assets/warehouse-origin.webp?raw=1">FT-3917</a> &nbsp;·&nbsp; <a href="assets/warehouse-in.webp?raw=1">FT-8046</a> &nbsp;·&nbsp; <a href="assets/warehouse-out.webp?raw=1">FT-9381</a>
+
+</details>
+
+A continuidade de um caminho, por si só, não comprova que o mesmo dinheiro passou por todas as contas nem determina a natureza dos pagamentos.
 
 Reproduza as transferências em ordem cronológica. A busca por ciclos identifica caminhos que voltam à conta de partida.
 
@@ -123,7 +140,7 @@ Reproduza as transferências em ordem cronológica. A busca por ciclos identific
 
 <p align="center"><sub>Reproduza as transferências em sequência para ver quando cada conexão surgiu.<br><a href="assets/dates.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Ver gravação</a></sub></p>
 
-A continuidade de um caminho, por si só, não comprova que o mesmo dinheiro passou por todas as contas nem determina a natureza dos pagamentos. A pesquisa de caminhos e ciclos tem limites de escopo, número de saltos e quantidade de resultados.
+A pesquisa de caminhos e ciclos tem limites de escopo, número de saltos e quantidade de resultados.
 
 Cada espaço de análise mantém os próprios grupos de contas, notas e disposição. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 

@@ -62,6 +62,17 @@
 - `00:19` 按住 Ctrl 逐个选中账户，再成组拖开。
 - `00:23` 青色箭头指向翰园物流，金额为 78,473.64 元。
 
+#### 两个收款方，后来都给谁付了款？
+
+[看五次双击 · 26 秒](assets/meeting.mp4?raw=1) · [静态原图](assets/warehouse-centre.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/meeting.vtt?raw=1)
+
+- `00:00` 全图有 16 个合成账户、17 组有向关系。双击岚汀食品（FT-3917）。
+- `00:03` 画布只留岚汀和直接往来的五个账户。它付给汐桥冷运 14,291.65 元，付给泊川包材 5,100.10 元。双击汐桥。
+- `00:08` 以汐桥（FT-8046）为中心，只看四个账户。第 16 行是 5 月 9 日转给沐岸仓储的 3,340.96 元。双击沐岸。
+- `00:12` 在沐岸（FT-8603）左侧有两条入账线。另一笔来自泊川包材，5 月 11 日的 4,240.27 元在第 18 行。沿来款方向回看泊川。
+- `00:17` 双击泊川（FT-9381），画布上有五个账户。看看左上角，岚汀也给它付过款。再双击岚汀。
+- `00:23` 回到岚汀的六个账户视图。两家都向沐岸付款，无法据此认定转出的是岚汀付给它们的钱。
+
 #### 图谱和流水，导出范围有什么不同？
 
 [看导出范围 · 25 秒](assets/scope.mp4?raw=1) · [静态原图](assets/scope.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/scope.vtt?raw=1)
@@ -139,6 +150,17 @@ Does the night rate include loading? Follow the reference to the original rate s
 - `00:14` Four accounts pay this account. It pays three others.
 - `00:19` Hold Ctrl to select several accounts, then drag them together.
 - `00:23` A cyan arrow marks CNY 78,473.64 paid to 翰园物流.
+
+#### Who did both recipients pay?
+
+[Watch five double-clicks · 26 s](assets/meeting.mp4?raw=1) · [Full-size still](assets/warehouse-centre.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/meeting.vtt?raw=1)
+
+- `00:00` The freight graph starts with 16 synthetic accounts and 17 directed relationships. Double-click FT-3917.
+- `00:03` Five other accounts remain. FT-3917 paid CNY 14,291.65 to FT-8046 and CNY 5,100.10 to FT-9381. Double-click FT-8046.
+- `00:08` Four accounts surround the first payment, including FT-8046. Row 16 shows its payment of CNY 3,340.96 to FT-8603 on May 9. Double-click FT-8603.
+- `00:12` Two arrows enter FT-8603 from the left. The second comes from FT-9381. Its payment of CNY 4,240.27 on May 11 is in row 18. Trace that arrow back.
+- `00:17` Double-click FT-9381. The view now has five accounts. At the upper left, FT-3917 also paid this account. Double-click FT-3917 again.
+- `00:23` The original six accounts reappear. Both recipients paid FT-8603. The links alone cannot establish that they passed on money received from FT-3917.
 
 #### What goes into each export?
 
@@ -218,6 +240,17 @@ Does the night rate include loading? Follow the reference to the original rate s
 - `00:19` Ctrlを押しながら順に選び、まとめてドラッグします。
 - `00:23` 水色の矢印は「翰园物流」への78,473.64人民元の送金を示します。
 
+#### 2 つの口座に共通する振込先は？
+
+[5 回のダブルクリックを見る（26 秒）](assets/meeting.mp4?raw=1) · [原寸の静止画](assets/warehouse-centre.webp?raw=1) · [映像の説明 (VTT)](site/tracks/ja/meeting.vtt?raw=1)
+
+- `00:00` 運賃の取引図に架空の 16 口座と、向きを区別した 17 組の取引関係が表示されます。FT-3917 をダブルクリックします。
+- `00:03` FT-3917 と直接取引のある 5 口座が残ります。FT-8046 には 14,291.65 元、FT-9381 には 5,100.10 元を送金。FT-8046 をダブルクリックします。
+- `00:08` FT-8046 を中心に計 4 口座が並びます。16 行目には 5 月 9 日に FT-8603 へ送金した 3,340.96 元が記載されています。FT-8603 をダブルクリックします。
+- `00:12` FT-8603 に向かう矢印は左から 2 本。もう一方の FT-9381 からの入金は、18 行目の 5 月 11 日、4,240.27 元です。
+- `00:17` 矢印を逆にたどって FT-9381 をダブルクリック。5 口座のうち左上の FT-3917 からも入金があります。もう一度 FT-3917 をダブルクリックします。
+- `00:23` 元の 6 口座に戻ります。両者が FT-8603 に送金した事実だけでは、FT-3917 から受け取った資金を送ったとは断定できません。
+
 #### 書き出す範囲は形式によって変わります
 
 [出力範囲を比較する（25 秒）](assets/scope.mp4?raw=1) · [原寸の静止画](assets/scope.webp?raw=1) · [映像の説明 (VTT)](site/tracks/ja/scope.vtt?raw=1)
@@ -295,6 +328,17 @@ Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’
 - `00:14` Ce compte reçoit des paiements de quatre comptes et en règle trois autres.
 - `00:19` Maintenez Ctrl pendant la sélection, puis déplacez les comptes ensemble.
 - `00:23` La flèche cyan indique un versement de 78 473,64 CNY à 翰园物流.
+
+#### Quel compte les deux bénéficiaires ont-ils payé ?
+
+[Voir les cinq doubles-clics · 26 s](assets/meeting.mp4?raw=1) · [Image en taille réelle](assets/warehouse-centre.webp?raw=1) · [Description des images (VTT)](site/tracks/fr/meeting.vtt?raw=1)
+
+- `00:00` Le graphe du transport contient 16 comptes fictifs et 17 relations orientées. Double-cliquez sur FT-3917.
+- `00:03` Il reste ce compte et ses cinq voisins directs. FT-3917 a versé 14 291,65 CNY à FT-8046 et 5 100,10 CNY à FT-9381. Double-cliquez sur FT-8046.
+- `00:08` Quatre comptes s’affichent autour de FT-8046, lui compris. La ligne 16 indique un versement de 3 340,96 CNY à FT-8603 le 9 mai. Double-cliquez sur FT-8603.
+- `00:12` Deux flèches arrivent à gauche de FT-8603. L’autre versement vient de FT-9381. La ligne 18 indique 4 240,27 CNY le 11 mai. Remontez cette flèche.
+- `00:17` Double-cliquez sur FT-9381. Il reste cinq comptes. En haut à gauche, FT-3917 a aussi payé ce compte. Double-cliquez à nouveau sur FT-3917.
+- `00:23` Les six comptes de départ réapparaissent. Les deux bénéficiaires ont payé FT-8603, mais on ne peut pas en déduire qu’ils lui ont reversé les fonds reçus de FT-3917.
 
 #### Que contient chaque export ?
 
@@ -374,6 +418,17 @@ Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’
 - `00:19` Удерживая Ctrl, выберите несколько счетов и перетащите их вместе.
 - `00:23` Голубая стрелка отмечает платёж 78 473,64 CNY в адрес 翰园物流.
 
+#### Кому заплатили оба получателя?
+
+[Пять двойных щелчков · 26 с](assets/meeting.mp4?raw=1) · [Снимок в полном размере](assets/warehouse-centre.webp?raw=1) · [Описание видеоряда (VTT)](site/tracks/ru/meeting.vtt?raw=1)
+
+- `00:00` На графе перевозок 16 вымышленных счетов и 17 направленных связей. Дважды нажмите на FT-3917.
+- `00:03` Остались сам счёт и пять его прямых соседей. С FT-3917 на FT-8046 перечислили 14 291,65 юаня, а на FT-9381 — 5 100,10 юаня. Дважды нажмите на FT-8046.
+- `00:08` В центре FT-8046, всего на экране четыре счёта. В строке 16 указан перевод на FT-8603 от 9 мая на 3 340,96 юаня. Дважды нажмите на FT-8603.
+- `00:12` Слева к FT-8603 ведут две стрелки. Второй платёж пришёл с FT-9381. В строке 18 указано поступление 11 мая на 4 240,27 юаня. Вернитесь по этой стрелке.
+- `00:17` Дважды нажмите на FT-9381. Видны пять счетов. Слева вверху — FT-3917, с него тоже был перевод на этот счёт. Снова дважды нажмите на FT-3917.
+- `00:23` Вновь видны шесть счетов. Два получателя платили на FT-8603. Из этого не следует, что они перечислили именно деньги, полученные от FT-3917.
+
 #### Что попадёт в экспорт?
 
 [Сравнить варианты экспорта · 25 с](assets/scope.mp4?raw=1) · [Снимок в полном размере](assets/scope.webp?raw=1) · [Описание видеоряда (VTT)](site/tracks/ru/scope.vtt?raw=1)
@@ -451,6 +506,17 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 - `00:14` Quatro contas fazem pagamentos a essa conta. Ela paga a outras três.
 - `00:19` Com Ctrl pressionado, selecione várias contas. Arraste o grupo.
 - `00:23` A seta azul-clara mostra um pagamento de 78.473,64 CNY a 翰园物流.
+
+#### Para quem os dois destinatários pagaram?
+
+[Ver os cinco cliques duplos · 26 s](assets/meeting.mp4?raw=1) · [Imagem em tamanho real](assets/warehouse-centre.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/meeting.vtt?raw=1)
+
+- `00:00` O grafo de frete começa com 16 contas fictícias e 17 relações direcionadas. Clique duas vezes em FT-3917.
+- `00:03` Ficam a conta e as cinco que negociaram diretamente com ela. FT-3917 pagou 14.291,65 CNY a FT-8046 e 5.100,10 CNY a FT-9381. Clique duas vezes em FT-8046.
+- `00:08` A tela mostra quatro contas, com FT-8046 no centro. A linha 16 registra um pagamento de 3.340,96 CNY a FT-8603 em 9 de maio. Clique duas vezes em FT-8603.
+- `00:12` Duas setas chegam a FT-8603 pela esquerda. A segunda vem de FT-9381. A linha 18 registra 4.240,27 CNY em 11 de maio. Volte por essa seta.
+- `00:17` Clique duas vezes em FT-9381. Agora aparecem cinco contas. No alto, à esquerda, FT-3917 também fez um pagamento para essa conta. Clique duas vezes em FT-3917.
+- `00:23` Reaparecem as seis contas. Os dois destinatários pagaram a FT-8603. Só esses vínculos não provam que o dinheiro veio de FT-3917.
 
 #### O que entra em cada exportação?
 
@@ -530,6 +596,17 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 - `00:19` Ctrl을 누른 채 계좌를 차례로 선택해 함께 끌어 옮깁니다.
 - `00:23` 하늘색 화살표는 ‘翰园物流’로 보낸 78,473.64위안을 가리킵니다.
 
+#### 돈을 받은 두 계좌는 어디에 송금했을까요?
+
+[다섯 번의 더블 클릭 보기 · 26초](assets/meeting.mp4?raw=1) · [원본 크기의 정지 화면](assets/warehouse-centre.webp?raw=1) · [장면 설명 (VTT)](site/tracks/ko/meeting.vtt?raw=1)
+
+- `00:00` 운송비 그래프에 가상 계좌 16개와 방향을 구분한 거래 관계 17개가 보입니다. FT-3917을 더블 클릭합니다.
+- `00:03` 선택한 계좌와 직접 거래한 계좌 다섯 개가 남습니다. FT-3917은 FT-8046에 14,291.65위안, FT-9381에 5,100.10위안을 보냈습니다. FT-8046을 더블 클릭합니다.
+- `00:08` FT-8046을 중심으로 네 계좌가 보입니다. 16행에서 5월 9일 FT-8603으로 보낸 3,340.96위안을 확인하고 FT-8603을 더블 클릭합니다.
+- `00:12` FT-8603으로 들어오는 화살표가 왼쪽에 두 개 있습니다. 다른 하나는 FT-9381에서 보낸 돈입니다. 18행을 보면 5월 11일에 4,240.27위안이 들어왔습니다.
+- `00:17` 화살표를 거슬러 FT-9381을 더블 클릭하면 계좌 다섯 개가 보입니다. 왼쪽 위 FT-3917에서도 이 계좌에 송금했습니다. FT-3917을 다시 더블 클릭합니다.
+- `00:23` 처음의 여섯 계좌가 보입니다. 두 계좌 모두 FT-8603으로 송금했지만, 그 돈이 FT-3917에서 받은 돈인지는 이 경로만으로 알 수 없습니다.
+
 #### 형식에 따라 달라지는 내보내기 범위
 
 [내보내기 범위 비교 · 25초](assets/scope.mp4?raw=1) · [원본 크기의 정지 화면](assets/scope.webp?raw=1) · [장면 설명 (VTT)](site/tracks/ko/scope.vtt?raw=1)
@@ -607,6 +684,17 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 - `00:14` 四個帳戶付款給它，它再付款給另外三個帳戶。
 - `00:19` 按住 Ctrl 逐一選取帳戶，再整組拖曳。
 - `00:23` 青色箭頭指向「翰园物流」，金額為人民幣 78,473.64 元。
+
+#### 兩個收款方後來都付了款給誰？
+
+[看五次切換 · 26 秒](assets/meeting.mp4?raw=1) · [完整尺寸靜態圖](assets/warehouse-centre.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/meeting.vtt?raw=1)
+
+- `00:00` 全圖有 16 個模擬帳戶與 17 組有向關係。按兩下嵐汀食品（FT-3917）。
+- `00:03` 畫布上只留下嵐汀和直接往來的五個帳戶。嵐汀付給汐橋冷運 14,291.65 元，付給泊川包材 5,100.10 元。按兩下汐橋。
+- `00:08` 以汐橋（FT-8046）為中心，共有四個帳戶。第 16 列記錄 5 月 9 日轉給沐岸倉儲的 3,340.96 元。按兩下沐岸。
+- `00:12` 沐岸（FT-8603）左側有兩條入帳線。另一筆來自泊川包材，在第 18 列，5 月 11 日匯入 4,240.27 元。往回查這筆款項。
+- `00:17` 按兩下泊川（FT-9381），畫布上有五個帳戶。左上角的嵐汀也給它匯過款。再按兩下嵐汀。
+- `00:23` 回到嵐汀和直接往來的五個帳戶。兩家都向沐岸付款，無法據此認定轉出的是嵐汀匯給他們的錢。
 
 #### 匯出關係圖與交易明細，範圍有何不同？
 

@@ -199,6 +199,18 @@ details[open]:not(.language) { padding-bottom: 1.6rem; }
 .documents a { display: flex; align-items: center; justify-content: space-between; min-height: 3.9rem; border-block: 1px solid var(--edge); gap: .6rem; font-weight: 560; text-decoration: none; }
 .documents a::after { content: "↓"; font-size: 1.25rem; }
 .bundle p { margin-top: .9rem; }
+.pages { margin-block: .5rem 0; }
+.documents-proof { display: grid; grid-template-columns: .84fr 1fr 1fr; gap: 1.6rem; margin: 1rem 0; }
+.documents-proof figure:first-child { grid-row: span 2; }
+.documents-proof img { box-shadow: 0 .25rem 1rem -.15rem var(--ground); }
+.documents-proof figcaption { margin-top: .6rem; text-align: center; }
+@media (max-width: 54rem) {
+  .documents-proof { grid-template-columns: 1fr 1fr; gap: 1.4rem; }
+  .documents-proof figure:first-child { grid-row: span 2; }
+}
+@media (max-width: 38rem) {
+  .documents-proof { grid-template-columns: 100%; }
+}
 .demos, .try { padding-block: var(--space); }
 .intro, .chooser, .module h3 { text-align: center; }
 .chooser { justify-content: center; max-width: 100%; gap: .15rem; border-radius: 1.65rem; padding: .3rem; margin: 2rem auto 0; width: fit-content; background: var(--fog); }
