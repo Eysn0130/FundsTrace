@@ -98,7 +98,8 @@ from .services.import_posting_overlap import vector_relation
 # v49: one second or balance beside two counterparties is asked (``_two_named``);
 # one answer is stored for each pair it was shown with (``_together``).
 # v50: a balance that never moves tells no two payments apart (``_beside_a_still_balance``).
-# v51: a currency that an original does not state tells no two rows apart (``assumed_currency``).
+# v51: a currency that an original does not state tells no two rows apart (``assumed_currency``),
+# nor does the other party's book (``lent_currencies``); one proven row makes its file ask for the rest.
 POLICY = "same-side-pending-v51"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
@@ -4364,6 +4365,7 @@ def rebuild(case_id):
     from . import case_derivation
     case_derivation.require(case_id)
     from . import assumed_currency
+    assumed_currency.take_back(case_id)
     unstated, _ = _in_assumed_currency(case_id)
     assumed_currency.store(case_id, unstated.compared)
     printed = []
@@ -4409,7 +4411,7 @@ def rebuild(case_id):
         copies = [(a, b) for a, b in repeated if a not in fixed and b not in fixed and not apart.proved(a, b)]
         folds = _with_copies(case_id, folds, copies, apart)
     folds = _with_ledger_legs(case_id, folds, apart)
-    assumed_currency.settle(case_id, unstated, folds, {flow_id for *_, left, right, _, judged in pairs if judged is None for flow_id in (left, right)})
+    assumed_currency.settle(case_id, unstated.assumed, folds)
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
     # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
     # whose direction another file disproves stays asked about: the ledger does not tell which way its other number had it.

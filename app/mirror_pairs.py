@@ -5492,8 +5492,10 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards, source_ledger
+    from . import account_identity, account_keys, assumed_currency, case_derivation, event_resolution, mirror_cards, source_ledger
     case_derivation.require(case_id)
+    unstated = assumed_currency.state(case_id)
+    assumed_currency.take_back(case_id)
     if clock_doubts := source_ledger.hold_unordered_returns(case_id):
         # The preceding cross-file pass may have left both rows out of events and same-side groups.
         # Rebuild those dependants on the restored payments before deriving any mirror conclusions.
@@ -5517,6 +5519,8 @@ def rebuild(case_id):
         if account_identity.readings_changed(case_id):
             event_resolution.rebuild(case_id, force_full=True)
             return True
+    # A row whose original states no currency is compared in the one the other book states.
+    lent = assumed_currency.lend(case_id)
     answers = _same_answers(case_id)
     contradicted = _contradicted(case_id, answers)
     mirror_cards.answer(case_id, [pair for pair in answers if frozenset(pair) not in contradicted])
@@ -5536,7 +5540,10 @@ def rebuild(case_id):
     # decisions or the replacement of stale projections.
     if (not decisions and not facts and not answers and not judged and not aliased
             and _one_side_only(case_id, classes) and not mirror_cards._held(case_id)):
-        return _store_pairs(case_id, [], [], [], set(), set(), aliased)
+        changed = _store_pairs(case_id, [], [], [], set(), set(), aliased)
+        assumed_currency.keep(case_id, lent, [], [])
+        assumed_currency.doubt(case_id)
+        return changed or assumed_currency.state(case_id) != unstated
     locked, judged, held, apart, same, parts = [], [], set(), set(), [], {}
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         relation = fact[0]
@@ -5646,7 +5653,10 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
-    return _store_pairs(case_id, groups, found, together, covered, behind, aliased) or clock_doubts
+    changed = _store_pairs(case_id, groups, found, together, covered, behind, aliased)
+    assumed_currency.keep(case_id, lent, [pair[:2] for pair in found], [group["members"] for group in groups if group["verdict"] is None])
+    assumed_currency.doubt(case_id)
+    return changed or clock_doubts or assumed_currency.state(case_id) != unstated
 
 
 def _store_pairs(case_id, groups, found, together, covered, behind, aliased):
