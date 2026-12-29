@@ -178,3 +178,39 @@ retirement and equality at the cutoff. The release input template
 at source `316fc84f224d33fc8edf84c03d3f2379a5d0fad9` has SHA-256
 `32d9a8a4387b29a6d0be8dbdd91b0988c0d3a79d9029c4de27f4d7c82b9b23df`.
 No credit for inference from these checks.
+
+## Independent readback
+
+The [private reader](deadline_observe.py) reopens all four stamps,
+predecessor links, materials, complete measurements and process costs.
+It checks the original synthetic source and precision independently
+and applies the original answer contract to each native leg. Actual
+worker checks occur inside the live namespace. The offline verifier
+checks the frozen process records, both worker attestations per cycle,
+80 distinct observer boots and ordered challenges. It cannot inspect
+a departed process a second time. Treat an in-flight deadline refusal
+as an observed supervisor failure. It supplies no partial choice,
+HTTP completion count, worker prefill time or decode rate.
+
+The [public reader](deadline_compare.py) requires the externally pinned
+receipt digest. It recomputes both policies from ordered event times.
+It cannot reconstruct raw outputs. Use `revision` for the common
+trial checkout, and the approved binary and build receipt digests
+above. After collection, review the entire private projection before
+publication. Use the verified output SHA-256 as `result_sha256`.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_deadline_observe.py"
+script="$P/ft25/deadline_compare.py"
+report="$R/ft25/deadline.public"
+python3 -B "$script" publish "$R" "$revision" "$approved" "$receipt_sha256" > "$report"
+python3 -B "$script" verify "$report" "$revision" "$approved" "$receipt_sha256" "$result_sha256"
+```
+
+Ten [arithmetic and rejection tests](test_deadline_observe.py)
+passed alongside the 14 schedule, host and build controls. The
+independent source check and both M79 response identities reproduced
+before any V8 collection. The V8
+clock fixtures are simulated. Only the separately pinned physical
+measurements can establish actual notification or cleanup cost.
