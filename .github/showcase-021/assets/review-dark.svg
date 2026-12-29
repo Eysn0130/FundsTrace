@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="610" height="244" viewBox="0 0 610 244" xml:lang="en" role="img" aria-labelledby="title desc">
+  <title id="title">FundsTrace · 2 + 1</title>
+  <desc id="desc">Eligible decisions go to two local models independently. A dotted detour represents conditional review. The original must be verified. Unresolved items need human review.</desc>
+  <defs>
+    <linearGradient id="sheet" x1="0" y1="0" x2=".48" y2="1"><stop offset="0.00" stop-color="#426388"/><stop offset="0.50" stop-color="#254467"/><stop offset="1.00" stop-color="#19314d"/></linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2=".48" y2="1"><stop offset="0.00" stop-color="#b6d4ed"/><stop offset="0.33" stop-color="#4c709d"/><stop offset="0.67" stop-color="#21456f"/><stop offset="1.00" stop-color="#4176b2"/></linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#072342" stop-opacity=".31"/><stop offset="1" stop-color="#254264" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <rect x="0" y="0" width="610" height="244" rx="0" fill="#0d1117"/><g transform="translate(42 110) scale(0.74)"><path d="M-33 -46H12L34 -24V39Q34 46 27 46H-28Q-35 46 -35 39V-39Q-35 -46 -28 -46Z" fill="url(#sheet)" stroke="#aac7e8" stroke-width="2.5"/><path d="M12 -45V-30Q12 -24 18 -24H33Z" fill="url(#lens)" stroke="#aac7e8" stroke-width="2.2"/><path d="M-21 -15H6M-21 -2H21M-21 11H21M-21 24H5" fill="none" stroke="#bfd6ef" stroke-width="4"/></g>
+    <path d="M73 98C83 98 82 53 96 53" fill="none" stroke="#aac7e8" stroke-width="3.5"/><g transform="translate(107 53) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#aac7e8" stroke="#aac7e8" stroke-width="1.2"/></g>
+    <path d="M73 122C83 122 82 168 96 168" fill="none" stroke="#aac7e8" stroke-width="3.5"/><g transform="translate(107 168) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#aac7e8" stroke="#aac7e8" stroke-width="1.2"/></g>
+    <g transform="translate(147 53)"><ellipse cx="0" cy="36" rx="38" ry="6" fill="url(#shadow)"/><circle cx="0" cy="0" r="31" fill="url(#sheet)" stroke="#84d1ff" stroke-width="2.4"/><text x="0" y="11" text-anchor="middle" font-family="Georgia, Times New Roman, serif" font-size="32" font-weight="600" fill="#edf5ff">1</text></g>
+    <g transform="translate(147 168)"><ellipse cx="0" cy="36" rx="38" ry="6" fill="url(#shadow)"/><circle cx="0" cy="0" r="31" fill="url(#sheet)" stroke="#84d1ff" stroke-width="2.4"/><text x="0" y="11" text-anchor="middle" font-family="Georgia, Times New Roman, serif" font-size="32" font-weight="600" fill="#edf5ff">2</text></g>
+    <path d="M183 53 C220 53 196 110 237 110M183 168 C220 168 196 110 237 110" fill="none" stroke="#aac7e8" stroke-width="3.4"/>
+    <path d="M237 110H364" fill="none" stroke="#84d1ff" stroke-width="3.5"/><g transform="translate(376 110) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#84d1ff" stroke="#84d1ff" stroke-width="1.2"/></g>
+    <circle cx="240" cy="110" r="5" fill="#84d1ff"/>
+    <path d="M240 115V179Q240 201 259 201H264" fill="none" stroke="#ffc16d" stroke-width="3" stroke-dasharray="5 8"/><g transform="translate(271 201) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#ffc16d" stroke="#ffc16d" stroke-width="1.2"/></g>
+    <text x="315" y="210" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="27" font-weight="600" fill="#edf5ff">DSH</text>
+    <path d="M357 201Q397 201 397 174" fill="none" stroke="#ffc16d" stroke-width="3" stroke-dasharray="5 8"/><g transform="translate(397 164) rotate(-90) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#ffc16d" stroke="#ffc16d" stroke-width="1.2"/></g>
+    <g transform="translate(423 110)"><path d="M-33 -46H12L34 -24V39Q34 46 27 46H-28Q-35 46 -35 39V-39Q-35 -46 -28 -46Z" fill="url(#sheet)" stroke="#aac7e8" stroke-width="2.5"/><path d="M12 -45V-30Q12 -24 18 -24H33Z" fill="url(#lens)" stroke="#aac7e8" stroke-width="2.2"/><path d="M-21 -15H6M-21 -2H21M-21 11H21M-21 24H5" fill="none" stroke="#bfd6ef" stroke-width="4"/></g>
+    <g transform="translate(444 128) scale(0.97)"><path d="M14 16L28 30" fill="none" stroke="#edf5ff" stroke-width="11"/><path d="M14 16L26 28" fill="none" stroke="#ffc16d" stroke-width="7"/><circle cx="0" cy="0" r="20" fill="#203e61" stroke="#edf5ff" stroke-width="5"/><circle cx="0" cy="0" r="17" fill="url(#lens)" stroke="#eef8ff" stroke-width="1.8"/><path d="M-9 0l6 6 12-13" fill="none" stroke="#fff" stroke-width="4"/></g>
+    <path d="M475 105Q496 105 496 78V74Q496 54 511 54" fill="none" stroke="#aac7e8" stroke-width="3.3"/><g transform="translate(522 54) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#aac7e8" stroke="#aac7e8" stroke-width="1.2"/></g>
+    <path d="M475 115Q496 115 496 140V144Q496 167 511 167" fill="none" stroke="#aac7e8" stroke-width="3.3"/><g transform="translate(522 167) rotate(0) scale(1)"><path d="M0 0 -15 -7 -12 0 -15 7Z" fill="#aac7e8" stroke="#aac7e8" stroke-width="1.2"/></g>
+    <circle cx="563" cy="54" r="31" fill="url(#sheet)" stroke="#65dbcd" stroke-width="2.6"/>
+    <path d="M550 54L559 64 577 43" fill="none" stroke="#65dbcd" stroke-width="5"/>
+    <circle cx="563" cy="167" r="31" fill="url(#sheet)" stroke="#aac7e8" stroke-width="2.6"/>
+    <circle cx="563" cy="158" r="9" fill="none" stroke="#edf5ff" stroke-width="3.5"/>
+    <path d="M546 182C546 166 580 166 580 182" fill="none" stroke="#edf5ff" stroke-width="3.5"/>
+  </g>
+</svg>
