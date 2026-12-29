@@ -5639,7 +5639,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             return table_second_part.WEAK
         return not foot(texts) and not any(_money_cell(_value(texts, item)) for item in (*moneys, *balances)) and table_second_part.HEADING
 
-    def printed_again(texts):
+    def printed_again(texts, line):
         """Whether a line prints the heading again: "same" with some of its cells left out, "altered" where a cell it
         read is now in words no rule reads, else None: another heading, or none."""
         written = [(at, text) for at, text in enumerate(texts) if text]
@@ -5650,7 +5650,10 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         changed = [at for at, _ in written if at not in alike]
         if not changed:
             return "same" if mapped - set(alike) else None
-        found = {item["index"] for columns in _candidates(texts, profile).values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
+        read = _candidates(texts, profile, region_rows=(rows, line))
+        if table_structure_reading.holder_names():
+            _holder_name_column(texts, read, profile, (rows, line))  # As ``_region`` reads the names of the holder.
+        found = {item["index"] for columns in read.values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
         return "altered" if mapped.intersection(changed) and not found.intersection(changed) else None
 
     split = [items("income_amt"), items("expense_amt")]
@@ -5682,7 +5685,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
                 tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text))))
             continue
         texts = [_text(cell) for cell in row]
-        if (reprint := printed_again(texts)) and index not in stated:
+        if (reprint := printed_again(texts, index)) and index not in stated:
             again.add(index)
             if reprint == "altered":
                 entries.append((table_second_part.HEADING, index, False))
@@ -9532,13 +9535,17 @@ def _literal_identity(text):
 _WRITTEN_NAME = re.compile(r"[^\W\d_].*[^\W\d_]", re.S)
 
 
+_LETTER_CODE = re.compile(r"[A-Za-z]+(?:[-_][A-Za-z]+)+")
+
+
 def _names_under_accounts(row, candidates):
     """(candidates of this row, {name field: name}): a name in an account column gives way to a number beside it.
 
     账户 heads the account's number in one statement and its holder in another,
     so 账户 with a name beside 卡号 with a number leaves the number the account,
     on either side of the payment. Alone, the value stays in its own field
-    whatever it is: the heading fixes that.
+    whatever it is: the heading fixes that. A code in letters joined by a hyphen
+    (SYN-A) under a heading that says 账号 is the number the heading means.
     """
     if not table_structure_reading.clocks_and_parties():
         return candidates, {}
@@ -9549,6 +9556,8 @@ def _names_under_accounts(row, candidates):
             text = _text(_value(row, item))
             if (not text or any(char.isdigit() for char in text) or not _WRITTEN_NAME.fullmatch(text)
                     or not _states_someone(text)):
+                continue
+            if _LETTER_CODE.fullmatch(text) and re.search("[账帐卡]号(?:码)?$", _norm(_text(item.get("source_name")))):
                 continue
             if not any(
                     other is not item and _writes_number(_text(_value(row, other)))
