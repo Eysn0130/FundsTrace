@@ -47,22 +47,63 @@
   function mount(workspace,edge) {
     retire();
     const graph=state.lastGraph, context=caseContext(), view=state.graphView;
+    const index=view.fullIndex;
     const revision=graph.analysis_revision, resolution=graph.resolution_revision??null;
     const digest=graph.membership_digest, tracked=state.tracked;
     const isBound=()=> (edge?edgeWorkspaceIsCurrent(workspace):nodeWorkspaceIsCurrent(workspace))
       && isCurrentCase(context) && state.lastGraph===graph && view===state.graphView &&
       graph.analysis_revision===revision && (graph.resolution_revision??null)===resolution &&
-      graph.membership_digest===digest && state.tracked===tracked && !state.graphLoading &&
+      graph.membership_digest===digest && state.tracked===tracked && view.fullIndex===index && !state.graphLoading &&
       !state.screenRefreshRequired && !state.screenFailed;
     if (!isBound() || !revision || !digest) return;
-    const ids=new Set();
-    const add=id=>ids.add(idKey(id));
-    const index=view.fullIndex;
+    const ids=new Set(), affected=new Map(), terminals=new Map();
     const relations=edge?[]:[...(index.incidentEdges.get(workspace.account)||[])];
-    if (edge) workspace.ids.forEach(add);
-    else for (const key of relations) index.edgeByKey.get(key).ids.forEach(add);
-    if (!ids.size) return;
-    const members=Object.freeze([...ids]);
+    const register=(key,route)=>{
+      const id=idKey(key);
+      if (affected.has(id) && affected.get(id)!==route) throw Error('来源流水的流向不一致');
+      ids.add(id);
+      affected.set(id,route);
+    };
+    if (edge) for (const id of workspace.ids) register(id,workspace);
+    else for (const key of relations) {
+      const route=index.edgeByKey.get(key);
+      for (const id of route.ids) register(id,route);
+    }
+    // Subtotals and unoriented postings are on nodes without a connecting
+    // edge. The exact-account read owns the selection. Only tracked IDs not
+    // already on ANY directed relationship can extend this node's list.
+    let absent=null;
+    if (!edge) {
+      const node=index.nodeById.get(workspace.account);
+      if (node?.terminal_subtotals?.length || node?.source_ledger?.count || !relations.length) {
+        absent=new Set(graph.tracked_ids.map(idKey));
+        for (const route of graph.edges) for (const id of route.ids) absent.delete(idKey(id));
+        if (!absent.size) absent=null;
+      }
+    }
+    if (!ids.size && !absent) return;
+    const empty=Object.freeze([]);
+    let members=absent?null:Object.freeze([...ids]);
+    const endpoints=row=>[row.payer_account,row.payee_account,row.self_account,
+      row.source_counter_id,row.own_transfer,row.source_ledger,row.trade_time,row.trade_no,
+      row.raw_self_account,row.source_counter_account,row.summary];
+    const savedFact=row=>({endpoints:endpoints(row),money:[row.amount,row.currency]});
+    function verifyDirection(id,row) {
+      const route=affected.get(id);
+      if (!route) {
+        const saved=terminals.get(id);
+        if (!saved || !sameFact(saved.endpoints,endpoints(row)) ||
+            (row.granularity!=='confirmed_event' && !sameFact(saved.money,[row.amount,row.currency])))
+          throw Error('来源流水的归属或内容已变更');
+        return;
+      }
+      // A grey name-only leaf has a graph key and no source account.
+      // Use the existing node designation. Do not resolve identity here.
+      const matches=(key,value)=>key===value ||
+        ((value==='' || value===null) && !!index.nodeById.get(key)?.name_leaf);
+      if (!matches(route.source,row.payer_account) || !matches(route.target,row.payee_account))
+        throw Error('来源流水的流向不一致');
+    }
     // Remember only identity, never row data or actions, across event pages.
     // A membership can have several observations per event. The frozen set
     // must be partitioned exactly once when all event pages have arrived.
@@ -77,6 +118,7 @@
       const seen=new Set(), identity=[];
       for (const row of value.rows) {
         const representative=checkFact(row,false), group=row.observation_ids.map(idKey);
+        verifyDirection(representative,row);
         if (!group.includes(representative) || row.observation_count!==group.length)
           throw Error('缺少来源编号');
         for (const id of group) {
@@ -104,7 +146,7 @@
     if (!edge) root.style.paddingInline='24px';
     root.innerHTML=`<div style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="btn small" data-kind="events">按笔查看</button>
-      <button class="btn small" data-kind="observations">来源观察（${members.length} 条）</button>
+      <button class="btn small" data-kind="observations">来源观察${members?'（'+members.length+' 条）':'（核对中）'}</button>
       <button class="btn small" data-prev aria-label="上一页">上一页</button>
       <button class="btn small" data-next aria-label="下一页">下一页</button></div>
       <p role="status" style="margin:8px 0" aria-live="polite"></p>
@@ -132,7 +174,7 @@
       if (identity) identity.after(root);
       else document.querySelector('#drawerBody').prepend(root);
     }
-    let seq=0, controller, page=1, kind='observations', total=members.length, rows=[];
+    let seq=0, controller, page=1, kind='observations', total=members?.length||0, rows=[];
     function cancel() {
       seq++;
       if (controller) {stats.aborted++;controller.abort();controller=null;}
@@ -163,10 +205,87 @@
         ((bound || 'membership_digest' in result) && result.membership_digest!==digest))
         throw Error('画布或账本已更新，请重新打开');
     };
+    async function readObservations(batch,signal,check=verifyDirection){
+      const query=new URLSearchParams({case_id:context.caseId,canvas_id:context.canvasId||0,
+        ids:batch.join(','),size,page:1,granularity:'observations'});
+      const value=await api('/api/flows?'+query,{signal});
+      verify(value,true);
+      if (!Array.isArray(value.rows)) throw Error('缺少来源流水');
+      const byId=new Map(value.rows.map(row=>[checkFact(row,true),row]));
+      if (value.page!==1 || value.size!==size || value.total!==batch.length ||
+          value.rows.length!==batch.length || value.rows.some(row=>
+            row.observation_ids.length!==1 ||
+            idKey(row.id)!==idKey(row.observation_ids[0])) ||
+          batch.some(id=>!byId.has(id))) throw Error('来源集合不完整');
+      return batch.map(id=>{
+        const row=byId.get(id);
+        check(id,row);
+        return row;
+      });
+    }
+    async function completeMembership(signal,token) {
+      const staged=new Map(),seen=new Set(),aliases=new Map();
+      const a=workspace.account, node=index.nodeById.get(a);
+      let ledgerCount=0;
+      let count;
+      for (let n=1; ;n++) {
+        const params=new URLSearchParams({case_id:context.caseId,canvas_id:context.canvasId||0,
+          account_exact:1,account:workspace.account,tracked:1,granularity:'observations',page:n,size});
+        const value=await api('/api/flows?'+params,{signal});
+        if (!valid(token)) return false;
+        verify(value,true);
+        if (count===undefined) count=value.total;
+        if (!Number.isSafeInteger(count) || count<0 || count>graph.tracked_ids.length ||
+            count!==value.total || n!==value.page || size!==value.size || !Array.isArray(value.rows) ||
+            value.rows.length!==Math.min(size,count-(n-1)*size)) throw Error('账户来源分页不完整');
+        for (const row of value.rows) {
+          const id=checkFact(row,true);
+          if (seen.has(id) || row.observation_ids.length!==1 || id!==idKey(row.observation_ids[0]))
+            throw Error('账户来源集合不一致');
+          seen.add(id);
+          if (ids.has(id)) {verifyDirection(id,row);continue;}
+          // Only canonical endpoints can extend this node. A printed
+          // alias must be confirmed on a second, ID-scoped read before
+          // excluding it. It never moves a payment from another edge.
+          const owner=row.payer_account===a || row.payee_account===a ||
+            (!row.payer_account && !row.payee_account && (row.self_account===a || row.source_counter_id===a));
+          if (!owner) {
+            if (![row.raw_self_account,row.self_account,row.source_counter_account,row.source_counter_id].includes(a) ||
+                !graph.tracked_ids.some(k=>idKey(k)===id)) throw Error('账户来源归属不一致');
+            aliases.set(id,savedFact(row));
+            continue;
+          }
+          if (!absent.has(id)) throw Error('账户来源不在当前画布');
+          if (row.source_ledger) ledgerCount++;
+          staged.set(id,savedFact(row));
+        }
+        if (seen.size===count) break;
+      }
+      // The financial counter can collapse several observations into
+      // one event. Use it as a lower bound only. The source-ledger count
+      // is per posting, including those already on directed edges.
+      const minimum=(node?.terminal_subtotals||[]).reduce((n,line)=>n+line.cnt,0);
+      const attached=relations.reduce((n,key)=>n+(index.edgeByKey.get(key).source_ledger?.count||0),0);
+      if ((!staged.size && !ids.size) || staged.size<minimum || [...ids].some(id=>!seen.has(id)) ||
+          attached+ledgerCount!==(node?.source_ledger?.count||0)) throw Error('账户来源不完整');
+      const keys=[...aliases.keys()];
+      for (let i=0;i<keys.length;i+=size) {
+        if (!valid(token)) return false;
+        await readObservations(keys.slice(i,i+size),signal,(id,row)=>{
+          if (!sameFact(aliases.get(id),savedFact(row))) throw Error('账户来源归属已变更');
+        });
+      }
+      if (!valid(token)) return false;
+      for (const [id,fields] of staged) {ids.add(id);terminals.set(id,fields);}
+      members=Object.freeze([...ids]);absent=null;
+      total=members.length;
+      find('[data-kind=observations]').textContent='来源观察（'+total+' 条）';
+      return true;
+    }
     async function read(next=1,mode=kind) {
       if (current?.root!==root || !root.isConnected) return false;
       if (!isBound()) {retire();return false;}
-      const linked=mode==='relations', limit=linked?relations.length:members.length;
+      const linked=mode==='relations', limit=linked?relations.length:members?.length||1;
       if (blocked() || !Number.isSafeInteger(next) || next<1 || next>Math.ceil(limit/size) ||
           !['events','observations','relations'].includes(mode)) return false;
       cancel();
@@ -187,21 +306,10 @@
         ledger.hidden=true;
       }
       try {
+        if (!members && !await completeMembership(signal,token)) {stats.stale++;return false;}
+        if (!valid(token)) {stats.stale++;return false;}
         const part=members.slice((next-1)*size,next*size);
-        const observation=async (batch)=>{
-          const query=new URLSearchParams({case_id:context.caseId,canvas_id:context.canvasId||0,
-            ids:batch.join(','),size,page:1,granularity:'observations'});
-          const value=await api('/api/flows?'+query,{signal});
-          verify(value,true);
-          if (!Array.isArray(value.rows)) throw Error('缺少来源流水');
-          const byId=new Map(value.rows.map(row=>[checkFact(row,true),row]));
-          if (value.page!==1 || value.size!==size || value.total!==batch.length ||
-              value.rows.length!==batch.length || value.rows.some(row=>
-                row.observation_ids.length!==1 ||
-                idKey(row.id)!==idKey(row.observation_ids[0])) ||
-              batch.some(id=>!byId.has(id))) throw Error('来源集合不完整');
-          return batch.map(id=>byId.get(id));
-        };
+        const observation=batch=>readObservations(batch,signal);
         let result,count,commit;
         if (linked) {
           // The case-wide top counterparties are a different universe. Walk
@@ -279,9 +387,11 @@
           button.textContent='回查';
           button.onclick=()=>{if (valid(token) && rows===result) return openContext(String(row.id));};
           tr.insertCell().append(button);
-          const values=[row.observation_ids.join(', '),row.trade_time,row.payer_account,
-            row.payee_account,moneyLabel(row.amount,row.currency),
-            row.event_state==='unknown'?'未知':row.event_state,row.summary];
+          const notes=[row.event_state==='unknown'?'未知':row.event_state];
+          if (row.own_transfer==='unknown' || row.source_ledger?.direction==='unknown') notes.push('方向未知');
+          if (row.source_ledger?.economic_effect==='unknown') notes.push('资金影响未知');
+          const values=[row.observation_ids.join(', '),row.trade_time,row.payer_account||'未提供',
+            row.payee_account||'未提供',moneyLabel(row.amount,row.currency),notes.join(' · '),row.summary];
           for (const value of values) tr.insertCell().textContent=value??'未知';
         }
         scroll.hidden=native;
@@ -347,7 +457,7 @@
       sync(workspace);
       return true;
     }
-    current={root,read,cancel,sync,isBound,holdRemoval,members,get rows(){return rows;},get page(){return page;}};
+    current={root,read,cancel,sync,isBound,holdRemoval,get members(){return members||empty;},get rows(){return rows;},get page(){return page;}};
     sync(workspace);
     return read(1,edge?'events':'observations');
   }

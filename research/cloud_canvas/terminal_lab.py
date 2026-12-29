@@ -1,0 +1,369 @@
+"""Prove membership and source details for nodes whose payments have no graph edge."""
+
+import argparse
+import csv
+import io
+from datetime import datetime, timedelta
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+import httpx
+from playwright.sync_api import sync_playwright
+
+from lab import HERE, serve, stop_service
+from workbench import mount
+
+
+def emit(**data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+
+
+def fixture(url, count):
+    sys.path.insert(0, str(HERE.parents[1] / 'tests'))
+    from test_counterparty_terminals import statement, HEADER
+    from test_source_ledger import add_source
+    from test_unknown_direction_source import unknown
+    from test_native_bank_observations import upload_bytes
+    from test_event_graph import track
+
+    a, b, c = ('622200009876000' + str(i) for i in (1, 2, 3))
+    rows, declared = [], {}
+
+    def add(own, other, name, sign, amount, unit, tag):
+        instant = datetime(2026, 2, 17, 12) + timedelta(seconds=len(rows))
+        source = [str(instant), own, '合成' + own[-1], other, name, sign, amount, unit, tag]
+        declared[tag] = (len(rows) + 2, dict(zip(HEADER.split(','), source, strict=True)))
+        rows.append(source)
+
+    for i in range(count):
+        add(
+            a,
+            '',
+            '',
+            ('进', '出')[i % 2],
+            format(Decimal(i + 1) / 100, '.2f'),
+            ('CNY', 'EUR')[i % 2],
+            'SYN-SINGLE-%04d' % i,
+        )
+    add(a, b, '合成2', '出', '10.01', 'CNY', 'SYN-OUT')
+    add(a, b, '合成2', '进', '0.02', 'EUR', 'SYN-IN')
+    add(a, '', '仅有名称', '出', '0.08', 'CNY', 'SYN-NAME')
+    add(c, '', '', '进', '1.27', 'CNY', 'SYN-ONLY')
+    add(a, '', '', '出', '8.88', 'CNY', 'SYN-UNTRACKED')
+    loose = [unknown(), unknown('0.00', 交易时间='2026-01-01 10:01:00')]
+    with httpx.Client(base_url=url, timeout=150) as client:
+        add_source(client, 1, statement(*rows), 'synthetic-terminal.csv', timeout=240)
+        raw, name = upload_bytes(loose)
+        originals = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'))))
+        assert len(originals) == len(loose)
+        declared_unknown = {row['交易流水号']: (i + 2, row) for i, row in enumerate(originals)}
+        add_source(client, 1, raw, name, timeout=120)
+        actual = []
+        total = len(rows) + len(loose)
+        for i in range((total + 499) // 500):
+            res = client.get(
+                '/api/flows', params=dict(case_id=1, granularity='observations', page=i + 1, size=500)
+            )
+            res.raise_for_status()
+            value = res.json()
+            assert value['total'] == total, (value['total'], total)
+            actual += value['rows']
+        accounts = {}
+        expected = {}
+        untracked = []
+        for row in actual:
+            key = str(row['id'])
+            assert key not in expected
+            tag = row['summary']
+            if row.get('trade_no') in declared_unknown:
+                pos, source = declared_unknown.pop(row['trade_no'])
+                assert (
+                    row['amount'] == source['交易金额']
+                    and not row['payer_account']
+                    and not row['payee_account']
+                )
+                assert (
+                    row['source_ledger']['direction'] == 'unknown'
+                    and row['raw_self_account'] == 'SYN-UNORIENTED'
+                )
+                assert row['source_ledger']['economic_effect'] == (
+                    'unknown' if row['amount'] == '12.34' else 'no_movement'
+                )
+                owner = 'unknown'
+                who = [owner]
+                tag = row['trade_no']
+                assert accounts.setdefault(owner, row['self_account']) == row['self_account']
+            else:
+                pos, source = declared.pop(tag)
+                assert (row['amount'], row['currency']) == (source['交易金额'], source['交易币种'])
+                if tag == 'SYN-UNTRACKED':
+                    untracked.append(key)
+                    continue
+                own = source['本方账号']
+                owner = 'only' if own == c else 'mixed'
+                other = source['对方账号']
+                source_number, target_number = (own, other) if source['收付标志'] == '出' else (other, own)
+                for side, number in [('payer', source_number), ('payee', target_number)]:
+                    endpoint = row[side + '_account']
+                    if number:
+                        assert (row.get('raw_' + side + '_account') or endpoint) == number
+                        label = {a: 'mixed', b: 'reverse', c: 'only'}[number]
+                        assert endpoint and accounts.setdefault(label, endpoint) == endpoint
+                    else:
+                        assert not endpoint, (tag, side, endpoint)
+                who = [owner, 'reverse'] if other else [owner]
+            expected[key] = dict(
+                tag=tag,
+                origin=pos,
+                fields=source,
+                who=who,
+                row=[row[k] for k in ('payer_account', 'payee_account', 'amount', 'currency', 'summary')],
+            )
+        assert not declared and not declared_unknown and len(untracked) == 1
+        assert len(set(accounts.values())) == 4 and len(expected) == total - 1
+        track(client, 1, [{'id': key} for key in expected])
+    return accounts, expected
+
+
+def audit(page, accounts, expected):
+    graph = page.evaluate("""()=>{
+      const data=state.lastGraph;
+      return {members:data.tracked_ids.map(String),
+        links:data.edges.map(e=>[e.source,e.target,e.ids.map(String)]),
+        nodes:data.nodes.map(n=>[n.account,n.terminal_subtotals,n.source_ledger,n.name_leaf,n.in_amt,n.out_amt]),
+        g6:state.graph.getEdges().length};
+    }""")
+    assert len(graph['members']) == len(expected) and set(graph['members']) == set(expected)
+    nodes = {row[0]: row[1:] for row in graph['nodes']}
+    assert len(nodes) == 5 and len(graph['links']) == graph['g6'] == 3, graph['nodes']
+    (leaf,) = set(nodes) - set(accounts.values())
+    assert nodes[leaf][2]['own_account'] == accounts['mixed']
+    accounts['leaf'] = leaf
+    assert nodes[accounts['unknown']][3:] == ['0.00', '0.00']
+    assert nodes[accounts['unknown']][1]['count'] == 2
+    tagged = {row['tag']: key for key, row in expected.items()}
+    expected[tagged['SYN-NAME']]['who'].append('leaf')
+    assert {(src, dst, tuple(ids)) for src, dst, ids in graph['links']} == {
+        (accounts[src], accounts[dst], (tagged[tag],))
+        for src, dst, tag in [
+            ('mixed', 'reverse', 'SYN-OUT'),
+            ('reverse', 'mixed', 'SYN-IN'),
+            ('mixed', 'leaf', 'SYN-NAME'),
+        ]
+    }
+    for kind in ('mixed', 'only'):
+        lines = nodes[accounts[kind]][0]
+        declared = {}
+        for row in expected.values():
+            if kind not in row['who'] or len(row['who']) > 1:
+                continue
+            payer, payee, amount, unit, _ = row['row']
+            key = ('out' if payer else 'in', unit)
+            declared[key] = declared.get(key, Decimal(0)) + Decimal(amount)
+        assert sum(line['cnt'] for line in lines) == sum(r['who'] == [kind] for r in expected.values())
+        assert {
+            (line['direction'], t['currency']): Decimal(t['amount'])
+            for line in lines
+            for t in line['amount_totals']
+        } == declared, lines
+    emit(
+        links=len(graph['links']),
+        tracked=len(expected),
+        nodes=len(nodes),
+        only=nodes[accounts['only']][0],
+        unknown=nodes[accounts['unknown']][1],
+    )
+
+
+def open_node(page, account):
+    return page.evaluate(
+        """async account=>{
+      await showNodeDrawer(account,state.graph.findById(account));
+      return {ids:ledgerLab.current?.members||[],rows:ledgerLab.current?.rows?.length||0,
+        phase:nodeWorkspace.phase,notice:document.querySelector('#labLedger p')?.textContent};
+    }""",
+        account,
+    )
+
+
+def check_original(page, key, wanted):
+    row = page.locator(f'#labLedger tr[data-flow="{key}"]')
+    row.locator('button').click()
+    page.wait_for_function("state.ctx?.phase==='ready' || state.ctx?.phase==='error'")
+    assert page.evaluate("state.ctx.phase==='ready' && String(state.ctx.flowId)") == key, (
+        key,
+        page.evaluate(
+            "({phase:state.ctx.phase,id:state.ctx.flowId,body:document.querySelector('#ctxDetailContent')?.innerText?.slice(0,200),error:state.ctx.error,notice:document.querySelector('#ctxStatus')?.innerText})"
+        ),
+    )
+    trigger = page.locator(f'.ctx-record[data-id="{key}"],.ctx-peer-record[data-id="{key}"]').first
+    assert trigger.count() and trigger.is_visible(), (
+        key,
+        page.locator('#ctxDetailContent').inner_text()[:180],
+    )
+    with page.expect_response(
+        lambda res: f'/record/{key}?' in res.url and 'check_only=true' not in res.url
+    ) as pending:
+        trigger.click()
+    response = pending.value
+    assert response.ok, response.status
+    (original,) = response.json()['originals']
+    pos = wanted['origin']
+    filename = 'native.csv' if wanted['who'] == ['unknown'] else 'synthetic-terminal.csv'
+    assert (original['filename'], original['source_row']) == (filename, pos), (
+        original['filename'],
+        original['source_row'],
+        filename,
+        pos,
+    )
+    assert (original.get('sheet') or original['member_path']) == 'table.csv', (
+        original.get('sheet'),
+        original['member_path'],
+    )
+    cells = [(x['header'], x['value']) for x in original['cells']]
+    source = list(wanted['fields'].items())
+    assert cells == source, (key, cells, source)
+    article = page.locator('#ctxDetailContent > article')
+    article.wait_for()
+    assert (
+        article.count() == 1 and article.locator('p').inner_text() == f'{filename} · table.csv · 原行 {pos}'
+    ), article.locator('p').inner_text()
+    shown = article.locator('dl').evaluate("dl=>Array.from(dl.children,n=>[n.tagName,n.textContent])")
+    assert shown == [item for label, value in source for item in (['DT', label], ['DD', value or '—'])], (
+        key,
+        shown,
+    )
+    page.click('#ctxDetailBack')
+    page.click('#ctxClose')
+    page.wait_for_function('state.ctx.closed && state.ctx.phase==="closed"')
+    emit(original=key, source=filename, line=pos, cells=len(cells))
+
+
+def browse(page, kind, account, expected, selected):
+    target = {key for key, row in expected.items() if kind in row['who']}
+    t = time.perf_counter()
+    first = open_node(page, account)
+    opening = round((time.perf_counter() - t) * 1000, 2)
+    emit(
+        node=kind,
+        actual=len(first['ids']),
+        expected=len(target),
+        phase=first['phase'],
+        first=first['rows'],
+        status=first.get('notice'),
+        opening=opening,
+    )
+    assert first['phase'] == 'ready' and len(first['ids']) == len(target) and set(first['ids']) == target, (
+        kind
+    )
+    assert first['rows'] == min(len(target), 50)
+    for mode in ['observations', 'events']:
+        seen = set()
+        for step in range(1, 1 + (len(target) + 49) // 50):
+            ok = page.evaluate('([n,m])=>ledgerLab.current.read(n,m)', [step, mode])
+            assert ok, page.locator('#labLedger p').inner_text()
+            rows = page.evaluate("""()=>ledgerLab.current.rows.map((row,i)=>({
+                id:String(row.id),members:row.observation_ids.map(String),
+                fields:[row.payer_account,row.payee_account,row.amount,row.currency,row.summary],
+                cells:Array.from(document.querySelectorAll('#labLedger tbody tr')[i].cells,c=>c.textContent),
+                source:row.source_ledger?.direction
+            }))""")
+            assert len(rows) == min(50, len(target) - len(seen))
+            for entry in rows:
+                key = entry['id']
+                assert key in target and key not in seen and entry['members'] == [key]
+                seen.add(key)
+                assert entry['fields'] == expected[key]['row'], (
+                    kind,
+                    key,
+                    entry['fields'],
+                    expected[key]['row'],
+                )
+                cells = entry['cells']
+                assert cells[1] == key and cells[-1] == entry['fields'][-1]
+                if kind == 'unknown':
+                    assert entry['source'] == 'unknown' and '方向未知' in cells[-2], cells
+                for side in (0, 1):
+                    assert cells[3 + side] == (entry['fields'][side] or '未提供'), cells
+                if mode == 'observations' and key in selected:
+                    check_original(page, key, expected[key])
+                    selected.remove(key)
+        assert seen == target
+        emit(node=kind, mode=mode, verified=len(seen), pages=step)
+    page.click('#btnCloseDrawer')
+    assert page.evaluate('!ledgerLab.current')
+
+
+def run(args):
+    from app import main
+
+    mount(main.app, all_tools=True)
+    server, thread, url, _ = serve(0, args.wasm)
+    try:
+        accounts, expected = fixture(url, args.count)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.browser)
+            errors = []
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+            page.set_default_timeout(90000)
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.goto(url + '/lab/')
+            page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+            audit(page, accounts, expected)
+            if args.faults:
+                targets = {
+                    kind: [key for key, row in expected.items() if kind in row['who']]
+                    for kind in ('mixed', 'unknown')
+                }
+                result = page.evaluate(
+                    (HERE / 'terminal_faults.js').read_text(), dict(accounts=accounts, **targets)
+                )
+                emit(terminalChecks=result)
+                assert not result['problems'], result['problems']
+                assert len(result['denied']) == 21 and len(result['held']) == 3
+            failures = []
+            wanted = {'SYN-SINGLE-0000', 'SYN-SINGLE-%04d' % (args.count - 1), 'SYN-ONLY', 'SYN-NAME'}
+            selected = {
+                k
+                for k, row in expected.items()
+                if args.originals and (row['tag'] in wanted or row['who'] == ['unknown'])
+            }
+            if args.originals:
+                assert len(selected) == 6
+            for kind, account in accounts.items():
+                try:
+                    browse(page, kind, account, expected, selected)
+                except AssertionError as error:
+                    if not args.diagnose:
+                        raise
+                    failures.append([kind, str(error)[:200]])
+                    page.evaluate('closeDrawer()')
+            assert not failures, failures
+            assert not selected, selected
+            assert not errors, errors
+            browser.close()
+    finally:
+        stop_service(server, thread)
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--wasm', required=True, type=Path)
+    cli.add_argument('--browser', default='/usr/bin/chromium')
+    cli.add_argument('--count', type=int, default=5)
+    cli.add_argument('--originals', action='store_true', help='Open six representative original articles')
+    cli.add_argument('--faults', action='store_true', help='Interrupt or alter tracked account pages')
+    cli.add_argument('--diagnose', action='store_true', help='Check the other account types before failing')
+    args = cli.parse_args()
+    if args.faults and args.count < 51:
+        cli.error('Use at least 51 one-sided records for interrupted reads')
+    if not 2 <= args.count <= 1000:
+        cli.error('Use 2 to 1000 one-sided records')
+    with tempfile.TemporaryDirectory(prefix='canvas-terminals-') as tmp:
+        os.environ['FUND_DATA_DIR'] = tmp
+        run(args)

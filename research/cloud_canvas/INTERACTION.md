@@ -222,3 +222,15 @@ Both five-event pilots and the following five serial runs passed with `--history
 | Node with distinct counterparties | 501 | 1002 | 501 → 500 | 21 |
 
 The runs again checked representative original articles and the 513-event refusal. They did not repeat the timed 1002-article walk. That walk is recorded separately above.
+
+## Payments without a second account
+
+Run `python -B "$R/terminal_lab.py" --wasm "$W" --count 51 --faults` with the combined tools and synthetic imports. The test declares all CSV records, including one untracked payment. Real import and table reads associate observation IDs with the declared rows. It checks direction, exact per-currency subtotals, three actual G6 relationships, every ID, both paging modes and the rendered text.
+
+The original optional node list followed incident edges. With five one-sided payments it lost all five on the mixed account (3 of 8), missed the other single payment and missed both unknown-direction source rows. The graph subtotals were already present. The new list keeps the incident IDs, pages the tracked exact account through the native observation endpoint 50 at a time, and admits only canonical postings that are absent from every edge. The source-ledger count includes directed rows. A financial subtotal count is only a lower bound as the application can combine observations into events. Printed aliases require an independent ID read before exclusion. The drawer publishes the set only after the last page passes its guards. Row actions use the existing canvas-bound lookup. For every directed item the payer and payee must match the graph endpoints, allowing the native name-only leaf with its missing counterparty number.
+
+With 51 one-sided payments, both views returned 54 of 54 IDs on the mixed node, 1 of 1 on the other terminal, 2 of 2 on the opposite account, 2 of 2 on the unknown source and 1 of 1 on the name-only leaf. There were 57 distinct tracked observations. Single opening times with faults enabled ranged from 3325 to 5917 ms. These are functional checks. The added reads have a real cost.
+
+The first correction admitted five of 21 injected faults. They changed ownership, simulated a printed alias, or altered economic effect, currency or amount. With count, alias and source fact checks all 21 were denied and clean retries passed. A real page two was completed and withheld, then returned after supersession, a reopen and another account. All three cancellations aborted the signal. Release to old completion took 13.3, 12.8 and 5.1 ms respectively. No partial page appeared or displaced a newer drawer.
+
+The original article test first missed the CSV member `table.csv` in the displayed location. After correcting that expectation four native originals passed. The next two records had no payer or payee. The production context read on the first returned HTTP 422. A separate probe found the correct registered source and a digest-verified 28-cell row through the application's original reader. Both findings are retained for the next check.
