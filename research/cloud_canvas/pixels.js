@@ -29,6 +29,48 @@
     }
   }
   const ordered=rows=>rows.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-  return {labels:ordered(labels),bodies:ordered(bodies),paths:ordered(paths),
+  // Approximate intersections independently of the picker. Subdivide
+  // visible Q paths to subpixel accuracy on the comparison grid.
+  const segmentList=[];
+  const point=(x,y)=>g.getCanvasByPoint(x,y);
+  for (const {id,path} of paths) {
+    if (path?.length!==2 || path[0][0]!=='M' || path[1][0]!=='Q') continue;
+    const [,x,y]=path[0], [,a,b,u,v]=path[1];
+    const steps=Math.min(4096,Math.max(8,Math.ceil(Math.sqrt(
+      Math.hypot(x+u-2*a,y+v-2*b)*g.getZoom()/.025))));
+    let prev=point(x,y);
+    for (let i=1;i<=steps;i++) {
+      const t=i/steps,s=1-t;
+      const next=point(s*s*x+2*s*t*a+t*t*u,s*s*y+2*s*t*b+t*t*v);
+      if (Math.max(prev.x,next.x)>=0 && Math.min(prev.x,next.x)<g.getWidth() &&
+          Math.max(prev.y,next.y)>=0 && Math.min(prev.y,next.y)<g.getHeight())
+        segmentList.push({id,p:prev,dx:next.x-prev.x,dy:next.y-prev.y});
+      prev=next;
+    }
+  }
+  const crossings=[];
+  for (let i=0;i<segmentList.length;i++) {
+    const a=segmentList[i];
+    for (let j=0;j<i;j++) {
+      const b=segmentList[j];
+      if (a.id===b.id) continue;
+      const det=a.dx*b.dy-a.dy*b.dx;
+      if (!det) continue;
+      const dx=b.p.x-a.p.x,dy=b.p.y-a.p.y;
+      const t=(dx*b.dy-dy*b.dx)/det, u=(dx*a.dy-dy*a.dx)/det;
+      if (t<0 || t>=1 || u<0 || u>=1) continue;
+      const x=a.p.x+t*a.dx,y=a.p.y+t*a.dy;
+      if (x<0 || x>=g.getWidth() || y<0 || y>=g.getHeight()) continue;
+      const hit=identify(canvas.getShape(x,y,{type:'mousemove',buttons:0}));
+      crossings.push({id:[a.id,b.id].sort().join(' / '),x:+x.toFixed(3),y:+y.toFixed(3),hit});
+    }
+  }
+  const visibleIds=new Set(paths.map(r=>r.id));
+  const order=(g.get('edgeGroup')?.get('children')||[]).flatMap(group=>{
+    const model=group.get('item')?.getModel();
+    const id=model && edgeKey(model);
+    return visibleIds.has(id)?[id]:[];
+  });
+  return {order,crossings:ordered(crossings),labels:ordered(labels),bodies:ordered(bodies),paths:ordered(paths),
     ratio:bitmap.width/g.getWidth(),png:bitmap.toDataURL()};
 }

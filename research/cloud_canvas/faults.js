@@ -20,6 +20,9 @@ window.detailFailures = async function () {
     membership_digest:v=>v.membership_digest='stale',
     duplicate:v=>v.rows[0]=v.rows[1],
     missing:v=>v.rows.pop(),
+    observation:v=>v.rows[0].observation_ids=['1'],
+    granularity:v=>v.rows[0].granularity='confirmed_event',
+    wrongPage:v=>v.page=2,
     foreign:v=>v.rows[0].id='9223372036854775806',
   };
   for (const [name,mutate] of Object.entries(edits)) {
@@ -38,6 +41,39 @@ window.detailFailures = async function () {
     } finally {window.fetch=real;}
   }
   assert(await pager.read(1,'events'),'retry after denial');
+  const first=pager.rows[0];
+  const eventFaults={
+    priorPage:v=>v.rows[0]=first,
+    wrongRepresentative:v=>v.rows[0].id=first.id,
+    duplicateEvidence:v=>v.rows[1].observation_ids.push(v.rows[0].observation_ids[0]),
+    changedTotal:v=>v.total--,
+    partial:v=>v.rows.splice(0,1),
+    foreignCase:v=>v.case_id=999,
+    foreignCanvas:v=>v.canvas_id=999,
+    wrongDigest:v=>v.membership_digest='stale',
+    invalidRevision:v=>v.analysis_revision='stale'
+  };
+  for (const [name,mutate] of Object.entries(eventFaults)) {
+    try {
+      window.fetch=async (url,opts)=>{
+        const response=await real(url,opts);
+        if (!String(url).startsWith('/api/flows/by-ids')) return response;
+        const value=await response.json();
+        mutate(value);
+        return Response.json(value);
+      };
+      assert(!await pager.read(2,'events'),'published '+name);
+      assert(!pager.rows.length && !document.querySelector('#edgeTbody button'),'stale actions '+name);
+      failures.push(name);
+    } finally {window.fetch=real;}
+  }
+  try {
+    window.fetch=(url,opts)=>String(url).startsWith('/api/flows/by-ids')
+      ? Promise.reject(new TypeError('offline')):real(url,opts);
+    assert(!await pager.read(2,'events') && !pager.rows.length,'lost transport published');
+    failures.push('offline');
+  } finally {window.fetch=real;}
+  assert(await pager.read(2,'events') && pager.rows.length===50,'event retry');
   const before=state.lastGraph.membership_digest;
   const bad=await real('/api/track/state',{method:'PUT',...jsonOpts({
     case_id:1,canvas_id:0,expected_ids:[],desired_ids:[10001]})});

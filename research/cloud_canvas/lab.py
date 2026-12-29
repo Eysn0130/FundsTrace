@@ -29,7 +29,7 @@ def seed(n):
     db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n+1])
 
 
-def serve(n, wasm, ordered=False):
+def serve(n, wasm, ordered=False, stable_wire=False):
     from app import main, graph_transfer
     app = main.app
     if wasm:
@@ -44,7 +44,7 @@ def serve(n, wasm, ordered=False):
     # the checkout or change returned values.
     # For exact visual comparisons only, give the opening graph a repeatable
     # first native G6 item. Later timed queries retain the server's wire order.
-    opening = ordered
+    opening = ordered or stable_wire
     def trace(module, key):
         original = getattr(module, key)
         def measured_call(*args, **kwargs):
@@ -54,7 +54,7 @@ def serve(n, wasm, ordered=False):
             if opening and key == "_graph":
                 value["nodes"].sort(key=lambda row: row["account"])
                 value["edges"].sort(key=lambda row: (row["source"],row["target"]))
-                opening = False
+                opening = stable_wire
             spans.append(dict(path=key, end=1000*(time.perf_counter()-start),
                               delta=bool(kwargs.get("delta"))))
             return value
@@ -121,19 +121,29 @@ class Peak:
 
 
 def run(args):
-    server, thread, url, spans = serve(args.n, args.wasm,args.ordered)
+    if args.served:
+        from app.main import app
+        from workbench import mount
+        mount(app)
+    server, thread, url, spans = serve(args.n,args.wasm,args.ordered,args.stable_wire)
+    if args.served:
+        url+='/lab/'
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.browser, args=['--enable-precise-memory-info'])
             page = browser.new_page(viewport={'width':1600, 'height':1000})
             page.set_default_timeout(90000)
-            page.on('pageerror', lambda e: print('pageerror', e, flush=True))
+            errors=[]
+            page.on('pageerror', lambda e: errors.append(str(e)))
             page.on('console', lambda m: print(m.type,m.text[:300],flush=True) if m.type=='error' else None)
             page.on('response', lambda r: print(r.status,r.url,flush=True) if r.status>=400 else None)
             page.add_init_script(path=HERE/'probe.js')
             page.add_init_script(path=HERE/'check.js')
             page.goto(url)
             page.wait_for_function('state.lastGraph?.nodes.length === '+str(args.n)+' && !state.graphLoading && !state.firstScreen && !layoutJob')
+            if args.served:
+                page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+                assert page.evaluate("!!lab.reference && !!ledgerLab && !!canvasCamera && !!canvasExact")
             if args.grid:
                 page.evaluate('''() => {
                   for (const row of state.lastGraph.nodes) {
@@ -145,7 +155,7 @@ def run(args):
                 }''')
             page.evaluate("lab.camera()")
             page.wait_for_timeout(300)
-            if args.wasm:
+            if args.wasm and not args.served:
                 page.evaluate("() => { lab.reference = FundsGraphView.createIndex; }")
                 page.add_script_tag(path=HERE/'adapter.js')
                 page.evaluate("installCanvasDelta('/lab/delta.wasm')")
@@ -167,6 +177,10 @@ def run(args):
                 sample["peakRss"] = peak.peak
                 if args.wasm:
                     sample['rust']=page.evaluate('canvasDelta')
+                    if args.served:
+                        sample['served']=page.evaluate('canvasExact')
+                    if args.n<8000:
+                        assert sample['rust'].get('fullDraws')==i+1,sample['rust']
                     assert sample['rust']['patches']==i+1 and not sample['rust']['fallbacks'], sample
                 requests = list(spans)
                 if args.capture and i<2:
@@ -187,6 +201,7 @@ def run(args):
                     }""")
                     path.with_suffix(".repaint").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
                 print(json.dumps(dict(n=args.n,add=included,server=requests,**sample)),flush=True)
+            assert not errors,errors
             browser.close()
     finally:
         server.should_exit = True
@@ -202,7 +217,11 @@ if __name__ == '__main__':
     parser.add_argument('--wasm',type=Path)
     parser.add_argument('--capture')
     parser.add_argument('--ordered',action='store_true')
+    parser.add_argument('--stable-wire',action='store_true',help='order every server projection for a separate visual control')
+    parser.add_argument('--served',action='store_true',help='exercise the complete loopback candidate')
     args = parser.parse_args()
+    if args.served and not args.wasm:
+        parser.error('--served requires --wasm')
     with tempfile.TemporaryDirectory(prefix='canvas-') as folder:
         os.environ['FUND_DATA_DIR'] = folder
         run(args)

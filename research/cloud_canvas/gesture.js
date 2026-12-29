@@ -48,6 +48,43 @@ window.gestures=(()=>{
     const hit=state.graph.get('canvas').getShape(p.x,p.y,{type:'mousemove',buttons:0});
     return hit?.get('parent')?.get('item')===item;
   }
+  // Independent of the planner. Sample rendered strokes through text boxes
+  // at approximately one CSS pixel, including crossings between remote nodes.
+  function clearance() {
+    const g=state.graph, labels=[], ranges=[];
+    for (const item of g.getEdges()) {
+      if (item.getContainer().get('visible')===false) continue;
+      const shape=item.getKeyShape(), id=edgeKey(item.getModel());
+      const glyph=labelShapes(item).find(s=>s.get('name')==='text-shape' &&
+        s.get('visible')!==false && s.attr('text'));
+      if (glyph) {
+        const b=glyph.getCanvasBBox();
+        if (b.minX>=0 && b.minY>=0 && b.maxX<=g.getWidth() && b.maxY<=g.getHeight())
+          labels.push({id,b,text:glyph.attr('text')});
+      }
+      const path=edgePts(item);
+      if (path && shape.getPoint) ranges.push({id,path});
+    }
+    const hits=new Set();
+    let points=0;
+    for (const {id,path} of ranges) {
+      const count=Math.min(64000,Math.ceil(path.total*g.getZoom()));
+      for (let i=0;i<=count;i++) {
+        const v=ptAtRatio(path,i/count), p=g.getCanvasByPoint(v.x,v.y);
+        if (p.x<0 || p.y<0 || p.x>g.getWidth() || p.y>g.getHeight()) continue;
+        points++;
+        for (const {id:other,b} of labels) if (other!==id &&
+            p.x>=b.minX && p.x<=b.maxX && p.y>=b.minY && p.y<=b.maxY)
+          hits.add(id+' / '+other);
+      }
+    }
+    const overlaps=[];
+    for (let i=0;i<labels.length;i++) for (let j=0;j<i;j++) {
+      const {b:a,id}=labels[i], {b,id:other}=labels[j];
+      if (a.minX<b.maxX && a.maxX>b.minX && a.minY<b.maxY && a.maxY>b.minY) overlaps.push([id,other]);
+    }
+    return {points,overlaps,hits:[...hits].sort(),texts:labels.map(row=>[row.id,row.text]).sort()};
+  }
   function verifyPlacement(keys) {
     const view=state.graphView;
     for (const k of keys) {
@@ -122,6 +159,6 @@ window.gestures=(()=>{
     };
     return {frames:summarize(frames),input:summarize(inputs),twoFrames:summarize(next)};
   }
-  return {layout,inspect,point,matrix,verifyPlacement,verifyViewport,start,finish,
+  return {layout,inspect,point,matrix,clearance,verifyPlacement,verifyViewport,start,finish,
     pickNode:id=>pick(state.graph.findById(id)),position:id=>[node(id).x,node(id).y]};
 })();

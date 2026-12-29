@@ -236,12 +236,23 @@ def run(args):
             small=args.n<1000
             if small and not args.base:
                 before=page.evaluate('clarity()')
+                ink=page.evaluate('gestures.clearance()')
+                original=page.evaluate('gestures.inspect().labels')
                 result=page.evaluate('arrangeCanvasLabels()')
                 idle(page)
-                after=page.evaluate('clarity()')
-                report(before=before,placement=result,after=after)
+                after=page.evaluate('clarity(true)')
+                final=page.evaluate('gestures.clearance()')
+                report(before=before,placement=result,after=after,beforeStrokes=ink['hits'],afterStrokes=final['hits'],overlaps=final['overlaps'])
+                assert ink['texts']==final['texts']
+                assert set(final['hits']).issubset(ink['hits'])
                 assert result['moved'] and after['collisions']<before['collisions']
                 assert all(after[k]>=before[k] for k in ('nodes','edges'))
+                page.evaluate('keys=>gestures.verifyPlacement(keys)',result['moved'])
+                applied=page.evaluate('gestures.inspect().labels')
+                for action,want in [('undo',original),('redo',applied)]:
+                    assert page.evaluate('FundsCanvasEditor.history.'+action+'()')
+                    idle(page)
+                    assert page.evaluate('gestures.inspect().labels')==want
                 page.evaluate('keys=>gestures.verifyPlacement(keys)',result['moved'])
             account='A0' if small else 'A102'
             interaction(page,account)

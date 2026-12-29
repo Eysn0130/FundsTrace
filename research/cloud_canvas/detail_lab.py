@@ -135,6 +135,9 @@ def originals(page,anchor,rival):
 
 
 def run(args):
+    from app import main
+    from workbench import mount
+    mount(main.app)
     server,thread,url,_=serve(0,args.wasm)
     try:
         anchor,rival=fixture(url)
@@ -146,17 +149,16 @@ def run(args):
             page.set_default_timeout(60000)
             page.goto(url)
             page.wait_for_function('state.lastGraph?.edges.length>=504 && !state.firstScreen && !layoutJob')
-            page.add_script_tag(path=HERE/'adapter.js')
-            page.evaluate("installCanvasDelta('/lab/delta.wasm')")
             open_edge(page,'Root2')
             assert page.evaluate('[edgeWorkspace.rows.length,edgeWorkspace.total]')==[500,501]
-            page.add_script_tag(path=HERE/'drill.js')
+            page.goto(url+'/lab/')
+            page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
             open_edge(page,'Root2')
             print(page.locator('#labLedger p').inner_text(),flush=True)
             assert page.locator('#edgeTbody tr[data-flow-id]').count()==50
             races(page)
             originals(page,anchor,rival)
-            for i,count in enumerate([499,500,501,501]):
+            for i,count in enumerate([] if args.faults_only else [499,500,501,501]):
                 if i==3:
                     page.evaluate("showNodeDrawer('Root3')")
                 else:
@@ -174,6 +176,7 @@ def run(args):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
+    parser.add_argument('--faults-only',action='store_true')
     parser.add_argument('--browser',default='/usr/bin/chromium')
     parser.add_argument('--wasm',type=Path,required=True)
     with tempfile.TemporaryDirectory(prefix='canvas-detail-') as folder:

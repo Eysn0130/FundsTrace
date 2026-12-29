@@ -2,7 +2,7 @@
 //! Choice zero always means preserve the current anchor. A presentation-only
 //! pass can decline to move any label, never decline to display one.
 use super::STATE;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 struct Rect(i32, i32, i32, i32);
@@ -33,22 +33,74 @@ impl Rect {
     }
 }
 
+// A chord of an actual rendered route. Padding covers the stroke,
+// quantization and the maximum deviation during curve subdivision.
+#[derive(Clone, Copy)]
+struct Stroke {
+    owner: u32,
+    a: (i32, i32),
+    b: (i32, i32),
+    pad: i32,
+}
+
+impl Stroke {
+    fn read(words: &[u32; 6]) -> Option<Self> {
+        let [owner, x, y, u, v, p] = *words;
+        let [x, y, u, v] = [x, y, u, v].map(|z| z as i32);
+        if !(1..=65536).contains(&p) || [x, y, u, v].iter().any(|c| c.unsigned_abs() > 16_777_216) {
+            return None;
+        }
+        Some(Self {
+            owner,
+            a: (x, y),
+            b: (u, v),
+            pad: p as i32,
+        })
+    }
+    fn bounds(self, clip: Rect) -> Option<Rect> {
+        let ((x, y), (u, v), p) = (self.a, self.b, self.pad);
+        let b = Rect(
+            (x.min(u) - p).max(clip.0),
+            (y.min(v) - p).max(clip.1),
+            (x.max(u) + p).min(clip.2),
+            (y.max(v) + p).min(clip.3),
+        );
+        (b.0 < b.2 && b.1 < b.3).then_some(b)
+    }
+    fn hits(self, label: Rect) -> bool {
+        // Separating axes of a box and a line segment. The two box axes
+        // reject disjoint bounds. Check the segment normal without division.
+        let ((x, y), (u, v), p) = (self.a, self.b, self.pad);
+        let (l, t, r, b) = (label.0 - p, label.1 - p, label.2 + p, label.3 + p);
+        if x.max(u) < l || x.min(u) > r || y.max(v) < t || y.min(v) > b {
+            return false;
+        }
+        let (dx, dy) = (i64::from(u - x), i64::from(v - y));
+        let (cx, cy) = (i64::from(l + r - x - u), i64::from(t + b - y - v));
+        (cx * dy - cy * dx).abs() <= i64::from(r - l) * dy.abs() + i64::from(b - t) * dx.abs()
+    }
+}
+
 // viewport, number of fixed obstacles, number of movable labels, choices
-// per label. Followed by fixed rectangles and equally sized proposal groups.
+// per label. Fixed rectangles and equally sized proposal groups follow,
+// then optional (owner,x,y,u,v,padding) chords. Only the owner may sit on
+// a stroke. An owner with its high bit set marks a route without a movable label.
 fn plan(input: &[u32]) -> Option<Vec<u32>> {
     if input.len() < 7 {
         return None;
     }
     let viewport = Rect::read(input)?;
     let (fixed, n, k) = (input[4] as usize, input[5] as usize, input[6] as usize);
-    if !(1..=16).contains(&k)
-        || n > 16384
-        || fixed > 65536
-        || input.len() != 7 + (fixed + n * k) * 4
+    if !(1..=16).contains(&k) || n > 16384 || fixed > 65536 || input.len() < 7 + (fixed + n * k) * 4
     {
         return None;
     }
-    let rects = input[7..]
+    let end = 7 + (fixed + n * k) * 4;
+    let (strokes, extra) = input[end..].as_chunks::<6>();
+    if !extra.is_empty() || strokes.len() > 32768 {
+        return None;
+    }
+    let rects = input[7..end]
         .as_chunks::<4>()
         .0
         .iter()
@@ -71,35 +123,64 @@ fn plan(input: &[u32]) -> Option<Vec<u32>> {
         insert(&mut grid, i, r)?;
         live.push(r);
     }
+    let mut routes = Vec::with_capacity(strokes.len());
+    for words in strokes {
+        let s = Stroke::read(words)?;
+        if s.owner < 1 << 31 && s.owner as usize >= n {
+            return None;
+        }
+        if let Some(bounds) = s.bounds(viewport) {
+            insert(&mut grid, live.len() + routes.len(), bounds)?;
+            routes.push(s);
+        }
+    }
     let mut out = vec![0; n];
     let mut budget = 4_000_000usize;
     for (i, choice) in out.iter_mut().enumerate() {
         let slot = fixed + i;
-        let mut collides = |r: Rect| -> Option<bool> {
+        let mut blockers = |r: Rect| -> Option<(bool, HashSet<u32>)> {
+            let mut boxed = false;
+            let mut ink = HashSet::new();
             for cell in r.cells()? {
                 if let Some(group) = grid.get(&cell) {
                     for &other in group {
                         budget = budget.checked_sub(1)?;
-                        if other != slot && r.overlaps(live[other]) {
-                            return Some(true);
+                        if other >= live.len() {
+                            let stroke = routes[other - live.len()];
+                            if stroke.owner != i as u32 && stroke.hits(r) {
+                                ink.insert(stroke.owner);
+                            }
+                        } else if other != slot && r.overlaps(live[other]) {
+                            boxed = true;
                         }
                     }
                 }
             }
-            Some(false)
+            Some((boxed, ink))
         };
-        if !collides(live[slot])? {
-            continue;
-        }
+        let (boxed, ink) = blockers(live[slot])?;
+        // Prefer a completely clear anchor. Where a route is unavoidable,
+        // a move may resolve a box overlap while crossing a subset of the
+        // same relationships, never introduce a different crossing.
+        let mut best = ink.len() + usize::from(boxed);
         for j in 1..k {
-            let r = rects[fixed + i * k + j];
-            if r.inside(viewport) && !collides(r)? {
-                // Old buckets remain conservative. Every hit checks the live box.
-                live[slot] = r;
-                insert(&mut grid, slot, r)?;
-                *choice = j as u32;
+            if best == 0 {
                 break;
             }
+            let r = rects[fixed + i * k + j];
+            if !r.inside(viewport) {
+                continue;
+            }
+            let (blocked, intersections) = blockers(r)?;
+            if !blocked && intersections.len() < best && intersections.is_subset(&ink) {
+                *choice = j as u32;
+                best = intersections.len();
+            }
+        }
+        if *choice != 0 {
+            // Old buckets remain conservative. Every hit checks the live box.
+            live[slot] = rects[fixed + i * k + *choice as usize];
+            insert(&mut grid, slot, live[slot])?;
         }
     }
     Some(out)
@@ -144,5 +225,49 @@ mod tests {
             ]),
             Some(vec![1])
         );
+    }
+
+    #[test]
+    fn diagonal_edge_clearance_and_ownership() {
+        let rect = Rect(20, 20, 40, 40);
+        let mut s = Stroke::read(&[0, 0, 0, 50, 50, 2]).unwrap();
+        assert!(s.hits(rect));
+        s.b = (50, 10);
+        assert!(!s.hits(rect));
+        s.a = (0, 38);
+        s.b = (18, 38);
+        assert!(s.hits(rect));
+        s.a = (42, 42);
+        s.b = s.a;
+        assert!(s.hits(rect));
+        let mut input = vec![
+            0,
+            0,
+            500,
+            500,
+            0,
+            1,
+            2,
+            20,
+            20,
+            40,
+            40,
+            90,
+            20,
+            110,
+            40,
+            u32::MAX,
+            0,
+            0,
+            50,
+            50,
+            1,
+        ];
+        assert_eq!(plan(&input), Some(vec![1]));
+        input[15] = 0;
+        assert_eq!(plan(&input), Some(vec![0]));
+        input[15] = 1;
+        assert_eq!(plan(&input), None);
+        assert_eq!(plan(&input[..19]), None);
     }
 }

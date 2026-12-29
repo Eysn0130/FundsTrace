@@ -50,6 +50,14 @@ window.lab = (() => {
         'readGraphStream','readGraphData','appendGraphItems','refreshGraphRoutesAndLabels','relayout']) {
       if (typeof window[key] === 'function') window[key] = timed(window[key],key);
     }
+    const fetchGraph=window.fetch;
+    window.fetch=async function(url,...options) {
+      const response=await fetchGraph.call(this,url,...options);
+      if (active && String(url).includes('/api/graph?')) {
+        Object.defineProperty(response,'json',{configurable:true,value:timed(response.json,'consumeJSON')});
+      }
+      return response;
+    };
     const expand = expandGraphFrame;
     window.expandGraphFrame = timed(function (payload,...args) {
       if (active) protocol = payload._frame.base ? 'references' : 'full-frame';
@@ -58,7 +66,7 @@ window.lab = (() => {
     const g = state.graph;
     g.paint = timed(g.paint,'paint');
     const canvas = g.get('canvas');
-    for (const key of ['_drawAll','draw']) if (canvas[key]) canvas[key] = timed(canvas[key],key);
+    for (const key of ['_drawAll','_drawRegion','draw']) if (canvas[key]) canvas[key] = timed(canvas[key],key);
     return [G6.version, navigator.userAgent, PerformanceObserver.supportedEntryTypes];
   }
   function camera() {

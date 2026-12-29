@@ -34,7 +34,8 @@ def read(path):
                    render=row['times']['renderGraph'],labels=row['times'].get('applyGraphLabels',0),
                    layout=sum(row['times'].get(k,0) for k in ['placeIncremental','openingOverview','run','relayout']),
                    viewport=row['times'].get('applyGraphViewport',0),draw=row['times'].get('draw',0),
-                   paint=row['times'].get('_drawAll',0),rss=row['peakRss']/1048576,
+                   paint=row['times'].get('_drawAll',0),region=row['times'].get('_drawRegion',0),
+                   consume=row['times'].get('consumeJSON',0),expand=row['times'].get('expand',0),rss=row['peakRss']/1048576,
                    heapMiB=row['heap']/1048576,
                    eventMax=max([e['duration'] for e in row['events']]+[0]))
     return rows
@@ -62,7 +63,7 @@ def summarize(folder,sizes,rounds):
                 latency.append([n,arm,'+' if add else '-',median(query),p95(query),
                                 median([v['editMs'] for v in selected])])
             stages.append([n,arm]+[median(values(k)) for k in
-                'write project encode serverMs kib bodyMs readMs index kernel layout render labels viewport draw rows'.split()])
+                'write project encode serverMs kib bodyMs readMs consume expand index kernel layout render labels viewport draw region paint rows'.split()])
             tail.append([n,arm,p95(values('inputMs')),p95(values('hitMs')),p95(values('eventMax')),
                          median(values('frame95')),p95(values('worstMs')),max(values('worstMs')),
                          max(values('rss')),max(values('heapMiB'))])
@@ -73,7 +74,7 @@ def summarize(folder,sizes,rounds):
                        count(['bitmap']),count(['nodes','edges','clipped','small','collisions']),
                        max(v['collisions'] for v in arms['rust']),max(v['clipped'] for v in arms['rust'])])
     table(['Accounts','Arm','Edit','GET median','GET p95','Edit median'],latency)
-    table('Accounts Arm PUT Projection Encode Server KiB Body Read Index Wasm Layout Render Labels Viewport Draw Table'.split(),stages)
+    table('Accounts Arm PUT Projection Encode Server KiB Body Read JSON Expand Index Wasm Layout Render Labels Viewport Draw Region FullDraw Table'.split(),stages)
     table('Accounts Arm Down95 Pick95 Event95 Frame95 Gap95 Worst RSSMax HeapMax'.split(),tail)
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(),visual)
 

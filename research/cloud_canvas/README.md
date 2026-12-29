@@ -31,10 +31,12 @@ cargo test --manifest-path "$R/Cargo.toml" --locked
 cargo clippy --manifest-path "$R/Cargo.toml" --all-targets -- -D warnings
 node "$R/adapter_test.mjs" "$W"
 node "$R/geometry_test.mjs" "$W"
-python -B "$R/matrix.py" --wasm "$W" --rounds 5
+python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/source_lab.py" --wasm "$W"
+python -B "$R/source_lab.py" --wasm "$W" --fan
 python -B "$R/precision_lab.py" --wasm "$W"
 python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
@@ -46,11 +48,11 @@ For focused diagnostics, run the two arms with identical inputs and separate out
 
 ```bash
 python -B "$R/lab.py" --n 7999 --ordered --grid --capture "$RUN/reference"
-python -B "$R/lab.py" --n 7999 --ordered --grid --capture "$RUN/candidate" --wasm "$W"
+python -B "$R/lab.py" --n 7999 --ordered --grid --capture "$RUN/candidate" --wasm "$W" --served
 python -B "$R/visual_diff.py" "$RUN/reference" "$RUN/candidate"
 ```
 
-The comparator returns a failure on any pixel, modeled property, measured label or sampled hit discrepancy. Keep that evidence. For the separate Electron check, supply an official checksum-verified Linux Electron 44.7.2 executable to `runtime.py --electron "$ELECTRON" --wasm "$W"`. This runs a disposable BrowserWindow on a private Xvfb display (requires xvfb-run and xauth) with only the loopback app and no desktop integration.
+The capture also repeats the live draw after a forced full repaint. Add `--stable-wire` to both capture commands to order all server projections for the separate crossing and painter order control. Leave this off for timings. The comparator returns a failure on any pixel, modeled property, measured label or sampled hit discrepancy. Keep that evidence. For the separate Electron check, supply an official checksum-verified Linux Electron 44.7.2 executable to `runtime.py --electron "$ELECTRON" --wasm "$W"`. This runs a disposable BrowserWindow on a private Xvfb display (requires xvfb-run and xauth) with only the loopback app and no desktop integration.
 
 ## Read and render boundaries
 
@@ -59,5 +61,5 @@ The comparator returns a failure on any pixel, modeled property, measured label 
 - The candidate patch is limited to an unfiltered same-topology membership edit in the same binding and revisions. The general renderer handles structural changes. Plain reads without reusable frame objects cost more comparison time. A fresh binding starts with a fresh slot map. Transactions, history, identity, model use, financial policies, native crate and production assets are unchanged.
 - The served reader preserves unsafe integer tokens as decimal strings before JavaScript rounding. It relies on the target runtime's JSON.parse reviver source context. It leaves the original editor's restrictions on changing wide IDs in place. The overview camera extension records a validated transform in the disposable saved snapshot and uses only the current pending opening to restore it.
 - Observation mode requests at most 50 IDs in each canvas-bound read. Event mode sends the complete ID set by POST and rechecks the canvas via an observation read because the event response intentionally does not attest membership. A new request retires previous actions. Aborting the browser request does not guarantee cancellation of server work. The original review service owns rivals, source authority and any limits.
-- The optional planner uses measured boxes and alternate positions along the actual path. It cannot invent or delete labels. It preserves pinned ratios, manual bends, types and existing review dots. The planner declines oversized sets and verifies the actual G6 result before keeping a move. Existing G6 code updates clip bounds and hits. Narrow or impossible layouts can still overlap.
+- The optional planner uses measured boxes and alternate positions along the actual path. Rust checks grid candidates against both rectangles and padded line segments from recursively subdivided visible curves. It prefers clear anchors and rejects new crossing relationships. It cannot invent or delete labels. It preserves pinned ratios, manual bends, types and existing review dots. The planner declines oversized sets and verifies the actual G6 result before keeping a move. Existing G6 code updates clip bounds and hits. Narrow or impossible layouts can still overlap.
 - Treat these results as synthetic candidate evidence. Browser timing, pixel parity, usable interactions, installed desktop validation and formal financial acceptance are separate checks.

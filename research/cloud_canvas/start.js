@@ -12,6 +12,7 @@ window.addEventListener('load',async()=>{
       if (performance.now()>end || state.screenFailed) throw Error('opening did not settle');
       await new Promise(resolve=>setTimeout(resolve,50));
     }
+    if (window.lab) window.lab.reference=FundsGraphView.createIndex;
     await installCanvasDelta('/lab/delta.wasm');
     await installClearance('/lab/delta.wasm');
     if (canvasDelta.fallbacks) throw Error(canvasDelta.reason);

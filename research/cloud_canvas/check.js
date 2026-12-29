@@ -13,12 +13,16 @@ window.auditCanvas = async (n, added) => {
     if (!object(x) || !object(y) || Array.isArray(x)!==Array.isArray(y)
         || Object.keys(x).length!==Object.keys(y).length)
       throw Error(path+' mismatch '+String(x).slice(0,80)+' / '+String(y).slice(0,80));
-    for (const key of Object.keys(x)) compare(x[key],y[key],path+'.'+key);
+    for (const key of Object.keys(x)) {
+      assert(Object.hasOwn(y,key),'missing '+path+'.'+key);
+      compare(x[key],y[key],path+'.'+key);
+    }
   }
   // Plain GET may order graph rows differently. Index order is checked separately.
   const by = (xs,key) => Object.fromEntries(xs.map(x=>[key(x),x]));
   const group = x => ({...x, nodes:by(x.nodes,v=>v.account),edges:by(x.edges,edgeKey),
     tracked_ids:x.tracked_ids.slice().sort((a,b)=>a-b)});
+  assert(full.nodes.length===n && full.edges.length===n,'full size');
   compare(group(data),group(full),'graph');
   const idx = view.fullIndex;
   const ref = lab.reference(data);
@@ -30,6 +34,13 @@ window.auditCanvas = async (n, added) => {
     assert(idx.nodeById.get(id)===ref.nodeById.get(id),'stale account');
   }
   const count = n+Number(added);
+  const cents=BigInt(n-1)*1001n+(added?3n:0n);
+  const cny=String(cents/100n)+'.'+String(cents%100n).padStart(2,'0');
+  compare(data.funds.totals,[
+    {currency:'CNY',lower:'0.00',upper:cny,amount:null},
+    {currency:'EUR',lower:'0.00',upper:'9999999999999999.99',amount:null}
+  ],'whole graph bounded totals');
+  assert(data.funds.observation_count===count,'whole graph observation count');
   compare(group(data).tracked_ids, Array.from({length:count},(_,i)=>i+1),'membership');
   assert(data.nodes.length===n && data.edges.length===n && g.getNodes().length===n && g.getEdges().length===n,'scene size');
   for (let i=0;i<n;i++) {
@@ -50,8 +61,8 @@ window.auditCanvas = async (n, added) => {
   return {checked:n};
 };
 
-window.clarity = () => {
-  const g=state.graph, w=g.getWidth(), h=g.getHeight(), boxes=[];
+window.clarity = (debug=false) => {
+  const g=state.graph, w=g.getWidth(), h=g.getHeight(), boxes=[], pairs=[];
   let clipped=0, small=0, collisions=0, nodes=0, edges=0;
   for (const [kind,items] of [['node',g.getNodes()],['edge',g.getEdges()]]) {
     for (const item of items) {
@@ -62,12 +73,16 @@ window.clarity = () => {
       if (b.maxX<0 || b.maxY<0 || b.minX>w || b.minY>h) continue;
       if (b.minX<0 || b.minY<0 || b.maxX>w || b.maxY>h) clipped++;
       if (text.attr('fontSize')*g.getZoom()<10) small++;
-      for (const a of boxes) if (b.minX<a.maxX && a.minX<b.maxX && b.minY<a.maxY && a.minY<b.maxY) collisions++;
-      boxes.push(b);
+      const id=kind==='node'?item.getModel().id:edgeKey(item.getModel());
+      for (const a of boxes) if (b.minX<a.maxX && a.minX<b.maxX && b.minY<a.maxY && a.minY<b.maxY) {
+        collisions++;
+        if (debug) pairs.push([a.id,id]);
+      }
+      boxes.push({id,minX:b.minX,minY:b.minY,maxX:b.maxX,maxY:b.maxY});
       if (kind==='node') nodes++; else edges++;
     }
   }
-  return {nodes,edges,clipped,small,collisions};
+  return {nodes,edges,clipped,small,collisions,...(debug?{pairs}:{})};
 };
 
 // Compare all model geometry, independent of G6 auto-generated item IDs.

@@ -20,7 +20,7 @@
       && isCurrentCase(context) && state.lastGraph===graph && view===state.graphView &&
       graph.analysis_revision===revision && (graph.resolution_revision??null)===resolution &&
       graph.membership_digest===digest && !state.graphLoading;
-    if (!isBound()) return;
+    if (!isBound() || !revision || !digest) return;
     const ids=new Set();
     const add=id=>{
       if (typeof id==='number' && !Number.isSafeInteger(id) || !/^[1-9]\d*$/.test(String(id)))
@@ -35,6 +35,42 @@
     }
     if (!ids.size) return;
     const members=Object.freeze([...ids]);
+    // Remember only identity, never row data or actions, across event pages.
+    // A membership can have several observations per event. The frozen set
+    // must be partitioned exactly once when all event pages have arrived.
+    const eventPages=new Map(), eventOwner=new Map();
+    let eventTotal;
+    function checkEvents(value,next) {
+      const count=value.total;
+      if (value.page!==next || value.size!==size || !Number.isSafeInteger(count) ||
+          count<=0 || count>members.length || (eventTotal!=null && count!==eventTotal) ||
+          !Array.isArray(value.rows) || value.rows.length!==Math.min(size,count-(next-1)*size) ||
+          !value.rows.length) throw Error('分页结果不完整');
+      const seen=new Set(), identity=[];
+      for (const row of value.rows) {
+        const group=row.observation_ids;
+        if (!Array.isArray(group) || !group.length ||
+            !group.some(id=>String(id)===String(row.id)) ||
+            (row.observation_count!=null && row.observation_count!==group.length))
+          throw Error('缺少来源编号');
+        for (const id of group) {
+          const key=String(id);
+          if (!ids.has(key) || seen.has(key) || (eventOwner.has(key) && eventOwner.get(key)!==next))
+            throw Error('来源集合不一致');
+          seen.add(key);
+        }
+        identity.push([String(row.id),group.map(String).sort()]);
+      }
+      const previous=eventPages.get(next), signature=JSON.stringify(identity);
+      if (previous!==undefined && previous!==signature) throw Error('本页流水已变更');
+      if (previous===undefined && eventPages.size+1===Math.ceil(count/size) &&
+          eventOwner.size+seen.size!==members.length) throw Error('来源集合不完整');
+      return ()=>{
+        eventTotal=count;
+        for (const key of seen) eventOwner.set(key,next);
+        eventPages.set(next,signature);
+      };
+    }
     const root=document.createElement('section');
     root.id='labLedger';
     root.style.cssText='padding:10px 0;min-width:0;flex:none;background:var(--surface);color:var(--text-primary)';
@@ -62,8 +98,9 @@
     const valid=token=>token===seq && isBound() && root.isConnected;
     const verify=(result,bound)=>{
       if (result.analysis_revision!==revision || (result.resolution?.revision??null)!==resolution ||
-        (bound && (String(result.case_id)!==String(context.caseId) ||
-          String(result.canvas_id)!==String(context.canvasId||0) || result.membership_digest!==digest)))
+        ((bound || 'case_id' in result) && String(result.case_id)!==String(context.caseId)) ||
+        ((bound || 'canvas_id' in result) && String(result.canvas_id)!==String(context.canvasId||0)) ||
+        ((bound || 'membership_digest' in result) && result.membership_digest!==digest))
         throw Error('画布或账本已更新，请重新打开');
     };
     async function read(next=1,mode=kind) {
@@ -94,11 +131,14 @@
           const value=await api('/api/flows?'+query,{signal});
           verify(value,true);
           const byId=new Map(value.rows.map(row=>[String(row.id),row]));
-          if (value.total!==batch.length || value.rows.length!==batch.length ||
+          if (value.page!==1 || value.size!==size || value.total!==batch.length ||
+              value.rows.length!==batch.length || value.rows.some(row=>
+                row.granularity!=='observation' || row.observation_ids?.length!==1 ||
+                String(row.id)!==String(row.observation_ids[0])) ||
               batch.some(id=>!byId.has(id))) throw Error('来源集合不完整');
           return batch.map(id=>byId.get(id));
         };
-        let result,count;
+        let result,count,commit;
         if (mode==='observations') {
           result=await observation(part);
           count=members.length;
@@ -107,17 +147,7 @@
             ...jsonOpts({case_id:context.caseId,canvas_id:context.canvasId||0,flow_ids:members,page:next,size})});
           verify(value,false);
           if (!valid(token)) {stats.stale++;return false;}
-          if (value.page!==next || value.size!==size || !Number.isSafeInteger(value.total) ||
-              value.total>members.length || value.rows.length!==Math.min(size,value.total-(next-1)*size))
-            throw Error('分页结果不完整');
-          const seen=new Set();
-          for (const row of value.rows) {
-            if (!row.observation_ids?.length) throw Error('缺少来源编号');
-            for (const id of row.observation_ids) {
-              if (!ids.has(String(id)) || seen.has(String(id))) throw Error('来源集合不一致');
-              seen.add(String(id));
-            }
-          }
+          commit=checkEvents(value,next);
           // by-ids intentionally makes no canvas claim. Revalidate the
           // membership and analysis snapshot on a canvas-bound read.
           await observation([members[0]]);
@@ -125,6 +155,7 @@
           result=value.rows;
         }
         if (!valid(token)) {stats.stale++;return false;}
+        commit?.();
         page=next;kind=mode;total=count;rows=result;
         scroll.hidden=edge && kind==='events';
         scroll.scrollTop=scroll.scrollLeft=0;
@@ -178,13 +209,17 @@
   for (const [name,edge] of [['loadEdgeWorkspace',true],['loadNodeWorkspace',false]]) {
     const original=window[name];
     window[name]=async function(ws=edge?edgeWorkspace:nodeWorkspace) {
+      if (!ws || !(edge?edgeWorkspaceIsCurrent(ws):nodeWorkspaceIsCurrent(ws))) return;
+      if (edge && ws.phase==='removing') return;
       retire();
       if (edge && ws?.ids?.length && edgeWorkspaceIsCurrent(ws) && ws.phase!=='removing') {
         ++ws.readSequence;
         return mount(ws,true);
       }
-      await original.call(this,ws);
-      if (ws?.phase==='ready' && (edge?edgeWorkspaceIsCurrent(ws):nodeWorkspaceIsCurrent(ws)))
+      const loading=original.call(this,ws);
+      const read=ws.readSequence;
+      await loading;
+      if (ws.readSequence===read && ws?.phase==='ready' && (edge?edgeWorkspaceIsCurrent(ws):nodeWorkspaceIsCurrent(ws)))
         await mount(ws,edge);
     };
   }

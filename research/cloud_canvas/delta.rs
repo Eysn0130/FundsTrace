@@ -25,7 +25,8 @@ impl Index {
             return None;
         };
         let (n, m) = (nodes as usize, edges as usize);
-        if n + m > LIMIT
+        if n > LIMIT
+            || m > LIMIT - n
             || epoch == 0
             || epoch == prior
             || input.len() != 4 + n + 3 * m
@@ -232,6 +233,8 @@ mod tests {
         edit(&mut i, 1, 2, &[(0, 1)], 2);
         for bad in [
             vec![],
+            vec![1, 2, u32::MAX, 1],
+            vec![1, 2, 1, u32::MAX],
             vec![2, 3, 2, 0, 0, 0],
             vec![1, 2, 2, 1, 0, 0, 1, 2, 1],
             vec![1, 2, 2, 2, 0, 0, 1, 0, 1, 1, 0, 0],
