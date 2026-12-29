@@ -26,6 +26,8 @@ _IMPORT_PATH = re.compile(r"/api/(v1/cases/[^/]+/(imports|reread/sources)|import
 # Requests that send much and only read.
 _READS = re.compile(r"/api/(flows/by-ids|canvas/investigation/\w+|graph/view|track/review|context/(edge|summary)|"
                     r"export/graph\.\w+|analysis/(run|paths|report|principal(/network)?(/export)?))")
+# Imports and restores, which show how far they are: these wait.
+_WAITS = re.compile(r"/api/cases/import(-jobs)?")
 # The threads that write what the user committed or restores (services.imports, services.case_package_jobs).
 _WRITERS = re.compile(r"import-[0-9a-f]{8}|case-package-import")
 
@@ -38,8 +40,11 @@ _writing = ContextVar("foreground_write", default=False)  # this code answers a 
 _reading = ContextVar("foreground_read", default=False)  # this code answers a request that only reads
 _waits = {}  # threads of the user's writes that wait for the write lock -> (since when, whether it only reads)
 # Background work that holds the memory for minutes, and beside which no read waits: None without one (``pages_beside``).
-Work = namedtuple("Work", "thread case whole")
+Work = namedtuple("Work", "thread case whole gives_way")
 work = None
+# How long a request waits for such work before it says so, and a write that the work gives way to.
+SOON, GIVING_WAY = 2.0, 7.0
+_request = ContextVar("foreground_request", default=None)  # the request this code answers
 
 
 class GaveWay(Exception):
@@ -47,7 +52,7 @@ class GaveWay(Exception):
 
 
 class KeptWaiting(HTTPException):
-    """A read that would wait for minutes for background work on a case (``pages_beside``): it says so instead."""
+    """A request that would wait for minutes for background work on a case (``pages_beside``): it says so instead."""
 
     def __init__(self, same):
         super().__init__(409, f"后台正在核对{'本案' if same else ''}流水，请稍后再试。", headers={"X-FundsTrace-Case": "waits"})
@@ -60,11 +65,14 @@ class request:
         self._writes = method in _WRITES
         self._reads = method in ("GET", "HEAD") or _READS.fullmatch(path) is not None
         self._imports = self._writes and _IMPORT_PATH.match(path) is not None
+        self._waits = self._imports and method != "DELETE" or _WAITS.fullmatch(path) is not None
+        self._begun = False
 
     def __enter__(self):
         global _open
         self._token = _writing.set(self._writes)
         self._read = _reading.set(self._reads)
+        self._this = _request.set(self)
         with _guard:
             _open += 1
 
@@ -76,6 +84,7 @@ class request:
                 _ended(self._imports)
         _writing.reset(self._token)
         _reading.reset(self._read)
+        _request.reset(self._this)
 
 
 def _ended(imports):
@@ -111,6 +120,30 @@ def answering():
 def reads():
     """This code answers a request that only reads, whatever its method."""
     return _reading.get()
+
+
+def patient():
+    """Whether this code waits for a lock as long as it takes: outside a request, for an import or a restore, and for a
+    write that has held a lock before, which is not left half done."""
+    request = _request.get()
+    return request is None or not request._reads and (request._waits or request._begun)
+
+
+def begun():
+    """The request this code answers holds a lock now."""
+    if (request := _request.get()) is not None:
+        request._begun = True
+
+
+def waited(owner, since):
+    """A request has waited since then for the lock the thread ``owner`` holds: ``KeptWaiting`` once it is to say so.
+    The time from which it waits for background work."""
+    now = time.monotonic()
+    if work is None or owner != work.thread or not (_reading.get() or work.whole):
+        return now
+    if now - since >= (GIVING_WAY if work.gives_way and not _reading.get() else SOON):
+        raise KeptWaiting(same=False)
+    return since
 
 
 def idle_for():

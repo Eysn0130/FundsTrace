@@ -11,7 +11,8 @@ a page used to wait for the work, half an hour on a case of 108 files. Now no re
 - Any other guarded read of such a case says at once that the case is being recalculated (``foreground.KeptWaiting``).
 - So does, after a moment, a read of any case that finds the writers' lock taken by the work (``db._WritersLock``).
 
-What a user writes is never refused here: it makes the work give way, or waits and is saved, as beside an import.
+A canvas is saved beside the derivation. Anything else a user writes makes it give way, or, once it does not any more,
+is refused in the same words before any of it is written, and the page keeps what was entered. Imports and restores wait.
 Beside a write of the user's, an import with its own comparison above all, and a re-read nothing changes: a page of a
 large case waits for them.
 """
@@ -132,11 +133,12 @@ def drop():
 
 
 @contextmanager
-def prepared(case_id, *, whole):
+def prepared(case_id, *, whole, gives_way=False):
     """Around background work on the case that borrows memory.
 
     ``whole``: the work is one transaction, as the derivation is, and reads and writes all the while. No canvas of a
-    large case is read beside it either. Otherwise the canvas is read as it stands."""
+    large case is read beside it either. Otherwise the canvas is read as it stands. With ``gives_way`` it
+    ends for a write of the user's; without, the write is refused (``foreground.waited``)."""
     from .services import upgrade_reread
     if db._headroom_thread == threading.get_ident():
         yield  # Within a write that borrowed for more than this: an import.
@@ -146,7 +148,7 @@ def prepared(case_id, *, whole):
             "select distinct case_id from import_records where case_id<>? order by case_id", [case_id])] if whole else []
         if cases := [case for case in (case_id, *others) if upgrade_reread.large_write(case)]:
             _keep(cases, whole)
-        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole)
+        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole, gives_way)
         try:
             yield
         finally:

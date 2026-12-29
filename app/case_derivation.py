@@ -161,7 +161,7 @@ def settle(case_id):
             gives_way = upgrade_reread._GivesWay(None if gave_way >= len(upgrade_reread.RETRY_AFTER) else threading.Event())
             _running = threading.get_ident()
             try:
-                with pages_beside.prepared(case_id, whole=True):
+                with pages_beside.prepared(case_id, whole=True, gives_way=gives_way.asked is not None):
                     _derive(case_id, gives_way)
             except foreground.GaveWay:
                 gave_way, since = gave_way + 1, time.monotonic()

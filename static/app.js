@@ -3647,10 +3647,34 @@ function resetGraphAsking() {
 function watchGraphAsking(context=caseContext()) {
   const watch=graphAsking,binding=graphAskingBinding();
   if(!isCurrentCase(context))return;
+  watchLedgers(context);
   if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
   if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
   watch.attempts=0;watch.failures=0;watch.started=Date.now();watch.listing=0;
   clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
+}
+function graphInUse() {
+  return state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+    ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+}
+/* While the service derives a case again or compares its books, the figures drawn change by themselves: read again,
+ * in place, once they are others. */
+const LEDGER_WATCH_MS=10000;
+let ledgerWatch=0;
+function watchLedgers(context) {
+  clearTimeout(ledgerWatch);ledgerWatch=0;
+  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  ledgerWatch=setTimeout(async()=>{
+    ledgerWatch=0;
+    let status;
+    try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
+    if(!isCurrentCase(context))return;
+    if(status&&status.analysis_revision!==state.lastGraph?.analysis_revision) {
+      if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
+    } else if(status&&status.ledgers_unread!=='pending')return;
+    // The graph just drawn has begun a watch of its own.
+    if(isCurrentCase(context)&&!ledgerWatch)watchLedgers(context);
+  },LEDGER_WATCH_MS);
 }
 async function pollGraphAsking(context) {
   const watch=graphAsking,binding=graphAskingBinding();
@@ -3712,8 +3736,7 @@ async function pollGraphAsking(context) {
   // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
   // Nor can a kept one be told from an answered one: that revision is read once.
   if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
-    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
-      ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||graphInUse();
     // With more questions to come, a graph that is slow to read is not read again for each answer.
     if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts

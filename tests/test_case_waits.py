@@ -651,30 +651,99 @@ def test_a_smaller_case_is_read_beside_the_derivation(client, database, make_cas
     worker.join(60)
 
 
-def test_what_the_user_saves_in_the_last_round_is_kept(client, database, monkeypatch, held):
-    """In its last round the derivation gives way to nobody. A canvas is saved beside it; a mark waits, as beside an
-    import, and is there afterwards. Neither is refused."""
+def test_what_the_user_enters_in_the_last_round_is_saved_or_refused_whole(client, database, make_case, monkeypatch, held):
+    """In its last round the derivation gives way to nobody. A canvas is saved beside it. Anything else a click enters,
+    in any case, is refused within seconds and nothing of it is written; the page keeps it, and entered again after the
+    derivation it is there. What is no request of the user's waits, and so does the import of a file."""
     monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
     monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", ())
-    monkeypatch.setattr(database, "SOON", 0.2)
+    monkeypatch.setattr(foreground, "SOON", 0.3)
     cid = released(database, monkeypatch)
+    other = make_case("SYN other")
     monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
     there, go = held(mirror_pairs, "rebuild")
     worker = deriving(cid)
     assert there.wait(60)
+    assert foreground.work.gives_way is False
     saved = client.post("/api/canvases/save", json={"case_id": cid, "name": "SYN beside", "snapshot": {"nodes": []}})
     assert saved.status_code == 200, saved.text
     assert "SYN beside" in [canvas["name"] for canvas in client.get(f"/api/canvases?case_id={cid}").json()]
-    marked = []
-    mark = threading.Thread(target=lambda: marked.append(client.post("/api/main-accounts", json={"case_id": cid, "account": OWN, "is_main": True, "on": True})))
-    mark.start()
-    mark.join(3)
-    assert mark.is_alive() and not marked and worker.is_alive()
+    def account():
+        return client.get(f"/api/graph?case_id={cid}").json()["nodes"][0]["account"]
+    whose = account()
+    entered = {"main account": ("/api/main-accounts", {"case_id": cid, "account": whose, "is_main": True, "on": True}),
+               "number": ("/api/account-ids/set", {"case_id": cid, "account": whose, "id_no": "110101199001010011"}),
+               "focus": ("/api/focus-nodes/set", {"case_id": cid, "account": whose, "on": True, "scale": 2}),
+               "other case": ("/api/main-accounts", {"case_id": other, "account": "SYN-Y", "on": True}),
+               "new case": ("/api/v1/cases", {"name": "SYN new"})}
+    marks = ("main_accounts", "account_ids", "focus_nodes", "cases")
+
+    def contents():
+        with database.read_snapshot():
+            return {table: database.q_raw(f"select * from {table} order by all") for table in marks}
+    before = contents()
+    began = time.monotonic()
+    for name, (path, body) in entered.items():
+        refused = client.post(path, json=body)
+        assert refused.status_code == 409, (name, refused.text)
+        assert "后台正在核对" in refused.text
+        assert refused.headers.get("X-FundsTrace-Case") == "waits" or refused.json()["error"]["code"] == "case_waits"
+    assert time.monotonic() - began < 30
+    assert contents() == before
+    done = []
+
+    def by_the_program():
+        with database.transaction():
+            done.append("program")
+
+    def file():
+        with foreground.request("POST", f"/api/v1/cases/{other}/imports/preview"), database._lock:
+            done.append("import")
+    waiting = [threading.Thread(target=target, daemon=True) for target in (by_the_program, file)]
+    for thread in waiting:
+        thread.start()
+    time.sleep(1.5)
+    assert not done and worker.is_alive()
     go.set()
+    for thread in (worker, *waiting):
+        thread.join(60)
+    assert sorted(done) == ["import", "program"]
+    assert case_derivation.reason(cid) is None and account_identity.wait_idle(60)
+    for name in ("main account", "number", "focus", "new case"):
+        path, body = entered[name]
+        body = {**body, "account": account()} if "account" in body else body
+        assert client.post(path, json=body).status_code in (200, 201), name
+
+
+def test_a_write_that_has_begun_is_not_refused(client, database, monkeypatch, held):
+    """A request may take the lock more than once. Refused between two, it would be left half done."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    monkeypatch.setattr(upgrade_reread, "RETRY_AFTER", ())
+    monkeypatch.setattr(foreground, "SOON", 0.3)
+    cid = released(database, monkeypatch)
+    there, go = held(mirror_pairs, "rebuild")
+    first, second, done = threading.Event(), threading.Event(), []
+
+    def writes():
+        with foreground.request("POST", "/api/main-accounts"):
+            with database._lock:
+                first.set()
+            assert second.wait(60)
+            with database._lock:
+                done.append(True)
+    writer = threading.Thread(target=writes, daemon=True)
+    writer.start()
+    assert first.wait(30)
+    monkeypatch.setattr(upgrade_reread, "_yield_to_user", lambda *_, **__: None)
+    worker = deriving(cid)
+    assert there.wait(60)
+    second.set()
+    writer.join(2)
+    assert writer.is_alive() and not done
+    go.set()
+    writer.join(60)
     worker.join(60)
-    mark.join(60)
-    assert marked[0].status_code == 200, marked[0].text
-    assert case_derivation.reason(cid) is None
+    assert done
 
 
 def test_a_large_case_opens_while_its_books_are_compared(client, database, make_case, monkeypatch, held):
@@ -712,3 +781,37 @@ def test_a_large_case_opens_while_its_books_are_compared(client, database, make_
     assert answers(client, {"stats": first["stats"]})["stats"][0] == 404
     go.set()
     assert account_identity.wait_idle(60) and foreground.work is None
+
+
+def test_a_user_who_keeps_saving_does_not_keep_the_derivation_from_ending(client, database, monkeypatch):
+    """Each save makes it give way and is stored. After the last of ``RETRY_AFTER`` it is derived to its end."""
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    monkeypatch.setattr(foreground, "SOON", 0.3)
+    cid = released(database, monkeypatch)
+    rounds = len(upgrade_reread.RETRY_AFTER)
+    assert rounds == 3  # five in the program (``released`` leaves out the quiet between them)
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    monkeypatch.setattr(foreground, "AFTER_WRITE", 0.0)
+    began, answered, real = [], [], mirror_pairs.rebuild
+
+    def save(scale):
+        answered.append(client.post("/api/focus-nodes/set", json={"case_id": cid, "account": whose, "on": True, "scale": scale}).status_code)
+
+    def always_saving(*args, **options):
+        began.append(foreground.work.gives_way)
+        user = threading.Thread(target=save, args=(1 + len(began),), daemon=True)
+        user.start()
+        until = time.monotonic() + 30
+        while user.is_alive() and time.monotonic() < until:
+            # A statement as long as those of a large case: interrupted once the save has waited.
+            database.con().execute("select sum(hash(a.range)) from range(20000) a, range(20000) b").fetchall()
+        return real(*args, **options)
+    whose = client.get(f"/api/graph?case_id={cid}").json()["nodes"][0]["account"]
+    monkeypatch.setattr(mirror_pairs, "rebuild", always_saving)
+    assert case_derivation.settle(cid)
+    assert began == [True] * rounds + [False]
+    until = time.monotonic() + 30
+    while len(answered) <= rounds and time.monotonic() < until:
+        time.sleep(0.05)
+    assert answered == [200] * rounds + [409]
+    assert case_derivation.reason(cid) is None and not pages_beside._kept

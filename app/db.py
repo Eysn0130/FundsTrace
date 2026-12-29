@@ -70,16 +70,14 @@ class _WritersLock:
         acquired = self._inner.acquire(blocking=False)
         if not acquired and blocking:
             with foreground.waiting():
-                since = time.monotonic()
-                while not (acquired := self._inner.acquire(timeout=0.1 if timeout == -1 and foreground.reads() else timeout)):
-                    if timeout != -1:
-                        break
-                    # A read does not wait for background work that holds the lock for minutes (``pages_beside``).
-                    if foreground.work is None or self.owner != foreground.work.thread:
-                        since = time.monotonic()
-                    elif time.monotonic() - since >= SOON:
-                        raise foreground.KeptWaiting(same=False)
+                if timeout != -1 or foreground.patient():
+                    acquired = self._inner.acquire(timeout=timeout)
+                else:  # A request does not wait for background work that holds the lock for minutes (``pages_beside``).
+                    since = time.monotonic()
+                    while not (acquired := self._inner.acquire(timeout=0.1)):
+                        since = foreground.waited(self.owner, since)
         if acquired:
+            foreground.begun()
             if self.owner == threading.get_ident():
                 self._depth += 1
             else:
@@ -128,9 +126,6 @@ class _LoansLock(_WritersLock):
                 _violation("loans_lock_after_read_admission")
         return self._take(blocking, timeout)
 
-
-# How long a read waits for background work that holds a lock before it says so.
-SOON = 2.0
 
 _lock = _WritersLock()
 _loans = _LoansLock()
@@ -873,10 +868,11 @@ def canvas_write(operation, size=0):
 def _canvas_beside(operation, size):
     """(False, the result) once saved beside the holder of the writers' lock, or (True, None) holding that lock."""
     global _canvases_beside
-    beside = True
+    beside, since = True, time.monotonic()
     while not _lock.acquire(timeout=0.1 if beside else -1):
         with _canvas_gate:
             if _canvases_beside <= size:
+                since = foreground.waited(_lock.owner, since)
                 continue
             connection = _connect(DB_PATH)
             try:
