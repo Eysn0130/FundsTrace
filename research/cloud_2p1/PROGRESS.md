@@ -906,3 +906,9 @@ Verified 13d84805bd285594c657edebc9c60ba452b55e75. The four private application 
 Separate flag_spec controls crossed the two correct columns with both physical row orders before any new enrollment. The original 96 and the 24 additional controls passed. The new follow-up in FLAG_TRIAL.md reserves ten fresh positions, four with complete evidence and six with distinct refusal tests. No enrollment, disclosure, model or financial credit from the design. Both earlier denominators and unbound unit findings stay unchanged.
 
 Next verify the remote source, prepare the new commitments, inspect the plan before publication and run only after remote confirmation. Keep the original verification and model comparison running. The public runtime handoff at 7bedf6e36f7051146fe3e671551367242c12b5f6 retains the last observed report blob.
+
+### Separate direction intake enrollment · 21:10 UTC
+
+Verified 22d84fdcddc1c3c3ff22508dd9b16e682c9f8775 before running flag_trial --prepare. Exit zero. The enrollment SHA-256 is 0942f21cb9ed1843c134775a3199f272ceefaabe4aa140cc6d341d635df9eb39. Checked all 16 implementation digests against the published source as well as the original product, Rust, experiment and resource bindings. Ten positions, four application stages, synthetic only. No individual inputs, labels or runtime observations are disclosed.
+
+Next verify this plan on the remote before flag_trial --run apply. Preserve each stage and any failure. Require a second publication check after flag_trial --observe before flag_review --record. The original comparison and old verifier are unchanged.
