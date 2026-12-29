@@ -215,3 +215,51 @@ def test_aggregate_physical_buffers_obey_the_byte_limit_and_release_when_closed(
         assert list(auto["members"]) == [second]
         ledger.release(database._con)
         assert not any(value[0] is database._con for value in ledger._CACHE.values())
+
+
+def test_ordinary_physical_pages_match_the_row_reader_and_decline_whole_mixed_pages():
+    from app import member_chain
+    page, grouped = [], {}
+    fast, slow = member_chain._Member(), member_chain._Member()
+    ids = [2**53 + 1 + i for i in range(9013)]
+    for i, fid in enumerate(ids):
+        owner = None if i == 41 else "SYN-甲" if i % 3 else "SYN-乙"
+        unit = None if i == 77 else "USD" if i % 3 else "CNY"
+        n = grouped[owner, unit] = grouped.get((owner, unit), 0) + 1
+        entry = ("SYN", "duplicate" if i % 7 == 2 else "imported", fid, owner, unit,
+                 None if i == 405 else -1, None if i == 628 else 13,
+                 None if i == 68 else 999999999999999999 - 13 * n,
+                 None if i == 99 else i * 123, i * 123 if i % 4 == 0 else None, *([None] * 6))
+        page.append(entry)
+    for column, value in ((0, "OTHER"), (1, "unresolved"), (1, "cancelled"), (2, None),
+                          (10, "{}"), (11, "liability"), (12, "pair"), (13, "123"), (14, "1"), (15, "1")):
+        tail = list(page[-1])
+        tail[column] = value
+        assert not fast.book.postings([page[0], tuple(tail)], "SYN", lambda *_: pytest.fail("partial dispatch"))
+    assert not fast.streams
+    for offset in (0, 8192):
+        part = page[offset:offset + 8192]
+        assert fast.book.postings(part, "SYN", lambda account, unit: fast._group((ledger.account_key(account), unit)))
+        slow.book.extend([slow.entry(row, ledger.account_key) for row in part])
+    for member in (fast, slow):
+        member.book.seal()
+        member.streams = tuple(member.streams)
+    assert fast.streams == slow.streams
+    assert fast.select("SYN-data", "SYN", ids, True) == slow.select("SYN-data", "SYN", ids, True)
+    with pytest.raises(ValueError):
+        fast.book.postings(page, "SYN", lambda *_: 0)
+
+
+def test_tied_journal_dispatches_ordinary_member_read(database, make_case, monkeypatch):
+    from app import member_chain
+    from benchmarks.large_ledger import with_supports
+    cid = make_case("SYN physical postings")
+    with database.import_transaction(single_thread=True) as con:
+        with_supports(con, cid, 226, tied=True)
+    ids = [row["id"] for row in database.q_raw("select id from flows where case_id=? order by id", [cid])]
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        expected = ledger.ledger_evidence(cid, ids)
+    monkeypatch.setattr(member_chain._Member, "entry", lambda *_: pytest.fail("row-by-row reading"))
+    assert len(expected) == len(ids)
+    assert ledger.ledger_evidence(cid, ids) == expected

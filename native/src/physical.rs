@@ -242,6 +242,81 @@ impl PhysicalBook {
         Self::default()
     }
 
+    /// Fast path for one member's ordinary, linked rows from _member_rows.
+    /// Anything else needs the full source interpretation, including breaks
+    /// from unlinked, pending, reversed and cancelled records. Validate the
+    /// *entire* page before assigning a stream or appending the first entry.
+    fn postings(
+        &mut self,
+        py: Python<'_>,
+        batch: &Bound<'_, PyAny>,
+        path: &str,
+        group: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        use pyo3::types::PyTuple;
+        if self.result.is_some() {
+            return Err(invalid());
+        }
+        let page = crate::page::pin(batch)?;
+        let rows = crate::page::read::<Bound<'_, PyTuple>>(&page)?;
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(rows.len()).map_err(|_| full())?;
+        for row in &rows {
+            if row.len() != 16
+                || row.get_borrowed_item(0)?.extract::<&str>()? != path
+                || !matches!(
+                    row.get_borrowed_item(1)?.extract::<&str>()?,
+                    "imported" | "duplicate"
+                )
+            {
+                return Ok(false);
+            }
+            // The pending facts, book kind and every reversal field.
+            for column in 10..16 {
+                if !row.get_borrowed_item(column)?.is_none() {
+                    return Ok(false);
+                }
+            }
+            let number = |i| row.get_borrowed_item(i)?.extract::<Option<i64>>();
+            let Some(id) = number(2)? else {
+                return Ok(false);
+            };
+            let own = row.get_borrowed_item(3)?.extract::<Option<&str>>()?;
+            let currency = row.get_borrowed_item(4)?.extract::<Option<&str>>()?;
+            let key = own
+                .zip(currency)
+                .filter(|(a, b)| !a.is_empty() && !b.is_empty());
+            let movement = match (number(5)?, number(6)?) {
+                (Some(1), cents) => cents,
+                (Some(-1), Some(cents)) => Some(cents.checked_neg().ok_or_else(invalid)?),
+                (None, _) | (Some(-1), None) => None,
+                _ => return Ok(false),
+            };
+            entries.push((key, id, number(7)?, movement, number(8)?, number(9)?));
+        }
+        // The document's normal account-key function remains the only
+        // authority on grouping. Never retain raw spellings beyond this page.
+        let mut groups = HashMap::new();
+        let mut ready = Vec::new();
+        groups.try_reserve(entries.len()).map_err(|_| full())?;
+        ready.try_reserve_exact(entries.len()).map_err(|_| full())?;
+        for (key, id, balance, movement, wall, utc) in entries {
+            let stream = if let Some(pair) = key {
+                Some(match groups.entry(pair) {
+                    std::collections::hash_map::Entry::Occupied(slot) => *slot.get(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        *slot.insert(group.call1(pair)?.extract::<u32>()?)
+                    }
+                })
+            } else {
+                None
+            };
+            ready.push((stream, Some(id), balance, movement, false, wall, utc));
+        }
+        self.extend(py, ready)?;
+        Ok(true)
+    }
+
     fn extend(&mut self, py: Python<'_>, rows: Vec<Input>) -> PyResult<()> {
         if self.result.is_some() {
             return Err(invalid());

@@ -166,9 +166,16 @@ def _read(case, source, paths):
         return {path: None for path in paths}
     heading = proof._balance_heading(metadata[0]["mapping_json"]) if metadata else None
     if metadata and (heading is None or proof.eligible_heading(heading)):
-        digest = lru_cache(4096)(proof.account_key)
+        digest = lru_cache(8192)(proof.account_key)
         with _member_rows(case, source, paths) as rows:
             for batch in rows:
+                # A single ordinary page can enter the physical stream
+                # directly. A declined page has not contributed any rows.
+                path = batch[0][0]
+                member = values[path]
+                if member is not None and member.book.postings(
+                        batch, path, lambda own, unit: member._group((digest(own), unit))):
+                    continue
                 parts = defaultdict(list)
                 for row in batch:
                     path = row[0]
