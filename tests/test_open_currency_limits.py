@@ -326,9 +326,9 @@ def test_payments_below_an_account_block_count_only_where_each_names_its_account
     head = _FLAGGED if named else _FLAGGED.replace("本方账号,", "")
     block = [_BLOCK_TITLE + ",", f"2020-01-01,6222000000000002,合成户,{currency},1000.00,,,"]
     lines = ["账号：6222000000000001", head + ",币种", paid(2, "100.00", "1100.00"), paid(3, "50.00", "1150.00"), *block, paid(4, "10.00", "1160.00"), paid(5, "20.00", "1180.00")]
-    assert len(_sheet_of(lines)) == (4 if named else 2)
-    assert not named or set(_sheet_of(lines)) == {"币种待定"}
-    assert len(_sheet_of([*lines[:6], f"2020-01-02,6222000000000003,合成户,{currency},2000.00,,,", *lines[6:]])) == 2
+    # Without an account of its own no row counts in yuan, those above the block included.
+    assert _sheet_of(lines) == (["币种待定"] * 4 if named else [])
+    assert len(_sheet_of([*lines[:6], f"2020-01-02,6222000000000003,合成户,{currency},2000.00,,,", *lines[6:]])) == (2 if named else 0)
 
 
 @pytest.mark.parametrize("structure, expected", [

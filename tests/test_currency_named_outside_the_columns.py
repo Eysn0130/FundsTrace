@@ -234,3 +234,30 @@ def test_a_sum_in_a_foreign_currency_over_a_blank_column_asks(line, asks, again)
     head = [*HEAD, "币种"]
     lines = [head, *([*row, ""] for row in ROWS), line, *([head] if again else []), *([*row, ""] for row in LATER)]
     assert ("CNY" in read(lines)[0]) != asks
+
+
+@pytest.mark.parametrize("head", ["交易时间,本方账号,对方账号,收付标志,交易金额,余额", "交易时间,本方账号,对方账号,收付标志,交易金额"])
+@pytest.mark.parametrize("column", [None, "", "CNY"])
+@pytest.mark.parametrize("line,counted", [
+    *((unit, 2) for unit in ("万美元", "美元（K）", "USD'000", "USD’000", "'000", "K", "千元", "百万", "（万美元）", "US$'000", "in thousands")),
+    ("美元贸易万家公司", 4), ("张万元", 4), ("vip000", 4), ("M", 4)])
+def test_a_line_that_names_another_unit_makes_the_rows_below_wait(head, column, line, counted):
+    """Between payments, without a heading of its own: whether the sums below are of so many, nothing says."""
+    names = head.split(",") + ([] if column is None else ["币种"])
+    values = {"本方账号": OWN, "对方账号": "6222000000009001", "收付标志": "付", "币种": column}
+    rows = [[{**values, "交易时间": f"2026-05-0{day} 08:01:02", "交易金额": "50.00", "余额": f"{1000 - 50 * day}.00"}[name] for name in names]
+            for day in range(1, 5)]
+    assert sum(read([names, *rows[:2], [line], *rows[2:]])[0].values()) == counted
+
+
+def test_a_line_that_repeats_the_unit_of_the_heading_changes_nothing():
+    names = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额(万元)"]
+    rows = [[f"2026-05-0{day} 08:01:02", OWN, "6222000000009001", "付", "5.00"] for day in range(1, 5)]
+    assert sum(read([names, *rows[:2], ["万元"], *rows[2:]])[0].values()) == 4
+
+
+@pytest.mark.parametrize("line", [["本页合计：美元 8.00"], ["本页合计", "", "", "", "美元 8.00"], ["本页小计 USD 8.00"]])
+def test_a_foreign_sum_of_a_page_asks_where_the_table_names_no_currency(line):
+    names = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额"]
+    rows = [[f"2026-05-0{day} 08:01:02", OWN, "6222000000009001", "付", "50.00", f"{1000 - 50 * day}.00"] for day in range(1, 5)]
+    assert "CNY" not in read([names, *rows[:2], line, *rows[2:]])[0]

@@ -5801,6 +5801,21 @@ def _beside(lines, headers, mapped, core, own):
 _BLOCK_WORDS = re.compile("(?:开户|销户)(?:日期|时间|行|银行|网点|机构)(?:名称)?|(?:账户)?(?:余额|可用余额|状态|类型|类别|性质)|序号|证件(?:类型|号码?)|客户号")
 
 
+# A cell that is a unit of so many (万美元, 美元（K）, USD'000, 单位：千元) and nothing else.
+_SCALE = "(?:[十百千万亿萬億]+|k|mn?|bn|'0{3}s?|thousands?|millions?|billions?)"
+_COIN = "(?:us[$]|hk[$]|[元圆]|人民币|美元|美金|港[元币幣]|欧元|日元|英镑|澳元|加元|新币|瑞郎|卢布|韩元|泰铢|澳门元|台币|[a-z]{3}|[$￥¥€£])"
+_SCALED_UNIT = re.compile(f"(?:(?:金额|货币|计量)?单位[:：]?|unit[:：]?|in)?(?:{_COIN}*[(\\[]?{_SCALE}[)\\]]?{_COIN}*)", re.I)
+
+
+def _scaled_unit(text):
+    """The unit of so many that a cell names and nothing else, folded; "" for any other. K or M alone is a letter."""
+    text = re.sub(r"[\s‘’`]", lambda found: "" if found[0].isspace() else "'", unicodedata.normalize("NFKC", text)).lower()
+    text = text[1:-1] if re.fullmatch(r"[(\[][^()\[\]]+[)\]]", text) else text
+    if len(text) > 20 or not _SCALED_UNIT.fullmatch(text) or text in {"m", "mn", "bn", "000"}:
+        return ""
+    return re.sub("^(?:(?:金额|货币|计量)?单位:?|unit:?)|['()\\[\\]]", "", text)
+
+
 def _second_parts(rows, header_row, headers, candidates, profile, stated, known, segments, skipped, grouped, included):
     """``({line: the line that may head it, or None}, {lines that print the heading again}, {line: columns})``: the rows
     below one heading that no longer stand under it (``table_second_part``) or that a table beside writes alone (its
@@ -5852,6 +5867,9 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         named = lambda text: {unit.lower().rstrip("元圆") for unit in _NAMED_UNIT.findall(text)}
         stated = [named(_text(headers[place])) for place in sorted(sums) if place < len(headers)]
         kept = {item["index"] for item in items("currency")}
+        if any(unit and not any(unit in re.sub(r"[\s'()]", "", unicodedata.normalize("NFKC", _text(headers[place]))).lower()
+                                for place in sums if place < len(headers)) for unit in map(_scaled_unit, filter(None, texts))):
+            return True
         if not may_head(texts):
             # A line that names a currency and heads no columns is a block of its own (_block_currencies), or the rows are asked.
             texts = ["" if at not in sums and _NAMED_UNIT.search(text) and not re.search("[十百千万亿萬億]", text) else text
@@ -17949,6 +17967,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed, blank_read = {}, {}, set(), set(), set()
     named_foreign = {}  # What names a sheet's foreign currency outside its cells: its own name, the file's, a folder's.
+    summed_lines = {}  # The same of a sheet without a currency column.
     blank_columns = {}  # Of a sheet whose currency column is there and writes nothing: the line of a sum in a foreign currency.
     precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
@@ -18171,6 +18190,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                           and any(_time(_value(row, time)) is not None for time in candidates.get("trade_time", ())) for item in currency_places)
             if currency_items and no_currency_written:
                 blank_columns[sheet["path"]] = _summed_currency_row(raw_rows)
+            elif not currency_places:
+                summed_lines[sheet["path"]] = _summed_currency_row(raw_rows)
             every_row_says = _currency_in_every_row(raw_rows, header_no, headers, candidates) if no_currency_written else None
             if currency_items and no_currency_written:
                 small_table = _small_currency_table(raw_rows)
@@ -19965,6 +19986,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if withhold_sheets is None and (defaulted or yen_signed or blank_read):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
+        notes.update({path: line for path, line in summed_lines.items() if line and path in defaulted and not notes.get(path)})
         for path in defaulted:
             if notes.get(path):
                 needed[path] = (f"原表第 {notes[path]} 行的币种说明不能确认为人民币，金额待核。",
