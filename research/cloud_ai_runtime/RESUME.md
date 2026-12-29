@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M58 Preserve the second measured issuer refusal
-Verified parent 62ee6a128aaa22ef119694981fad16413af6150f.
-M43 spread AB closed, six first responses exact. Issuer reader
-raised TerminalFailure at 721 in 1797433 ns, window terminal left
-a vote unmeasured. See ft25/TOPOLOGY.md. Nine focused controls passed.
-M52 report unchanged. First local comparison invocation had a
-working-directory import error, corrected outside the experiment.
-Peer da01526841a7256e99ea59ceef7342cc9da0ed5e retains M55 limits.
-M43 spread BA live, packed BA follows. Verify each seal, measured
-site and cost. Retain every earlier failure, bounded prefix and
-timeout. Close both orders before comparing. No competing model,
-build or probe. Next V5 relay and M57 offline pairs after V4 exit.
-M53 and M56 not compiled yet. Preserve M22, M27 and M43 binaries.
-Linux Lite, M22 mixed reverse, profiles, faults, public pilot, fresh
-published commitment before scoring and V6 remain.
+### M59 Separate public build receipts from local artifact comparison
+Verified parent d55c094d366ae1d8604166a093ab1c84e5352e47.
+M58 verified. See DSH_RUNTIME.md and ft25/release_readback.py.
+All 162 FT25 Python controls passed. Test suite wall 7.098 s during
+spread BA, retain this possible interference. No build or trial edit.
+Peer 9988890fdc3bd612dc63c6f6e5ff4148c1783bef has unchanged handoff.
+M43 spread BA active. Next verify it, then packed BA. Keep both
+1800 s failures, bounded prefixes, observer errors and measured 721
+denials distinct. Preserve launcher, original targets and chronology.
+After V4 closes use V5, then M57 batch and device offline builds.
+Require a new private label for any follow-up and preserve first
+failures. Verify each clean pair locally and bind its public digest
+before use. No inference or hardware credit from a build. Linux Lite,
+M22 reverse mixed, profiles, faults, pilot, public commitment before
+fresh scoring and V6 remain.
 
 ## Permanent priority · ordinary Windows laptops
 

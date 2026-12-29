@@ -932,3 +932,30 @@ chat requests differed from packed AB and both case times increased.
 Keep these attempts separate and do not promote a layout on the
 matched initial prefill alone. Peer `da01526841a7256e99ea59ceef7342cc9da0ed5e`
 confirms the earlier packed observation only.
+
+### How to read a published clean pair
+
+Use [release_readback.py](ft25/release_readback.py) from the checkout
+containing the sealed sources. Take the expected receipt SHA-256 from
+the independently verified branch revision. The reader checks the
+canonical file, exact source inventory at the supplied candidate,
+lock closure, tool and environment records, target, ordered commands,
+two successful exits per command and equal recorded binary identities.
+The digest of an unknown file cannot authorize that file.
+
+```sh
+reader="$P/ft25/release_readback.py"
+python3 -B "$P/ft25/test_release_readback.py"
+python3 -B "$reader" "$kind" "$candidate" "$receipt" "$expected"
+python3 -B "$reader" "$kind" "$candidate" "$receipt" "$expected" "$R" "$label"
+```
+
+Use the last form only with the corresponding retained local build.
+It also rechecks the compiler and its tools, two source and registry
+copies, six separate directories, the Rust test summaries, both ELF
+files and the read-only staged copy. All three executable inodes must
+be distinct and their bytes identical. A public-only read has
+`local_bytes_compared=false` and null test counts. Neither form runs
+the candidate, establishes the historical provenance of a different
+executable or grants inference authority. Four synthetic negative and
+positive controls passed alongside the four build-input tests.
