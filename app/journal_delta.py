@@ -280,16 +280,9 @@ def inspect(cid, sid, batch, *, withdrawal=False):
             and getattr(db._transaction_state, "depth", 0)):
         return
     cid = int(cid)
-    rows = db.q_raw("select inputs,tags,integrity from bank_projection_scope where case_id=?", [cid])
-    if not rows:
+    if not (scope := _completed_scope(cid)):
         return
-    row, = rows
-    try:
-        stamp, index = json.loads(row["inputs"]), row["tags"]
-        if _seal(cid, stamp, index) != row["integrity"]:
-            return
-    except (ValueError, TypeError, RecursionError):
-        return
+    stamp, index = scope
     ids = _incoming(cid, sid, batch, index)
     if ids:
         old = (_inputs(cid, ids), _live(cid, ids)) if withdrawal else None
@@ -298,8 +291,7 @@ def inspect(cid, sid, batch, *, withdrawal=False):
         return Change(cid, sid, ids, stamp, index, old, isolated)
 
 
-def after_fold_rebuild(cid):
-    """Only a completed derivation of both domains can certify the new state."""
+def _completed_scope(cid):
     if not native.core or not getattr(db._transaction_state, "depth", 0):
         return
     rows = db.q_raw("select inputs,tags,integrity from bank_projection_scope where case_id=?", [cid])
@@ -312,6 +304,36 @@ def after_fold_rebuild(cid):
             return
     except (ValueError, TypeError, RecursionError):
         return
+    return stamp, index
+
+
+def after_identity_read(cid):
+    """Finish an already certified projection, never certify new folds here.
+
+    Initial imports can seal their folds before the ledger worker finishes.
+    Even with no joined keys, taking up that reading must leave the same
+    index as a rebuild performed after the worker. An old seal, a changed
+    domain or a pending reading cannot confer this permission.
+    """
+    if not (scope := _completed_scope(cid)):
+        return
+    stamp, index = scope
+    if not stamp.get("folds"):
+        return
+    from . import independent_postings
+    reading = independent_postings.reading(cid)
+    if not reading or stamp.get("reading") == reading:
+        return
+    if stamp["folds"] == independent_postings.signature(cid):
+        stamp["reading"] = reading
+        _publish(cid, stamp, index)
+
+
+def after_fold_rebuild(cid):
+    """Only a completed derivation of both domains can certify the new state."""
+    if not (scope := _completed_scope(cid)):
+        return
+    stamp, index = scope
     from . import independent_postings
     if value := independent_postings.signature(cid):
         stamp["folds"] = value

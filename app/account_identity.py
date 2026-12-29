@@ -2360,6 +2360,10 @@ def _read_case(case_id):
             refresh(case_id, compared)
             if stood and _taking_up(case_id):
                 _take_up(case_id, former)
+            elif stood and mode() == "on":
+                # An unchanged recheck required no new fold derivation.
+                from . import journal_delta
+                journal_delta.after_identity_read(case_id)
         if mode() != "on":
             return
         if not stood:
@@ -2484,8 +2488,13 @@ def _take_up(case_id, former=frozenset()):
         # event cache cannot take derives every event, as before.
         event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
         _retrace(case_id)
-    elif not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
-        return
+    else:
+        # No ledger changed a key, so the ordinary rebuild that publishes
+        # the accepted bank reading did not run.
+        from . import journal_delta
+        journal_delta.after_identity_read(case_id)
+        if not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
+            return
     # Derived from what the last write left, not a write of the case since: a re-read can still be reverted.
     with upgrade_reread.same_write(case_id):
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)

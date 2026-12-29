@@ -183,6 +183,52 @@ def _forced(database, cid):
     return _published(database, cid)
 
 
+def _scope(database, cid):
+    row, = database.q_raw("select inputs,tags,integrity from bank_projection_scope where case_id=?", [cid])
+    return row
+
+
+def _accepted_scope(database, cid):
+    from app import independent_postings, journal_delta
+    row = _scope(database, cid)
+    stamp = json.loads(row["inputs"])
+    assert stamp["reading"] and stamp["reading"] == independent_postings.reading(cid)
+    assert stamp["folds"] and stamp["folds"] == independent_postings.signature(cid)
+    assert journal_delta._seal(cid, stamp, row["tags"]) == row["integrity"]
+    return row
+
+
+def test_finishing_a_bank_reading_requires_intact_folds_and_an_accepted_ledger(
+        client, database, make_case, monkeypatch):
+    from app import account_identity, journal_delta
+
+    monkeypatch.setattr(journal_delta, "_MIN_RECORDS", 1)
+    cid = make_case("SYN bank proof cannot be repaired by a ledger read")
+    add_source(client, cid, encoded(singles()))
+    assert account_identity.wait_idle(30)
+    complete = _accepted_scope(database, cid)
+    stamp = dict(json.loads(complete["inputs"]), reading=None)
+
+    def unchanged():
+        before = _scope(database, cid)
+        journal_delta.after_identity_read(cid)
+        assert _scope(database, cid) == before
+
+    with database.transaction():
+        journal_delta._publish(cid, stamp, complete["tags"])
+        database.x("update ledger_identity_state set recheck='memory' where case_id=?", [cid])
+        unchanged()
+        database.x("update ledger_identity_state set recheck=null where case_id=?", [cid])
+        database.x("update bank_projection_scope set integrity='broken' where case_id=?", [cid])
+        unchanged()
+        for value in (None, "SYN changed folds"):
+            journal_delta._publish(cid, dict(stamp, folds=value), complete["tags"])
+            unchanged()
+        journal_delta._publish(cid, stamp, complete["tags"])
+        journal_delta.after_identity_read(cid)
+        assert _scope(database, cid) == complete
+
+
 def test_disjoint_append_and_withdraw_both_equal_a_full_replay_after_reopen(client, database, make_case, monkeypatch):
     from app import account_identity, event_resolution, evidence_resolution, journal_delta
     from test_cross_source_support import cold_reopen, register, withdraw
@@ -191,7 +237,7 @@ def test_disjoint_append_and_withdraw_both_equal_a_full_replay_after_reopen(clie
     add_source(client, cid, encoded(singles()))
     assert account_identity.wait_idle(30)
     baseline = _published(database, cid)
-    assert len(database.q_raw("select tags from bank_projection_scope where case_id=?", [cid])) == 1
+    _accepted_scope(database, cid)
     cold_reopen(database)
     effects = []
     real = journal_delta.Change.apply
@@ -209,13 +255,18 @@ def test_disjoint_append_and_withdraw_both_equal_a_full_replay_after_reopen(clie
     assert appended[0]["observed_entries"] == baseline[0]["observed_entries"] + 1
     assert appended[0]["confirmed_entries"] == baseline[0]["confirmed_entries"]
     assert appended[0]["revision"] != baseline[0]["revision"]
+    append_scope = _accepted_scope(database, cid)
     assert appended == _forced(database, cid)
     assert account_identity.wait_idle(30)
+    assert append_scope == _accepted_scope(database, cid)
     cold_reopen(database)
     assert withdraw(client, cid, source) == 200
     assert account_identity.wait_idle(30)
     assert effects == [True, True]
+    withdraw_scope = _accepted_scope(database, cid)
     assert _published(database, cid) == baseline == _forced(database, cid)
+    assert account_identity.wait_idle(30)
+    assert withdraw_scope == _accepted_scope(database, cid)
     assert event_resolution.summary(cid)["confirmed_entries"] == 2
     assert evidence_resolution.summary(cid) == baseline[1]
 
