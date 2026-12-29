@@ -142,9 +142,12 @@ async function api(path, { stopOnDenial = false, ...opts } = {}) {
       let msg = await res.text();
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
-      try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
+      let code;
+      try { const body = JSON.parse(msg); code = body?.error?.code; msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope,
-        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error') });
+        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error'),
+        // The case is being calculated anew: nothing asked about has changed, and the same can be asked again.
+        waits: code === 'case_waits' || res.headers?.get?.('X-FundsTrace-Case') === 'waits' });
     }
     const ct = res.headers.get('content-type') || '';
     if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
@@ -3653,10 +3656,34 @@ function resetGraphAsking() {
 function watchGraphAsking(context=caseContext()) {
   const watch=graphAsking,binding=graphAskingBinding();
   if(!isCurrentCase(context))return;
+  watchLedgers(context);
   if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
   if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
   watch.attempts=0;watch.failures=0;watch.started=Date.now();watch.listing=0;
   clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
+}
+function graphInUse() {
+  return state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+    ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+}
+/* While the service derives a case again or compares its books, the figures drawn change by themselves: read again,
+ * in place, once they are others. */
+const LEDGER_WATCH_MS=10000;
+let ledgerWatch=0;
+function watchLedgers(context) {
+  clearTimeout(ledgerWatch);ledgerWatch=0;
+  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  ledgerWatch=setTimeout(async()=>{
+    ledgerWatch=0;
+    let status;
+    try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
+    if(!isCurrentCase(context))return;
+    if(status&&status.analysis_revision!==state.lastGraph?.analysis_revision) {
+      if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
+    } else if(status&&status.ledgers_unread!=='pending')return;
+    // The graph just drawn has begun a watch of its own.
+    if(isCurrentCase(context)&&!ledgerWatch)watchLedgers(context);
+  },LEDGER_WATCH_MS);
 }
 async function pollGraphAsking(context) {
   const watch=graphAsking,binding=graphAskingBinding();
@@ -3718,8 +3745,7 @@ async function pollGraphAsking(context) {
   // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
   // Nor can a kept one be told from an answered one: that revision is read once.
   if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
-    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
-      ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||graphInUse();
     // With more questions to come, a graph that is slow to read is not read again for each answer.
     if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
@@ -5208,9 +5234,11 @@ function nodeLabel(n) {
 }
 
 /* ---------- 边标签（多选分行） ---------- */
+// 连线标签随画布进入 PNG、PDF 与 HTML。没有时区的零点只证明到日，只写日期（transaction_time.written）。
 function fmtEdgeSpan(a, b) {
   if (!a) return '';
-  a = String(a); b = String(b || '');
+  const written = value => String(value || '').replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1');
+  a = written(a); b = written(b);
   return a === b ? a : `${a} ~ ${b}`;    // 完整年月日时分秒
 }
 
@@ -7845,11 +7873,11 @@ function mirrorPairsMarkup(group) {
       item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
       item.judged === 'separate' && '已认定两笔'].filter(Boolean);
     const answer = (verdict, label) => `<button type="button" class="btn small" data-mirror-pair="${verdict}" data-group="${key}"
-      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"${verdict === 'separate' && item.judged === 'separate'
-        ? ' data-locked="true" disabled' : ''}>${label}</button>`;
+      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}">${label}</button>`;
     return `<li class="sg-pair${suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
       ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
-      <span class="sg-pair-actions">${answer('same', '同一笔')}${answer('separate', '两笔')}</span></li>`;
+      <span class="sg-pair-actions">${answer('same', '同一笔')}${
+        item.judged === 'separate' ? answer('open', '撤回认定') : answer('separate', '两笔')}</span></li>`;
   }).join('');
   const shown = (page.items || []).length, last = page.offset + shown;
   const step = (offset, label, open) => `<button type="button" class="btn small" data-mirror-page="${offset}" data-group="${key}"
@@ -8037,6 +8065,11 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
   }
 }
 
+// An answer somebody gave stands here, not a rule's fold: pressing it again takes it back.
+function mirrorAnswered(group) {
+  return !!group?.verdict && !group.facts?.dormant && !group.facts?.rule;
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -8056,7 +8089,8 @@ function mirrorGroupMarkup(selection, visible) {
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (activeVerdict === verdict && mirrorAnswered(group) ? '已认定，再点撤回 · '
+            : verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
@@ -8140,6 +8174,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
   let answered = false;
+  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
@@ -8152,7 +8187,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
       await loadGraph(); await refreshMirrorRows(context);
       return;
     }
-    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided.add(key);
+    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided[verdict === 'open' ? 'delete' : 'add'](key);
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
@@ -8844,7 +8879,8 @@ async function requestContextReview(selection, body, signal, ordinary = false) {
     { method: 'POST', ...jsonOpts(body), signal });
   const data = await response.json();
   if (!response.ok) {
-    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'), { status: response.status });
+    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'),
+      { status: response.status, waits: data.error?.code === 'case_waits' });
   }
   const value = ordinary ? { packet: data } : data;
   const facts = value.packet.facts;
@@ -9100,6 +9136,14 @@ function confirmedContextPair(previous, card, position) {
   }
 }
 
+// Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
+// whatever class its reason has: it must not read as if it were still to come.
+function contextCheckWhy(row) {
+  return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
+    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
+    || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
+}
+
 // Follow just the question shown in this view. A queue ending is not a
 // verification: read the result at its original business endpoint once.
 function watchContextCheck(selection, check, detail = null) {
@@ -9109,8 +9153,7 @@ function watchContextCheck(selection, check, detail = null) {
   const route = !detail && check.domain === 'trace';
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
-  const label = (subject, state, reason, result) => {
-    const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
+  const label = (subject, state, why, result) => {
     return state === 'pending' ? subject + '核对中…'
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
@@ -9119,19 +9162,19 @@ function watchContextCheck(selection, check, detail = null) {
       : state === 'unavailable' ? subject + '暂无法核证。'
       : subject + '待核' + (why ? ' · ' + why : '');
   };
-  const show = (state, reason, result) => {
+  const show = (state, why, result) => {
     output.dataset.state = state;
-    output.textContent = label(subject, state, reason, result);
+    output.textContent = label(subject, state, why, result);
   };
   // One live status and one polling budget for the two independent questions.
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const reason = status?.ended?.find(matches)?.reason_class;
-      if (item.state !== 'pending') return label(name, item.state, reason, item);
+      const why = contextCheckWhy(status?.ended?.find(matches) || item);
+      if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
-        if (reason) return label(name, 'unresolved', reason);
+        if (why) return label(name, 'unresolved', why);
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
@@ -9144,7 +9187,7 @@ function watchContextCheck(selection, check, detail = null) {
     if (output.textContent !== text) output.textContent = text;
   };
   if (secondary) showBoth(check, secondary);
-  else show(check.state, undefined, check);
+  else show(check.state, contextCheckWhy(check), check);
   if (check.state !== 'pending' && secondary?.state !== 'pending') return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
@@ -9215,7 +9258,7 @@ function watchContextCheck(selection, check, detail = null) {
           return;
         }
         if (record.model_check?.state === 'pending') return unfinished();
-        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class, record.model_check);
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', contextCheckWhy(ended || record.model_check), record.model_check);
       } else {
         const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
           { signal, headers: { 'X-FundsTrace-Review': token } });
@@ -9258,10 +9301,11 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, ended?.reason_class, next);
+        show(next.state, contextCheckWhy(ended || next), next);
       }
     } catch (error) {
       if (!current()) return;
+      if (selection.phase !== 'stale' && error.waits) return schedule();
       if (selection.phase === 'stale' || error.status === 409) return stale();
       if (secondary) return showBoth(check, secondary, waiting, 'unavailable');
       show('unavailable');
@@ -9398,7 +9442,8 @@ function renderContextModelTrial(wrap, selection, detail) {
         };
       } catch (error) {
         if (!current()) return;
-        if ([404, 409].includes(error.status)) {
+        if (error.waits) toast(error.message, 'warn', context);
+        else if ([404, 409].includes(error.status)) {
           closeContext();
           toast('原件或核对范围已更新，请重新打开核对。', 'warn', context);
         } else toast('原始记录暂不可用。', 'warn', context);
@@ -9585,7 +9630,8 @@ function renderContextModelTrial(wrap, selection, detail) {
               }
             } catch (error) {
               if (!owns()) return;
-              if ([404, 409].includes(error.status)) stale();
+              if (error.waits) output.textContent = error.message;
+              else if ([404, 409].includes(error.status)) stale();
               else output.textContent = '说明暂不可用。';
             } finally {
               if (owns()) { selection.modelTrialRequest = null; explain.disabled = false; }
@@ -9828,7 +9874,7 @@ function bindContextFieldReview(selection, detail, current, scope) {
       selection.fieldReceipt = receipt;
       status.textContent = contextFieldReviewLabel(receipt);
     } catch (error) {
-      if (current() && status.isConnected) status.textContent = error.status === 409
+      if (current() && status.isConnected) status.textContent = error.waits ? error.message : error.status === 409
         ? '核对范围已变化，请重新打开核对。业务判断待核。' : '原列暂无法核证，业务判断待核。';
     } finally {
       if (current() && button.isConnected) candidateSelect.disabled = columnSelect.disabled = button.disabled = false;
@@ -10093,10 +10139,11 @@ function resetBatchView({ refresh = false } = {}) {
 
 function renderBatchRows(context) {
   const nonzero = value => /^\d+$/.test(String(value)) && !/^0+$/.test(String(value));
+  const unread = batch => [[batch.files_unread, '文件'], [batch.sheets_unread, '工作表']].filter(([count]) => nonzero(count)).map(([count, name]) => `${fmtCount(count)} 个${name}`).join('、');
   $('#batchCount').textContent = `${fmtCount(batchView.rows.length)} 个批次`;
   $('#batchListScroll').hidden = !batchView.rows.length; $('#batchHorizontalScroll').hidden = !batchView.rows.length;
   $('#batchList').innerHTML = batchView.rows.map((batch, index) => `<tr data-batch-id="${esc(batch.id)}">
-    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
+    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span>${unread(batch) ? `<span class="batch-unread">${esc(unread(batch))}未导入</span>` : ''}</div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
     <td class="batch-number${nonzero(batch.rows_imported) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_imported ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_skipped) ? ' has-skipped' : ' is-zero'}">${esc(fmtCount(batch.rows_skipped ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_dup) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_dup ?? 0))}</td>

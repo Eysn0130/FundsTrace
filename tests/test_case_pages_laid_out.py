@@ -40,7 +40,10 @@ def counts(client, case_id):
 
 def alike(client, database, case_id, monkeypatch):
     """The pages with the case at the border, laid out, and one record above it, from the views."""
+    from app import account_identity
     from app.services import cases
+    # Files wait to be checked until their books are compared (tests/test_ledger_identity.py): read once that has ended.
+    assert account_identity.wait_idle(60)
     records = database.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"]
     answers = []
     for most in (records, records - 1):

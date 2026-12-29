@@ -115,9 +115,10 @@ def _zipped(*files):
 
 @pytest.mark.parametrize("other", [{"end": "\r\n"}, {"quoted": True, "bom": False}], ids=["line ends", "quotes and no mark"])
 @pytest.mark.parametrize("numbered", [True, False])
-def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(client, make_case, other, numbered):
+def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(client, database, make_case, other, numbered):
     """Five tables, each saved a second time with other bytes and the same cells, some rows under both cards. Without
-    numbers the first posting of each, with no balance before it, counts under both cards and is asked (row 4)."""
+    numbers the first posting of each, with no balance before it, counts under both cards and is asked (row 4), together
+    with the rows of the holder's other accounts alike in second, amount and balance: one group for each of the six days."""
     once = [rows for _, rows in _tables(19, () if numbered else ("交易流水号",))]
     first = [_exports(rows, name=f"a{part}") for part, rows in enumerate(once)]
     second = [_exports(rows, name=f"b{part}", **other) for part, rows in enumerate(once)]
@@ -126,7 +127,19 @@ def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(clie
         case = make_case(f"SYN archive {len(results)}")
         single(client, case, *_zipped(*files))
         results.append((counted(client, case), asked(client, case)))
-    assert results == [((30, [("CNY", "375.00")]), 0) if numbered else ((35, [("CNY", "425.00")]), 5)] * 3
+    assert results == [((30, [("CNY", "375.00")]), 0) if numbered else ((35, [("CNY", "425.00")]), 6)] * 3
+    if numbered:
+        return
+    # Each account's row under its two cards is a pair of its own in the group of its day: answered as one, it counts once.
+    cards = database.q_raw("""select p.group_key,p.left_id,p.right_id,l.self_account own from same_side_group_pairs p
+        join flows l on l.case_id=p.case_id and l.id=p.left_id join flows r on r.case_id=p.case_id and r.id=p.right_id
+        where p.case_id=? and p.judged is null and l.self_account=r.self_account and l.amount=10""", [case])
+    assert len({pair["own"] for pair in cards}) == len(cards) == 5
+    answer = client.post(f"/api/v1/cases/{case}/same-side-decisions", json={
+        "group_key": cards[0]["group_key"], "member_ids": [str(cards[0]["left_id"]), str(cards[0]["right_id"])], "verdict": "same",
+        "analysis_revision": client.get("/api/graph", params={"case_id": case}).json()["analysis_revision"]})
+    assert answer.status_code == 200, answer.text
+    assert counted(client, case) == (34, [("CNY", "415.00")])
 
 
 @pytest.mark.parametrize("turned", [False, True])

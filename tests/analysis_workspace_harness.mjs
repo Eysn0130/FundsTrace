@@ -555,6 +555,15 @@ test('report binds the completed revision and invalidates results on source chan
   assert.match(h.element('reportStatus').textContent, /失效.*重新分析/);
 });
 
+test('a report of a case that waits to be derived says so and keeps the results', async () => {
+  const h = harness(); await h.ready(); await finishedRun(h);
+  h.network(() => ({ ...response({ detail: '后台正在核对本案流水，请稍后再试。' }, 409),
+    headers: { get: name => name === 'X-FundsTrace-Case' ? 'waits' : null } }));
+  const reporting = h.element('btnReport').click(); await flush(); await h.accept(); await reporting;
+  assert.match(h.element('reportStatus').textContent, /后台正在核对本案流水/); assert.doesNotMatch(feedback(h), /重新分析/);
+  assert.equal(h.element('btnReport').disabled, false); assert.equal(h.downloads.length, 0);
+});
+
 test('a report confirmation from an old A binding cannot submit after A to B to A', async () => {
   const h = harness(); await h.ready(); await finishedRun(h); const reporting = h.element('btnReport').click(); await flush();
   h.run('selectAnalysisCase(2); selectAnalysisCase(1)');
