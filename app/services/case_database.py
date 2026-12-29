@@ -845,18 +845,50 @@ def _cell(value, width):
 
 def bare_days(snap):
     """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
-    whose original proves no instant (`utc_time`). A midnight no record stands at (an hour of a grouping) is none."""
+    whose original proves no instant (`utc_time`)."""
     if "bare days" not in snap.kept:
         snap.kept["bare days"] = frozenset(row[0] for row in snap.connection.execute(
             """select distinct "time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
     return snap.kept["bare days"]
 
 
-def _day_alone(columns, row, days):
-    """The row with an unknown clock left out: the day alone, never 00:00:00. A row that shows its proved instant keeps it."""
+_BUCKETS = frozenset({"date_trunc", "datetrunc", "time_bucket"})
+
+
+def _bucket_columns(tree, columns):
+    """The places of result columns that hold the start of an hour, a day or a month a statement grouped by, under
+    whatever name it passed them on: such a midnight is the bucket's, and stays as it is."""
+    def parts(node):
+        if isinstance(node, dict):
+            yield node
+            node = list(node.values())
+        if isinstance(node, list):
+            for part in node:
+                yield from parts(part)
+
+    items = [item for node in parts(json.loads(tree)) if isinstance(node.get("select_list"), list) for item in node["select_list"]]
+    names, before = set(), -1
+    while len(names) != before:
+        before = len(names)
+        for item in items:
+            name = item.get("alias") or (item.get("column_names") or [""])[-1]
+            if name and any(str(part.get("function_name")).lower() in _BUCKETS
+                            or str((part.get("column_names") or [None])[-1]).lower() in names for part in parts(item)):
+                names.add(name.lower())
+    return {place for place, column in enumerate(columns)
+            if column.lower() in names or any(f"{function}(" in column.lower() for function in _BUCKETS)}
+
+
+def _day_alone(columns, row, days, buckets=()):
+    """The row with an unknown clock left out: the day alone, never 00:00:00. A row that shows its proved instant under
+    `utc_time` keeps its midnights, and a bucket's start (`_bucket_columns`) stays.
+
+    By the day, not by the record: a proved midnight on a day another record leaves open is written as that day, unless
+    `utc_time` stands beside it. A time the statement itself wrote as text or put in a list is not looked at."""
     if "utc_time" in columns and row[columns.index("utc_time")] is not None:
         return row
-    return tuple(value.date() if isinstance(value, dt.datetime) and value in days else value for value in row)
+    return tuple(value.date() if isinstance(value, dt.datetime) and value in days and place not in buckets else value
+                 for place, value in enumerate(row))
 
 
 _FIGURES = (bool, int, float, decimal.Decimal, dt.date, dt.time, dt.timedelta)
@@ -1002,7 +1034,11 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
         days = bare_days(snap) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
     clue = leads_only or known is None
-    text, listed, truncated = _render(columns, [_day_alone(columns, row, days) for row in kept] if days else kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
+    written = kept
+    if days:
+        buckets = _bucket_columns(checked.tree, columns)
+        written = [_day_alone(columns, row, days, buckets) for row in kept]
+    text, listed, truncated = _render(columns, written, min(total, COUNT_LIMIT), more, char_limit=char_limit,
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))

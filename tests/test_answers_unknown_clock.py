@@ -1,7 +1,6 @@
 """A table the assistant shows a person writes an unknown time of day as the day alone. All data is synthetic."""
 import pytest
 
-from app import db
 from app.services import case_database
 from test_cross_source_support import register
 
@@ -33,18 +32,33 @@ def test_an_unknown_clock_is_the_day_alone_and_a_proved_midnight_stays(snap):
         "1.00 | 2026-01-04", "2.00 | 2026-01-04", "3.00 | 2026-01-04 10:00:00", "4.00 | 2026-01-05 09:00:00"]
     # Beside its proof a midnight stays, also on a day that another record writes without a clock.
     proved = _lines(snap, 'select amount,"time",utc_time from ledger_rows where utc_time is not null order by amount')
-    assert [line.split(" | ")[1] for line in proved] == [
-        str(row["trade_time"]) for row in db.q_raw(
-            "select trade_time from flows where case_id=? and trade_time_utc is not null order by amount", [snap.case_id])]
-    # Without it too, where no other record of that day leaves the clock open.
-    alone = _lines(snap, 'select "time" from ledger_rows where amount=6')
-    assert alone == [proved[1].split(" | ")[1]]
+    assert [line.split(" | ")[1] for line in proved] == ["2026-01-04 00:00:00", "2026-01-06 00:00:00"]
+    # Without it only where no other record of that day leaves the clock open: a statement is written by the day.
+    assert _lines(snap, 'select "time" from ledger_rows where amount=6') == ["2026-01-06 00:00:00"]
+    assert _lines(snap, 'select "time" from ledger_rows where amount=5') == ["2026-01-04"]
 
 
-def test_the_hour_of_a_grouping_is_no_unknown_clock(snap):
-    assert _lines(snap, """select date_trunc('hour',"time") + interval 1 day h,count(*) n from ledger_rows where amount=4 group by 1""") == [
-        "2026-01-06 09:00:00 | 1"]
-    assert _lines(snap, "select timestamp '2026-02-01 00:00:00' h,count(*) n from ledger_rows group by 1")[0].startswith("2026-02-01 00:00:00 | ")
+@pytest.mark.parametrize("sql", [
+    """select date_trunc('hour',"time") h,count(*) n from ledger_rows where amount<4 group by 1 order by 1""",
+    """select date_trunc('hour',"time"),count(*) n from ledger_rows where amount<4 group by 1 order by 1""",
+    """select time_bucket(interval 1 hour,"time") h,count(*) n from ledger_rows where amount<4 group by 1 order by 1""",
+    """with b as (select date_trunc('hour',"time") h,count(*) n from ledger_rows where amount<4 group by 1) select h as start,n from b order by 1"""])
+def test_the_hour_of_a_grouping_keeps_its_clock_on_a_day_that_has_an_unknown_one(snap, sql):
+    """2026-01-04 | 2 would read as that day's total, which is 3."""
+    assert _lines(snap, sql) == ["2026-01-04 00:00:00 | 2", "2026-01-04 10:00:00 | 1"]
+
+
+def test_a_time_beside_a_bucket_is_still_the_day_alone(snap):
+    assert _lines(snap, """select date_trunc('month',"time") m,"time" from ledger_rows where amount=1""") == [
+        "2026-01-01 00:00:00 | 2026-01-04"]
+
+
+def test_the_sentence_on_an_equal_amount_names_the_day_alone(snap):
+    from app.services import canvas_flows
+    given = lambda amount: {"payer": "SYN-A" if amount < 5 else "SYN-F", "at_least": str(amount), "at_most": str(amount)}
+    with snap.lock:
+        assert [canvas_flows.times(snap.connection, given(amount)) for amount in (1, 3, 5)] == [
+            ["2026-01-04"], ["2026-01-04 10:00:00"], ["2026-01-04 00:00:00"]]
 
 
 def test_the_values_the_program_checks_and_the_review_reads_are_the_registered_ones(snap):

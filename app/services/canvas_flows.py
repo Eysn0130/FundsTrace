@@ -1712,6 +1712,11 @@ class Flows:
         and is told as the day alone, never as 00:00:00."""
         midnight = [flow for flow, when in stamps if when and when.time() == MIDNIGHT]
         if midnight:
+            # A proved instant tells its clock, whether or not the original's own cell can be read back.
+            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from ledger_rows
+                where flow_no in (select unnest(?::bigint[])) and utc_time is not null""", [midnight]).fetchall()}
+        if midnight:
+            midnight = sorted(midnight)
             if self.snap.unread:
                 self.snap.clocks(midnight)
             return set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
@@ -1879,9 +1884,10 @@ def counted(db, given):
 
 
 def times(db, given):
-    """When each payment was, one that two ledgers have told of once."""
+    """When each payment was, one that two ledgers have told of once; an unknown time of day by its day alone."""
     where, params, _ = _where(given)
-    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select min("time")::varchar from base where {where}
+    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select case when min("time")=date_trunc('day',min("time"))
+        and count(utc_time)=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 
