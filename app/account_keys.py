@@ -455,10 +455,12 @@ def readings(case_id, flow_ids):
     """The sentences that say on what account these records' numbers are read, and why."""
     if not flow_ids:
         return []
+    # Asked for before, not joined: beside an import a join runs as written and would read every record of the case.
+    written = list({number for row in db.q_raw("""select payer_account,payee_account,self_account from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, flow_ids]) for number in row.values() if number})
     rows = db.q_raw("""select basis from account_partials where case_id=? and flow_id in (select unnest(?::bigint[]))
-        union select '写法“' || s.raw || '”按字母数字比较键读作账号 ' || s.account || '（规则）' from account_spellings s
-        join flows f on f.case_id=s.case_id and s.raw in (f.payer_account,f.payee_account,f.self_account)
-        where s.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, flow_ids, case_id, flow_ids])
+        union select '写法“' || raw || '”按字母数字比较键读作账号 ' || account || '（规则）' from account_spellings
+        where case_id=? and raw in (select unnest(?::varchar[]))""", [case_id, flow_ids, case_id, written])
     return sorted(row["basis"] for row in rows if row["basis"])
 
 

@@ -383,7 +383,8 @@ class Case:
                     return Answer(False, "witness_other_name")
                 if refused := _witnessed(self.case_id, key, book, witness, found):
                     return Answer(False, refused)
-                pairs = [pair for pair in evidence if pair.alone]
+                # The book's own statement gives the number as its own, so the writing row names this book: no sum hides its half.
+                pairs = [pair for pair in pairs if pair.alone]
                 if not pairs:
                     return Answer(False, "no_free_pair")
                 proof = STATED
