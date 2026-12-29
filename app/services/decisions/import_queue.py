@@ -1214,9 +1214,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if isinstance(decision, str):
             return decision
         gate = decision.review_gate or decision.gate
-        if "judges" in settled_by and not gate.passed and _outcome(gate.reason)[0] not in registry.SETTLED:
-            # The review was asked beyond what the judges left open and didn't end: their answer stays, marked so that
-            # the user can have it reviewed again.
+        ended = _outcome(gate.reason)[0]
+        if "judges" in settled_by and ended == "stale":
+            return "stale"
+        if "judges" in settled_by and not gate.passed and (
+                ended not in registry.SETTLED or gate.reason in ("investigation_tool_failed", "input_over_budget")):
+            # The review was asked beyond what the judges left open and didn't end, or a tool failed or the table was too
+            # long for it: their answer stays, marked so that the user can have it reviewed again.
             decision = replace(settled_by["judges"], counts={**decision.counts, "review_pending": 1, f"review_{gate.reason}": 1})
             gate = decision.gate
         if not gate.passed:

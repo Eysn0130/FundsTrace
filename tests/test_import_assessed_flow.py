@@ -348,6 +348,31 @@ def test_a_review_beyond_the_judges_that_does_not_end_leaves_their_answer(client
     assert json.loads(row["counts_json"]).get("review_pending", 0) == bool(asked) == (fails == "review")
 
 
+@pytest.mark.parametrize("ends, outcome, pending", [
+    ("investigation_timeout", ("undecided", "new_column_suggested"), 1),
+    ("investigation_tool_failed", ("undecided", "new_column_suggested"), 1),
+    ("input_over_budget", ("undecided", "new_column_suggested"), 1),
+    # The model's own refused answer is the review's end.
+    ("investigation_reply_invalid", ("undecided", "investigation_reply_invalid"), 0),
+    ("stale", None, 0)])
+def test_how_a_review_beyond_the_judges_ended_decides_whether_their_answer_stays(client, make_case, monkeypatch, runtime, ends, outcome, pending):
+    from app.services.decisions import investigate
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+
+    runtime(Answers({"d1-2b": ("NEW", .99), "d3-nano": ("NEW", .99)}, {"choice": "NONE"}))
+    monkeypatch.setattr(investigate, "agent", lambda *_args, **_named: investigate.AgentResult(None, ends))
+    case = make_case()
+    preview(client, case, REVIEWED)
+    import_queue.settle(client.app, 20)
+    if outcome is None:
+        assert attempts(case).get("c3", ("stale", None))[0] == "stale"
+        return
+    assert attempts(case)["c3"] == outcome
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%c3'", [case])
+    assert json.loads(row["counts_json"]).get("review_pending", 0) == pending
+
+
 @pytest.mark.parametrize("confidences, admission", [((.95,), "auto"), ((.3,), "confirm_required"),
                                                     ((.95, .3), "confirm_required")])
 def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(
