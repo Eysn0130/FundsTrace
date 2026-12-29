@@ -316,6 +316,15 @@ def ledger_side(text):
     return bool(_LEDGER_SIDE.search(text)) and not _SAYS_WAY.search(text)
 
 
+_KEPT, _TAKEN = (re.compile(rf"{words}(?:$|[)）\]】])") for words in ("存入?", "(?:支取|取出?)"))
+
+
+def says_sides(income, expense):
+    """Whether both money headings add the holder's own word to the ledger's side: 贷方发生额_存 beside 借方发生额_取."""
+    income, expense = _plain(income), _plain(expense)
+    return all(own.search(text) and not other.search(text) for own, other, text in ((_KEPT, _TAKEN, income), (_TAKEN, _KEPT, expense)))
+
+
 def names_credit(cells):
     """Whether a line above the header names a card as banks mostly name those that lend."""
     return any(_CREDIT_CARDS.search(text) for cell in cells if (text := _plain(cell)) and len(text) <= 60)
@@ -533,6 +542,11 @@ def mirrored(facts, movements):
                     told[(moved[fact["row"]] > 0) == (_way(fact) == "in")] += 1
             keys = {(fact["path"], fact["row"]) for fact in rows}
             agree, oppose = told[True], told[False]
+            if all(fact.get("says_sides") for fact in rows):
+                # Its headings say whose side they mean; only balances that move the other way leave that open.
+                if oppose > agree:
+                    waits.append((WAITS[BOOK], rows, moved))
+                continue
             sides, words = _sides(rows), {fact.get("card_word") for fact in rows}
             debt = not own and (titled in {CARD, SHOPS} or rows[0].get("balance_kind") in {"owed", "unclear"} or words >= {"spent", "repaid"}
                                 or titled != DIARY and sides["debit"] >= 2 and sides["debit"] == sides.total())

@@ -706,3 +706,30 @@ def test_a_banks_export_with_voucher_numbers_does_not_ask_whose_account_it_is(cl
             for number, row in enumerate(rows, 1)]
     _, waits, _, records, _ = _read(client, make_case, [["户名：合成贸易有限公司"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
     assert waits == [] and _fields(records) == {}
+
+
+@pytest.mark.parametrize("paid,received,balance,asks", [
+    ("借方发生额_取", "贷方发生额_存", True, False), ("借方发生额_取", "贷方发生额_存", False, False),
+    # One heading alone says nothing for the table.
+    ("借方发生额", "贷方发生额_存", False, True), ("借方发生额_取", "贷方发生额", False, True)])
+def test_headings_that_say_put_in_and_taken_out_state_the_holders_side(client, make_case, paid, received, balance, asks):
+    headers, rows = _split(PLAIN, received="贷方", balance=balance)
+    headers = [{"借方": paid, "贷方": received}.get(name, name) for name in headers]
+    ways, waits, _, records, _ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert waits == [] and (_fields(records) != {}) == asks
+    assert asks or ways == _truth(PLAIN)
+
+
+def test_headings_that_put_in_what_their_side_takes_out_are_not_read(client, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    headers = [{"借方": "借方发生额_存", "贷方": "贷方发生额_取"}.get(name, name) for name in headers]
+    assert not owed_tables.says_sides("贷方发生额_取", "借方发生额_存")
+    ways, waits, *_ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert ways == {} and len(waits) >= len(rows)
+
+
+def test_a_balance_against_what_the_headings_say_asks(client, make_case):
+    headers, rows = _split(PLAIN, received="借方")
+    headers = [{"借方": "借方发生额_取", "贷方": "贷方发生额_存"}.get(name, name) for name in headers]
+    _, _, _, records, _ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert "direction" in _fields(records).values()
