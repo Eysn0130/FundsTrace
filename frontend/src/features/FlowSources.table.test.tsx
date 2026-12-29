@@ -27,6 +27,6 @@ describe('account readings', () => {
       account_readings: [sentence] }) } as unknown as FundsCaseClientV1;
     render(<FlowSources caseId="1" flowId="2" client={client} scopeSignal={new AbortController().signal} />);
     expect(await screen.findByText(sentence)).not.toBeNull();
-    expect(screen.getByLabelText('号码认定依据')).not.toBeNull();
+    expect(screen.getByLabelText('认定依据')).not.toBeNull();
   });
 });

@@ -537,7 +537,7 @@ async function generateAnalysisReport() {
   const feedback = startAnalysisFeedback('download', '生成分析报告', '正在按本次结果参数重新计算并生成 HTML 报告。');
   try {
     const response = await fetch('/api/analysis/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: run.caseId, params: run.params, expected_revision: run.revision }) });
-    if (response.status === 409 && current()) {
+    if (response.status === 409 && response.headers?.get?.('X-FundsTrace-Case') !== 'waits' && current()) {
       lastResults = lastRun = renderedResults = null; renderedAlgorithms = []; reportPending = false;
       clearResults('来源已更新', '请重新运行分析'); setAnalysisPhase('error'); renderResultTabs(); syncAnalysisControls();
       $('#reportStatus').textContent = '来源或关联已更新，旧结果已失效，请重新分析。'; return;

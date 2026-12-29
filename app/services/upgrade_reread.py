@@ -24,7 +24,7 @@ import uuid
 
 import duckdb
 
-from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
+from .. import analysis_snapshot, case_derivation, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -347,13 +347,34 @@ from .cases import ServiceError
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
-REREAD_GENERATION = 81
+#  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
+#      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
+#      (82, posting-identity-v19, was a candidate that did not join.)
+#  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
+#      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
+#  86  amount-sign-reading-v28: such a return counts as the balances say, with its question, where the payment is made again
+#      after it; formerly as written, with a question.
+#      (87 was not used: 88 holds the readings of PR 873 and PR 876.)
+#  88  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
+#      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
+#      amounts. The reread adds the missing side by itself where every row counted before stays exactly as it was
+#      (_adds_the_other_side); otherwise the original is listed as lacking a side (ONE_SIDE). A zero beside money
+#      nobody has read waits, and so does one whose balance moves by a figure beside it, a fee included. D beside J
+#      is 贷 and J 借, and all their rows wait where a balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
+#      its heading or its table leaves room for a principal or a total.
+#      table-structure-reading-v25: a clock written 093005000, 93005.0, 09：30：05 or as a part of the day is read where
+#      its column proves it, and any other counts its row by the day; so does a clock without a date beside a posting
+#      date, formerly held. 账号 is the own account beside 主账号, a number beside a name in the account columns is the
+#      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
+#      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
+#      An original whose columns change by this waits for the user, its earlier reading still counted.
+REREAD_GENERATION = 88
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {81: "b1df944b7d2dbddb266f42d289f6e09b"}
+READINGS_PINNED = {88: "fc1249450b906b3b4a3617ab8baaeb20"}
 
 
 def readings_digest():
@@ -648,7 +669,9 @@ def _candidate_ids(candidates):
 
 
 def _busy(case_id, own=()):
-    return bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+    """Whether an import of the case runs, or the case waits to be derived after an update: read again before, it would
+    lose the user's marks on accounts the new rules name otherwise (``case_derivation``)."""
+    return case_derivation.waits(case_id) or bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
         and import_id not in (select unnest(?::varchar[])) limit 1""", [case_id, list(own)]))
 
 
@@ -1472,7 +1495,8 @@ class _GivesWay(import_progress.Rows):
         watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
         watcher.start()
         try:
-            yield
+            with foreground.giving_way(self.check):
+                yield
         except BaseException as error:
             if self.asked.is_set():
                 raise foreground.GaveWay() from error
@@ -1482,6 +1506,28 @@ class _GivesWay(import_progress.Rows):
                 over.set()
             watcher.join()
         self.check()
+
+
+ONE_SIDE = "reread_one_side_missing"
+ZERO_ROWS = "reread_zero_rows_wait"
+_SIDES = frozenset(("income_amt", "expense_amt"))
+
+
+def _adds_the_other_side(before, after):
+    """Whether a mapping is the former one, which read money in or money out alone, with the other side beside it."""
+    return bool(before and after and len(_SIDES & before.keys()) == 1 and _SIDES <= after.keys()
+                and {field: column for field, column in after.items() if field in before} == before
+                and after.keys() - before.keys() <= _SIDES)
+
+
+def _keeps_every_row(case_id, old, parsed):
+    """Whether each row the original counts now is counted again with exactly the same transaction."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    again = {(record["member_path"], int(record["source_row"]), record["details"].get("flow_sha256"))
+             for record in plan.get("records") or () if record["disposition"] == "accepted"}
+    return all((row["member_path"], int(row["source_row"]), row["digest"]) in again for row in db.q_raw(
+        """select member_path,source_row,json_extract_string(details_json,'$.flow_sha256') digest from import_records
+           where case_id=? and source_id=? and disposition in ('imported','duplicate')""", [case_id, old["import_id"]]))
 
 
 def _prepare(case_id, old, replacing, budget, gives_way):
@@ -1519,8 +1565,23 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         if imports.pdf_cut_short(kept):
             # A PDF was not read to its end this time: never settled as this generation's reading.
             raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
-        if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
-                or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
+        mapped, other_side = preview.get("mapping") == frozen.get("mapping"), _adds_the_other_side(frozen.get("mapping"), preview.get("mapping"))
+        lacking = ServiceError(409, ONE_SIDE, "旧的合计缺少收入或支出一侧，请重新导入这份原件")
+        # Rows formerly passed over as zero whose sum now shows as unread take no answer once imported: the user imports again.
+        unread = imports._one_side_waits(preview.get("table_summary") or {}) and (
+            preview["table_summary"]["reason_counts"]["missing_amount"] > db.q_raw(
+                "select count(*) n from import_records where case_id=? and source_id=? and reason_code='missing_amount'",
+                [case_id, old["import_id"]])[0]["n"])
+        # Fewer payments than the case counts are never taken out on the program's own word: they stay, and the original is listed.
+        fewer = (reading := (preview.get("table_summary") or {}).get("accepted")) is not None and reading < db.q_raw(
+            "select count(*) n from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')",
+            [case_id, old["import_id"]])[0]["n"]
+        if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
+                or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
+            if other_side:
+                raise lacking
+            if unread:
+                raise ServiceError(409, ZERO_ROWS, "原先按零金额略过的行写有未认定的数，请重新导入这份原件核对")
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
@@ -1539,6 +1600,16 @@ def _prepare(case_id, old, replacing, budget, gives_way):
             imports._commit(case_id, new_id, body, surface, start=False,
                             extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
         records = int((preview.get("stats") or {}).get("total") or 0)
+        if other_side:
+            # The user chose none of these columns, and the original may only gain rows: any other change is theirs to see.
+            with db._lock:
+                session = db.q_raw("select * from import_sessions where import_id=?", [new_id])[0]
+            parsed = imports._parse_committed(session, json.loads(session["request_json"]))
+            try:
+                if not _keeps_every_row(case_id, old, parsed):
+                    raise lacking
+            finally:
+                imports._close_staging(parsed)
         if budget[0] < records:
             return new_id, None, held  # parsed at its write, then released
         budget[0] -= records
@@ -1857,7 +1928,7 @@ def _reread_pass(case_id, gives_way, left):
                     prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
                 except ServiceError as error:
                     gives_way.check()
-                    if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
+                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE, ZERO_ROWS) or copies == itself:
                         raise
                     # Registrations of one file, alone or in an archive, refuse or
                     # hold each other's former reading: they are replaced together.
@@ -2219,9 +2290,9 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user(gave_way=0, since=0.0):
+def _yield_to_user(gave_way=0, since=0.0, *, requested=True):
     """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
-    case the user asks for meanwhile comes first.
+    case the user asks for meanwhile comes first (not unless ``requested``).
 
     One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
@@ -2233,7 +2304,7 @@ def _yield_to_user(gave_way=0, since=0.0):
                                 and import_intake_queue.unread()) or (
             gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
             and time.monotonic() - since < RETRY_LIMIT):
-        if gave_way and _requeued:
+        if requested and gave_way and _requeued:
             return False
         time.sleep(0.1)
     return True
@@ -2302,6 +2373,7 @@ def run_pending():
     if REREAD_GENERATION <= 0:
         return {"reread": 0, "skipped": 0}
     from . import imports
+    case_derivation.settle_all()  # before the interrupted imports, which wait for their own case
     try:
         imports.wait_resumed()  # interrupted imports are redone first (F45)
     except Exception as error:  # noqa: BLE001 - the re-read still runs; each case checks for busy imports itself
@@ -2422,7 +2494,13 @@ def list_unjudged(case_id, kept, again=()):
 
 
 def unjudged_count(case_id):
-    """How many files of the case count as they were judged beside one withdrawn since."""
+    """How many files of the case count as they were judged beside one withdrawn since. All that state payments, while the
+    comparison of their books runs or where it broke off (``account_identity.unread``): what several of them print may
+    count more than once."""
+    from .. import account_identity
+    if account_identity.unread(case_id):
+        return db.q_raw("""select count(distinct op.source_id) n from import_source_operations op
+            join flow_sources fs on fs.case_id=op.case_id and fs.source_id=op.source_id where op.case_id=? and op.active""", [case_id])[0]["n"]
     listed = [item["source_id"] for item in _unjudged(_row(case_id))]
     return db.q_raw("""select count(distinct source_id) n from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0
@@ -2608,6 +2686,7 @@ def apply(case_id, force_large=False):
         row = _row(case_id) or {}
         if row.get("state") not in ("reverted", "pending", "failed", "review", "deferred", "waiting"):
             raise ServiceError(409, "reread_apply_unavailable", "当前没有可以重新应用的升级重读")
+        case_derivation.require(case_id)
         if _busy(case_id):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后再按新版本重读。")
         sources, missing = _candidates(case_id)

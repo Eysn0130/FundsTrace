@@ -43,6 +43,9 @@ BOOK = "B1"
 CONTEXT = f"\n这一列里反复写着的号码记作 N，这个账户的账本记作 {BOOK}。工具 {evidence_number.TOOL} 查 N 写在 {BOOK} 自己原件的哪些地方、在什么表头下。\n"
 registry.register_reasons({NO_PLACE, NO_PAIR, OTHER, DENIED, heading_meaning.NOT_ASKED}, kind="improvable")
 registry.register_reasons({UNREAD}, kind="unfinished")
+# The user took an answer back about one of the pairs the answer would rest on: they are the user's to decide.
+REOPENED = "pair_reopened"
+registry.register_reasons({REOPENED}, kind="undecidable")
 claims.register_kinds({"number_place"})
 
 
@@ -257,6 +260,8 @@ def _checked_again(case_id, item, grant):
         case_id, item.number, item.book, witness=_witness(place))).proved and sure.reason == number_proof.STATED), (None, None))
     if sure is None or not set(sure.payments) <= set(grant.payments):
         return "proof_failed"
+    if mirror_pairs.reopened(case_id, (*sure.ground, *sure.payments)):
+        return REOPENED
     check, payments = grant.check, _left(case_id, sure.payments)
     if not payments:
         return "proof_failed"
@@ -348,6 +353,8 @@ def ask(app, case_id, position):
         check, answer = _verified(case_id, item, _all(), found)
         if answer is None:
             return "proof_failed"
+        if mirror_pairs.reopened(case_id, (*answer.ground, *answer.payments)):
+            return REOPENED
         left = _left(case_id, answer.payments)
         if len(left) > PAYMENTS:
             return queue.OVER_BUDGET

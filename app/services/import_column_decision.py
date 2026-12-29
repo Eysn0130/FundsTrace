@@ -42,6 +42,8 @@ KEY = "_column_decision_v1"
 VERSION = 1
 # What the user said the values of a direction column mean (`RepreviewRequest.direction_values`).
 FLAGS = "_direction_values_v1"
+# What the user said the open columns of the other party hold (`RepreviewRequest.party_columns`).
+PARTIES = "_party_columns_v1"
 # The rows the user gave a direction (`RowDirectionsRequest`): [{member_path, source_row, direction}].
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
@@ -82,6 +84,8 @@ def region_readings(request):
     found = import_readings.parse_input(frozen_readings(request)) or {}
     if stated := request.get(FLAGS):
         found["flag_values"] = {_flag_place(item): item["values"] for item in stated}
+    if stated := request.get(PARTIES):
+        found["party_uses"] = {_flag_place(item): item["use"] for item in stated}
     if answers := request.get(ROWS):
         found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
     return found or None
@@ -114,6 +118,31 @@ def settle_flags(request, plan, given):
         if met:
             kept.append({**item, "values": met})
     state_flags(request, kept)
+
+
+def state_parties(request, stated):
+    """Keep what the user says the open columns of the other party hold, in place of what was said before."""
+    if len({_flag_place(item) for item in stated}) != len(stated):
+        raise ServiceError(422, "party_columns_invalid", "同一列只能指定一种含义")
+    request.pop(PARTIES, None)
+    if stated:
+        request[PARTIES] = stated
+
+
+def settle_parties(request, plan, given):
+    """After the parse: every column the user answered for is one the preview leaves open. One kept from an earlier
+    preview that a rule or the mapping reads by now is dropped."""
+    read = {(document["member_path"], item["header_row"], item["column"]): item["use"]
+            for document in (plan or {}).get("documents", ()) for item in document.get(table_import.OPEN_PARTIES, ())}
+    kept = [item for item in request.get(PARTIES, ()) if read.get(_flag_place(item)) == item["use"]]
+    if given and len(kept) != len(request.get(PARTIES, ())):
+        raise ServiceError(422, "party_columns_invalid", "所选列与本次原件待指定的列不符，请重新预览")
+    state_parties(request, kept)
+
+
+def said(request):
+    """Whether the user explained words or columns of this import, which no plain upload of its original repeats."""
+    return bool(request.get(FLAGS) or request.get(PARTIES))
 
 
 def kept_rows(import_id):

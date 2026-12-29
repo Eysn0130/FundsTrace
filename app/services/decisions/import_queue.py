@@ -17,6 +17,7 @@ import json
 import time
 import logging
 import re
+from collections import Counter
 from decimal import Decimal
 import threading
 import zipfile
@@ -1550,6 +1551,60 @@ def _may_be_of_another_sum(region, moved, currency, others):
         for column, name in names.items())
 
 
+# A table that speaks of these keeps another book than an account's: the principal of a loan, a product, a part of an account.
+_OTHER_BOOK = re.compile(
+    r"贷款|借款|借据|还款|放款|本金|利息|罚息|剩余|欠款|理财|基金|份额|持仓|子[账帐]|分户|loan|principal|interest|repay", re.I)
+# A total beside the sum that moves the balance may be what was paid, of which that sum is a part.
+_TOTAL = re.compile(r"[合总共小][计额]|total", re.I)
+
+
+def _names_own_sum(region, chosen, by_field, profile):
+    """Whether the money columns the chain would newly decide are told to be the postings' own, which their steps never
+    show: the principal of a loan's payment, the totals of a day and the difference between two sub-accounts close every
+    step too. So each heading says the use in words the rules know, no other open column may hold the sum that was paid,
+    the table speaks of no other book, and an amount or a pair of them is not one total a day."""
+    money = {field: column for field, column in chosen.items() if field in _CHAIN_FIELDS}
+    if not money:
+        return True
+    for field, column in money.items():
+        heading = region.headings.get(column, "")
+        if field not in _open_uses(heading, profile):
+            return False
+    if not set(money) - {"balance"}:
+        return True
+    taken = {*region.decided, *chosen.values()}
+    if any(_OTHER_BOOK.search(heading or "") for heading in region.headings.values()) or any(
+            import_assessed._may_be_a_sum(region, n, profile) and (_TOTAL.search(region.headings.get(n, ""))
+            or not import_assessed.names_other("amount", region.headings.get(n, ""), profile))
+            for n in region.cells if n not in taken):
+        return False
+    return not _one_total_a_day(region, {**by_field, **chosen})
+
+
+def _one_total_a_day(region, by_field):
+    """Whether fewer than a quarter of the rows share account, day and side with another: the rows may then be the totals
+    of days (the measure import_assessed._its_own asks of a model's proof). So may rows that all bear one or two hours of
+    the day, as noon and midnight do; a column of days alone says nothing of hours."""
+    clock = by_field.get("trade_time")
+    if clock is None:
+        return True
+    keys = [region.cells[by_field[field]] for field in ("self_account", "self_card", "currency") if field in by_field]
+    flags = region.cells.get(by_field.get("direction"))
+    sums = region.cells.get(by_field.get("amount")) or region.cells.get(by_field.get("income_amt")) or ()
+    days, hours = Counter(), set()
+    for index, text in enumerate(region.cells[clock]):
+        if (when := table_import._time(text) if text else None) is None:
+            continue
+        hours.add(when.time())
+        side = _chain_flag(flags[index]) if flags and flags[index] else None
+        if not flags and sums:
+            side = bool(read := _chain_money(sums[index])) and read > 0
+        days[(*(key[index] for key in keys), when.date(), side)] += 1
+    if len(hours) <= 2 and hours != {datetime.min.time()}:
+        return True
+    return sum(rows for rows in days.values() if rows > 1) * import_assessed._SHARED_ROWS < sum(days.values())
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1635,6 +1690,8 @@ def balance_rule(region, fields, profile):
                                                   ("balance", proof.combination.balance),
                                                   ("direction", proof.combination.direction))
               if column is not None and field in open_fields}
+    if not _names_own_sum(region, chosen, by_field, profile):
+        return {}, None
     record = {"kind": BALANCE_PROOF, "version": import_balance_proof.POLICY, "steps": proof.steps,
               "rows": proof.rows, "breaks": 0, "amounts": proof.amounts, "order": proof.order,
               "columns": {field: column for field, column in proof.combination._asdict().items() if column},
@@ -1736,6 +1793,14 @@ def _waits(before, after, request):
         after, request, reference_choice_conflict=conflicts(after) > conflicts(before))
 
 
+def _side_read(before, after):
+    """Whether an upload that waited for one side of its money alone has that side now, and nothing else holds it."""
+    from .. import imports
+
+    return bool(before.get("automatic") is False and imports._one_side_waits(before.get("table_summary") or {})
+                and not imports._words_wait(after))
+
+
 def automatic_after_readings(case_id, before, after):
     """Whether a preview the rules have just given its unit may go in by itself.
 
@@ -1752,6 +1817,8 @@ def automatic_after_readings(case_id, before, after):
     summary = before.get("table_summary") or {}
     held = (set(summary.get("reason_counts", ())) & _READING_REASONS and summary.get("unresolved")
             and not summary.get("accepted"))
+    # So does a side of the money that nothing had read, once it is read.
+    held = held or _side_read(before, after)
     return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
                 and not after.get("reference_policy_available"))
 
@@ -1997,7 +2064,7 @@ def apply_rules(case_id, import_id, preview):
     for rule in (_balance_columns, import_verified.apply):
         result = rule(case_id, import_id, preview)
         if result is not preview:
-            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True and not _side_read(preview, result) else (
                 not _waits(preview, result,
                            json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
             preview = result

@@ -251,9 +251,9 @@ def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, q
 @pytest.mark.parametrize("question, sql, words", [
     ("5月以前有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time < '2026-05-01'", "2026-05-01"),
     ("最近都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-01'", "2026-06-01"),
-    ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01'", "还有 8 条流水不在内"),
+    ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01'", "全案共 22 笔，其中 8 笔不在查询结果里"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE amount > 100 LIMIT 3", "查询只取 3 行"),
-    ("都有哪些转账？", "SELECT flow_no FROM ledger_rows", "没有条件")])
+    ("都有哪些转账？", "SELECT flow_no FROM ledger_rows", "全案共 22 笔，都在查询结果里")])
 def test_the_model_s_own_table_says_what_it_was_limited_to(lenient, question, sql, words):
     said, _, shown = lenient(question, sql)
     assert "没有查全" not in said[0] and LIST in shown and "程序没有核对" in shown and words in shown, shown
@@ -321,3 +321,28 @@ def test_more_days_stay_where_they_are_asked_for(told):
 def test_the_total_of_both_ways_is_added(told, question, more, title):
     _, shown = told(question, {"payer": "本方", **more}, {"payee": "本方", **more})
     assert title.strip("*") in results(shown)[0] and "付款方" not in results(shown)[0] and "付出 " in shown.split("| ---")[0], shown
+
+
+@pytest.mark.parametrize("sql, missing", [
+    ("SELECT flow_no FROM ledger_rows l JOIN (SELECT 1 x) b ON l.time < '2026-06-30'", 1),
+    ("SELECT flow_no FROM (SELECT * FROM ledger_rows ORDER BY time LIMIT 4)", 18),
+    ("WITH a AS (SELECT * FROM ledger_rows LIMIT 5 OFFSET 3) SELECT flow_no FROM a", 17),
+    ("SELECT flow_no FROM ledger_rows ORDER BY time OFFSET 6", 6),
+    ("SELECT flow_no FROM ledger_rows ORDER BY time LIMIT 3+2", 17),
+    ("SELECT min(flow_no) flow_no FROM ledger_rows GROUP BY currency", 19),
+    ("SELECT flow_no FROM ledger_rows QUALIFY row_number() OVER (ORDER BY time) = 1", 21),
+    ("SELECT flow_no FROM ledger_rows WHERE NOT time >= '2026-06-30'", 1),
+    ("SELECT flow_no FROM (SELECT flow_no, time AS t FROM ledger_rows) WHERE t < '2026-06-30'", 1)])
+def test_what_a_query_drops_is_counted_however_it_drops_it(lenient, sql, missing):
+    _, _, shown = lenient("都有哪些转账？", sql)
+    assert LIST in shown and f"全案共 22 笔，其中 {missing} 笔不在查询结果里。" in shown and "没有条件" not in shown, shown
+
+
+def test_what_is_missing_is_counted_in_the_time_asked_about(lenient):
+    _, _, shown = lenient("5月有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01' AND time < '2026-06-01' AND amount > 5000")
+    assert "本案在 2026-05-01 至 2026-05-31共 7 笔，其中 " in shown.replace("31 共", "31共"), shown
+
+
+def test_the_month_asked_for_as_well_is_shown(told):
+    _, shown = told("5月13日付了几笔？那个月付了几笔？", {"when": "5月13日", "payer": "本方"}, {"when": "5月", "payer": "本方"})
+    assert any("2026-05-01 至 2026-05-31" in one for one in results(shown)), shown

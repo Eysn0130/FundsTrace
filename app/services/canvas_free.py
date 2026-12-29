@@ -2,8 +2,9 @@
 
 `time < '2026-06-30'` leaves out all of the 30th. So the conditions a query puts on the time are run by themselves over the
 time the question is about: its one period, or the whole books where it names none. Where they leave out payments of the
-first or the last day only, that is a slip: the rows are not shown, and the model is told how to write it. Whatever else a
-query is limited to is shown with its rows, as it was run.
+first or the last day only, that is a slip: the rows are not shown, and the model is told how to write it. The conditions of
+its WHERE are shown with its rows, as they were run. A join, a limit or a group drops payments as well, and no list of such
+forms is ever complete: so with every such table it is counted how many payments of that time it does not hold.
 """
 from datetime import timedelta
 import json
@@ -94,7 +95,7 @@ def look(db, facts, sql, result):
     """(what to tell the model where the query lost the first or the last day, what to tell the person of the query)."""
     wheres = [*_wheres(json.loads(db.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]))]
     said = "；".join(dict.fromkeys(_written(db, one) for one in wheres))
-    said = "查询条件：" + ("`" + re.sub(r"\s+", " ", said.replace("`", "'"))[:SHOWN] + ("…" if len(said) > SHOWN else "") + "`" if said else "没有条件") + "。"
+    said = "查询条件：`" + re.sub(r"\s+", " ", said.replace("`", "'"))[:SHOWN] + ("…" if len(said) > SHOWN else "") + "`。" if said else ""
     if result.limit is not None:
         said += f"查询只取 {result.limit} 行。"
     if result.listed < result.total or result.more:
@@ -114,5 +115,16 @@ def look(db, facts, sql, result):
             days = "、".join(dict.fromkeys(str(day) for day in (early, late)))
             return (f"这次查询没有查全：时间条件漏掉了 {days} 的 {lost} 条流水，结果不给用户看。首末两天都要算在内，起点写 time >= '{asked[0]}'，"
                     f"终点写 time < '{asked[1] + timedelta(1)}'，再查一次。能用 case_db_summary 就用它。"), said
-        said += f"时间条件以外，本案在 {asked[0]} 至 {asked[1]} 还有 {lost} 条流水不在内。"
     return "", said
+
+
+def beyond(db, facts):
+    """How many payments the case has in the time the question is about, and how many of them the free queries did not find."""
+    asked = span(facts.question, facts.books) if facts.question and all(facts.books) else None
+    within, days = ("true", []) if not asked or asked == tuple(facts.books) else ('"time"::date between ?::date and ?::date', [str(day) for day in asked])
+    key = "coalesce(fact_key,'flow:'||flow_no)"
+    many, held = db.execute(f"""with found as (select distinct {key} payment from ledger_rows where flow_no in (select unnest(?::bigint[])))
+        select count(distinct {key}),count(distinct {key}) filter ({key} in (select payment from found)) from ledger_rows where {within}""",
+                            [[*facts.flows], *days]).fetchone()
+    where = f"本案在 {asked[0]} 至 {asked[1]} " if days else "全案"
+    return f"{where}共 {many} 笔，" + (f"其中 {many - held} 笔不在查询结果里。" if many > held else "都在查询结果里。")

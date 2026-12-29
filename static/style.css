@@ -1551,6 +1551,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .batch-file { line-height: 16px; }
 .batch-filename { font-weight: 600; overflow-wrap: anywhere; }
 .batch-mode { display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: var(--control-radius); background: var(--surface-raised); color: var(--muted); font-size: 11px; vertical-align: 1px; white-space: nowrap; }
+.batch-unread { display: inline-block; font-size: 11px; color: var(--state-warning); vertical-align: 1px; white-space: nowrap; }
 .batch-time { display: block; margin-top: 1px; line-height: 16px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .batch-number { min-width: 40px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .batch-number.is-zero { color: var(--muted); }

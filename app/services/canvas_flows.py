@@ -187,6 +187,7 @@ class Facts:
     beside: set = field(default_factory=set)  # Its results for the other side of the payment that was named.
     total: set = field(default_factory=set)  # Both ways together, where the model searched each by itself.
     queries: list = field(default_factory=list)  # What the free queries behind `flows` asked for, as the person is told.
+    beyond: str = ""  # How many payments of the time asked about those queries did not find.
     cut: str = ""  # What a free query left out of the time asked for, and is not shown for (canvas_free).
     surnamed: bool = False  # 周五福 is a party, and the question names it.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
@@ -470,6 +471,10 @@ def _way_named(sides):
 
 # The snapshot's records with both sides as the canvas draws them (canvas_sums.ROWS).
 _BASE = "with base as (select * from sided_rows)\n"
+
+
+def _moment(when, day_alone):
+    return "未写" if when is None else str(when.date() if day_alone else when)
 
 
 _MOVED = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
@@ -906,14 +911,7 @@ class Flows:
             order by "time" nulls last, flow_no limit ?""", [*params, EXPORT_ROWS + 1]).fetchall()
         if len(rows) > EXPORT_ROWS:
             raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
-        midnight = [row[0] for row in rows if row[1] and row[1].time() == MIDNIGHT]
-        if midnight:
-            # A day without an hour is kept as its midnight. The file says the day only.
-            if self.snap.unread:
-                self.snap.clocks(midnight)
-            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
-                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
-        midnight = set(midnight)
+        midnight = self._days_alone(db, [row[:2] for row in rows])
         grouped, sums = self._grouped(db, by, where, params), {}
         alike, lines = _alike(grouped), []
         for one in grouped:
@@ -1737,6 +1735,22 @@ class Flows:
         self.held = held
         return given
 
+    def _days_alone(self, db, stamps):
+        """Of these records and times, the records whose original leaves the clock open. Such a day is kept as its midnight
+        and is told as the day alone, never as 00:00:00."""
+        midnight = [flow for flow, when in stamps if when and when.time() == MIDNIGHT]
+        if midnight:
+            # A proved instant tells its clock, whether or not the original's own cell can be read back.
+            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from ledger_rows
+                where flow_no in (select unnest(?::bigint[])) and utc_time is not null""", [midnight]).fetchall()}
+        if midnight:
+            midnight = sorted(midnight)
+            if self.snap.unread:
+                self.snap.clocks(midnight)
+            return set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
+                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
+        return set()
+
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
@@ -1768,6 +1782,7 @@ class Flows:
                 unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
         stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
+        days = self._days_alone(db, [row[:2] for row in rows])
         if asked:
             column, words = ("amount", "金额") if by_amount else ('"time"', "时间")
             if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
@@ -1777,7 +1792,7 @@ class Flows:
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
-            lines.append(_cells(when, payer, payee, currency, amount, summary, state, trade, position))
+            lines.append(_cells(when, flow in days, payer, payee, currency, amount, summary, state, trade, position))
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
                 one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
@@ -1825,10 +1840,10 @@ class Flows:
             self.facts.empties += 1
             whose = "本方" if beside else ""
             return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
-        lines = []
+        lines, days = [], self._days_alone(db, [stamp for row in rows for stamp in (row[:2], row[6:8])])
         for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own in rows:
-            lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", str(out_time or "未写"),
-                          f"{_text(back_payer)} 付给 {_text(back_payee)}", str(back_time or "未写"),
+            lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", _moment(out_time, out in days),
+                          f"{_text(back_payer)} 付给 {_text(back_payee)}", _moment(back_time, back in days),
                           "、".join(word_ for word_, on in (
                               ("待核", doubtful), ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
         return "\n\n".join([(f"其中一笔有这个摘要，{other}。" if word else "") + f"同一{'本方' if own else ''}账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，是不是要另行核实，摘要只作线索。",
@@ -1871,11 +1886,13 @@ class Flows:
                 select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending,summary,trade_no,source_id,record_no,sheet,src_row
                 from chosen where rn=1""", [list(flows)[:200]]).fetchall()
             stands = located(snap.case_id, [(row[10], row[11]) for row in rows])
+            self.snap = snap
+            alone = self._days_alone(snap.connection, [row[:2] for row in rows])
         self.facts.unshown, self.facts.cut = False, ""
         for flow, when, payer, payee, currency, amount, conflicted, pending, summary, trade, source, record, sheet, line in rows:
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
-                                          state, _cells(when, payer, payee, currency, amount, summary, state, trade, _linked(
+                                          state, _cells(when, flow in alone, payer, payee, currency, amount, summary, state, trade, _linked(
                                               stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)))
 
     def queried(self, snap, result, sql):
@@ -1897,6 +1914,8 @@ class Flows:
         elif "flow_no" in names:
             self.facts.queries += [said] * (said not in self.facts.queries)
             self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
+            with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
+                self.facts.beyond = canvas_free.beyond(snap.connection, self.facts)
         else:
             self.facts.unshown = True
 
@@ -1911,9 +1930,10 @@ def counted(db, given):
 
 
 def times(db, given):
-    """When each payment was, one that two ledgers have told of once."""
+    """When each payment was, one that two ledgers have told of once; an unknown time of day by its day alone."""
     where, params, _ = _where(given)
-    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select min("time")::varchar from base where {where}
+    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select case when min("time")=date_trunc('day',min("time"))
+        and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 
@@ -1948,8 +1968,8 @@ def who(db, facts):
         facts.surnamed = canvas_asked.surnamed(facts.question, names)
 
 
-def _cells(when, payer, payee, currency, amount, summary, state, trade, position):
-    return (str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定", _text(currency),
+def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trade, position):
+    return (_moment(when, day_alone), _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定", _text(currency),
             "未写" if amount is None else format(amount, ",f"), _text(summary) + (f"（{state}）" if state else ""), _text(trade), position)
 
 
@@ -1959,7 +1979,7 @@ def listing(facts):
     rows = found[:LIST_ROWS]
     if not rows:
         return ""
-    told = "以下流水由模型自己写的查询得到，程序没有核对这些条件是不是所问的，不能当作已经查全。" + "".join(facts.queries) if facts.queries else ""
+    told = "以下流水由模型自己写的查询得到，程序没有核对这些条件是不是所问的，不能当作已经查全。" + "".join(facts.queries) + facts.beyond if facts.queries else ""
     days = [one.day for one in found if one.day]
     many = f"共 {len(found)} 笔" + (f"，时间 {min(days)} 至 {max(days)}" if days else "") + "。"
     return "\n\n".join(filter(None, ["**查到的流水**", told, many, _table(LINE, [one.cells for one in rows])])) + (

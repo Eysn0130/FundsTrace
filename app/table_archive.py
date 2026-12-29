@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import codecs
 import csv
 from decimal import Decimal, localcontext
@@ -2287,10 +2288,22 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
+def archived_text(document, filename):
+    """Whether a document is a text table (CSV, TSV, TXT) of a ZIP, a folder or another archive: a text file uploaded alone is
+    "table.csv", and says so itself when its header is unknown."""
+    path = document["member_path"]
+    return not document.get("sheet") and "pdf_status" not in document and "/worksheets/" not in f"/{path}" and (
+        path != "table.csv" or PurePosixPath(filename or "").suffix.lower() in (".zip", ".rar", ".7z"))
+
+
 def headerless_sheet_reason(workbook, number, sheet, *, money_missing=False):
-    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one. A text
+    table (``number`` empty) is one file, whose path stands beside the reason: 「未识别表头」."""
+    missing = "未识别到交易金额列" if money_missing else "未识别表头"
+    if not number:
+        return missing
     named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
-    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{'未识别到交易金额列' if money_missing else '未识别表头'}"
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{missing}"
 
 
 def plain_member_reason(reason):
@@ -2377,22 +2390,44 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     return plan
 
 
+# Stand among the noted members of an upload for how its members write D and J; no path holds a NUL.
+LETTER_NOTES = {"pair": "\0dj", "debit": "\0dc"}
+
+
+@contextmanager
+def _letters_elsewhere(facts):
+    token = table_import.table_amount_sign.PINYIN_ELSEWHERE.set(facts)
+    try:
+        yield
+    finally:
+        table_import.table_amount_sign.PINYIN_ELSEWHERE.reset(token)
+
+
 def _parse_with_notes(source, profile, upload_notes=None, **options):
-    found = {"notes": {}, "defaulted": set()}
-    plan = _parse(source, profile, _collect=found, **options)
+    found = {"notes": {}, "defaulted": set(), "letters": {}}
+    told = frozenset(fact for fact, note in LETTER_NOTES.items() if note in (upload_notes or ()))
+    upload_notes = None if upload_notes is None else [path for path in upload_notes if path not in LETTER_NOTES.values()]
+    with _letters_elsewhere(told):
+        plan = _parse(source, profile, _collect=found, **options)
     notes = list(found["notes"]) if upload_notes is None else [
         *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
     needed = {path: next(other for other in notes if other != path)
               for path in found["defaulted"] if any(other != path for other in notes)}
-    collected = {"notes": list(found["notes"]), "defaulted": sorted(found["defaulted"])}
-    if not needed:
+    # A member that writes only D is read again as the others use the letter (table_amount_sign.pinyin_facts).
+    facts = frozenset().union(told, *found["letters"].values())
+    lone = [path for path, own in found["letters"].items() if "lone" in own]
+    turned = bool(lone and "pair" in facts and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
+    collected = {"notes": [*found["notes"], *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
+                 "defaulted": sorted(found["defaulted"]), "lone": lone}
+    if not needed and not turned:
         plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    plan = _parse(source, profile, _member_notes=needed, **options)
+    with _letters_elsewhere(facts if turned else told):
+        plan = _parse(source, profile, _member_notes=needed, **options)
     plan[UPLOAD_NOTES_KEY] = collected
     return plan
 
@@ -2469,6 +2504,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
             counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
             plan[counted] = plan.get(counted, 0) + questions
+        beside = table_import.table_structure_reading.BESIDE
+        for old_path, *place in part.get(beside, ()):
+            plan.setdefault(beside, []).append((prefix if old_path in {"table.csv", prefix} else f"{prefix}/{old_path}", *place))
         # Rows the same-class identity reading marks, counted per member (I1).
         for field, count in (part.get(table_import.identity_complement.QUESTION_COUNTS) or {}).items():
             marks = plan.setdefault(table_import.identity_complement.QUESTION_COUNTS, {})
@@ -2731,6 +2769,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
+                                _collect["letters"][path] = part.pop("_pinyin", frozenset())
                                 if part.pop("_default_cny", False):
                                     _collect["defaulted"].add(path)
                             elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:

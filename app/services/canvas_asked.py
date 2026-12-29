@@ -253,7 +253,7 @@ def _conditions(one):
 
 
 # These may ask of the case as a whole beside what they name.
-_WHOLE = re.compile("全案|本案|全部|所有|总|共|合计|整个|占|比例|最|第|平均|还有|前后|[之以][前后]|比|其中|其他|其它|其余|别的|分别|各|谁|哪些人|哪些对方|哪[几个]")
+_WHOLE = re.compile("全案|本案|全部|所有|总|共|合计|整个|那个?[年月周]|如果没有|没有的话|[前后]几天|占|比例|最|第|平均|还有|前后|[之以][前后]|比|其中|其他|其它|其余|别的|分别|各|谁|哪些人|哪些对方|哪[几个]")
 
 
 def _said(facts, one):

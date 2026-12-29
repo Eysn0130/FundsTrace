@@ -99,6 +99,11 @@ TABLE = {
     "4 the day alone, returned within it": ([dated(BEFORE, PAY), dated(*map(unnumbered, (BACK, PAY, NEXT)))], 5, 1),
     "4 the day alone, returned in parts": ([dated(BEFORE, PAY), dated(*map(unnumbered, (
         but(BACK, amount="60.00", balance="960.00"), but(BACK, amount="40.00"), PAY, NEXT)))], 6, 1),
+    "4 the day alone, paid twice, two numbers": ([dated(BEFORE, PAY, BACK, but(PAY, number="3"), NEXT), dated(unnumbered(PAY))], 5, 0),
+    "4 the day alone, paid twice, no number": ([dated(*map(unnumbered, (BEFORE, PAY, BACK, PAY, NEXT))), dated(unnumbered(PAY))], 5, 1, 5, 2),
+    "4 the day alone, paid twice in both": ([dated(*map(unnumbered, (BEFORE, PAY, BACK, PAY, NEXT)))] * 2, 5, 1, 10, 9),
+    "4 the day alone, paid twice in both, two numbers": ([dated(BEFORE, PAY, BACK, but(PAY, number="3"), NEXT),
+                                                          dated(*map(unnumbered, (BEFORE, PAY, BACK, PAY, NEXT)))], 5, 0, 10, 8),
     "5 alike with a balance": ([[*map(unnumbered, (BEFORE, PAY, PAY, NEXT))]], 3, 0),
     "5 alike, the day alone": ([dated(*map(unnumbered, (BEFORE, PAY, PAY, NEXT)))], 4, 1),
     "6 alike without a balance": ([[BARE, BARE]], 2, 1),

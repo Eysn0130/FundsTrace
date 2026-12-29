@@ -213,7 +213,8 @@ def _force(cid, pair, actor, verdict="same"):
     with db._lock, db.case_transaction(cid):
         answered = mirror_pairs.answered_cards(cid)
         mirror_pairs._store(cid, {"verdict": verdict, "actor": actor, "score_same": None, "basis": json.dumps(basis),
-                                  "stated": [(pair, dict(zip(pair, ("payer", "payee"))), None)], "sources": mirror_pairs._sources(cid, set(pair))})
+                                  "stated": [(pair, dict(zip(pair, ("payer", "payee"))), None)], "sources": mirror_pairs._sources(cid, set(pair)),
+                                  "kept": []})
         mirror_pairs._apply_answers(cid, answered)
 
 

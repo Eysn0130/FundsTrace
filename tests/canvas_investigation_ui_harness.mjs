@@ -600,6 +600,33 @@ test('path controls display card aliases and preserve selected internal keys for
   assert.doesNotMatch(h.element('pathResults').innerHTML, />A → B</);
 });
 
+test('the downloaded path file states an unknown time of day by its day alone', async () => {
+  const h = fixture(), files = [];
+  Object.assign(h.env, { Blob: class { constructor(parts) { files.push(parts.join('')); } },
+    URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} } });
+  h.env.document.body = { appendChild() {} };
+  const create = h.env.document.createElement;
+  h.env.document.createElement = tag => Object.assign(create(tag), { remove() {} });
+  await h.api.execute('findGraphPaths');
+  h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';
+  const pending = h.element('pathSearch').click();
+  await flush();
+  const day = '2026-03-05 00:00:00', proved = { trade_time: '2026-03-05T00:00:00+08:00', trade_time_wall: day, trade_time_utc: '2026-03-04T16:00:00Z' };
+  h.respond(0, { complete: true, window: { start: day, end: null }, summary: { time_min: day, time_max: '2026-03-06 00:00:00Z' }, flows: [
+    { id: '1', trade_time: day, trade_time_wall: day, trade_time_utc: null, trade_time_precision: 'date', provenance: [{ flow_id: '1', trade_time: day }] },
+    { id: '2', ...proved }],
+  paths: [{ accounts: ['A', 'B'], currency: 'CNY', steps: [{ source: 'A', target: 'B', amount: '1.00', first_time: day, last_time: '2026-03-06 09:00:00', flow_ids: ['1', '2'] }] }] });
+  await pending; await flush();
+  await h.element('pathDownload').click();
+  const { result } = JSON.parse(files[0]);
+  assert.deepEqual(result.flows[0], { id: '1', trade_time: '2026-03-05', trade_time_wall: '2026-03-05', trade_time_utc: null,
+    trade_time_precision: 'date', provenance: [{ flow_id: '1', trade_time: '2026-03-05' }] });
+  assert.deepEqual(result.flows[1], { id: '2', ...proved });
+  assert.equal(result.paths[0].steps[0].first_time, '2026-03-05'); assert.equal(result.paths[0].steps[0].last_time, '2026-03-06 09:00:00');
+  assert.deepEqual(result.summary, { time_min: '2026-03-05', time_max: '2026-03-06 00:00:00Z' });
+  assert.equal(result.window.start, day, 'a bound the user chose is no payment time');
+});
+
 
 test('UTC preview displays selected transaction facts and replaces the initial mixed-domain explanation', async () => {
   const h = fixture(), opening = h.api.execute('timeWindow');
