@@ -450,6 +450,8 @@ class AffectedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="funds-trace-ci-begun-") as temporary:
             root = Path(temporary)
             self.git(root, "init", "-q", "-b", "main")
+            self.git(root, "config", "user.name", "Synthetic CI Test")
+            self.git(root, "config", "user.email", "synthetic@example.invalid")
 
             def commit(name):
                 (root / name).write_text(name, encoding="utf-8")
