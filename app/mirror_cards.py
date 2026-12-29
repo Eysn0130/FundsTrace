@@ -72,11 +72,13 @@ class _Links:
     def __init__(self, case_id):
         printed = db.q_raw("select distinct own_card,own_account from flow_source_cards where case_id=? and own_card<>own_account",
                            [case_id])
-        stated = db.q_raw("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as name
+        stated = db.q_raw("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as name,said->>'$.role' as role
             from (select json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
                   join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
-            where said->>'$.role'='account' and coalesce(said->>'$.account','')<>''""", [case_id])
+            where said->>'$.role' in ('account',?) and coalesce(said->>'$.account','')<>''""", [case_id, evidence_resolution.MENTION])
+        more = [row for row in stated if row["role"] == evidence_resolution.MENTION]
+        stated = [row for row in stated if row["role"] != evidence_resolution.MENTION]
         self.case_id, self._held = case_id, None
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
@@ -107,6 +109,10 @@ class _Links:
             if (card := _whole(row["card"])) and card != _whole(row["account"]):
                 self.declared[card] |= accounts
 
+        # A listed row that ties nothing by itself still takes a card from being one account's alone.
+        for row in more:
+            if (card := _whole(row["card"])) in self.declared:
+                self.declared[card] |= self.books.get(row["account"]) or self.keyed.get(_whole(row["account"])) or {row["account"]}
         for account, card in listed:
             self.listed[card] |= self.books.get(account, set()) - self.of(card)
 

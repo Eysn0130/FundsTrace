@@ -425,7 +425,7 @@ def current_readings(parser_version, *, amount_sign=None):
         readings["posting_identity"] = POSTING_IDENTITY_READING
         # standalone_source_auxiliary retains physical cells via the
         # auxiliary reader. It never enters the financial table parser.
-        if parser_version != table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE:
+        if parser_version not in table_import.STANDALONE_SOURCE_PROFILES:
             readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
             readings[unit_statement_reading.RECEIPT_KEY] = unit_statement_reading.POLICY
     if amount_sign is None:

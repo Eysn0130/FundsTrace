@@ -617,8 +617,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
             first_standalone_preview = (_auto_event_profile and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                         and (registered_intake or recognize_material_feedback and suffix == ".csv"))
             plan = None
-            if table_profile == table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE:
-                plan = table_import.standalone_source_auxiliary(source, suffix)
+            if table_profile in table_import.STANDALONE_SOURCE_PROFILES:
+                plan = table_import.standalone_source_auxiliary(source, suffix, table_profile)
             elif (registered_intake or first_standalone_preview) and not mapping and confirmed_layout is None:
                 if groups_profile:
                     plan = table_archive.direct_reported_subject_groups(source, suffix)
