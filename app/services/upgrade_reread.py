@@ -369,13 +369,16 @@ from .cases import ServiceError
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
 #  89  Trial of train 4: days and times stored as an import reads them (882).
-REREAD_GENERATION = 89
+#  90  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
+#      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
+#      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
+REREAD_GENERATION = 90
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {89: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {90: "e775592417cf7ef61038c9e96ce6591e"}
 
 
 def readings_digest():

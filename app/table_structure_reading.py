@@ -495,6 +495,23 @@ def source_name():
     return _SOURCE_NAME.get()
 
 
+_PACKAGE_NAME = ContextVar("table_structure_package_name", default="")
+
+
+@contextmanager
+def packed_in(name):
+    """The name of the package whose members are read inside the block."""
+    token = _PACKAGE_NAME.set(name or "")
+    try:
+        yield
+    finally:
+        _PACKAGE_NAME.reset(token)
+
+
+def package_name():
+    return _PACKAGE_NAME.get()
+
+
 def active():
     """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()

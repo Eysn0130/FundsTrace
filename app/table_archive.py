@@ -2360,7 +2360,7 @@ def _note_rows(payload, suffix):
 
 
 def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
-          **options):
+          source_name="", **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2374,12 +2374,12 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     package's own notes and defaulted members under UPLOAD_NOTES_KEY.
 
     ``structure_reading`` reads an ordinary member like the same table alone
-    (table_structure_reading); trial members keep their own rules.
+    (table_structure_reading); trial members keep their own rules. ``source_name`` is the package's own file name.
     """
     enabled = (profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members") and structure_reading)
     with (table_import.table_structure_reading.reading(enabled, days=options.get("amount_sign")), table_import.long_number_reading.reading(long_numbers),
-          table_import.unit_statement_reading.reading(unit_statement)):
+          table_import.unit_statement_reading.reading(unit_statement), table_import.table_structure_reading.packed_in(source_name)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
