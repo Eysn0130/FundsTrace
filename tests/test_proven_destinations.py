@@ -7,6 +7,8 @@ is not drawn: the anchor keeps a dot that opens the trace review. After an
 import, destinations between main accounts are drawn without a click.
 Expected values come from the synthetic rows of each test.
 """
+from decimal import Decimal
+
 import pytest
 
 from test_automatic_table_import import preview
@@ -19,6 +21,7 @@ NAMES = {A: "甲", B: "乙", C: "丙", D: "丁", E: "戊"}
 
 
 def statement(own, *rows):
+    """A book that writes no balance: nothing in it shows what paid for a payment."""
     numbered = any(len(row) == 5 for row in rows)
     lines = [HEADER + (",交易流水号" if numbered else "")]
     for clock, counter, direction, amount, *serial in rows:
@@ -29,13 +32,32 @@ def statement(own, *rows):
     return ("\n".join(lines) + "\n").encode()
 
 
+def closed(own, *rows, held="0.00"):
+    """``statement`` with the balance after each row. The day before the first, 1.00 came and left ``held``."""
+    from datetime import date, timedelta
+    before = date.fromisoformat(min(row[0] for row in rows)[:10]) - timedelta(days=1)
+    rows = ((f"{before} 08:00:00", E, "进", "1.00"), *rows)
+    balance, balances = Decimal(held) - 1, ["余额"]
+    for _, _, direction, amount, *_ in rows:
+        balance += Decimal(amount) if direction == "进" else -Decimal(amount)
+        balances.append(f"{balance:.2f}")
+    return "".join(f"{line},{value}\n" for line, value in zip(statement(own, *rows).decode().splitlines(), balances, strict=True)).encode()
+
+
+def split(book, *rows):
+    """The table of ``closed`` as two files: the rows of these numbers, and the others."""
+    head, *lines = book.splitlines(keepends=True)
+    return tuple(head + b"".join(line for number, line in enumerate(lines) if (number in rows) is named) for named in (True, False))
+
+
 def main_book(own, day):
     """Close both ledgers around B→C. A matching local serial alone cannot prove that step."""
     if own == B:
-        rows = [(day + " 09:00:00", A, "进", "100.00"),
+        rows = [(day + " 07:00:00", E, "进", "1.00"), (day + " 08:00:00", E, "出", "1.00"),
+                (day + " 09:00:00", A, "进", "100.00"),
                 (day + " 10:00:00", C, "出", "100.00", "SYN-BC-001"),
                 (day + " 11:00:00", E, "进", "1.00")]
-        balances = ("100.00", "0.00", "1.00")
+        balances = ("1.00", "0.00", "100.00", "0.00", "1.00")
     else:
         assert own == C
         rows = [(day + " 09:00:00", E, "出", "2.00"),
@@ -91,20 +113,33 @@ def graph(client, cid):
     return response.json()
 
 
-def test_only_the_exactly_equal_later_outflow_is_drawn(client, make_case):
+@pytest.mark.parametrize("book, decision", [
+    # Nothing was there before the 100.00: it paid the whole of the next 100.00.
+    (lambda: closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")),
+     {"status": "proven", "rule": "exact_amount"}),
+    # 30.00 was there and 30.00 went first: 70.00 of the payment at least, not the whole of it.
+    (lambda: closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
+                    ("2026-05-01 11:00:00", D, "出", "100.00"), held="30.00"), {"status": "pending", "rule": "balance_share"}),
+    # 100.00 was there: it may have paid all of it.
+    (lambda: closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00"), held="100.00"),
+     {"status": "pending", "rule": "balance_share"}),
+    # The book writes no balance.
+    (lambda: statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
+                       ("2026-05-01 11:00:00", D, "出", "100.00")), {"status": "pending", "rule": "equal_sum_alone"}),
+])
+def test_an_equal_later_outflow_is_drawn_where_the_balances_prove_it(client, make_case, book, decision):
     cid = make_case("SYN proven destination")
-    imported(client, cid, statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"),
-                                    ("2026-05-01 10:00:00", C, "出", "30.00"),
-                                    ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, book(), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
     anchor = ids[(B, A, "100.00")]
     detail = trace(client, cid, anchor)
-    assert detail["picked_ids"] == [ids[(A, D, "100.00")]]
-    assert detail["decision"] == {"status": "proven", "rule": "exact_amount"}
-    value = graph(client, cid)
-    assert {(edge["source"], edge["target"]) for edge in value["edges"]} == {(B, A), (A, D)}
-    assert value["trace_pending"] == []
+    assert detail["decision"] == decision
+    value, proven = graph(client, cid), decision["status"] == "proven"
+    assert detail["picked_ids"] == ([ids[(A, D, "100.00")]] if proven else [])
+    assert {(edge["source"], edge["target"]) for edge in value["edges"]} == ({(B, A), (A, D)} if proven else {(B, A)})
+    # A range is an answer, without a dot; what no balance shows stays open.
+    assert [dot["reason"] for dot in value["trace_pending"]] == (["equal_sum_alone"] if decision["rule"] == "equal_sum_alone" else [])
 
 
 def test_two_equal_outflows_draw_nothing_and_mark_the_anchor(client, make_case):
@@ -198,13 +233,17 @@ def test_a_run_longer_than_five_is_not_proven(client, make_case):
 
 def test_the_source_side_follows_the_same_rule(client, make_case):
     cid = make_case("SYN proven source")
-    imported(client, cid, statement(A, ("2026-05-04 09:00:00", B, "进", "60.00"),
-                                    ("2026-05-04 10:00:00", C, "进", "40.00"),
-                                    ("2026-05-04 11:00:00", D, "出", "40.00")), "a.csv")
+    # B's 60.00 could have paid D's 40.00 as well as C's 40.00: a range. Of E's 7.00 nothing else was left.
+    imported(client, cid, closed(A, ("2026-05-04 09:00:00", B, "进", "60.00"),
+                                 ("2026-05-04 10:00:00", C, "进", "40.00"),
+                                 ("2026-05-04 11:00:00", D, "出", "40.00"), ("2026-05-04 12:00:00", D, "出", "60.00"),
+                                 ("2026-05-04 13:00:00", E, "进", "7.00"), ("2026-05-04 14:00:00", D, "出", "7.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
     detail = trace(client, cid, ids[(A, D, "40.00")], direction="source")
-    assert detail["picked_ids"] == [ids[(C, A, "40.00")]]
+    assert (detail["picked_ids"], detail["decision"], detail["reason"]) == ([], {"status": "none", "rule": "balance_share"}, "range")
+    assert graph(client, cid)["trace_pending"] == []
+    assert trace(client, cid, ids[(A, D, "7.00")], direction="source")["picked_ids"] == [ids[(E, A, "7.00")]]
 
 
 def test_destinations_between_main_accounts_are_drawn_after_import(client, make_case):
@@ -230,15 +269,15 @@ def mixed_statement(own, *rows):
 def test_the_verdict_does_not_depend_on_how_many_records_are_shown(client, make_case):
     """Mid 1: the rule reads its own window (to the next inflow); N only limits what is listed."""
     cid = make_case("SYN window independent of N")
-    imported(client, cid, statement(A, ("2026-05-11 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-11 09:00:00", B, "进", "100.00"),
                                     ("2026-05-11 10:00:00", C, "出", "30.00"),
-                                    ("2026-05-11 11:00:00", D, "出", "100.00")), "a.csv")
+                                    ("2026-05-11 11:00:00", D, "出", "70.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
     anchor = ids[(B, A, "100.00")]
     narrow, wide = trace(client, cid, anchor, x=1), trace(client, cid, anchor, x=5)
-    assert narrow["decision"] == wide["decision"] == {"status": "proven", "rule": "exact_amount"}
-    assert narrow["picked_ids"] == wide["picked_ids"] == [ids[(A, D, "100.00")]]
+    assert narrow["decision"] == wide["decision"] == {"status": "proven", "rule": "exact_sum"}
+    assert narrow["picked_ids"] == wide["picked_ids"] == [ids[(A, C, "30.00")], ids[(A, D, "70.00")]]
     assert narrow["candidate_ids"] == [ids[(A, C, "30.00")]]
 
 
@@ -321,7 +360,7 @@ def test_automatic_tracing_never_puts_back_what_the_user_removed(client, make_ca
 def test_withdrawing_a_batch_drops_its_dots_and_receipts_and_decides_again(client, database, make_case):
     """Mid 3: the dot named a withdrawn candidate; after the withdrawal the step is proven and shows no dot."""
     cid = make_case("SYN withdrawal re-decides")
-    imported(client, cid, statement(A, ("2026-05-16 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-16 09:00:00", B, "进", "100.00"),
                                     ("2026-05-16 10:00:00", D, "出", "100.00")), "a.csv")
     competitor = imported(client, cid, statement(A, ("2026-05-16 10:30:00", E, "出", "100.00")), "e.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
@@ -345,7 +384,7 @@ def test_marking_a_main_account_draws_its_steps_and_an_unrelated_batch_changes_n
     """Low 1, ruling on d1151cd: C marked by hand makes B's step provable and draws it, as an import
     would; an unrelated batch afterwards leaves the canvas as it is."""
     cid = make_case("SYN batch scoped")
-    imported(client, cid, statement(B, ("2026-05-19 09:00:00", A, "进", "100.00"),
+    imported(client, cid, closed(B, ("2026-05-19 09:00:00", A, "进", "100.00"),
                                     ("2026-05-19 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
     assert graph(client, cid)["tracked_ids"] == []
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
@@ -367,7 +406,7 @@ def test_a_batch_past_the_step_limit_is_owed_and_says_so(client, make_case):
         hour, minute = divmod(9 * 60 + index * 4, 60)
         rows += [(f"2026-05-21 {hour:02d}:{minute:02d}:00", E, "进", f"{index + 1}.00"),
                  (f"2026-05-21 {hour:02d}:{minute + 1:02d}:00", A, "出", f"{index + 1}.00")]
-    job = imported(client, cid, statement(B, *rows), "b.csv", mark_own=True)
+    job = imported(client, cid, closed(B, *rows), "b.csv", mark_own=True)
     assert job["result"]["trace_skipped"] == {"steps": 11, "limit": 10}
     deadline = time.monotonic() + 120
     while graph(client, cid)["trace_stale"]:
@@ -382,7 +421,7 @@ def test_inflows_that_cannot_start_a_step_between_main_accounts_do_not_count(cli
     imported(client, cid, statement(A, ("2026-05-20 08:00:00", E, "进", "1.00")), "a.csv", mark_own=True)
     rows = [("2026-05-20 09:00:00", E, "进", "1000.00"), ("2026-05-20 09:30:00", A, "出", "1000.00")]
     rows += [(f"2026-05-21 {index // 60:02d}:{index % 60:02d}:00", E, "进", f"{index + 1}.00") for index in range(250)]
-    job = imported(client, cid, statement(B, *rows), "b.csv", mark_own=True)
+    job = imported(client, cid, closed(B, *rows), "b.csv", mark_own=True)
     assert "trace_skipped" not in job["result"]
     step = {row["id"] for row in database.q_raw("select id from flows where case_id=? and amount=1000", [cid])}
     assert set(graph(client, cid)["tracked_ids"]) == step and len(step) == 2
@@ -546,8 +585,8 @@ def facts(client, cid):
 def test_a_withdrawn_destination_marks_its_anchor_and_returns_with_its_batch(client, make_case):
     """M1 (a): the proven destination's batch is withdrawn, then imported again."""
     cid = make_case("SYN destination withdrawn")
-    imported(client, cid, statement(A, ("2026-05-25 09:00:00", B, "进", "100.00")), "a.csv")
-    destination = statement(A, ("2026-05-25 10:00:00", D, "出", "100.00"))
+    destination, rest = split(closed(A, ("2026-05-25 09:00:00", B, "进", "100.00"), ("2026-05-25 10:00:00", D, "出", "100.00")), 2)
+    imported(client, cid, rest, "a.csv")
     batch = imported(client, cid, destination, "d.csv")["result"]["batch_id"]
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
@@ -563,7 +602,7 @@ def test_a_withdrawn_competitor_returns_with_its_dot(client, make_case):
     """M1 (b), Mid 2: the competitor's batch is withdrawn (the step is proven and drawn), then imported
     again: the canvas is exactly as before the withdrawal."""
     cid = make_case("SYN competitor withdrawn")
-    imported(client, cid, statement(A, ("2026-05-26 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-26 09:00:00", B, "进", "100.00"),
                                     ("2026-05-26 10:00:00", D, "出", "100.00")), "a.csv")
     competitor = statement(A, ("2026-05-26 11:00:00", E, "出", "100.00"))
     batch = imported(client, cid, competitor, "e.csv")["result"]["batch_id"]
@@ -579,8 +618,9 @@ def test_a_withdrawn_competitor_returns_with_its_dot(client, make_case):
 def test_withdrawing_the_anchor_keeps_the_receipt_of_a_retained_record(client, database, make_case):
     """L3: a verification belongs to its record's original row, not to the anchor that led to it."""
     cid = make_case("SYN receipt outlives its anchor")
-    anchor_batch = imported(client, cid, statement(A, ("2026-05-27 09:00:00", B, "进", "100.00")), "a.csv")["result"]["batch_id"]
-    imported(client, cid, statement(A, ("2026-05-27 10:00:00", D, "出", "100.00")), "d.csv")
+    paid, came = split(closed(A, ("2026-05-27 09:00:00", B, "进", "100.00"), ("2026-05-27 10:00:00", D, "出", "100.00")), 2)
+    anchor_batch = imported(client, cid, came, "a.csv")["result"]["batch_id"]
+    imported(client, cid, paid, "d.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
     count = "select count(*) n from trace_verifications where case_id=?"
@@ -638,7 +678,7 @@ def test_a_date_only_record_keeps_the_timed_order_of_its_day(client, make_case, 
     """Mid 1 (the reviewer's case): 30+70 on 05-01 is the only run; E's 2.00 dated 05-02 may stand
     anywhere in that day, but the timed records keep their order, so no other run appears."""
     cid = make_case(f"SYN dated keeps order {first}")
-    files = {"t.csv": statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
+    files = {"t.csv": closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
                                 ("2026-05-01 11:00:00", D, "出", "70.00"), ("2026-05-02 09:00:00", E, "出", "70.00"),
                                 ("2026-05-02 10:00:00", F, "出", "5.00"), ("2026-05-02 11:00:00", B, "出", "30.00")),
              "d.csv": dated_statement(A, ("2026-05-02", E, "出", "2.00"))}
@@ -668,7 +708,7 @@ def test_the_canvas_does_not_depend_on_tracing_before_or_after_an_import(client,
     """Mid 2: a.csv proves D; e.csv brings a competitor. Traced before or after e.csv, the canvas is the
     current decision plus what the user did: the anchor with its dot, D not drawn."""
     cid = make_case(f"SYN timing {order}")
-    imported(client, cid, statement(A, ("2026-05-30 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-30 09:00:00", B, "进", "100.00"),
                                     ("2026-05-30 10:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     competitor = statement(A, ("2026-05-30 11:00:00", E, "出", "100.00"))
@@ -684,7 +724,7 @@ def test_the_canvas_does_not_depend_on_tracing_before_or_after_an_import(client,
 def test_a_record_the_user_put_on_the_canvas_stays_when_the_step_turns_undecided(client, make_case):
     """Mid 2: D was drawn by the rule, then put on the canvas by hand too; it stays."""
     cid = make_case("SYN affirmed")
-    imported(client, cid, statement(A, ("2026-05-31 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-31 09:00:00", B, "进", "100.00"),
                                     ("2026-05-31 10:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
@@ -698,9 +738,11 @@ def test_an_inflow_of_another_currency_does_not_end_a_step_between_main_accounts
     """Low 1: a USD inflow between B's CNY inflow and its CNY payment to A leaves the step possible."""
     cid = make_case("SYN currency in possible step")
     imported(client, cid, statement(A, ("2026-06-01 08:00:00", E, "进", "1.00")), "a.csv", mark_own=True)
-    imported(client, cid, mixed_statement(B, ("2026-06-01 09:00:00", E, "进", "100.00"),
-                                          ("2026-06-01 09:10:00", E, "进", "7.00", "USD"),
-                                          ("2026-06-01 09:30:00", A, "出", "100.00")), "b.csv", mark_own=True)
+    book = mixed_statement(B, ("2026-06-01 07:00:00", E, "进", "1.00"), ("2026-06-01 07:30:00", E, "出", "1.00"),
+                           ("2026-06-01 09:00:00", E, "进", "100.00"), ("2026-06-01 09:10:00", E, "进", "7.00", "USD"),
+                           ("2026-06-01 09:30:00", A, "出", "100.00")).decode().splitlines()
+    balances = ("余额", "1.00", "0.00", "100.00", "7.00", "0.00")
+    imported(client, cid, "".join(f"{line},{value}\n" for line, value in zip(book, balances, strict=True)).encode(), "b.csv", mark_own=True)
     ids = rows_by(client, cid)
     assert {str(key) for key in graph(client, cid)["tracked_ids"]} == {ids[(E, B, "100.00")], ids[(B, A, "100.00")]}
 
@@ -722,7 +764,7 @@ def test_a_record_past_the_window_does_not_change_the_decision(client, database,
     """A zoned record after the next inflow, or a batch there withdrawn, leaves the step as it was."""
     from test_cases import insert_flow
     cid = make_case("SYN past the window")
-    imported(client, cid, statement(A, ("2026-06-03 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-06-03 09:00:00", B, "进", "100.00"),
                                     ("2026-06-03 10:00:00", D, "出", "100.00"),
                                     ("2026-06-03 11:00:00", E, "进", "40.00")), "a.csv")
     later = imported(client, cid, statement(A, ("2026-06-03 12:00:00", C, "出", "100.00")), "c.csv")["result"]["batch_id"]
@@ -752,15 +794,15 @@ def test_only_the_records_in_the_window_count_toward_its_bound(client, make_case
     assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": rule}
 
 
-@pytest.mark.parametrize(("day", "expected"), [("2026-05-01", {"status": "proven", "rule": "exact_amount"}),
-                                               ("2026-05-02", {"status": "proven", "rule": "exact_amount"})])
-def test_an_unordered_record_of_the_anchor_day_that_changes_nothing_does_not_block_the_proof(client, make_case, day, expected):
-    """Mid 1 of the re-review: a date-only 3.00 on the anchor's day may come before or after it; either way D's 100 is the destination."""
+@pytest.mark.parametrize("day", ["2026-05-01", "2026-05-02"])
+def test_an_unordered_record_of_the_anchor_day_that_changes_nothing_leaves_the_one_equal_amount(client, make_case, day):
+    """Mid 1 of the re-review: a date-only 3.00 on the anchor's day may come before or after it; either way D's 100 is
+    the one equal amount. With no balance written that proves nothing."""
     cid = make_case(f"SYN anchor day {day}")
     imported(client, cid, dated_statement(A, ("2026-05-01", B, "进", "100.00"), (day, C, "出", "3.00"),
                                            ("2026-05-03", D, "出", "100.00")), "dated.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
-    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"] == expected
+    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"] == {"status": "pending", "rule": "equal_sum_alone"}
 
 
 def test_an_unordered_record_of_the_anchor_day_that_changes_the_answer_is_order_unknown(client, make_case):

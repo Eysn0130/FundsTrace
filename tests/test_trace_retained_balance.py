@@ -2,7 +2,7 @@
 The next debit is only named as the time limit, never as where the money went."""
 from app import db, ledger_navigation, own_transfers
 from app.services import tracing
-from test_proven_destinations import A, B, C, D, E, NAMES, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, closed, graph, imported, rows_by, statement, trace
 from test_trace_refresh import refreshed, restored_from, settled
 from test_trace_review import review
 from test_trace_route import _reopen, model_path  # noqa: F401
@@ -221,7 +221,8 @@ def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case,
 def test_a_move_that_states_no_way_may_be_where_the_money_went(client, make_case, clock, proven):
     """100.00 came in and 100.00 was paid to D; a move of 100.00 inside the account may have taken it before."""
     cid = make_case("SYN own move, no way, equal amount")
-    anchor = _start(client, cid, [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")])
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "0.00"), ("09:00:00", B, "进", "100.00", "100.00"),
+                                  ("10:00:00", D, "出", "100.00", "0.00"), ("12:00:00", E, "进", "1.00", "1.00")])
     imported(client, cid, _no_way(clock, "100.00"), "ends.csv")
     trace(client, cid, anchor)
     step = _step(client, cid, anchor)
@@ -232,7 +233,8 @@ def test_a_move_that_states_no_way_may_be_where_the_money_went(client, make_case
 def test_a_move_that_states_no_way_reaches_the_steps_already_decided(client, make_case, amount, drawn):
     """Traced first, imported after: the canvas follows without another trace, and again when it is withdrawn."""
     cid = make_case("SYN own move, no way, later")
-    paid = [_ROWS[0], _ROWS[1], ("10:00:00", D, "出", "100.00", "99.00"), ("12:00:00", E, "出", "1.00", "98.00")]
+    paid = [("08:00:00", E, "出", "1.00", "0.00"), ("09:00:00", B, "进", "100.00", "100.00"),
+                                  ("10:00:00", D, "出", "100.00", "0.00"), ("12:00:00", E, "进", "1.00", "1.00")]
     anchor = _start(client, cid, paid if drawn else _ROWS)
     trace(client, cid, anchor)
 
@@ -386,7 +388,7 @@ def test_a_proven_destination_follows_an_untimed_rival_and_the_card_it_is_writte
     monkeypatch.setitem(NAMES, "", "")
     base = ("2025-01-02 09:00:00", E, "出", "9.00")
     cid = make_case("SYN proven and a rival")
-    imported(client, cid, statement(A, base, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, closed(A, base, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00"), held="9.00"), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor, paid = ids[B, A, "100.00"], ids[A, D, "100.00"]
@@ -435,8 +437,8 @@ def test_only_rows_kept_waiting_for_another_reason_count_as_one_movement():
 
 def test_adding_a_record_by_hand_does_not_replace_a_proven_destination(client, make_case):
     cid = make_case("SYN proven by hand")
-    imported(client, cid, statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
-                                    ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, closed(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", D, "出", "100.00"),
+                                 ("2026-05-01 10:30:00", E, "进", "30.00"), ("2026-05-01 11:00:00", C, "出", "30.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor, proven = ids[B, A, "100.00"], ids[A, D, "100.00"]
@@ -643,9 +645,10 @@ def test_many_credits_of_one_second_are_read_by_their_balances(client, make_case
 
 @pytest.mark.usefixtures("read_from")
 @pytest.mark.parametrize("rows,clock", [
-    ([("00:00:10", E, "出", "1.00", "99.00"), ("00:00:30", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "99.00")],
+    ([("00:00:10", E, "出", "1.00", "0.00"), ("00:00:30", B, "进", "100.00", "100.00"), ("10:00:00", D, "出", "100.00", "0.00")],
      "2026-05-18 23:59:30"),
-    ([("23:57:00", B, "进", "100.00", "199.00"), ("23:59:00", D, "出", "100.00", "99.00"), ("23:59:30", C, "进", "1.00", "100.00")],
+    ([("22:00:00", E, "出", "1.00", "0.00"), ("23:57:00", B, "进", "100.00", "100.00"), ("23:59:00", D, "出", "100.00", "0.00"),
+      ("23:59:30", C, "进", "1.00", "1.00")],
      "2026-05-20 00:00:30")], ids=["day_before", "day_after"])
 def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make_case, rows, clock):
     cid = make_case("SYN own move, no way, midnight")
@@ -664,21 +667,21 @@ def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make
     # The other credit of 09:00 came after it: all of it is still there at the next debit.
     ([("09:00:00", C, "进", "50.00", "249.00"), ("09:00:00", B, "进", "100.00", "199.00"),
       ("11:00:00", D, "出", "100.00", "149.00")], 149, "retained_until", None),
-    # It came last: the debits up to the next credit are its own to answer for.
+    # It came last: the debits up to the next credit are read for it. Older money may have paid them: a range.
     ([("09:00:00", B, "进", "100.00", "249.00"), ("09:00:00", C, "进", "50.00", "149.00"),
-      ("11:00:00", D, "出", "100.00", "149.00")], 149, "exact_amount", D),
+      ("11:00:00", D, "出", "100.00", "149.00")], 149, "balance_share", D),
     # So may the other credit's money, of the same amount, have paid it.
     ([("09:00:00", B, "进", "100.00", "299.00"), ("09:00:00", C, "进", "100.00", "199.00"),
       ("11:00:00", D, "出", "100.00", "199.00")], 199, "reverse_ambiguous", None),
     # The debit left before the credit of its second, whichever the file lists first.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "149.00"),
-      ("10:00:00", D, "出", "100.00", "99.00")], 149, "exact_amount", D),
+      ("10:00:00", D, "出", "100.00", "99.00")], 149, "balance_share", D),
     # It left after it: nothing was paid before the next credit.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "149.00"),
       ("10:00:00", C, "进", "50.00", "249.00")], 149, "retained_until", None),
     # Two debits of that second, one on either side of the credit.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", E, "出", "30.00", "119.00"),
-      ("10:00:00", C, "进", "50.00", "149.00"), ("10:00:00", D, "出", "100.00", "99.00")], 119, "exact_amount", D),
+      ("10:00:00", C, "进", "50.00", "149.00"), ("10:00:00", D, "出", "100.00", "99.00")], 119, "balance_share", D),
     # Between two credits of that second.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "169.00"),
       ("10:00:00", D, "出", "100.00", "119.00"), ("10:00:00", C, "进", "20.00", "219.00")], 169, "retained_until", None),
@@ -694,7 +697,9 @@ def test_records_of_one_second_are_placed_by_their_balances(client, make_case, r
     row = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [cid, int(anchor)])[0]
     decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
     assert decision["rule"] == ("order_unknown" if missing else rule)
-    assert [found["payee_account"] for found in decision["rows"]] == ([destination] if destination and not missing else [])
+    assert decision["rows"] == []
+    if destination and not missing:
+        assert destination in [found["payee_account"] for found in decision["candidates"]]
 
 
 def _dated_book(*rows):
@@ -707,9 +712,9 @@ def test_what_places_records_of_one_second_is_followed(client, make_case, ties):
     """Drawn once the balances close (at the next credit, with a later day's record), taken back while waiting rows
     could hide from them."""
     cid = make_case("SYN placed and followed")
-    rows = [("2026-05-19 08:00:00", E, "出", "1.00", "99.00")]
-    rows += ([("2026-05-19 09:00:00", B, "进", "100.00", "199.00"), ("2026-05-19 10:00:00", C, "进", "50.00", "149.00"),
-              ("2026-05-19 10:00:00", D, "出", "100.00", "99.00")] if ties == "debit" else
+    rows = [("2026-05-19 08:00:00", E, "出", "1.00", "0.00" if ties == "debit" else "99.00")]
+    rows += ([("2026-05-19 09:00:00", B, "进", "100.00", "100.00"), ("2026-05-19 10:00:00", C, "进", "50.00", "50.00"),
+              ("2026-05-19 10:00:00", D, "出", "100.00", "0.00")] if ties == "debit" else
              [("2026-05-19 09:00:00", B, "进", "100.00", "249.00"), ("2026-05-19 09:00:00", C, "进", "50.00", "149.00"),
               ("2026-05-19 10:00:00", D, "出", "100.00", "149.00")])
     imported(client, cid, _dated_book(*rows), "a.csv")
@@ -722,10 +727,11 @@ def test_what_places_records_of_one_second_is_followed(client, make_case, ties):
         settled(client, cid)
         state = graph(client, cid)
         return set(state["tracked_ids"]), [dot["reason"] for dot in state["trace_pending"]]
-    open_, drawn = ({anchor}, ["order_unknown"]), ({anchor, paid}, [])
+    # With older money there the payment is a range: no dot, and not drawn.
+    open_, drawn = ({anchor}, ["order_unknown"]), ({anchor, paid} if ties == "debit" else {anchor}, [])
     first = open_ if ties == "debit" else drawn
     assert shown() == first
-    later = imported(client, cid, _dated_book(("2026-06-25 12:00:00", E, "出", "1.00", "148.00")), "b.csv")
+    later = imported(client, cid, _dated_book(("2026-06-25 12:00:00", E, "出", "1.00", "49.00" if ties == "debit" else "148.00")), "b.csv")
     assert shown() == drawn
     waiting = imported(client, cid, _waiting(("2026-05-19 09:00:00", "3.00", "CNY"), ("2026-05-19 09:00:00", "3.00", "CNY")), "w.csv")
     assert shown() == open_
@@ -986,9 +992,9 @@ def test_a_payment_undone_since_may_hide_which_of_one_second_came_first(client, 
     and with the 50.00 before it would be all of B's money."""
     cid = make_case("SYN undone around the second")
     imported(client, cid, _dated_book(
-        ("2026-05-19 08:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 09:00:00", B, "进", "150.00", "249.00"),
-        ("2026-05-19 09:10:00", D, "出", "50.00", "199.00"), ("2026-05-19 10:00:00", E, "进", "100.00", "199.00"),
-        ("2026-05-19 10:00:00", D, "出", "100.00", "99.00"), ("2026-05-19 12:00:00", E, "出", "1.00", "198.00")), "a.csv")
+        ("2026-05-19 08:00:00", E, "出", "1.00", "0.00"), ("2026-05-19 09:00:00", B, "进", "150.00", "150.00"),
+        ("2026-05-19 09:10:00", D, "出", "50.00", "100.00"), ("2026-05-19 10:00:00", E, "进", "100.00", "100.00"),
+        ("2026-05-19 10:00:00", D, "出", "100.00", "0.00"), ("2026-05-19 12:00:00", E, "出", "1.00", "99.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     found = rows_by(client, cid)
     anchor, paid = int(found[B, A, "150.00"]), {int(found[A, D, "50.00"]), int(found[A, D, "100.00"])}
@@ -1028,14 +1034,15 @@ def test_a_zone_written_apart_leaves_what_came_after_open(client, make_case, tie
     anchor = int(rows_by(client, cid)[B, A, "100.00"])
     row = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [cid, anchor])[0]
     decision = ledger_navigation.proven(cid, A, tracing._anchor(row), "target")
-    assert (decision["rule"], [found["payee_account"] for found in decision["rows"]]) == (
-        ("order_unknown", []) if heading == "时区" else ("exact_amount", [C]))
+    assert decision["rule"] == ("order_unknown" if heading == "时区" else "balance_share")
+    if heading != "时区":
+        assert [found["payee_account"] for found in decision["candidates"]] == [C]
 
 
 def test_a_file_with_a_zone_apart_decides_the_steps_of_the_ledger_again(client, make_case):
     cid = make_case("SYN zone apart comes later")
-    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "99.00"), ("09:00:00", B, "进", "100.00", "199.00"),
-                                  ("10:00:00", D, "出", "100.00", "99.00")])
+    anchor = _start(client, cid, [("08:00:00", E, "出", "1.00", "0.00"), ("09:00:00", B, "进", "100.00", "100.00"),
+                                  ("10:00:00", D, "出", "100.00", "0.00")])
     paid = int(rows_by(client, cid)[A, D, "100.00"])
     trace(client, cid, anchor)
     assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), paid}
@@ -1052,8 +1059,8 @@ def _zone_apart(raw, zone):
     return "".join(f"{line},{zone if index else '时区'}\n" for index, line in enumerate(raw.decode().splitlines())).encode()
 
 
-_PLAIN = [("2026-05-19 07:00:00", E, "出", "1.00", "99.00"), ("2026-05-19 10:00:00", B, "进", "100.00", "199.00"),
-          ("2026-05-19 12:00:00", C, "出", "100.00", "99.00"), ("2026-05-19 13:00:00", E, "出", "1.00", "98.00")]
+_PLAIN = [("2026-05-19 07:00:00", E, "出", "1.00", "0.00"), ("2026-05-19 10:00:00", B, "进", "100.00", "100.00"),
+          ("2026-05-19 12:00:00", C, "出", "100.00", "0.00"), ("2026-05-19 13:00:00", E, "进", "1.00", "1.00")]
 
 
 @pytest.mark.parametrize("zone", [False, True])
@@ -1069,7 +1076,8 @@ def test_another_ledger_with_a_zone_apart_bars_or_starts_no_step(client, make_ca
     for cid in (barred, started):
         client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
         rule = trace(client, cid, int(rows_by(client, cid)[B, A, "100.00"]))["decision"]["rule"]
-        assert rule == ("order_unknown" if zone else "exact_amount")
+        # A keeps no ledger in the second case: no balance shows what paid D.
+        assert rule == ("order_unknown" if zone else "exact_amount" if cid == barred else "equal_sum_alone")
 
 
 def test_an_archive_with_something_else_in_it_is_traced(client, make_case):

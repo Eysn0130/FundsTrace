@@ -77,16 +77,21 @@ PRIOR = ("2041-03-01 08:00:00", "出", "1.00", "CNY", "0.00")
     ("bare rival", [("2041-02-28 08:00:00", "进", "100.00", "CNY", "101.00"),
                     ("2041-02-28 10:00:00", "出", "1.00", "CNY", "100.00"),
                     ("2041-03-02 09:00:00", "进", "100.00", "CNY", "200.00"),
-                    ("2041-03-02 11:00:00", "出", "100.00", "CNY", "100.00")], ("proven", "exact_amount")),
+                    ("2041-03-02 11:00:00", "出", "100.00", "CNY", "100.00")], ("pending", "balance_share")),
     ("bare", [PRIOR, ("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
-              ("2041-03-02 12:00:00", "进", "500.00", "CNY", "600.00"),
-              ("2041-03-02 12:05:00", "出", "500.00", "CNY", "100.00")], ("proven", "exact_amount")),
+              ("2041-03-02 12:00:00", "进", "500.00", "CNY", "500.00"),
+              ("2041-03-02 12:05:00", "出", "500.00", "CNY", "0.00")], ("proven", "exact_amount")),
+    # The balance printed at 12:00 doesn't follow from the rows: 100.00 is missing, nobody knows since when.
+    ("a printed balance off", [PRIOR, ("2041-03-02 09:00:00", "进", "100.00", "CNY", "100.00"),
+                               ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00"),
+                               ("2041-03-02 12:00:00", "进", "500.00", "CNY", "600.00"),
+                               ("2041-03-02 12:05:00", "出", "500.00", "CNY", "100.00")], ("pending", "equal_sum_alone")),
 ])
 def test_a_ledger_mixing_clock_bases_proves_no_destination(client, make_case, name, rows, expected):
     found = step(client, make_case, name, rows, "100.00")
     assert (found["status"], found["rule"]) == expected
-    assert ("proof" in found) == (expected[0] == "proven")
+    assert ("proof" in found) == (expected[1] in ("exact_amount", "balance_share"))
 
 
 # Balances 210 → 170 → 110 → 40: the 11:00 debits post 60 then 70; 40 and 70 are not consecutive.
@@ -115,7 +120,8 @@ RUN = [("2041-03-01 08:00:00", "出", "1.00", "CNY", "100.00"),
 def test_a_run_the_posting_order_makes_holds_in_either_file_order(client, make_case, name, rows):
     """The balances post 70 before 60: 40 and 70 run on from the anchor and make 110.00 in both files."""
     found = step(client, make_case, name, rows, "110.00")
-    assert (found["status"], found["rule"]) == ("proven", "exact_sum")
+    # 100.00 was there before: a range, not a destination.
+    assert (found["status"], found["rule"], found["proof"]["lower"]) == ("pending", "balance_share", "10.00")
 
 
 # Read backwards for a source: balances 0 → 70 → 110 → 210 then out 110: the 11:00 receipts post 30 then 40
@@ -144,11 +150,11 @@ def test_a_date_only_record_of_another_currency_may_break_a_run(client, make_cas
                 ("2041-03-02 10:00:00", "出", "40.00", "CNY", "60.00"), foreign,
                 ("2041-03-02 11:00:00", "出", "60.00", "CNY", "0.00")]
     else:
-        rows = [("2041-03-02 08:00:00", "进", "40.00", "CNY", "40.00"), foreign,
+        rows = [PRIOR, ("2041-03-02 08:00:00", "进", "40.00", "CNY", "40.00"), foreign,
                 ("2041-03-02 10:00:00", "进", "60.00", "CNY", "100.00"),
                 ("2041-03-02 11:00:00", "出", "100.00", "CNY", "0.00")]
         if expected == "proven":
-            rows[1] = ("2041-03-02 07:00:00", *foreign[1:])
+            rows[2] = ("2041-03-02 07:00:00", *foreign[1:])
     found = step(client, make_case, f"{name} {direction}", rows, "100.00", direction)
     assert found["status"] == expected
     if expected == "proven":
@@ -157,7 +163,7 @@ def test_a_date_only_record_of_another_currency_may_break_a_run(client, make_cas
 
 @pytest.mark.parametrize("extra,zoned,expected", [(True, "2041-02-27", ("pending", "order_unknown")),
                                                   (False, "2041-02-27", ("pending", "order_unknown")),
-                                                  (True, "2041-02-25", ("proven", "exact_amount"))])
+                                                  (True, "2041-02-25", ("pending", "balance_share"))])
 def test_the_clock_guard_reads_the_reverse_bound_the_competitors_read(client, make_case, extra, zoned, expected):
     """Advisor re-review of 341345e: a date-only outflow on the anchor's day moves the reverse bound to the
     day before (_reverse_bound); a zoned equal inflow beyond the old bound but within the moved one may

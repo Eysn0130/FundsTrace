@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from test_proven_destinations import A, B, C, D, E, NAMES, imported, rows_by, trace
+from test_proven_destinations import A, B, C, D, E, NAMES, closed, imported, rows_by, split, trace
 
 HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,交易币种,余额,摘要"
 
@@ -41,61 +41,99 @@ def _case(client, make_case, name, content):
     return cid
 
 
-@pytest.mark.parametrize("name,opening,rows,anchor,expected", [
-    # Nothing before the receipt: all of the payment comes from it.
-    ("whole", -100, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")],
-     (B, A, "100.00"),
-     {"grade": "balance_proven", "score": 100, "basis": "balance_certain", "balance": "whole", "certain": "100.00",
-      "lower": "100.00", "upper": "100.00", "total": "100.00", "sentence": "入账前余额0.00元，出账100.00元全部来自本笔入账。"}),
-    # 30.00 before; 20.00 paid first from it, then the 100.00: at least 70.00 of it is the receipt's.
-    ("part", 2900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "20.00"),
-                    ("2026-05-01 11:00:00", D, "出", "100.00")],
-     (B, A, "100.00"),
-     {"grade": "balance_partial", "score": 70, "basis": "balance_range", "balance": "part", "certain": "70.00",
-      "lower": "70.00", "upper": "100.00", "total": "100.00",
-      "sentence": "入账前余额30.00元，出账中至少70.00元、至多100.00元来自本笔入账。"}),
-    # 整进散出: 10.00 before, two 50.00 right after; jointly at least 90.00 (each alone only 40.00).
-    ("run", 900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "50.00"),
-                  ("2026-05-01 11:00:00", D, "出", "50.00")],
-     (B, A, "100.00"),
-     {"grade": "balance_partial", "score": 70, "basis": "balance_range", "balance": "part", "certain": "90.00",
-      "lower": "90.00", "upper": "100.00", "total": "100.00",
-      "sentence": "入账前余额10.00元，出账中至少90.00元、至多100.00元来自本笔入账。"}),
-    # 100.00 before: the balance alone could pay it.
-    ("covers", 9900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")],
-     (B, A, "100.00"),
-     {"grade": "amount_match", "score": 95, "basis": "exact_amount_unique", "balance": "covers", "certain": None,
-      "lower": "0.00", "upper": "100.00", "total": "100.00",
-      "sentence": "入账前余额100.00元已够支付，金额对应，本笔入账可解释0.00元至100.00元。"}),
-])
-def test_a_destination_is_graded_by_what_its_balances_prove(client, make_case, name, opening, rows, anchor, expected):
-    cid = _case(client, make_case, name, ledger(opening, *rows))
-    step = steps(client, cid, rows_by(client, cid)[anchor])
-    assert step["status"] == "proven"
-    assert step["proof"] == {**expected, "currency": "CNY"}
-    assert len(step["proof"]["sentence"]) <= 60
-
-
-def test_a_hidden_record_leaves_an_equal_amount_match(client, make_case):
-    """A 5.00 payment between the receipt and the 100.00 is missing from the file (the balance jumps): the
-    destination is still the unique equal amount, drawn, but graded 95, the balances not proved there."""
-    rows = [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "5.00"),
-            ("2026-05-01 11:00:00", D, "出", "100.00")]
-    cid = _case(client, make_case, "hidden", ledger(-100, *rows, drop="2026-05-01 10:00:00"))
+def test_a_payment_the_balances_prove_whole_is_drawn(client, make_case):
+    """Nothing before the receipt: all of the payment comes from it."""
+    cid = _case(client, make_case, "whole", ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.00"),
+                                                   ("2026-05-01 11:00:00", D, "出", "100.00")))
     step = steps(client, cid, rows_by(client, cid)[(B, A, "100.00")])
     assert (step["status"], step["rule"]) == ("proven", "exact_amount")
-    assert step["proof"]["grade"] == "amount_match" and step["proof"]["score"] == 95
-    assert step["proof"]["balance"] == "unverified"
-    assert "lower" not in step["proof"] and "upper" not in step["proof"]
-    assert step["proof"]["sentence"] == "余额未能逐笔核对，唯一等额出账100.00元按金额对应。"
+    assert step["proof"] == {
+        "grade": "balance_proven", "score": 100, "basis": "balance_certain", "balance": "whole", "certain": "100.00",
+        "lower": "100.00", "upper": "100.00", "total": "100.00", "currency": "CNY",
+        "sentence": "入账前余额0.00元，出账100.00元全部来自本笔入账。"}
 
 
-def test_a_ledger_without_balances_is_an_equal_amount_match(client, make_case):
+@pytest.mark.parametrize("name,opening,rows,score,bounds,shares", [
+    # 30.00 before; 20.00 paid first, then the 100.00: at least 70.00 of the 100.00 is the receipt's, 90.00 of both.
+    ("part", 2900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "20.00"),
+                    ("2026-05-01 11:00:00", D, "出", "100.00")], 70, ("90.00", "100.00"),
+     {"20.00": ("0.00", "20.00"), "100.00": ("70.00", "100.00")}),
+    # 整进散出: 10.00 before, two 50.00 right after; jointly at least 90.00, each alone only 40.00.
+    ("run", 900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "49.00"),
+                  ("2026-05-01 11:00:00", D, "出", "51.00")], 70, ("90.00", "100.00"),
+     {"49.00": ("39.00", "49.00"), "51.00": ("41.00", "51.00")}),
+    # 60.00 before: one of the two must have used the receipt, neither of them must; the joint 40.00 is stated.
+    ("joint", 5900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "49.00"),
+                     ("2026-05-01 11:00:00", D, "出", "51.00")], 70, ("40.00", "100.00"),
+     {"49.00": ("0.00", "49.00"), "51.00": ("0.00", "51.00")}),
+    # 100.00 before: the balance alone could pay it. An equal amount proves nothing here.
+    ("covers", 9900, [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")],
+     0, ("0.00", "100.00"), {"100.00": ("0.00", "100.00")}),
+])
+def test_a_payment_older_money_may_have_paid_is_a_range_and_not_drawn(client, make_case, name, opening, rows, score, bounds, shares):
+    from test_proven_destinations import graph
+
+    cid = _case(client, make_case, name, ledger(opening, *rows))
+    ids = rows_by(client, cid)
+    anchor = ids[(B, A, "100.00")]
+    step = steps(client, cid, anchor)
+    assert (step["status"], step["rule"], step["route_result"]) == ("pending", "balance_share", "range")
+    proof = step["proof"]
+    assert (proof["score"], proof["lower"], proof["upper"]) == (score, *bounds)
+    amounts = {ids[key]: key[2] for key in ids}
+    assert {amounts[item["flow_id"]]: (item["lower"], item["upper"]) for item in proof["allocations"]} == shares
+    value = graph(client, cid)
+    # The range is the answer: no line beyond the receipt's own, no dot.
+    assert (value["tracked_ids"], value["trace_pending"]) == ([int(anchor)], [])
+
+
+@pytest.mark.parametrize("name,rows,expected", [
+    ("part", [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "进", "30.01")],
+     ("balance_partial", 70, "part", "69.99", "69.99")),
+    ("covers", [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "进", "500.00")],
+     ("amount_match", 0, "covers", None, "0.00")),
+])
+def test_a_source_other_receipts_may_have_paid_is_a_range_and_not_drawn(client, make_case, name, rows, expected):
+    from test_proven_destinations import graph
+
+    cid = _case(client, make_case, f"source {name}", ledger(-100, *rows, ("2026-05-01 11:00:00", D, "出", "100.00")))
+    ids = rows_by(client, cid)
+    anchor = ids[(A, D, "100.00")]
+    step = steps(client, cid, anchor, "source")
+    assert (step["status"], step["rule"], step["conditional_range"], step["row_ids"]) == (
+        "none", "balance_share", True, [ids[(B, A, "100.00")]])
+    proof = step["proof"]
+    assert (proof["grade"], proof["score"], proof["balance"], proof["certain"], proof["lower"]) == expected
+    assert proof["upper"] == "100.00"
+    value = graph(client, cid)
+    assert (value["tracked_ids"], value["trace_pending"]) == ([int(anchor)], [])
+
+
+def _open(client, make_case, name, content, direction="target"):
+    from test_proven_destinations import graph
+
+    cid = _case(client, make_case, name, content)
+    ids = rows_by(client, cid)
+    anchor = ids[(B, A, "100.00")] if direction == "target" else ids[(A, D, "100.00")]
+    step = steps(client, cid, anchor, direction)
+    assert (step["status"], step["rule"]) == ("pending", "equal_sum_alone") and "proof" not in step
+    value = graph(client, cid)
+    assert (value["tracked_ids"], [dot["reason"] for dot in value["trace_pending"]]) == ([int(anchor)], ["equal_sum_alone"])
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+def test_a_hidden_record_leaves_an_equal_amount_open(client, make_case, direction):
+    """A 5.00 payment between the receipt and the 100.00 is missing from the file: the balance printed after the
+    100.00 doesn't follow from the rows, so nothing shows what paid for it."""
+    rows = [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "5.00"),
+            ("2026-05-01 11:00:00", D, "出", "100.00")]
+    _open(client, make_case, "hidden", ledger(-100, *rows, drop="2026-05-01 10:00:00"), direction)
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+def test_a_ledger_without_balances_leaves_an_equal_amount_open(client, make_case, direction):
     rows = [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")]
-    cid = _case(client, make_case, "no balance", ledger(-100, *rows, balances=False))
-    step = steps(client, cid, rows_by(client, cid)[(B, A, "100.00")])
-    assert (step["proof"]["grade"], step["proof"]["balance"]) == ("amount_match", "unverified")
-    assert "lower" not in step["proof"] and "upper" not in step["proof"]
+    _open(client, make_case, "no balance", ledger(-100, *rows, balances=False), direction)
 
 
 def test_a_source_is_graded_the_same_way(client, make_case):
@@ -115,22 +153,8 @@ def test_large_amounts_keep_the_sentence_short(client, make_case):
             ("2026-05-01 11:00:00", D, "出", "987654321.99")]
     cid = _case(client, make_case, "large", ledger(123456789000, *rows))
     step = steps(client, cid, rows_by(client, cid)[(B, A, "987654321.99")])
-    assert step["proof"]["grade"] == "amount_match"
+    assert (step["proof"]["grade"], step["proof"]["score"]) == ("balance_range", 0)
     assert len(step["proof"]["sentence"]) <= 60, step["proof"]["sentence"]
-
-
-def test_a_source_paid_by_other_receipts_says_so(client, make_case):
-    """Nothing before the 100.00 receipt from B, then 500.00 from C, then the 100.00 payment to D: its only
-    equal earlier receipt is B's, but C's money alone pays it, so nothing of it must be B's: 95, and the
-    sentence says the other funds sufficed (the balance before B's receipt does not cover it)."""
-    rows = [("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "进", "500.00"),
-            ("2026-05-01 11:00:00", D, "出", "100.00")]
-    cid = _case(client, make_case, "other funds", ledger(-100, *rows))
-    step = steps(client, cid, rows_by(client, cid)[(A, D, "100.00")], "source")
-    assert (step["status"], step["rule"]) == ("proven", "exact_amount")
-    assert (step["proof"]["grade"], step["proof"]["balance"], step["proof"]["certain"]) == ("amount_match", "covers", None)
-    assert (step["proof"]["score"], step["proof"]["lower"], step["proof"]["upper"]) == (95, "0.00", "100.00")
-    assert step["proof"]["sentence"] == "其余入账已够支付，金额对应，所选入账可解释0.00元至100.00元。"
 
 
 def test_an_own_record_reached_through_an_event_on_the_wrong_side_is_unverified(client, make_case, database):
@@ -157,19 +181,6 @@ def test_an_own_record_reached_through_an_event_on_the_wrong_side_is_unverified(
 
 
 
-def test_reverse_correspondence_has_a_partial_lower_bound_when_new_money_arrives(client, make_case):
-    rows = [("2026-05-01 09:00:00", B, "进", "100.00"),
-            ("2026-05-01 10:00:00", C, "进", "30.01"),
-            ("2026-05-01 11:00:00", D, "出", "100.00")]
-    cid = _case(client, make_case, "source mixed", ledger(-100, *rows))
-    step = steps(client, cid, rows_by(client, cid)[(A, D, "100.00")], "source")
-    assert (step["status"], step["rule"]) == ("proven", "exact_amount")
-    assert step["proof"] == {
-        "grade": "balance_partial", "score": 70, "basis": "balance_range", "balance": "part",
-        "certain": "69.99", "lower": "69.99", "upper": "100.00", "total": "100.00", "currency": "CNY",
-        "sentence": "期间另有入账，出账中至少69.99元、至多100.00元来自所选入账。"}
-
-
 def test_partial_share_keeps_the_last_cent_at_large_scale(client, make_case):
     amount = "90071992547409.91"
     rows = [("2026-05-01 09:00:00", B, "进", amount), ("2026-05-01 11:00:00", D, "出", amount)]
@@ -182,7 +193,7 @@ def test_partial_share_keeps_the_last_cent_at_large_scale(client, make_case):
 
 @pytest.mark.parametrize("paid,refill,lower,upper,score,balance", [
     ("30.00", "50.00", "50.00", "70.00", 70, "part"),
-    ("100.00", "100.00", "0.00", "0.00", 95, "excluded"),
+    ("100.00", "100.00", "0.00", "0.00", 0, "excluded"),
 ])
 def test_conditional_upper_bound_cannot_spend_the_same_money_twice(
         client, database, make_case, paid, refill, lower, upper, score, balance):
@@ -230,15 +241,16 @@ def test_other_ledger_round_trip_refutes_apparent_full_contribution(client, make
 
 
 def test_trace_proof_carries_actual_selected_rows_even_outside_card(client, make_case):
-    cid = _case(client, make_case, "one visible", ledger(900,
+    cid = _case(client, make_case, "one visible", ledger(-100,
         ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 09:30:00", C, "出", "1.00"),
-        ("2026-05-01 10:00:00", E, "出", "2.00"), ("2026-05-01 11:00:00", D, "出", "100.00")))
+        ("2026-05-01 10:00:00", E, "出", "2.00"), ("2026-05-01 11:00:00", D, "出", "97.00")))
     ids = rows_by(client, cid)
-    anchor, target = ids[(B, A, "100.00")], ids[(A, D, "100.00")]
+    anchor, target = ids[(B, A, "100.00")], ids[(A, D, "97.00")]
     trace(client, cid, anchor)
     card = _review(client, cid, anchor, limit=1)
     assert target not in {row["id"] for row in card["rows"]}
-    assert card["review"]["trace_steps"][0]["row_ids"] == [target]
+    [step] = card["review"]["trace_steps"]
+    assert (step["status"], step["row_ids"]) == ("proven", [ids[(A, C, "1.00")], ids[(A, E, "2.00")], target])
 
 
 def test_stored_original_refutation_takes_precedence_on_read(client, make_case, monkeypatch):
@@ -292,11 +304,10 @@ def test_coarse_utc_window_includes_millisecond_competitors_in_posting_order(cli
 
 
 def test_withdrawn_destination_stays_withdrawn_on_the_card(client, make_case):
-    from test_trace_barred_dot import statement
-
     cid = make_case("SYN withdraw traced debit")
-    imported(client, cid, statement(A, ("2026-05-01 09:00:01", B, "进", "100.00")), "SYN-first.csv")
-    later = imported(client, cid, statement(A, ("2026-05-01 10:45:02", D, "出", "100.00")), "SYN-next.csv")
+    paid, first = split(closed(A, ("2026-05-01 09:00:01", B, "进", "100.00"), ("2026-05-01 10:45:02", D, "出", "100.00")), 2)
+    imported(client, cid, first, "SYN-first.csv")
+    later = imported(client, cid, paid, "SYN-next.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     anchor = rows_by(client, cid)[(B, A, "100.00")]
     assert trace(client, cid, anchor)["decision"]["status"] == "proven"
