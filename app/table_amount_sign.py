@@ -746,16 +746,25 @@ def pinyin_facts(sheets, directs):
             facts.add("lone" if len(letters) == 1 and "c" not in letters else "pair" if "c" not in letters
                       else "debit" if "j" not in letters else "")
 
+    letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
     for rows in sheets:
-        heads, found = {}, defaultdict(set)
+        # The last other text above a letter, and the last of those that was a heading, for each column.
+        above, heads, found = {}, {}, defaultdict(set)
         for row in rows:
             for index, cell in enumerate(row or ()):
-                if isinstance(cell, str) and cell and len(cell) <= 24:
-                    if _FLAG_HEADING.search(cell):
-                        closed(found.pop(index, ()))
-                        heads[index] = directs(cell)
-                    elif heads.get(index) and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
-                        found[index].add(code)
+                if not isinstance(cell, str) or not cell:
+                    continue
+                code = letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())
+                if not code:
+                    if not cell.isspace():
+                        above[index] = cell
+                    continue
+                if (text := above.pop(index, None)) is not None and len(text) <= 24 and (
+                        (named := directs(text)) or _FLAG_HEADING.search(text)):
+                    closed(found.pop(index, ()))
+                    heads[index] = named
+                if heads.get(index):
+                    found[index].add(code)
         for letters in found.values():
             closed(letters)
     return frozenset(facts - {""})

@@ -199,7 +199,7 @@ def test_an_original_that_lacks_a_side_and_gains_it_not_by_itself_says_so(client
     cold_reopen(database)
     upgrade_reread.run_pending()
     [held] = status(client, case)["needs_review"]
-    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_one_side_missing")
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_zero_rows_wait" if other == "unread" else "reread_one_side_missing")
     assert _money(database, case) == before
 
 
@@ -214,6 +214,54 @@ def test_a_zero_row_whose_balance_moves_by_a_figure_beside_it_waits(client, make
     raw = (f"账号,交易时间,交易金额,借贷标志,{heading},账户余额,对方账号\n" + "\n".join(rows[::-1] if newest_first else rows) + "\n").encode()
     view = preview(client, make_case(), raw)
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3, "missing_amount": 2, "zero_amount": 1}
+
+
+def charged(rows, heads="手续费,税额"):
+    """What becomes of rows (account, day, amount, charges, balance)."""
+    raw = f"账号,交易时间,交易金额,借贷标志,{heads},账户余额,对方账号\n" + "".join(
+        f"620099000000000000{own},2024-03-{day:02d} 10:00:00,{amount},借,{charges},{left},6000990000000000011\n" for own, day, amount, charges, left in rows)
+    return read(raw.encode())["stats"]["reason_counts"]
+
+
+@pytest.mark.parametrize("tax, left", [("0.12", "897.88"), ("2.00", "896.00")])
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_two_charges_that_together_moved_the_balance_hold_the_zero_row(newest_first, tax, left):
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (1, 2, "0.00", f"2.00,{tax}", left), (1, 3, "0.00", "7.00,1.00", left)]
+    assert charged(rows[::-1] if newest_first else rows) == {"transaction_valid": 1, "missing_amount": 1, "zero_amount": 1}
+
+
+def test_a_blank_balance_of_one_account_hides_no_fee_of_another():
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (2, 1, "5.00", "0.00,0.00", ""), (1, 2, "0.00", "2.00,0.00", "898.00")]
+    assert charged(rows)["missing_amount"] == 1
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_a_waived_fee_before_a_payment_of_the_same_sum_holds_nothing(newest_first):
+    rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (1, 2, "0.00", "2.00,0.00", "900.00"), (1, 3, "2.00", "0.00,0.00", "898.00")]
+    assert charged(rows[::-1] if newest_first else rows) == {"transaction_valid": 2, "zero_amount": 1}
+
+
+@pytest.mark.parametrize("heading, held", [("转账手续费", False), ("取现手续费", False), ("汇划费", False), ("交易限额", False), ("Refund fee", True), ("退手续费", True), ("赎回份额", True)])
+def test_a_charge_for_a_transfer_is_a_charge(heading, held):
+    rows = [(1, 1, "100.00", "0.00", "900.00"), (1, 2, "0.00", "7.00", "900.00")]
+    assert charged(rows, heading).get("missing_amount", 0) == held
+
+
+@pytest.mark.parametrize("heads, cells", [("手续费", ["5.00", "0.00"]), ("某栏", ["0012", "0012"])])
+def test_a_zero_row_that_now_waits_is_no_missing_side(client, database, make_case, monkeypatch, heads, cells):
+    from app.services import upgrade_reread
+    from test_ordinary_role_headers import cold_reopen, status
+
+    case = make_case("only paid")
+    left = ["900.00", "895.00" if heads == "手续费" else "900.00"]
+    raw = (f"账号,交易时间,支出金额,{heads},账户余额,对方账号\n" + "".join(
+        f"6200990000000000001,2024-03-0{n + 1} 10:00:00,{amount},{cells[1 - n]},{left[n]},6000990000000000011\n" for n, amount in enumerate(("100.00", "0.00")))).encode()
+    _formerly(monkeypatch, client, case, raw)
+    before = _money(database, case)
+    cold_reopen(database)
+    upgrade_reread.run_pending()
+    [held] = status(client, case)["needs_review"]
+    assert held["reason"] == "reread_zero_rows_wait" and _money(database, case) == before
 
 
 def test_every_way_the_reader_takes_a_sum_holds_a_zero_row():
