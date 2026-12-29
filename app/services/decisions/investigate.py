@@ -49,7 +49,7 @@ from .evidence import Unavailable as EvidenceUnavailable
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
 # v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
-VERSION = "investigate-v13"
+VERSION = "investigate-v14"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"
@@ -404,6 +404,10 @@ def as_review_tools(tools, schemas, binding, *, errors=None, observe=None, optio
             def over():
                 return len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES
 
+            if over() and "original_cells" in summary:
+                # The gate takes a reading for one only with all its cells listed (`original_delivered`): two records
+                # compared cell by cell name more than fit with whole digests, so the member's digest is shortened.
+                summary["cited"] = [[place[0][:16], *place[1:]] for place in summary["cited"]]
             while over() and summary["cited"]:
                 summary["cited"] = summary["cited"][:-1]
                 summary["cited_total"] = len(places)
@@ -778,6 +782,9 @@ def _receipt_reads(receipt, lent):
                         or not isinstance(turns[-1].get("added_fields"), list)
                         or "json_schema" not in turns[-1]["added_fields"]):
         return None
+    back = receipt.get("verdict_handed_back", [])
+    if type(back) is not list or len(back) != len(set(back)) or not set(back) <= set(HANDED_BACK):
+        return None
     reads = refused = verdict_refused = withheld = unavailable = repeated = 0
     for index, call in enumerate(calls):
         if (not isinstance(call, dict) or call.get("mcp_method") != "tools/call"
@@ -808,7 +815,7 @@ def _receipt_reads(receipt, lent):
                              (receipt.get("tool_withheld", 0), withheld),
                              (receipt.get("tool_unavailable", 0), unavailable),
                              (receipt.get("tool_repeated", 0), repeated),
-                             (receipt.get("verdict_refused", 0), verdict_refused)):
+                             (receipt.get("verdict_refused", 0), verdict_refused - len(back))):
         if type(actual) is not int or actual != expected:
             return None
     return reads
@@ -829,6 +836,8 @@ def _paths(receipt):
     # Turns whose text before a tool call was dropped. Counted only where there was one.
     dropped = sum(isinstance(turn, dict) and turn.get("text_dropped") is True for turn in turns)
     return {**reasoning, **({"review_text_dropped": dropped} if dropped else {}),
+            # Hand-ins given back once: before any original was read, or on a basis that doesn't carry the answer.
+            **{f"review_handed_back_{code}": 1 for code in receipt.get("verdict_handed_back") or ()},
             "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
             # Results kept out of a full window, calls that could not be answered (of a tool that only locates
@@ -897,6 +906,8 @@ class VerdictSpec(NamedTuple):
     against: Mapping[str, tuple[str, ...]] | None = None
     # A domain may register the procedure that accompanies this question only.
     procedure: str | None = None
+    # Option code -> the codes that speak for that answer (`evidence_lines.spec`): the only ones its basis may name.
+    citable: Mapping[str, tuple[str, ...]] | None = None
 
 
 class Verdict(NamedTuple):
@@ -1019,6 +1030,12 @@ REFUSALS = {
     "out_of_range": "终答不合格：选项、记录号、竞争代码或理由代码不在题目列出的范围内。",
     "contradiction": "终答不合格：依据和排除互相矛盾。",
 }
+# Hand-ins the gate gives back once without reading them as wrong (`official_review_gateway._submit`).
+HANDED_BACK = {
+    "read_first": "终答没有收下：还没有读到本题的原格。先用能写出原格的工具读你所依据的行，再单独一轮交终答，不夹带文字。",
+    "basis_unsupported": "终答没有收下：依据撑不起这个答案。basis 只能写核对里在这个答案名下标“支持”的代码和 HEADING，"
+                         "必须写的要写全；“无从核对”和“反对”的行都不能写。这个答案名下没有够用的支持，就换一个答案或选待核项，再交一次。",
+}
 # A submission in the same turn as another call is never read and never handed back: the gate serves one call a
 # turn and ends a review on a turn with two under its own stage (native_parallel_calls), read here as
 # investigation_mixed_turn: malformed, kept in the denominator.
@@ -1056,6 +1073,15 @@ def submission_shape(arguments, submission):
     from .. import official_review_wire as wire
 
     return wire.argument_shape(arguments, submission_schema(submission))
+
+
+def unsupported(answer, submission):
+    """Whether an accepted hand-in names a code that does not speak for its answer, or leaves out one it needs."""
+    spec, chosen = submission.spec, answer["answer"]
+    if spec.citable is None or chosen not in spec.citable:
+        return False
+    basis = set(answer["basis"])
+    return not basis <= set(spec.citable[chosen]) or not set(spec.requires.get(chosen, ())) <= basis
 
 
 def read_submission(arguments, submission):

@@ -62,7 +62,8 @@ def spec(found, needs, *, abstain=(HEADING,)):
     from .investigate import VerdictSpec
 
     codes = dict.fromkeys(line.code for lines in found.values() for line in lines)
-    return VerdictSpec((*codes, HEADING), (), {answer: needs(lines) for answer, lines in found.items()}, abstain=abstain)
+    return VerdictSpec((*codes, HEADING), (), {answer: needs(lines) for answer, lines in found.items()}, abstain=abstain,
+                       citable={answer: (HEADING, *(line.code for line in lines if line.stands == FOR)) for answer, lines in found.items()})
 
 
 def cited_counts(cited):
