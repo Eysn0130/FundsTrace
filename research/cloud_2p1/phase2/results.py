@@ -43,10 +43,9 @@ def validate(module, results):
                 expected_draw = [t["id"] for t in proof["targets"]] if proof["kind"] == "destination" else []
                 require(observed["selected"] == expected_draw, "unsupported drawing")
                 expected = {"whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
-                            "cold_empty"}
+                            "cold_empty", "rollback", "stale", "scope_retired"}
                 if observed["extended"]:
                     require(proof["kind"] == "range", "new unverified destination")
-                    expected.update({"rollback", "stale"})
                 require(key not in group["priority"] or observed["extended"], "missing priority adoption")
                 require(set(observed["checks"]) == expected, "trace lifecycle")
             if module == "issuer":

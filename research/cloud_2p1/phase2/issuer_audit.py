@@ -6,7 +6,7 @@ from decimal import Decimal
 from app import db, mirror_pairs
 from .. import chronology
 from ..lifecycle import snapshot
-from . import intake, issuer, scopes
+from . import intake, issuer, ordinary, scopes
 from .engine import require
 from .inventory import Incomplete
 
@@ -105,6 +105,8 @@ def apply(client, f):
     view, summary = examine(client, f, sources)
     require(not db.q_raw("select 1 from mirror_decisions where case_id=?", [case]), "judgment used")
     require(not permit or summary["folds"], "missing rule fold")
+    if not permit:
+        require(bool(ordinary.pair(case,sources)) == bool(summary["folds"]), "native payment check")
     return dict(status="supported" if summary["folds"] else "withheld", case=case, observed=view, summary=summary,
                 sources=[asdict(s) for s in sources], extended=bool(permit))
 
@@ -133,6 +135,8 @@ def cold(client, f, prior):
             mirror_pairs.rebuild(case)
         issuer.read(case)
     require(examine(client, f, sources) == (prior["observed"], prior["summary"]), "cold payment drift")
+    if not prior["extended"]:
+        require(bool(ordinary.pair(case,sources)) == bool(prior["summary"]["folds"]), "cold native check")
     require(sources[0].withdraw(client, batch=str(int(sources[0].batch)+10000)).status_code == 409,
             "stale source accepted")
     intake.checked(sources[0].withdraw(client))

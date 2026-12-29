@@ -112,8 +112,8 @@ class Candidate:
 
     @_serial
     def same_payment(self, case, originals):
-        """Extend only an unresolved mirror group, retaining every competing credit."""
-        from . import issuer, scopes
+        """Read an existing native pair or settle an unresolved group with every competing credit."""
+        from . import issuer, ordinary, scopes
         intake.case_id(case)
         require(isinstance(originals, (tuple, list)), "book list")
         sources = tuple(originals)
@@ -122,6 +122,9 @@ class Candidate:
             if sources == scope.sources:
                 return self.read(case, "issuer")
             return
+        prior = ordinary.pair(case, sources)
+        if prior:
+            return Result(case, "issuer", sources, prior)
         grant = issuer.offer(case, sources)
         if not grant:
             return
@@ -148,10 +151,26 @@ class Candidate:
         return Result(case, "window", (original,), routes.read(case))
 
     @_serial
+    def trace_window(self, case, original, ids, manifest):
+        """Request the full ledger. Use ordinary rules or the strictly scoped mixed allocation."""
+        from . import ordinary, scopes
+        extended = self.mixed_allocation(case, original, ids, manifest)
+        if extended:
+            return extended
+        scope = scopes.get(case, ordinary.POLICY)
+        if scope:
+            if scope.sources == (original,) and scope.ids == tuple(ids) and scope.manifest == tuple(manifest):
+                return self.read(case, "window")
+            return
+        grant = ordinary.offer(case, original, ids, manifest)
+        if grant:
+            return Result(case, "window", (original,), ordinary.adopt(case, grant))
+
+    @_serial
     def read(self, case, domain):
         """Reconstruct the supported extension from the application, without a campaign journal."""
         from app import db
-        from . import columns, issuer, routes, scopes
+        from . import columns, issuer, ordinary, routes, scopes
         intake.case_id(case)
         if domain == "direction":
             entries = db.q_raw("""select o.source_id,o.batch_id
@@ -172,6 +191,15 @@ class Candidate:
         scope = scopes.get(case, policy.POLICY)
         if scope:
             return Result(case, domain, scope.sources, policy.read(case))
+        if domain == "window":
+            native = scopes.get(case, ordinary.POLICY)
+            if native:
+                return Result(case, domain, native.sources, ordinary.read(case))
+        else:
+            sources = ordinary.active_sources(case)
+            pair = ordinary.pair(case, sources)
+            if pair:
+                return Result(case, domain, sources, pair)
 
     @_serial
     def withdraw(self, case, source):

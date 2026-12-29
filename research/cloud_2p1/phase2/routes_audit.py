@@ -7,7 +7,7 @@ from app.services import tracing
 from app.services.decisions import trace_route
 from .. import conditional, windows
 from ..lifecycle import snapshot
-from . import intake, routes, scopes
+from . import intake, ordinary, routes, scopes
 from .engine import evaluate, require
 from .inventory import Incomplete, check_flows, inventory
 
@@ -17,10 +17,12 @@ class Abort(Exception):
 
 
 def refuse(case, permit):
+    native = permit.scope.policy == ordinary.POLICY
     try:
-        routes.adopt(case, permit)
+        (ordinary if native else routes).adopt(case, permit)
     except Incomplete as error:
-        require(str(error) == "stale window grant", "unexpected refusal")
+        reason = "stale native trace grant" if native else "stale window grant"
+        require(str(error) == reason, "unexpected refusal")
     else:
         raise ValueError("stale window accepted")
 
@@ -108,7 +110,10 @@ def apply(client, f):
     source = intake.register(client, case, f.bodies[0], "matching.csv")
     own = f.bodies[0].decode().splitlines()[1].split(",")[1]
     intake.checked(client.post("/api/main-accounts", json={"case_id": case, "account": own}))
-    permit = routes.offer(case, source, f.ids, f.manifest)
+    extension = routes.offer(case, source, f.ids, f.manifest)
+    native = ordinary.offer(case, source, f.ids, f.manifest)
+    require(not (extension and native), "ambiguous authorization")
+    permit = extension or native
     if verdict["status"] != "supported":
         require(permit is None and not db.q_raw("select 1 from trace_requests where case_id=?", [case]),
                 "trace without full ledger")
@@ -116,24 +121,25 @@ def apply(client, f):
     proof = verdict["proof"]
     _, links = movements(f, source)
     anchor = next(iter(links))
-    if permit:
-        refuse(case, replace(permit, revision=""))
-        refuse(case, replace(permit, scope=replace(permit.scope, manifest=permit.scope.manifest[:-1])))
-        try:
-            with db.transaction():
-                routes.adopt(case, permit)
-                raise Abort
-        except Abort:
-            pass
-        require(scopes.get(case, routes.POLICY) is None and all(not db.q_raw(
-            f"select 1 from {table} where case_id=?", [case]) for table in
-            ("trace_requests", "tracked_flows", "trace_pending")), "residual trace")
-        routes.adopt(case, permit)
-        refuse(case, permit)
-    else:
+    require(permit, "missing whole-ledger authorization")
+    domain = routes if extension else ordinary
+    refuse(case, replace(permit, revision=""))
+    refuse(case, replace(permit, scope=replace(permit.scope, manifest=permit.scope.manifest[:-1])))
+    try:
+        with db.transaction():
+            domain.adopt(case, permit)
+            raise Abort
+    except Abort:
+        pass
+    require(all(scopes.get(case, policy) is None for policy in (routes.POLICY,ordinary.POLICY))
+            and all(not db.q_raw(f"select 1 from {table} where case_id=?", [case]) for table in
+                    ("trace_requests", "tracked_flows", "trace_pending")), "residual trace")
+    domain.adopt(case, permit)
+    refuse(case, permit)
+    if native:
         track(client, case, anchor, len(links)-1)
     observed, bound = inspect(client, source, f, proof)
-    return dict(status="supported", extended=bool(permit), answer=observed, bound=bound, **scope(f, source))
+    return dict(status="supported", extended=bool(extension), answer=observed, bound=bound, **scope(f, source))
 
 
 def cold(client, f, prior):
@@ -143,12 +149,15 @@ def cold(client, f, prior):
     if prior["status"] == "supported":
         proof = evaluate("window", f.originals(), ids=f.ids, manifest=f.manifest)["proof"]
         expected = prior["answer"], prior["bound"]
+        (routes if prior["extended"] else ordinary).read(source.case)
         require(inspect(client, source, f, proof) == expected, "cold ledger drift")
         track(client, source.case, prior["bound"]["source_flow_id"], len(f.ids)-1)
         require(inspect(client, source, f, proof) == expected, "trace retry drift")
     require(source.withdraw(client, batch=str(int(source.batch)+1)).status_code == 409, "stale withdrawal")
     intake.checked(source.withdraw(client))
     if "bound" in prior:
+        require(not scopes.get(source.case, routes.POLICY) and not scopes.get(source.case,ordinary.POLICY),
+                "withdrawn trace authority")
         conditional.retired(client, prior["bound"])
     return dict(status=prior["status"])
 
@@ -165,4 +174,4 @@ def revoked(client, f, prior):
         return dict(status="withheld", sources=prior["sources"], reason=prior["reason"])
     return dict(status="supported", sources=prior["sources"], extended=prior["extended"],
                 checks=["whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
-                        "cold_empty"] + (["rollback", "stale"] if prior["extended"] else []), **prior["answer"])
+                        "cold_empty","rollback","stale","scope_retired"], **prior["answer"])

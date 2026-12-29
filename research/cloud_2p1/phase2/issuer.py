@@ -84,6 +84,7 @@ def _pending(case, proof):
 
 
 def offer(case, sources):
+    controlled()
     try:
         with db._lock:
             revision = analysis_snapshot.revision(case)

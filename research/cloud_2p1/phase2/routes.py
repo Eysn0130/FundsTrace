@@ -27,12 +27,11 @@ def _correspondence(answer):
             and {int(r["id"]) for r in answer["rows"]} <= {int(r["id"]) for r in answer["candidates"]})
 
 
-def _registered(case, source, ids, manifest):
+def complete_ledger(case, source, ids, manifest):
     current = inventory(case, [source])
     result = evaluate("window", current.originals, ids=ids, manifest=manifest)
     ensure(result["status"] == "supported", result.get("reason"))
     proof = result["proof"]
-    ensure(proof["kind"] == "range", "outside range policy")
     table = check_flows(case, current, "window")
     rows = [table[current.id((0, n))] for n in range(3, len(current.cells)+2)]
     ensure(len(rows) == len(ids), "unexplained posting")
@@ -41,6 +40,12 @@ def _registered(case, source, ids, manifest):
     ensure(rows[0]["self_account"] == rows[0]["payee_account"] and
            rows[0]["self_account"] in tracing.main_accounts(case), "not a main account")
     return current, proof, rows
+
+
+def _registered(case, source, ids, manifest):
+    checked = complete_ledger(case, source, ids, manifest)
+    ensure(checked[1]["kind"] == "range", "outside range policy")
+    return checked
 
 
 def _scope(case, source, ids, manifest, registered, answer):
@@ -66,6 +71,7 @@ def _match(result, proof, rows):
 
 
 def offer(case, source, ids, manifest):
+    controlled()
     try:
         with db._lock, ledger.one_reading():
             ensure(not scopes.get(case, POLICY), "already bound")

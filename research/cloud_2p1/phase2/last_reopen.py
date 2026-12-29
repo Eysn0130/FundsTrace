@@ -58,7 +58,7 @@ def inspect(folder):
     mode, count, cases, sources = population(folder)
     with composition.application(folder,policy=mode) as client:
         from app import db
-        from . import scopes, issuer, routes
+        from . import scopes, issuer, routes, ordinary
         for table in CLEARED:
             require(not db.q_raw(f"select 1 from {table} limit 1"), "not empty: "+table)
         for table in ("import_source_operations","evidence_sources"):
@@ -67,7 +67,7 @@ def inspect(folder):
         require(len(rows) == len(sources) and
                 {(r["case_id"],r["source_id"],str(r["batch_id"])) for r in rows} == sources, "history differs")
         for case in sorted(cases):
-            for policy in (issuer.POLICY,routes.POLICY):
+            for policy in (issuer.POLICY,routes.POLICY,ordinary.POLICY):
                 require(scopes.get(case,policy) is None, "live grant")
             graph = intake.checked(client.get("/api/graph",params={"case_id":case}))
             require(not graph["tracked_ids"] and not graph["trace_pending"], "visible route after withdrawal")

@@ -45,6 +45,7 @@ def _active(scope):
 
 
 def get(case, policy):
+    controlled()
     if not db.q_raw("""select 1 from information_schema.tables where table_schema='main'
                        and table_name='cloud_2p1_scope'"""):
         return
