@@ -822,3 +822,11 @@ the deadline. One of two investigations completed. Both unrelated
 foreground citations were correct. The [independent alias check](ft25/INTEROP.md#independent-audit-of-the-public-attempt-receipt)
 covers the four reference cases and unmatched partial only. Do not extend
 that decision to the mixed runs.
+
+The second mixed position produced a [distinct bounded window
+reply](ft25/MIXED.md#resident-ab--second-comparison-position).
+The [failure-only reader](ft25/cut_trial.py) records all seven
+window deliveries before the cut and five issuer deliveries before
+a complete mixed-stream rejection. There were no terminal investigations.
+The prefix, final request and remaining time differ from the pinned
+window incident. Preserve both. Neither counts as a faster review.

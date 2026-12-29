@@ -25,22 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M45 Reconcile mixed serial AB and verify the peer attempt audit
-Verified parent f4cff98a05c8434cf878d6cf9707382b30a266ba.
-M28 and M22 unchanged. See ft25/MIXED.md. Serial AB public receipt
-e0d696a88801310202d6ae3d5c54e98681d3a00c44762c402da87290fb9db682.
-First role allowlist failure and duplicate-result test failure retained.
-95 FT25 tests pass. Six original judge byte matches. One of two reviews
-terminal, no score. Issuer mixed stream rejected after six delivered
-results including one refusal. Two of two foreground citations correct.
-Peer 7821c4bc19193c7f4beb91ced63df52fb6e42b23 independently verified
-four reference joins, 26 deliveries and unmatched cut, 212 mutations
-denied. See ft25/INTEROP.md. No adoption.
-Resident AB active, resident BA and serial BA remain in order. Verify
-m31 outputs using trial_public.py from repository root. Keep missing
-import failure, preserve any other refusal separately. Then probe V4
-against the M44 commitment before each run, follow ft25/TOPOLOGY.md,
-V5, KB staging, M22 profiles, pilot and published blind commitment.
+### M46 Preserve the second mixed position and its original refusal
+Verified parent 70c64d0863926bba6b823f86d1f8d1940d39e5d6.
+M28 and M22 unchanged. Resident AB captured on 593ed2b1. Original
+reader refused incomplete stream. See ft25/MIXED.md and failure-only
+cut_trial.py. Receipt c9d955761b1a312bab79b5c36473be3cb3be1128dd61f57a07f73747d826b511.
+Window cut at 131073 bytes with 1207.615 s left. Issuer mixed stream
+rejected. No terminal results. Six judge byte matches, 12 deliveries,
+two correct foreground citations. First vocabulary rejection preserved.
+101 observer checks plus six comparison checks in progress passed.
+Peer c3512fde6ec57ec1e8527058cbb6711f88a3507b checked, replay unchanged.
+Resident BA active then serial BA. Keep both originals and any refusal.
+Complete paired_trials.py and test_paired_trials.py after all positions.
+Next V4 commitment probe only once the CPU workers exit. Run the fixed
+series, then V5, KB staging and M22 profiles, pilot and published blind
+commitment. Keep uncommitted KB staging tests and sources separate.
 
 ## Permanent priority · ordinary Windows laptops
 

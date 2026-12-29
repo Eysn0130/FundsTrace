@@ -191,3 +191,88 @@ registered workers launched. The two sampled RSS maxima were
 Both trees exited without survivors or OOMs. The combined CPU cost was
 4,853.644 s across 1,369.228 s of trial wall time. No financial write
 was measured. Keep the full task denominator.
+
+### Bounded bodies in the registered series
+
+Use [cut_trial.py](cut_trial.py) only after the original observer has
+rejected the completed position as an incomplete stream. A successful
+original read, a timeout or any other reader error makes this diagnostic
+inapplicable. It rechecks the original source pins, grant clocks,
+physical requests, both process trees in the mixed trial, deliveries
+including refusals, worker births, wire bytes and exit meters. A
+separate failure record is mandatory. Never overwrite the original
+observer output. From the repository root with the original private
+capture and immutable public archive, use a fresh output location.
+
+```sh
+set -eC
+name=mix_resident_ab
+python3 -B "$P/ft25/cut_trial.py" "$R" "$name" > "$R/ft25/$name.cut.json"
+cmp "$R/ft25/$name.cut.json" "$P/evidence/ft25_${name}_cut.json"
+python3 -B "$P/ft25/cut_trial.py" verify "$R/ft25/v1/transport.json" \
+  "$P/evidence/ft25_${name}_cut.json"
+```
+
+The failure profile `ft25-cut-observation/1` carries the original
+trial version, `frozen_observer=incomplete_stream` and
+`eligible_for_speedup=false`. An incomplete native reply has a
+`prefix_sha256`, no complete response SHA, and a null phase response.
+It contributes no inferred token count, cache hit, parser call or
+settled decision. All earlier exchanges and the failed request still
+count. The observer checks a 131,073-byte diagnostic prefix, the fixed
+131,072-byte cap, 200 chunked headers, absence of the terminator, and
+the separate product stage and gate reason. When a placement trial
+hits that limit, its Rust receipt must cover the prefix too. Its parser
+trace must cover exactly the complete inputs. Any hidden or added
+parser event fails verification.
+
+### Resident AB · second comparison position
+
+The [rejection receipt](../evidence/ft25_mix_resident_ab_cut.json)
+has SHA-256
+`c9d955761b1a312bab79b5c36473be3cb3be1128dd61f57a07f73747d826b511`.
+The capture checkout was `593ed2b1009d2ccc1ba02519c80175523cc5c8f3`.
+Measured review and foreground code are identical to the registered
+M28 and M22 inputs. The M44 reader refused this position with
+`incomplete stream`. Preserve that failure and its empty output.
+The first additional vocabulary check rejected `case_db_query`.
+It is a registered public name in this offer. The new failure reader
+checks every delivery against the original offer. No grant was added.
+
+| Case | Case s | Paired s | Chats | Result deliveries | Last observed s | Remaining s | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Window | 744.368 | 592.69 | 9 | 7 | 179.993 | 1207.615 | Bounded prefix, input over budget |
+| Issuer | 500.573 | 475.79 | 7 | 5 | 83.230 | 1324.648 | Complete mixed stream rejected |
+
+Six of six no-output judges matched the original bytes. All 12 tool
+results correspond to accepted reads. Window's ninth chat started its
+first text at 9.848 s. There were 538 text deltas before the cap and
+no terminator. The first eight chats processed 5,903 prompt tokens,
+reused 24,200 and generated 350 with reported prefill and decode times
+of 274.846 and 105.381 s. The prefix digest differs from the earlier
+pinned window failure. Issuer's last chat reused 6,021 tokens, processed
+447 in 20.602 s and generated 168 in 62.601 s. It ended with 117 text
+and six tool deltas, 31,380 bytes and a terminator. Neither is a timeout
+or a completed investigation. M28 cannot attribute a parser source line.
+
+The foreground queue took 9.136 s. Both citations were correct with
+six of six rank hits. It took 144.024 s from arrival through verification.
+First upstream deltas took 45.206 and 22.617 s. Full turns took 73.715
+and 51.783 s. Two foreground workers used 433.095 CPU s and peaked at
+11,184,184 KiB sampled RSS. Seven review workers launched in the
+separate tree with 31.203 s of total loading. The tree peaked at
+10,696,208 KiB and used 4,169.023 CPU s. The arm took 1,273.761 s
+wall time. The outer and foreground meters each saw 3,127 cgroup
+memory maximum events over overlapping intervals. Do not sum them.
+No OOM or survivor was observed.
+
+Both AB arms match the first seven paired POSTs for each case,
+including the same two early chat inputs. The full chat response
+digests differ from the first exchange. Tool-call identities differ
+from the first delivery. Even ignoring those IDs, the ordered
+name, arguments and result digests diverge at the second delivery.
+Final review inputs differ. Across foreground arms, embedding request
+and response, ranks, first chat request and final answer agree on both
+turns. The second chat request and history digest differ. The shorter
+second turn came with higher foreground CPU and peak RSS here. No
+end-to-end acceleration or adoption is established.
