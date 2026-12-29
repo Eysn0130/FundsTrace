@@ -956,3 +956,11 @@ Verified ab66e16ad9164f4492cbb85d24456977941d1aee. The first original single app
 Git transport temporarily refused authentication. A prompt-free retry also failed. The authorized connector verified the exact published ref and the matching resume document. Git transport recovered independently and confirmed the same head. No credentials requested or changed.
 
 Next implement a separate failure-only audit that must preserve the six denials and require strictly bound partial evidence. Finish the outstanding application work independently with zero model authority and the original denominators. No original acceptance claim, answer disclosure, rerun of a completed position or replacement of the frozen verifier.
+
+### Independent refusal audit and recovery protocol · 22:56 UTC
+
+Verified b85e11fb14fa91341572a7657f2d4d024f2fbe01. The original 24 observations and 23 single checkpoints were read against the committed incident digest. incident_reader.archive returned 18 original format passes and six mandatory paired denials. No inference, disclosure or financial credit. The unchanged check still rejects the public schema example. The incident_spec module passed 78 adverse checks and all three archived development controls.
+
+Read-only inspection of the stopped store found one case row and zero rows across source histories and the eight financial tables. The initial diagnostic used an unsupported relation fetch method. Retained the error and repeated the counts with connection.execute. The product initializes a default case. Require this exact default and no trial records before recovery.
+
+Next follow the fixed sequence in INCIDENT.md. Preserve the original comparison failure, use fresh stores for untouched checks only and retain the label-free publication barrier. The original baseline and all prior acceptance conditions remain binding.
