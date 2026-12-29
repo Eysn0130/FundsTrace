@@ -2,6 +2,7 @@
 import pytest
 
 from app.services import canvas_asked
+from app.services.canvas_flows import Facts
 from test_canvas_hours import answer, books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 
@@ -22,6 +23,8 @@ def told(books, client, desktop):  # noqa: F811
         for one in calls:
             name, arguments = ("case_db_query", {"sql": one}) if isinstance(one, str) else one if isinstance(one, tuple) else ("case_db_summary", one)
             said.append(call(name, arguments)["content"][0]["text"])
+            if said[-1].startswith("核对条件"):  # Asked back once, and meant.
+                said[-1] = call(name, arguments)["content"][0]["text"]
         shown = call("case_db_answer", {"text": "[[R1]]"})
         assert "again" not in shown, shown
         return said, shown["content"][0]["text"]
@@ -55,6 +58,24 @@ def test_what_else_is_asked_comes_after_the_number(told):
     assert "流水号：SYN0006" in first and "收款方：测试海港代理" in second
 
 
+@pytest.mark.parametrize("question", [
+    "SYN0006 对方的流水有多少", "SYN0006 是什么，收入是多少，支出是多少", "SYN0006 对方账户的流水", "SYN0006 日期的流水", "SYN0006 对方是谁，付款有多少", "SYN0006 摘要的交易", "SYN0006 对方付了多少",
+    "SYN0006 和对方的流水", "SYN0006 这笔的收款人是谁，他还收了多少？", "SYN0006 之外的付款", "SYN0006 那天有什么交易", "SYN0006 这笔钱后来到哪里了？"])
+def test_a_question_of_more_than_the_payment_is_known(question):
+    assert not canvas_asked.only(question, ["SYN0006"])
+
+
+@pytest.mark.parametrize("question", [
+    "帮我查一下流水号SYN0006", "SYN0006这笔交易的具体情况", "流水号 SYN0006 的收款人账号是什么", "SYN0006 这笔是收入还是支出？", "流水号是SYN0006的这笔钱转给了谁", "SYN0006号流水是谁的", "SYN0006 是什么交易，多少钱，写的什么摘要？"])
+def test_a_question_of_the_payment_alone_is_known(question):
+    assert canvas_asked.only(question, ["SYN0006"])
+
+
+def test_the_other_results_are_shown_where_more_is_asked(told):
+    _, shown = told("SYN0006 对方的流水有多少", {"party": "测试海港代理"})
+    assert "流水号：SYN0006" in results(shown)[0] and any("往来涉及：测试海港代理" in one for one in results(shown)), shown
+
+
 @pytest.mark.parametrize("question", ["流水号 SYN01 开头的有哪些？", "流水号 SYN0101 到 SYN0105 之间有哪些？", "6210000000000012 这个账户收了多少付了多少？", "尾号0012的付款有哪些？", "合同 HT-2026-001 付了吗？", "凭证号 A12345 这笔付了吗？", "第3号流水是什么？"])
 def test_a_piece_or_another_number_is_none_of_a_payment(question):
     assert not canvas_asked.numbers(question)[0]
@@ -80,6 +101,29 @@ def test_a_person_called_like_a_day_is_that_person(told, calls):
 def test_the_title_says_which_reading_was_taken(told, question, noted):
     _, shown = told(question, {"party": "测试周二"})
     assert (NOTE in shown) is noted
+
+
+@pytest.mark.parametrize("question", ["5月12日（周二）付了几笔", "2026-05-12周二付款", "5.12周二付款", "五月十二日周二付款", "周一和周二付了哪些钱", "周一到周五付款", "周二、周四的付款", "所有周二的付款", "5月的周二付款", "按周二统计付款",
+                                      "上周二付款", "逢周二付款", "周二那天付款"])
+def test_a_day_is_no_person(question):
+    assert not canvas_asked.people(Facts(question=question), ["测试周二", "测试周三"])
+
+
+@pytest.mark.parametrize("question, words", [("周二转了多少钱给周三", ["周二", "周三"]), ("周二付过多少钱", ["周二"]), ("周二5月付了几笔", ["周二"]), ("周一转过钱吗", [])])
+def test_a_party_called_like_a_day_is_known(question, words):
+    assert [*canvas_asked.people(Facts(question=question), ["测试周二", "测试周三"])] == words
+
+
+@pytest.mark.parametrize("question, when, title", [
+    ("5月12日（周二）付了几笔？", "5月12日", "时间：2026-05-12"), ("周二5月付了几笔？", "5月", "时间：2026-05-01 至 2026-05-31"), ("5月周二付了几笔？", "5月", "时间：2026-05-01 至 2026-05-31")])
+def test_a_result_for_the_day_that_was_named_never_goes(told, question, when, title):
+    _, shown = told(question, {"when": when})
+    assert any(title in one and "周二" not in one.split("（")[0] for one in results(shown)), shown
+
+
+def test_a_day_is_not_said_to_be_a_person(told):
+    said, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日"})
+    assert "核对条件" not in said[0] and len(results(shown)) == 1 and "测试周二" not in results(shown)[0]
 
 
 def test_a_real_day_of_the_week_is_left_to_the_model(told):

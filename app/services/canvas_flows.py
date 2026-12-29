@@ -1189,6 +1189,8 @@ class Flows:
             rest = asked
             for word in sorted(filter(None, words), key=lambda word: (-len(word), word)):
                 rest = rest.replace(word, " ")
+            if not facts.weekdays and not any(name in rest for name in facts.parties):
+                rest = re.sub(canvas_asked.WEEK, " ", rest)  # 5月12日（周二） is a day, and nobody called so.
             named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
             # A tail shared by several names names none of them.
             if len(named) == 1 and not self.each and "party" not in facts.objected:
