@@ -43,6 +43,7 @@ its own rule for the rows it proves.
 """
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
@@ -718,34 +719,49 @@ PINYIN_LETTERS = {"j": "out", "d": "in"}
 PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()} | dict.fromkeys(("djc:d", "djc:j"))
 
 
-def pinyin_letters(values, elsewhere=False):
+def pinyin_letters(values, company=None):
     """The code under which a flag column's D and J are read: "dj" where it writes both, whatever else it writes, or one
-    of them where another column of the file writes both (``elsewhere``); "djc" beside a C; None where D may be debit."""
+    of them where another direction column of the file writes both (``company`` "pair"); "djc" beside a C, and for a lone
+    D in a file that uses it both ways ("both"); None where D may be debit."""
     found = {code for value in values if (code := letter_code(value)) in {"d", "j", "c"}}
-    if "j" in found and {"d", "c"} & found or elsewhere and "d" in found:
-        return "djc" if "c" in found and "j" in found else None if "c" in found else "dj"
-    return "dj" if elsewhere and "j" in found else None
+    if "j" in found:
+        return "djc" if "c" in found else "dj" if "d" in found or company else None
+    return {"pair": "dj", "both": "djc"}.get(company) if found == {"d"} else None
 
 
 _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|标[志识记]|^(?:dc|cd|jd|dr|cr)|flag|sign|direct", re.I)
+# What the other members of an archive say of D and J (``pinyin_facts``) while one of them is read.
+PINYIN_ELSEWHERE = ContextVar("pinyin_elsewhere", default=frozenset())
 
 
-def pairs_pinyin(sheets):
-    """Whether a direction column of any of these tables writes D and J and no C."""
+def pinyin_facts(sheets, directs):
+    """What the direction columns of these tables write: "pair" where one has D and J and no C, "debit" where one has C
+    and no J, "lone" where one has only D or only J. ``directs`` tells whether a heading names the direction."""
+    facts = set()
+
+    def closed(letters):
+        if letters:
+            facts.add("lone" if len(letters) == 1 and "c" not in letters else "pair" if "c" not in letters
+                      else "debit" if "j" not in letters else "")
+
     for rows in sheets:
         heads, found = {}, defaultdict(set)
         for row in rows:
             for index, cell in enumerate(row or ()):
                 if isinstance(cell, str) and cell and len(cell) <= 24:
                     if _FLAG_HEADING.search(cell):
-                        if pinyin_letters(found.pop(index, ())) == "dj":
-                            return True
-                        heads[index] = cell
-                    elif index in heads and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
+                        closed(found.pop(index, ()))
+                        heads[index] = directs(cell)
+                    elif heads.get(index) and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
                         found[index].add(code)
-        if any(pinyin_letters(letters) == "dj" for letters in found.values()):
-            return True
-    return False
+        for letters in found.values():
+            closed(letters)
+    return frozenset(facts - {""})
+
+
+def pinyin_company(facts):
+    """How the tables beside a column that writes only D or only J use the letters."""
+    return ("both" if "debit" in facts else "pair") if "pair" in facts else None
 
 
 # A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范

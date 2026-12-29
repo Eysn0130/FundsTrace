@@ -110,3 +110,58 @@ def test_the_letters_are_the_written_direction_of_their_row():
     plan = table_import.parse(io.BytesIO(("\n".join(flagged(["D", "J"], balances=False)) + "\n").encode()), suffix=".csv",
                               _structure_reading=True, _amount_sign=True, _source_name="letters.csv")
     assert {record["details"]["direction_basis"] for record in plan["records"] if record["disposition"] == "accepted"} == {"explicit_direction"}
+
+
+@pytest.mark.parametrize("lone, moved", [(["D", "D", "D"], ("150.00", "120.00")), (["J", "J", "J"], ("90.00", "180.00"))])
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_member_with_one_letter_follows_the_pair_of_its_archive(client, make_case, lone, moved, order):
+    import zipfile
+
+    from test_automatic_table_import import preview
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        for name, flags in [("a.csv", ["D", "J"] * 3), ("b.csv", lone)][::order]:
+            bundle.writestr(name, "\n".join(flagged(flags, balances=False)) + "\n")
+    view = preview(client, make_case(), raw.getvalue(), "letters.zip")
+    assert view["table_summary"]["currency_direction_totals"] == {"CNY": dict(zip(("in", "out"), moved))}
+
+
+def test_two_batches_of_one_archive_tell_each_other_the_letters(client, make_case, monkeypatch):
+    from app import table_archive
+
+    raw = io.BytesIO()
+    import zipfile
+    with zipfile.ZipFile(raw, "w") as bundle:
+        bundle.writestr("b.csv", "\n".join(flagged(["D", "D", "D"], balances=False)) + "\n")
+    told = {"structure_reading": True, "amount_sign": True}
+    alone = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[], **told)
+    both = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=list(table_archive.LETTER_NOTES.values()), **told)
+    assert _sides(both) == ("0.00", "0.00", 3)
+    beside = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[table_archive.LETTER_NOTES["pair"]], **told)
+    assert alone[table_archive.UPLOAD_NOTES_KEY]["lone"] == ["b.csv"]
+    assert (_sides(alone), _sides(beside)) == (("0.00", "60.00", 0), ("60.00", "0.00", 0))
+
+
+@pytest.mark.parametrize("beside", ["现转标志", "冲正标志"])
+@pytest.mark.parametrize("balances", [True, False])
+def test_another_flag_column_with_d_and_j_turns_no_direction(beside, balances):
+    lines = [line.replace(",对方账号", f",{beside},对方账号", 1) if n == 0 else line.replace(",D,", f",D,{'DJ'[n % 2]},", 1)
+             for n, line in enumerate(flagged(["D", "D", "D", "D"], balances=balances))]
+    if balances:  # The balances say paid as well.
+        lines = lines[:1] + [line.rsplit(",", 1)[0] + f",{left}.00" for line, left in zip(lines[1:], (990, 970, 940, 900))]
+    assert sides(lines) == ("0.00", "100.00", 0)
+
+
+def test_a_table_with_d_alone_waits_in_a_file_that_uses_d_both_ways(client, make_case):
+    import zipfile
+
+    from test_automatic_table_import import preview
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        for name, flags in [("a.csv", ["D", "J"] * 2), ("b.csv", ["D", "C"] * 2), ("c.csv", ["D", "D"])]:
+            bundle.writestr(name, "\n".join(flagged(flags, balances=False)) + "\n")
+    view = preview(client, make_case(), raw.getvalue(), "letters.zip")
+    assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "100.00"}}
+    assert (view["table_summary"]["unresolved"], view["automatic"]) == (2, False)

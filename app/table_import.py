@@ -3795,15 +3795,22 @@ def _paired_split_columns(headers, found, profile):
 _PROVED_OTHER = re.compile(
     r"(?:号|号码|编号|序号|顺序|代?码|代号|工号|标[志识记]|类[型别]|种类|性质|状态|方式|渠道|"
     r"日期|(?:交易|记账|入账|过账|起息|到期|清算|结算|账务|会计|营业|发生)日|时间|时刻|时分秒?|时间戳|年月|年份|月份|年龄|期数|天数|期限|"
-    r"笔数|次数|数量|份数|页数|页码?|页次|版本?|版次|件数|人数|积分|份额|单价|净值|积数|"
+    r"笔数|次数|份数|页数|页码?|页次|行次|版本?|版次|件数|人数|科目|存期|"
     r"率|比例|[经纬]度|地址|位置|地区|邮编|网点|机构|柜[员台]|操作员|经办人?|终端|分行|支行|营业部|部门|"
     r"电话|手机|传真|证件|名称|户名|姓名|行名|行别|银行|开户行|简称|全称|备注|摘要|附言|用途|说明|描述|原因|结果|"
-    r"余额|结余|结存|现额|(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|额度|"
-    r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信)费(?:用|金额|支出)?|费用|税[额金费款]?)$"
+    r"余额\d?|结余|结存)$"
     # English endings: the first are clear within a word (TXNDATE), the others only as a word of their own (ID, not PAID).
     r"|(?:date|time|type|flag|status|code|number|balance|serialno|seqno|address)$"
-    r"|(?<![a-z])(?:longitude|latitude|version|serial|seq|count|qty|quantity|rate|no|id|num|bal|fee|tax|limit|teller|branch|"
+    r"|(?<![a-z])(?:longitude|latitude|version|serial|seq|count|rate|no|id|num|bal|teller|branch|"
     r"phone|mobile|addr|mac|ip|name|remark|memo|note|desc)$")
+# Sums and amounts that stand still, are owed or are a fee. They prove nothing where the heading also names a side, a
+# payment or the posting itself (支出费用, 交易额度, 支出数量), and 费用 alone says of no payment that it is something else.
+_PROVED_OTHER_SUM = re.compile(
+    r"(?:现额|(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|额度|数量|积分|份额|单价|净值|积数|累计(?:金额|数额?|额)?|"
+    r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信)费(?:用|金额)?|税[额金费款]?)$"
+    r"|(?<![a-z])(?:qty|quantity|fee|tax|limit)$")
+_NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取缴付还]|收款|实收|应收|借方?|贷方?|交易|发生|[入出进到]账|消费|充值|本[笔次]|退|返还|减免|"
+                              r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense)")
 # A serial's heading says nothing else; 贷方流水 may be what a side received.
 _A_SERIAL = re.compile(r"(?:交易|业务|柜员|核心|系统|银行|平台|主机|前置|会计|记账|账务|操作|原|全局|渠道)*(?:流水|日志|传票|凭证|票据|支票)")
 # Where and with what device somebody logged in; the heading may go on in any words.
@@ -3812,7 +3819,7 @@ _A_PLACE = re.compile(r"登[录陆]|地点|设备|(?<![a-z])(?:ip|mac)(?![a-z])"
 _SUM_WITHIN = re.compile(r"(?<![\da-zA-Z.])\d[\d,]*\.\d{2}(?![\d.])")
 # A figure however it is written: 0.00, 1,250, ¥40.00, 0.01万, 100元, (40.00), 100.00CR. A leading zero writes a code.
 _A_FIGURE = re.compile(
-    r"[(]?[-+]?(?:[¥￥$€£]|[a-z]{3}|人民币|美元|港币|欧元)?[-+]?(\d[\d,]*)?(\.\d+)?[-+]?"
+    r"[(]?[-+]?(?:[a-z]{0,3}[¥￥$€£]|[a-z]{3}|人民币|美元|港币|欧元)?:?[-+]?(\d[\d,]*)?(\.\d+)?[-+]?"
     r"([百千万亿]*(?:元|圆|整|块|美元|港币|欧元|rmb|cny|usd)*)[)]?(?:cr|dr|[dc借贷])?")
 _WRITTEN_SUM = re.compile(r"(?:人民币)?[零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿]+[元圆][零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖角分整正]*")
 
@@ -3820,13 +3827,22 @@ _WRITTEN_SUM = re.compile(r"(?:人民币)?[零〇一二两三四五六七八九�
 def _names_no_money(heading):
     """Whether a heading proves that its column holds something else than money that moved."""
     words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", unicodedata.normalize("NFKC", heading)).strip().lower().replace("_", " ")
+    in_money = re.search(r"[(\[【/][百千万亿]*(?:元|圆|人民币|rmb|cny|美元|usd)[)\]】]?$", words)
     words = re.sub(r"(?<=.)[(\[【][^()\[\]【】]*[)\]】]$", "", words)
-    return bool(_A_SERIAL.fullmatch(name := _norm(words)) or _PROVED_OTHER.search(words) or _PROVED_OTHER.search(name)
+    name = _norm(words)
+    if (_PROVED_OTHER_SUM.search(words) or not name.isascii() and _PROVED_OTHER_SUM.search(name)) and not _NAMES_A_PAYMENT.search(
+            re.sub("交易(?=手续费)|存期", "", name)):
+        return True
+    if in_money and not re.search(r"余额\d?$|结余$|结存$", name):
+        return False  # A unit of money measures no serial, count or place.
+    return bool(_A_SERIAL.fullmatch(name) or _PROVED_OTHER.search(words) or _PROVED_OTHER.search(name)
                 and not name.isascii() or _A_PLACE.search(words) and not _ITEM_WORD["amount"].search(name))
 
 
 def _writes_a_sum(text):
-    """Whether a cell may write a sum other than zero. A number of thirteen digits or with a leading zero is a code."""
+    """Whether a cell may write a sum other than zero: whatever an amount column would read, and other ways to write one."""
+    if _money(text, {"factor": Decimal(1)})[0]:
+        return True
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
     if _WRITTEN_SUM.fullmatch(text):
         return True
@@ -4522,6 +4538,32 @@ def _nothing_moved(before, entry, after):
         return False
     change = newer["balance"] - entry["balance"]
     return entry["balance"] == older["balance"] and (change == 0 if newer["zero"] else _moves_by(change, newer["movement"]))
+
+
+def _watch_moves(watch, record, row, candidates, headers):
+    """Hold a zero row beside which the balance moves by exactly a figure of its own that no column reads: a fee or tax
+    that left the account, or a sum nobody recognized. The row before and the row after are both looked at, since a
+    table may run either way."""
+    items = candidates.get("balance", ())
+    balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
+    if balance is None:
+        watch.clear()
+        return
+    ledger, zero = _own_ledger(row, candidates), None
+    if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount":
+        used = {item["index"] for found in candidates.values() for item in found if item.get("index") is not None}
+        zero = record, {abs(figure): index for index, cell in enumerate(row) if index not in used
+                        and (figure := _money(_text(cell), {"factor": Decimal(1)})[0])}
+    before = watch.get(ledger)
+    if before is not None and (moved := abs(balance - before[0])):
+        for held in (zero, before[1]):
+            if held is not None and moved in held[1] and held[0]["disposition"] == "non_monetary":
+                at = held[1][moved]
+                heading = _text(headers[at]) if at < len(headers) and _text(headers[at]) else f"第{at + 1}列"
+                held[0]["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
+                                          reason=f"读到的金额为零，而余额恰好变动了同一行“{heading}”一列的数，本行不按零金额略过。")
+                held[0].update(disposition="unresolved", reason_code="missing_amount")
+    watch[ledger] = balance, zero
 
 
 def _settle_zero(watch, record, entry):
@@ -11735,6 +11777,11 @@ def _open_flags(seen, plan):
                 {"header_row": header_row, "column": column, "heading": heading, "values": values})
 
 
+def _names_the_direction(heading):
+    """Whether a table reads the column under this heading as its direction."""
+    return any(item.get("index") == 3 for item in _candidates(["账号", "交易日期", "交易金额", heading, "对方账号"]).get("direction", ()))
+
+
 def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
     """What ``told`` finds in the flags of the timed rows, up to a header that moves their column; ``whole``: and
     again from where that column's own header returns."""
@@ -16642,7 +16689,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
-    pinyin_file = sign_reading and table_structure_reading.both_sides() and table_amount_sign.pairs_pinyin(sheet["rows"] for sheet in sheets)
+    pinyin_facts = (table_amount_sign.pinyin_facts((sheet["rows"] for sheet in sheets), lru_cache(maxsize=1024)(_names_the_direction))
+                    if sign_reading and table_structure_reading.both_sides() else frozenset())
+    pinyin_file = table_amount_sign.pinyin_company(pinyin_facts | table_amount_sign.PINYIN_ELSEWHERE.get())
     # A time column whose heading has no word for one, or a sum whose heading writes its unit, opens its table only where
     # no other table can be: the codes and the currency notes of one file or archive are read together, so opening it
     # could change how another table is read.
@@ -18245,6 +18294,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
                     previous_entry = _entry_cells(row, candidates)
+                if table_structure_reading.both_sides() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
+                    _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
                 if table_structure_reading.party_accounts() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
                     _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
                 # Rows are summed once their disposition is final: a row
@@ -18524,6 +18575,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if report_currency_notes:
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
+        plan["_pinyin"] = pinyin_facts
     if text_columns is not None:
         text_columns.finish(plan)
     if posting_evidence is not None:

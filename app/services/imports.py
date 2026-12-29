@@ -2595,7 +2595,10 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         notes = [path for _names, _result, found in done for path in found.get("notes", ())]
         for index, entry in enumerate(done, 1):
             names, result, found = entry
-            if found.get("defaulted") and set(notes) - set(found.get("notes", ())):
+            others = set(notes) - set(found.get("notes", ()))
+            letters = set(table_archive.LETTER_NOTES.values())
+            if (found.get("defaulted") and others - letters
+                    or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])

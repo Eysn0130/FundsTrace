@@ -349,8 +349,10 @@ from .cases import ServiceError
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
 #  84  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
 #      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
-#      amounts. Such an original changes its columns and so waits for the user, its old sum still counted. A zero beside money nobody has read waits. D beside J is 贷 and J 借, and all their rows wait where a
-#      balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
+#      amounts. The reread adds the missing side by itself where every row counted before stays exactly as it was
+#      (_adds_the_other_side); otherwise the original is listed as lacking a side (ONE_SIDE). A zero beside money
+#      nobody has read waits, and so does one whose balance moves by a figure beside it, a fee included. D beside J
+#      is 贷 and J 借, and all their rows wait where a balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
 #      its heading or its table leaves room for a principal or a total.
 REREAD_GENERATION = 84
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
@@ -1489,6 +1491,27 @@ class _GivesWay(import_progress.Rows):
         self.check()
 
 
+ONE_SIDE = "reread_one_side_missing"
+_SIDES = frozenset(("income_amt", "expense_amt"))
+
+
+def _adds_the_other_side(before, after):
+    """Whether a mapping is the former one, which read money in or money out alone, with the other side beside it."""
+    return bool(before and after and len(_SIDES & before.keys()) == 1 and _SIDES <= after.keys()
+                and {field: column for field, column in after.items() if field in before} == before
+                and after.keys() - before.keys() <= _SIDES)
+
+
+def _keeps_every_row(case_id, old, parsed):
+    """Whether each row the original counts now is counted again with exactly the same transaction."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    again = {(record["member_path"], int(record["source_row"]), record["details"].get("flow_sha256"))
+             for record in plan.get("records") or () if record["disposition"] == "accepted"}
+    return all((row["member_path"], int(row["source_row"]), row["digest"]) in again for row in db.q_raw(
+        """select member_path,source_row,json_extract_string(details_json,'$.flow_sha256') digest from import_records
+           where case_id=? and source_id=? and disposition in ('imported','duplicate')""", [case_id, old["import_id"]]))
+
+
 def _prepare(case_id, old, replacing, budget, gives_way):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -1524,8 +1547,17 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         if imports.pdf_cut_short(kept):
             # A PDF was not read to its end this time: never settled as this generation's reading.
             raise ServiceError(409, imports.PDF_INTERRUPTED, imports._errors[imports.PDF_INTERRUPTED])
+        mapped, other_side = preview.get("mapping") == frozen.get("mapping"), _adds_the_other_side(frozen.get("mapping"), preview.get("mapping"))
+        lacking = ServiceError(409, ONE_SIDE, "旧的合计缺少收入或支出一侧，请重新导入这份原件")
+        # Rows formerly passed over as zero whose sum now shows as unread take no answer once imported: the user imports again.
+        unread = imports._one_side_waits(preview.get("table_summary") or {}) and (
+            preview["table_summary"]["reason_counts"]["missing_amount"] > db.q_raw(
+                "select count(*) n from import_records where case_id=? and source_id=? and reason_code='missing_amount'",
+                [case_id, old["import_id"]])[0]["n"])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
-                or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
+                or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
+            if other_side or unread:
+                raise lacking
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
@@ -1544,6 +1576,16 @@ def _prepare(case_id, old, replacing, budget, gives_way):
             imports._commit(case_id, new_id, body, surface, start=False,
                             extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
         records = int((preview.get("stats") or {}).get("total") or 0)
+        if other_side:
+            # The user chose none of these columns, and the original may only gain rows: any other change is theirs to see.
+            with db._lock:
+                session = db.q_raw("select * from import_sessions where import_id=?", [new_id])[0]
+            parsed = imports._parse_committed(session, json.loads(session["request_json"]))
+            try:
+                if not _keeps_every_row(case_id, old, parsed):
+                    raise lacking
+            finally:
+                imports._close_staging(parsed)
         if budget[0] < records:
             return new_id, None, held  # parsed at its write, then released
         budget[0] -= records
@@ -1862,7 +1904,7 @@ def _reread_pass(case_id, gives_way, left):
                     prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
                 except ServiceError as error:
                     gives_way.check()
-                    if error.code not in _REFUSALS and error.code != "reread_needs_review" or copies == itself:
+                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE) or copies == itself:
                         raise
                     # Registrations of one file, alone or in an archive, refuse or
                     # hold each other's former reading: they are replaced together.
