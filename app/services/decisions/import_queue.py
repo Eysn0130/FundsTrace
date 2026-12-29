@@ -1551,10 +1551,6 @@ def _may_be_of_another_sum(region, moved, currency, others):
         for column, name in names.items())
 
 
-# Words that alone make a heading say "the sum of this posting": which posting, how it moved, and a sum.
-_SAYS_AMOUNT = re.compile(
-    r"(?:本笔|本次|交易|业务|流水|记[账帐]|入[账帐]|发生|变动|动[账帐]|划付|划转|转[账帐]|收付|收支|借贷|实际|[账帐]面|的)*"
-    r"(?:金额|数额|款额|钱数|发生额)")
 # A table that speaks of these keeps another book than an account's: the principal of a loan, a product, a part of an account.
 _OTHER_BOOK = re.compile(
     r"贷款|借款|借据|还款|放款|本金|利息|罚息|剩余|欠款|理财|基金|份额|持仓|子[账帐]|分户|loan|principal|interest|repay", re.I)
@@ -1572,8 +1568,7 @@ def _names_own_sum(region, chosen, by_field, profile):
         return True
     for field, column in money.items():
         heading = region.headings.get(column, "")
-        if field not in _open_uses(heading, profile) and not (
-                field == "amount" and _SAYS_AMOUNT.fullmatch(table_import._header_parts(heading, profile)[0])):
+        if field not in _open_uses(heading, profile):
             return False
     if not set(money) - {"balance"}:
         return True
@@ -1798,6 +1793,14 @@ def _waits(before, after, request):
         after, request, reference_choice_conflict=conflicts(after) > conflicts(before))
 
 
+def _side_read(before, after):
+    """Whether an upload that waited for one side of its money alone has that side now, and nothing else holds it."""
+    from .. import imports
+
+    return bool(before.get("automatic") is False and imports._one_side_waits(before.get("table_summary") or {})
+                and not imports._words_wait(after))
+
+
 def automatic_after_readings(case_id, before, after):
     """Whether a preview the rules have just given its unit may go in by itself.
 
@@ -1814,6 +1817,8 @@ def automatic_after_readings(case_id, before, after):
     summary = before.get("table_summary") or {}
     held = (set(summary.get("reason_counts", ())) & _READING_REASONS and summary.get("unresolved")
             and not summary.get("accepted"))
+    # So does a side of the money that nothing had read, once it is read.
+    held = held or _side_read(before, after)
     return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
                 and not after.get("reference_policy_available"))
 
@@ -2059,7 +2064,7 @@ def apply_rules(case_id, import_id, preview):
     for rule in (_balance_columns, import_verified.apply):
         result = rule(case_id, import_id, preview)
         if result is not preview:
-            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
+            result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True and not _side_read(preview, result) else (
                 not _waits(preview, result,
                            json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
             preview = result

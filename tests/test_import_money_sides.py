@@ -1,6 +1,5 @@
 """Money in and money out in two columns: both are read, or the rows wait; none is lost as a zero. Synthetic only."""
 import io
-import itertools
 
 import pytest
 
@@ -85,9 +84,8 @@ def test_two_columns_of_one_side_choose_none_for_the_pair(second):
 
 def test_a_reversal_in_red_stays_on_its_own_side():
     raw = table("存入金额", "转出金额", [("100.00", None), (None, "40.00"), (None, "-40.00")])
-    stats = read(raw)["stats"]
-    assert stats["accepted"] + stats["unresolved"] + stats["reason_counts"].get("reversal_pair", 0) >= 1
-    assert "zero_amount" not in stats["reason_counts"]
+    # The balance of the third row, which goes up again, is no proof of a reversal nobody wrote: the row waits.
+    assert settled(raw) == (2, "100.00", "40.00", 1) and read(raw)["stats"]["reason_counts"] == {"transaction_valid": 2, "negative_amount": 1}
 
 
 def test_the_whole_import_does_not_go_on_alone_while_money_waits(client, make_case):
@@ -103,14 +101,63 @@ def test_a_scale_in_the_heading_of_a_crossed_side_is_kept():
     assert totals == {"in": "10000.00", "out": "5000.00"}
 
 
-def test_the_pairs_cover_every_word_in_both_orders():
-    assert len(list(itertools.product(INS[:12], OUTS[:11]))) == 132
+@pytest.mark.parametrize("zero", ("0", "0.00", ""))
+@pytest.mark.parametrize("first, second", [("100", "1250"), ("100.00", "1250.00"), ("0.01万", "0.125万"), ("100元", "¥1250"), ("+100", "1250.00CR"),
+                                           ("人民币100.00", "1,250.00"), ("1,00.00", "约100.00"), ("1234567890", "100.00(USD)")])
+def test_a_zero_is_passed_over_only_beside_columns_proved_to_hold_no_payment(zero, first, second):
+    held = ("甲栏", "Inflow", "PAID", "手续费收入", "税费返还", "发票收入", "存入本金", "可用转入", "贷方流水", "工资收入", "利息收入", "进项", "凭证金额",
+            "应收", "合计", "对手金额", "设备款", "消费", "缴费", "Amount Paid", "柜员收款金额", "网点存入金额", "对应付款金额", "基本金额", "保证金存入", "退税金额",
+            "收入合计", "Total Credit")
+    other = ("交易流水", "交易笔数", "柜员代码", "凭证类型", "现金标志", "日志号", "传票号", "交易柜员号", "查询账号", "网点代码", "手续费", "手续费(元)",
+             "工本费", "可用余额", "冻结金额", "起息日", "TXN_ID", "tellerNo", "备注", "对手银行行名", "登录地点信息", "账面结存", "上笔结存", "账户现额")
+    for unread in held + other:
+        raw = (f"账号,交易日期,支出金额,{unread},对方账号\n6200990000000000001,2024-03-01,{zero},\"{first}\",6000990000000000011\n"
+               "6200990000000000001,2024-03-02,40.00,,6000990000000000012\n"
+               f"6200990000000000001,2024-03-03,{zero},\"{second}\",6000990000000000013\n").encode()
+        reasons = read(raw)["stats"]["reason_counts"]
+        passed = "zero_amount" if zero else "missing_amount"
+        assert reasons == {"transaction_valid": 1, "missing_amount" if unread in held else passed: 2}, (unread, reasons)
 
 
-@pytest.mark.parametrize("unread, held", [("甲栏", 2), ("Inflow", 2), ("交易流水", 0), ("交易笔数", 0), ("柜员代码", 0), ("凭证类型", 0),
-                                          ("现金标志", 0), ("款项类型", 0), ("凭证金额", 2)])
-def test_whole_figures_beside_a_whole_zero_are_money_unless_their_heading_says_what_they_count(unread, held):
-    raw = (f"账号,交易日期,支出金额,{unread},对方账号\n6200990000000000001,2024-03-01,0,100,6000990000000000011\n"
-           "6200990000000000001,2024-03-02,40,0,6000990000000000012\n6200990000000000001,2024-03-03,0,1250,6000990000000000013\n").encode()
-    found = settled(raw)
-    assert (found[0], found[2], found[3]) == (1, "40.00", held)
+def test_a_code_beside_a_zero_is_no_sum():
+    raw = ("账号,交易日期,支出金额,某栏,对方账号\n6200990000000000001,2024-03-01,0.00,0012,6000990000000000011\n"
+           "6200990000000000001,2024-03-02,40.00,0012,6000990000000000012\n6200990000000000001,2024-03-03,0.00,1234567890123456,6000990000000000013\n").encode()
+    assert read(raw)["stats"]["reason_counts"] == {"transaction_valid": 1, "zero_amount": 2}
+
+
+@pytest.mark.parametrize("first, second", [("甲栏", "乙栏"), ("Outflow", "Inflow"), ("某项金额", "他项金额")])
+def test_naming_one_of_two_unread_sums_leaves_the_rows_of_the_other_waiting(client, make_case, first, second):
+    rows = [("贷", "100.00", "0.00"), ("借", "0.00", "40.00"), ("贷", "25.00", "0.00"), ("借", "0.00", "5.00")]
+    raw = (f"账号,交易日期,借贷标志,{first},{second},对方账号\n" + "".join(
+        f"6200990000000000001,2024-03-0{n},{flag},{one},{two},600099000000000001{n}\n" for n, (flag, one, two) in enumerate(rows, 1))).encode()
+    case = make_case()
+    view = preview(client, case, raw)
+    assert view["table_summary"]["reason_counts"] == {"missing_amount": 4}
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                        json={"mode": view["mode"], "mapping": {**view["mapping"], "amount": first}})
+    assert again.status_code == 200, again.text
+    assert again.json()["table_summary"]["reason_counts"] == {"transaction_valid": 2, "missing_amount": 2}
+
+
+@pytest.mark.parametrize("first, second", [("存入金额", "转出金额"), ("转出金额", "存入金额")])
+def test_an_original_read_on_one_side_waits_for_the_user_at_the_reread(client, database, make_case, monkeypatch, first, second):
+    """Its columns would change, so no reread replaces it by itself: what was counted stays until the user takes it up."""
+    from app import table_structure_reading
+    from app.services import imports, upgrade_reread
+    from test_ordinary_role_headers import _commit, cold_reopen, status
+
+    case, raw = make_case("one side read"), table(first, second, MOVES if first == "存入金额" else [(two, one) for one, two in MOVES])
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "both_sides", lambda: False)
+        old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v23")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 81)
+        old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (23, table_structure_reading.REPREVIEW)})
+        view = preview(client, case, raw)
+        assert len({"income_amt", "expense_amt"} & set(view["mapping"])) == 1
+        assert _commit(client, case, view)["stage"] == "done"
+    before = client.get(f"/api/v1/cases/{case}/flows").json()["total"]
+    cold_reopen(database)
+    upgrade_reread.run_pending()
+    [held] = status(client, case)["needs_review"]
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == before == 2

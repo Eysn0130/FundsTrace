@@ -349,7 +349,7 @@ from .cases import ServiceError
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
 #  84  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
 #      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
-#      amounts. A zero beside money nobody has read waits. D beside J is 贷 and J 借, and all their rows wait where a
+#      amounts. Such an original changes its columns and so waits for the user, its old sum still counted. A zero beside money nobody has read waits. D beside J is 贷 and J 借, and all their rows wait where a
 #      balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
 #      its heading or its table leaves room for a principal or a total.
 REREAD_GENERATION = 84

@@ -714,19 +714,38 @@ def paired_letters(values):
 
 # J is 借 in pinyin, and beside it D is 贷 and not debit. No one writes J beside a D for debit.
 PINYIN_LETTERS = {"j": "out", "d": "in"}
-# The code of such a flag, apart from a J or D of any other column.
-PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()}
+# The code of such a flag, apart from a J or D of any other column. Beside a C as well D may be either: "djc" means nothing.
+PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()} | dict.fromkeys(("djc:d", "djc:j"))
 
 
-def pinyin_letters(values):
-    """Whether a flag column writes D and J and, blanks apart, nothing else."""
-    found = set()
-    for value in values:
-        if value := letter_code(value):
-            found.add(value)
-            if value not in PINYIN_LETTERS:
-                return False
-    return found == set(PINYIN_LETTERS)
+def pinyin_letters(values, elsewhere=False):
+    """The code under which a flag column's D and J are read: "dj" where it writes both, whatever else it writes, or one
+    of them where another column of the file writes both (``elsewhere``); "djc" beside a C; None where D may be debit."""
+    found = {code for value in values if (code := letter_code(value)) in {"d", "j", "c"}}
+    if "j" in found and {"d", "c"} & found or elsewhere and "d" in found:
+        return "djc" if "c" in found and "j" in found else None if "c" in found else "dj"
+    return "dj" if elsewhere and "j" in found else None
+
+
+_FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|标[志识记]|^(?:dc|cd|jd|dr|cr)|flag|sign|direct", re.I)
+
+
+def pairs_pinyin(sheets):
+    """Whether a direction column of any of these tables writes D and J and no C."""
+    for rows in sheets:
+        heads, found = {}, defaultdict(set)
+        for row in rows:
+            for index, cell in enumerate(row or ()):
+                if isinstance(cell, str) and cell and len(cell) <= 24:
+                    if _FLAG_HEADING.search(cell):
+                        if pinyin_letters(found.pop(index, ())) == "dj":
+                            return True
+                        heads[index] = cell
+                    elif index in heads and len(cell) <= 3 and (code := letter_code(cell)) in {"d", "j", "c"}:
+                        found[index].add(code)
+        if any(pinyin_letters(letters) == "dj" for letters in found.values()):
+            return True
+    return False
 
 
 # A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
@@ -3211,17 +3230,17 @@ def _pinyin(code):
 def _code_meanings(facts, unlocated, proven):
     """``_balance_codes``; but D beside J is 贷 and J 借 (PINYIN_LETTERS), whether or not the table writes balances. One
     balance that moves the other way may be that of a debt, or show the letters turned: then neither means anything."""
-    meanings, unshown = _balance_codes(facts, unlocated, proven)
+    # They have no part in what the balances say of the other codes: beside D for in, a 1 for in is no contradiction.
+    meanings, unshown = _balance_codes([{**fact, "code": None} if _pinyin(fact.get("code")) else fact for fact in facts], unlocated, proven)
     pinyin = {fact["code"] for fact in facts if _pinyin(fact.get("code"))}
     if not pinyin:
         return meanings, unshown
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
-    against = any((way := chain_direction(fact, proven, liability=_card_region(members))[0]) and way != PINYIN_CODES[fact["code"]]
+    against = any(PINYIN_CODES.get(fact.get("code")) and (way := chain_direction(fact, proven, liability=_card_region(members))[0]) and way != PINYIN_CODES[fact["code"]]
                   for region, members in regions.items() if region not in unlocated for fact in members if _pinyin(fact.get("code")))
-    return {**{code: way for code, way in meanings.items() if code not in pinyin},
-            **({} if against else {code: PINYIN_CODES[code] for code in pinyin})}, None
+    return {**meanings, **({} if against else {code: way for code in pinyin if (way := PINYIN_CODES[code])})}, unshown
 
 
 def _balance_codes(facts, unlocated, proven):
