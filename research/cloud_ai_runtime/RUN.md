@@ -447,3 +447,39 @@ sessions from unrelated arrivals. Pooled tails mix four kinds of work.
 Per-class samples below 20 report nearest-rank P50 and maximum only.
 The two orders are dependent repeats of one scripted burst. The
 measured reference has no authority to change eligibility or post funds.
+
+## M22 interruption and boundary series
+
+The old [lifetime, circuit and fault checks](evidence/resilience.json)
+and [size refusals](evidence/limits.json) remain separate. Use the M22
+[offline reader](ft25/recovery_public.py) after all seven positions
+exit. These are disposable Linux child processes and simulated
+pressure reservations. No host-wide fault, real memory exhaustion
+or speed credit. The new reader reopens the original observer,
+checks each loaded source and executable digest, and retains direct
+HTTP error response hashes without copying error bodies or process
+numbers. Where the historical host omitted a per-request worker
+receipt, successful exit and the known code establish only that its
+inline checks passed. Do not reconstruct the missing observation.
+
+```sh
+set -eC
+d="$R/dev"
+python3 -B "$P/ft25/test_recovery_public.py"
+for name in lifetime circuit faults
+do
+  python3 -B "$P/isolate.py" "$R" "$d/${name}_m22" "$name"
+done
+for lane in pair lookup chat review
+do
+  python3 -B "$P/isolate.py" "$R" "$d/limits_${lane}_m22" limits "$lane"
+done
+python3 -B "$P/ft25/recovery_public.py" "$d" > "$R/recovery.public"
+```
+
+Eight [reader controls](ft25/test_recovery_public.py) cover the older
+process and role evidence, missing cleanup, restart and worker mismatch,
+premature reuse, exposure of partial results, vector drift and missing
+rivals. Count all 27 scheduled fault outcomes even when a failure was
+expected. An invalid position stops the complete comparison. Retain
+it separately and collect only previously unstarted positions.

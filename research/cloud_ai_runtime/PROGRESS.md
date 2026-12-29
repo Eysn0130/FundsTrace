@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M77 Verify historical interruption controls before current trials
+Verified parent bb5e5e442f30e322a03e8ecaa637fa3cfdff77c1.
+M22 recovery reader and eight tests in ft25, see RUN.md. Prior receipts
+unaltered. Retain wrong pair and review, ambiguous retrieval, timeouts,
+cuts and mixed denials. Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787.
+Only qwen_profiles is active, ten complete profiles. Collect after
+exit. Then run qwen_single and both offline observers per BACKENDS.md.
+Next lifetime, circuit, faults and limits with _m22 suffix. No process
+overlap. Proceed through current-binary dialogues and session checks,
+pilot then public freeze before blind scoring, V6 then V7. Original
+controller 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
+No hardware runs.
+
 ### M76 Bind Qwen diagnostics to the original answers and workers
 Verified parent 876d179b1b0f12e4a3816d5d3a5978119568adaf.
 M22 direct profile run qwen_profiles active after eight completed
