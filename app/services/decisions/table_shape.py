@@ -12,6 +12,7 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 from itertools import combinations, permutations
 import re
+import unicodedata
 from typing import NamedTuple
 
 VERSION = "table-shape-v1"
@@ -56,7 +57,7 @@ class Shape(NamedTuple):
 
 
 def money(text):
-    text = str(text or "").strip().replace("，", ",").replace("−", "-").replace("－", "-").lstrip("¥￥").strip()
+    text = unicodedata.normalize("NFKC", str(text or "")).strip().replace("−", "-").lstrip("¥").strip()
     if not _FIGURE.fullmatch(text):
         return None
     if text.startswith("("):
@@ -68,12 +69,12 @@ def money(text):
 
 
 def dated(text):
-    return bool(_DATE.fullmatch(str(text or "").strip()))
+    return bool(_DATE.fullmatch(unicodedata.normalize("NFKC", str(text or "")).strip()))
 
 
 def day(text, order="mdy"):
     """A date as YYYYMMDD, or None where it is none. ``order`` tells which part comes first where the year stands last."""
-    parts = re.findall(r"\d+", str(text or ""))
+    parts = re.findall(r"\d+", unicodedata.normalize("NFKC", str(text or "")))
     if not dated(text):
         return None
     if len(parts[0]) >= 8:
@@ -120,11 +121,12 @@ def _labels(written, header):
 
 
 def _steps(rows, reading, still=None):
-    """({row: (signed sum, movement of the balance) or None}, closed steps, the ways they went) of one chain; None where
+    """({row: (signed sum, movement of the balance) or None}, closed steps, the ways they went, rows they
+    cover) of one chain; None where
     a step does not close."""
     if reading.order == "up":
         rows = rows[::-1]
-    found, closed, last, waiting, ways = {}, 0, None, [], set()
+    found, closed, last, waiting, ways, covered = {}, 0, None, [], set(), 0
     for number, cells in rows:
         balance = money(cells.get(reading.balance))
         if still and cells.get(still[0]) == still[1]:
@@ -162,13 +164,16 @@ def _steps(rows, reading, still=None):
                     return None
                 found.update((earlier, (sum_, sum_ - fee)) for earlier, sum_, fee in told)
             closed += 1
+            covered += len(told)
             ways |= {found[earlier][0] > 0 for earlier, *_ in told}
         elif not reading.before:
-            found.update((earlier, None if reading.kind == "balance" else (sum_, sum_ - fee)) for earlier, sum_, fee in waiting)
+            # Several rows before the first balance hold together by nothing: they stay untold.
+            found.update((earlier, None if reading.kind == "balance" or len(waiting) > 1 else (sum_, sum_ - fee)) for earlier, sum_, fee in waiting)
+            covered += len(waiting) - 1
             waiting = []
         last = balance
     found.update((earlier, None if reading.kind == "balance" else (sum_, sum_ - fee)) for earlier, sum_, fee in waiting)
-    return found, closed, ways
+    return found, closed, ways, covered
 
 
 def _order(rows, dates):
@@ -238,19 +243,20 @@ def _closing(chain, cells_of, figures, columns, dates, order, stills, lone):
             if segment and not lone and any(len(part) < 2 for part in parts.values()):
                 continue
             for reading in _readings(cells_of, [column for column in figures if column not in segment], order):
-                told, steps, ways = {}, 0, set()
+                told, steps, ways, covered = {}, 0, set(), 0
                 for part in parts.values():
                     if (one := _steps(part, reading, still)) is None:
                         break
                     told.update(one[0] if one[1] else dict.fromkeys(one[0]))
                     steps += one[1]
                     ways |= one[2]
+                    covered += one[3]
                 else:
                     sums = {abs(found[0]) for found in told.values() if found}
                     resting = sum(found == (0, 0) for found in told.values() if found)
                     if reading.kind == "signed" and all(found[0] >= 0 for found in told.values() if found):
                         continue  # no sign is printed anywhere: the way is not told by this column
-                    if steps >= 3 and steps + resting + len(parts) >= len(chain) * FILLED:
+                    if steps >= 3 and covered + resting + len(parts) >= len(chain) * FILLED:
                         closing.append((reading, told, ways, steps, len(sums)))
             # A rival objects with fewer sums than an answer needs.
             if not any(steps >= STEPS and sums >= AMOUNTS for *_, steps, sums in closing):
