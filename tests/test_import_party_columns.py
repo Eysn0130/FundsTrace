@@ -306,6 +306,11 @@ def test_an_account_under_two_main_accounts_waits_and_the_others_count():
     assert plan["stats"]["reason_counts"] == {"conflicting_field": 3, "transaction_valid": 1}
 
 
+def test_a_short_account_waits_also_where_its_main_account_is_blank():
+    plan = apart(["主账号", "账号"], [[MAIN, "001", A], ["", "001", B], [MAIN, OWN, A], ["", OWN, B]])
+    assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN] and plan["stats"]["unresolved"] == 2
+
+
 def test_an_odd_row_waits_alone():
     plan = apart(["账号", "主账号"], [[OWN, MAIN, A], ["", MAIN, B], [OWN, "", A], [OWN, OWN, B], [SHORT, MAIN, A]])
     assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN, OWN]
@@ -326,6 +331,31 @@ def test_the_user_says_which_of_the_two_is_the_account(client, make_case, headin
     assert {item["self_account"] for item in again.json()["preview"]} == {number}
 
 
+@pytest.mark.parametrize("headings", ["账号,主账号", "主账号,账号"])
+def test_the_preview_names_the_account_that_is_booked_and_takes_the_other_when_chosen(client, make_case, headings):
+    from test_import_balance_rule import preview
+
+    cells = ",".join({"账号": OWN, "主账号": MAIN}[name] for name in headings.split(","))
+    case = make_case()
+    view = preview(client, case, (f"{headings},交易时间,交易金额,借贷标志,对方账号\n" + "".join(
+        f"{cells},2024-03-0{n} 09:30:05,{n}0.25,贷,{A}\n" for n in (1, 2, 3))).encode())
+    assert view["mapping"]["self_account"] == "账号" and {item["self_account"] for item in view["preview"]} == {OWN}
+    again = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                        json={"mode": view["mode"], "mapping": {**view["mapping"], "self_account": "主账号"}})
+    assert again.status_code == 200, again.text
+    assert {item["self_account"] for item in again.json()["preview"]} == {MAIN}
+
+
+@pytest.mark.parametrize("cell, said", [
+    ("虚构便利365 6000990000000000011", (A, "虚构便利365")), ("虚构商行3-6000990000000000011", (A, "虚构商行3")), ("1 6000990000000000011 虚构甲", None),
+    ("虚构甲 110101199001010011", None), ("虚构甲 13800000001", None), ("虚构超市订单202401012345678901", None), ("虚构甲 20240301093005", None),
+    ("财付通-虚构超市 1000050001202401011234567890", None), ("6000.9900.0000.0000.011", None)])
+def test_only_figures_that_can_be_an_account_are_taken_beside_a_name(cell, said):
+    assert table_import._party_parts(cell) == said
+    plan = read(["账号", "对方"], [[OWN, cell], [OWN, "虚构乙"]])
+    assert said or not any(char.isdigit() for char in (plan["rows"][0]["payer_account"] + plan["rows"][0]["payee_account"]).replace(OWN, ""))
+
+
 @pytest.mark.parametrize("cell", ["{0} {1}", "{0}{1}", "{0}({1})", "{0}（{1}）", "{0}/{1}", "{0}-{1}", "{1} {0}", "{1}({0})", "{0}\t{1}", "{0}　{1}"])
 @pytest.mark.parametrize("group", [lambda number: number, lambda number: " ".join(number[at:at + 4] for at in range(0, len(number), 4)),
                                    lambda number: "-".join(number[at:at + 4] for at in range(0, len(number), 4))])
@@ -341,6 +371,37 @@ def test_a_number_and_a_name_in_one_party_cell_are_both_read(client, make_case, 
 
 
 @pytest.mark.parametrize("cell, parts", [("虚构商行2024年", ("", "虚构商行2024年")), ("20240105虚构", ("", "20240105虚构")), (A, (A, "")), ("-", ("", "")),
-                                         (f"{A} {B}", None), (f"虚构甲{A}乙{B}", None), ("6000****0011虚构", None)])
+                                         (f"{A} {B}", None), (f"虚构甲{A}乙{B}", None), ("6000****0011虚构", None),
+                                         (A + "-1 虚构甲", None), ("Zhang San" + A, None), ("Zhang San " + A, (A, "Zhang San")), ("虚构店订单2024110922001412345678", None),
+                                         ("虚构甲110101199001011234", None), ("虚构甲13800000000", None), (A + " 虚构贸易(上海)", (A, "虚构贸易(上海)")),
+                                         (A + " 人民币", (A, "")), ("虚构甲 账号" + A, (A, "虚构甲"))])
 def test_what_a_party_cell_says(cell, parts):
     assert table_import._party_parts(cell) == parts
+
+
+@pytest.mark.parametrize("heading", ["对方信息", "对手信息", "交易对手信息", "交易对方信息", "对方资料", "对手方", "对方户名及账号", "对方帐号/户名", "对方单位信息"])
+def test_a_heading_that_says_the_other_party_is_told_by_its_cells(heading):
+    assert ends(read(["账号", heading], [[OWN, A + " 虚构甲"], [OWN, "虚构乙(" + B + ")"]])) == [(OWN, A, "虚构甲"), (OWN, B, "虚构乙")]
+    assert ends(read(["账号", heading], [[OWN, f"户名：虚构甲；账号：{A}"], [OWN, f"账号：{B}；户名：虚构乙"]])) == [(OWN, A, "虚构甲"), (OWN, B, "虚构乙")]
+    assert ends(read(["账号", heading], [[OWN, "虚构甲"], [OWN, "虚构乙"]])) == [(OWN, "", "虚构甲"), (OWN, "", "虚构乙")]
+
+
+@pytest.mark.parametrize("heading", ["往来方信息", "对方明细", "对方单位账号", "往来信息", "收付款方信息", "对方说明", "对方地区", "Counterparty details"])
+def test_an_unread_heading_about_the_other_party_asks_and_the_row_counts(heading):
+    plan = read(["账号", heading], [[OWN, A + " 虚构甲"], [OWN, ""]])
+    [first, second] = questions(plan)
+    assert first["cells"] == [{"role": "party", "column": 5, "heading": heading, "raw": A + " 虚构甲"}] and second is None
+    assert ends(plan) == [(OWN, "", ""), (OWN, "", "")]
+
+
+def test_an_unread_heading_asks_only_for_what_the_row_does_not_say():
+    numbered = read(["账号", "对方账号", "对方单位账号"], [[OWN, A, B], [OWN, "", B]])
+    assert [bool(asked) for asked in questions(numbered)] == [False, True]
+    both = read(["账号", "对方账号", "对方户名", "往来方信息"], [[OWN, A, "虚构甲", B + " 虚构乙"]] * 2)
+    assert questions(both) == [None, None]
+
+
+@pytest.mark.parametrize("heading, cell", [("对方银行信息", "虚构银行"), ("对方地区", "虚构市"), ("对方行号", "100000000001"), ("对方附言", "货款"), ("对方信息", "--"),
+                                           ("对方附言", "订单2024110922001412345678"), ("对方说明", "110101199001011234"), ("对方证件号码", "110101199001011234"), ("对方行名", "虚构银行100000000001")])
+def test_what_is_about_the_other_party_and_not_the_party_asks_nothing(heading, cell):
+    assert questions(read(["账号", heading], [[OWN, cell], [OWN, cell]])) == [None, None]

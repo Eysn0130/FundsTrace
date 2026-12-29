@@ -300,7 +300,9 @@ _PAYS = "付 收 支 存 取 扣 退 还 汇 转 消费 充值 提现 合计 工
 @pytest.mark.parametrize("cell", [*(f"100{word}" for word in _BESIDE), *(f"{word}100" for word in _BESIDE), *(f"{word}40" for word in _PAYS),
                                   "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40", "1.250,00", "¥四十", "40/USD", "40½",
                                   *"USD(100) 金额(元)100 支出，40 支出了40 金额是100 100(美元) 100[JPY] JPY/100 付(40) (付)40 付/40 退税40 利息5 房租4000 净额40".split(),
-                                  *"40已付 40余元 40多元 1万2千 四十整 4.000,00 DR40 100克朗 工资：5,000".split(), "received 40", "40 dollars", "Rs. 40", "deposit 40"])
+                                  *"40已付 40余元 40多元 1万2千 四十整 4.000,00 DR40 100克朗 工资：5,000".split(), "received 40", "40 dollars", "Rs. 40", "deposit 40",
+                                  *("转账一百 提现四十 工资五千 共计一百 港币一百 一百美元 收款一百二十 支付宝一百 40yen 40won 40usdt 100代扣 40年费 30月租 刷卡100 "
+                                    "充值卡100 0/40 40/0 withdrawal40").split()])
 def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
     from app import table_import
 
@@ -309,7 +311,7 @@ def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
 
 @pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二 "
                                  "支付2024010112345678 转账6222024000000000000 尾号6222支付宝 POS消费001 共2笔 共3人 存3个月 7-11消费 贷1号 40pcs 5min "
-                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12 尾号0017转入 T+1到账 卡1转卡2 三元桥支付 三角洲消费".split())
+                                 "30day 万一 万元户 三元桥 零元 A40 T6222 2024-01-02 10.0.0.1 第3期 No.12 尾号0017转入 T+1到账 卡1转卡2 三元桥支付 三角洲消费 24小时 手机13800000000 柜员12 1.0版 第一百".split())
 def test_a_word_with_a_numeral_in_it_is_no_sum(cell):
     from app import table_import
 
@@ -345,3 +347,12 @@ def test_a_balance_a_fee_or_a_limit_holds_no_zero_row(heading):
     raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n".encode()
     plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True)
     assert not plan["stats"]["reason_counts"].get("missing_amount", 0)
+
+
+@pytest.mark.parametrize("cell, holds", [*((cell, True) for cell in (
+    "CNY 40.00", "40.00 CNY", "40 000", "1'250.00", "1\u2019250.00", "¥四十", "40/USD", "USD/40", "40\u00a0000", "40\u202f000,50", "CNY 1 250", "￥ 40", "40 元", "HK$ 40", "1.5E3", "一百元")),
+    *((cell, False) for cell in ("40", "0001 02", "0001", "CNY01", "CNY", "6222 0240 0000", "A1.00", "0.00", "CNY 0", "2024 001 002", "3 12", "102345"))])
+def test_what_a_cell_under_a_code_heading_says(cell, holds):
+    from app import table_import
+
+    assert table_import._sum_under_a_code(cell) is holds

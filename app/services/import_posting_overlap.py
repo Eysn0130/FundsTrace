@@ -1305,13 +1305,16 @@ _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|�
                             r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号|退款单号|退款编号|退款批次号|业务单号)$")
 # Only this whole heading names a posting. A branch or request can also have a 唯一编码.
 _TRANSACTION_CODE = "交易唯一编码"
+# The clock a row writes that its time does not use, stored beside its numbers: two rows of one day that write two
+# clocks are never one payment without a question.
+WRITTEN_CLOCK = "未用作交易时间的原表时刻"
 # The role of an issued number (F47, coordinator ruling 2026-12-04): the
 # record's own number (every heading not named below), a parent number (the
 # order a refund returns, 原订单号 ...) or a related number (the record of
 # another material this row settles or answers: 业务单号, 业务凭证号, 原交易号
 # ...). Only own numbers prove two rows one payment; a related number equal
 # to another row's own number links two observations (``app.same_side_pairs``).
-OWN, PARENT, RELATED = "own", "parent", "related"
+OWN, PARENT, RELATED, CLOCK = "own", "parent", "related", "clock"
 # A merchant order number (商户订单号) is the merchant's order, shared by its
 # refunds (M2); a sub-merchant order number (子商户订单号) is the sub-merchant
 # system's own number for this one transaction (review of 3beacb1, low).
@@ -1455,7 +1458,7 @@ def _unnamed_differences(left, right):
 
 @lru_cache(maxsize=4096)
 def _issued(name):
-    if name == _TRANSACTION_CODE:
+    if name in (_TRANSACTION_CODE, WRITTEN_CLOCK):
         return True
     return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
 
@@ -1574,7 +1577,9 @@ def _same_number(name, left, right):
 
 @lru_cache(maxsize=4096)
 def number_role(name):
-    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47)."""
+    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47); ``clock`` for the clock."""
+    if name == WRITTEN_CLOCK:
+        return CLOCK
     if _PARENT_NUMBER.search(name):
         return PARENT
     if _RELATED_NUMBER.search(name):
@@ -1590,7 +1595,8 @@ def key_role(key):
 
 def _inherited(readings, reading):
     """The role a generic number takes: that of the specific columns stating it, else the record's own."""
-    roles = {number_role(name) for name, value in readings.items() if name not in _GENERIC_NUMBER and value == reading}
+    roles = {number_role(name) for name, value in readings.items()
+             if name not in _GENERIC_NUMBER and name != WRITTEN_CLOCK and value == reading}
     return roles.pop() if len(roles) == 1 else OWN
 
 
@@ -1635,7 +1641,7 @@ def trade_role(trade_no, numbers, heading=None):
         return None
     reading = _number_reading(trade_no)
     roles = {key_role(key) for key, value in numbers.items()
-             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER}
+             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER and key != WRITTEN_CLOCK}
     if len(roles) == 1:
         return roles.pop()
     if heading and heading not in _GENERIC_NUMBER and _issued(heading):
@@ -1660,6 +1666,12 @@ def _row_ordinals(cells):
     return {name: _number_reading(text) for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
 
 
+def _compared(left, right):
+    """The headings of either row; the clock only where both write one, as a table without clocks says nothing of it."""
+    names = left.keys() | right.keys()
+    return names if WRITTEN_CLOCK in left and WRITTEN_CLOCK in right else names - {WRITTEN_CLOCK}
+
+
 def vector_relation(left, right):
     """``same``, ``possible`` or ``distinct`` for two rows' issued numbers (B1, ruling 2026-12-03).
 
@@ -1675,7 +1687,7 @@ def vector_relation(left, right):
     two postings; all ``same`` make them one; anything else is ``possible``.
     """
     found = "same"
-    for name in left.keys() | right.keys():
+    for name in _compared(left, right):
         if name not in left or name not in right:
             found = "possible"
             continue
@@ -2011,10 +2023,11 @@ def _shared_relation(left, right):
     side names says nothing about the other."""
     if left is None or right is None:
         return "possible"
-    shared = left.keys() & right.keys()
+    names = _compared(left, right)
+    shared = left.keys() & right.keys() & names
     if not shared:
         # Neither states a number: the same reading, as two rows missing one heading.
-        return "same" if not left and not right else "possible"
+        return "same" if not names else "possible"
     relations = {_reading_relation(left[name], right[name]) for name in shared}
     return "distinct" if "distinct" in relations else "same" if relations == {"same"} else "possible"
 
@@ -2475,6 +2488,38 @@ def pending_kind(profile):
     return None
 
 
+_CLOCK_NOTE = re.compile(r"原表的(?:时刻)?「(.+?)」")
+
+
+def _written_clock(details):
+    """The clock a row writes that its time does not use (``structure_notes["clock"]``): one to the second as a number,
+    one nobody can read, or to the minute, as a text, which may be any other; "" for none."""
+    notes = details.get(table.table_structure_reading.DETAIL_FIELD)
+    notes = json.loads(notes) if isinstance(notes, str) else notes
+    if not (match := _CLOCK_NOTE.match((notes or {}).get("clock") or "")):
+        return ""
+    text = table._plain_stamp(match[1])
+    clock = None if "认不出" in notes["clock"] else (stamp.time() if (stamp := table._time(text)) else table.table_financial.clock(text))
+    return f"{clock:%H:%M:%S}" if clock is not None and (clock.second or text.count(":") > 1) else f"时刻 {match[1]}"
+
+
+def _written_clocks(plan):
+    """``{(member, row): clock}`` of ``_written_clock`` for the counted rows of this upload."""
+    return {(record["member_path"], int(record["source_row"])): clock for record in plan["records"]
+            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record["details"]))}
+
+
+def _with_clocks(clocks, found):
+    """Original rows of this upload with ``WRITTEN_CLOCK`` as one more cell where the row writes such a clock."""
+    for place in clocks.keys() & found.keys():
+        original = found[place]
+        if original and original[2] is not None and WRITTEN_CLOCK not in original[2][0]:
+            headings, literals = original[2]
+            blank = (None,) * (len(headings) - len(literals))
+            found[place] = (*original[:2], ((*headings, WRITTEN_CLOCK), (*literals, *blank, clocks[place])), *original[3:])
+    return found
+
+
 def _capture_numbers(plan, session, snapshot, decoded=None):
     """Read the number cells of every row of a folding table once (M5).
 
@@ -2484,8 +2529,11 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     (``record_number_cells``) and its package.
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
+    clocks = _written_clocks(plan)
+    dated = {path for path, _number in clocks}
     wanted_members = {path for path, d in docs.items()
                       if len(d.get("header_rows") or ()) > 1 or may_hold_unnamed(d.get("columns") or ())
+                      or path in dated
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -2506,7 +2554,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     read, counted = {}, Counter()
 
     def take(found):
-        for (path, number), original in found.items():
+        for (path, number), original in _with_clocks(clocks, found).items():
             # Named cells and the cells no heading names (H-b): a row with text
             # under a blank or repeated heading is read too, its member complete.
             named = _named_cells(original, frozenset(roles.get((path, original[0]), ())))
@@ -3389,6 +3437,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan))
+    _with_clocks(_written_clocks(plan), actual)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = {}
