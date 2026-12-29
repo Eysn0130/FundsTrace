@@ -58,22 +58,28 @@ document.forms[0].submit();</script>`;
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="40"><style>${twice('svg', 'style', url => `@import url("${url}");`)}</style>
 <rect width="80" height="40" fill="#175CD3"/>${twice('svg', 'element', url => `<image xlink:href="${url}" width="9" height="9"/>`)}<script>fetch("${local}/svg/script")</script></svg>`;
 let app;
+const start = (...more) => electron.launch({args: [desktop, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance', ...more,
+  '--proxy-server=' + local, '--host-resolver-rules=MAP * 203.0.113.10, EXCLUDE 127.0.0.1, EXCLUDE localhost'], env,
+  executablePath: process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop, 'package.json'))('electron')});
+const canvas = () => until(() => app.context().pages().find(p => /case_id=/.test(p.url())), 'canvas missing');
+const quiet = async (what, ms = 1500) => { await delay(ms); assert.deepEqual(seen, [], what + ' reached outside'); };
 try {
-  // French: where Windows has no spelling of its own for the language, Chromium fetches a dictionary by itself.
-  app = await electron.launch({args: [desktop, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance', '--lang=fr',
-    '--proxy-server=' + local, '--host-resolver-rules=MAP * 203.0.113.10, EXCLUDE 127.0.0.1, EXCLUDE localhost'], env,
-    executablePath: process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop, 'package.json'))('electron')});
+  // 0. The start alone. Chromium fetches a spelling dictionary by itself where Windows has no spelling of its own for
+  // the app's language, so this start is in French, which the build machine lacks.
+  app = await start('--lang=fr');
+  await canvas();
+  await quiet('the start', 5000);
+  await app.close();
+
+  app = await start();
   await app.evaluate(({shell}) => { globalThis.ftExternal = []; shell.openExternal = async url => { globalThis.ftExternal.push(url); }; });
   const opened = () => app.evaluate(() => globalThis.ftExternal);
-  const page = await until(() => app.context().pages().find(p => /case_id=/.test(p.url())), 'canvas missing');
+  const page = await canvas();
   await page.waitForFunction(() => window.FundsAgentPanel?.toggle);
   await page.evaluate(() => { if (document.getElementById('agentPreviewDock').hidden) window.FundsAgentPanel.toggle(); });
   const chat = await until(() => page.frames().find(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url())), 'conversation missing');
   await chat.waitForFunction(() => Boolean(window.FundsHarnessEmbed), null, {timeout: 45000});
   const question = page.locator('dialog.feedback-confirm[open]');
-  const quiet = async (what, ms = 1500) => { await delay(ms); assert.deepEqual(seen, [], what + ' reached outside'); };
-
-  await quiet('the start');
 
   // 1. An answer: the case's own picture shows, an outside one shows its address.
   const work = await caseWorkspace(app);
