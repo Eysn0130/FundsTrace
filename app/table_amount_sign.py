@@ -160,7 +160,7 @@ QUESTION = "amount_sign_question"
 # What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
 OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
-DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question its direction hangs on too
+DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question decides its direction or its account too
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
@@ -5694,6 +5694,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 outcomes[key] = (*outcomes[key][:2], BOOK_BASIS, *(*outcomes[key][3:5], False, None)[:2], owed_tables.OWN_CONVENTION)
     for reason, rows, moved in waits:
         rows = [fact for fact in rows if (fact["path"], fact["row"]) not in paired]
+        # A card whose own classes prove its debt is read so already (_owed_by_kind): what counts stands against its balance.
+        if reason == owed_tables.WAITS[owed_tables.CARD] and owed_tables.classed(rows, moved):
+            read = {fact["row"]: ((fallback if watched(fact) else final).get((fact["path"], fact["row"])) or ("",))[:2] for fact in rows}
+            ways = {way == ("out" if moved[row] > 0 else "in") for row, (state, *way) in read.items() if state == "direction" and moved.get(row) for way in way}
+            if ways == {True}:
+                continue
         ways, owes = owed_tables.follow(rows, moved, answers or {})
         # The first row that nothing else holds back asks.
         first = next((fact for fact in sorted(rows, key=lambda fact: fact["row"]) if fact.get("countable") and fact["sign"] != "0"), None)

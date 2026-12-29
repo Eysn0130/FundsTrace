@@ -16,7 +16,7 @@ import json
 
 import pytest
 
-from app import table_import
+from app import owed_tables, table_import
 from test_table_structure_reading import lines
 
 CARD, SHOP = "6222000000001111", "合成商户"
@@ -95,10 +95,26 @@ def test_a_card_whose_purchases_raise_the_balance_owes_it(signed):
     assert read([*BILL, "余额"], rows) == paid
     # One or two such rows turn no book, and it is not read as a deposit either.
     assert {row[1] for row in read([*BILL, "余额"], rows[:3])} == {"direction"}
-    # Named a deposit, the balances stand, and the rows whose class denies them ask.
+    # Named a deposit, its classes and its title deny each other: nothing is read, and one question stands for the table.
     raw = "\n".join(("账户类型：借记卡", ",".join([*BILL, "余额"]), *map(",".join, rows), "")).encode()
     plan = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
-    assert [flow["payee_account"] for flow in plan["rows"] if str(flow["amount"]) == "50.00"] == [CARD]
+    asked = {json.loads(item["details"]["amount_sign_question"])["reason"] for item in plan["records"] if item["source_row"] > 2}
+    assert not plan["rows"] and asked == {owed_tables.REASONS[owed_tables.WAITS[owed_tables.CARD]]}
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_only_a_repayment_among_the_classes_tells_a_debt_from_a_shops_sales(signed):
+    """Sales raise a shop's balance and its refunds lower it, as purchases and refunds move a card's debt."""
+    def table(back, head=BILL):
+        left, rows = 1000, []
+        for row, (kind, moved) in zip(bill(*[("",)] * 7), (("消费", 100), ("消费", 51), (back, -32), ("消费", 43), ("消费", 24), (back, -15), ("消费", 31))):
+            left += moved
+            rows.append([*row[:4], kind, f"{moved if signed else abs(moved)}.00", f"{left}.00"])
+        return read([*head, "余额"], rows)
+    ways = [row[0] for row in table("还款")]
+    assert ways == ["out", "out", "in", "out", "out", "in", "out"]
+    for found in (table("退货"), table("还款", [*BILL[:4], "摘要", BILL[5]])):
+        assert {row[1] for row in found} == {"direction"} and {len(row) for row in found} == {2}
 
 
 def test_a_card_whose_purchases_lower_the_balance_holds_it():
@@ -286,7 +302,11 @@ def test_a_balance_that_denies_a_minus_is_never_read_against_it():
     odd = [("转账", 216), ("转账", -259), ("消费", 121), ("消费", 250), ("退款", -20), ("转账", 91)]
     found = read(head, turned(odd))
     assert right(found, odd) == [0]
-    assert [row[-1] for row in found] == ["direction", None, "direction", "direction", "direction", None]
+    # The balance alone gives the second row its way and nothing says that it is money held, so the first that counts asks as well.
+    assert [row[-1] for row in found] == ["direction", "direction", "direction", "direction", "direction", None]
+    raw = "储蓄存款账户,,,,,\n".encode() + lines(head, *turned(odd))
+    named = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)["records"]
+    assert [item["source_row"] for item in named if item["disposition"] == "accepted" and "amount_sign_question" not in item["details"]] == [4, 8]
 
 
 def test_one_odd_class_never_turns_a_card_whose_other_rows_all_owe():
