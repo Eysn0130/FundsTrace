@@ -485,7 +485,6 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
     case = int(make_case())
     with monkeypatch.context() as older:
         older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
-        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}
         older.setattr(table_import, "_money", lambda value, *rest: read_as.get(str(value)) or former(value, *rest))
@@ -499,8 +498,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
         assert len(after["flows"]) == 4 and after["flows"] != before["flows"] and not state["needs_review"]
     else:
         assert after["flows"] == before["flows"] and after["flow_sources"] == before["flow_sources"]
-        # A unit between the payments now holds every row: nothing of the new reading counts, and the user is asked for it.
-        assert [item["reason"] for item in state["needs_review"]] == ["reread_needs_review" if form == "unit" else "reread_loses_payments"]
+        assert [item["reason"] for item in state["needs_review"]] == ["reread_loses_payments"]
 
 
 @pytest.mark.parametrize("balance", ["runs", "own", "breaks", "none"])
@@ -531,132 +529,3 @@ def test_a_currency_named_between_two_parts_is_never_lost(lines, gap, again):
     table = [HEAD, *ledger(OWN), *([[""] * 7] if gap else []), *(line.split(",") for line in lines), *([HEAD] if again else []), *ledger(OWN, year=2025)]
     plan = table_import.parse(io.BytesIO("\n".join(map(",".join, table)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
-
-
-@pytest.mark.parametrize("cell", ["六百", "三万", "USD", "美元", "万元", ""])
-def test_a_payment_whose_amount_is_in_words_waits_alone(cell):
-    """It has its own time: a word in its amount is no unit of the rows below it."""
-    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
-    lines[2] = [*lines[2][:at], cell, *lines[2][at + 1:]]
-    assert len(read(HEAD, *lines)[0]) == len(lines) - 1
-
-
-@pytest.mark.parametrize("unit", ["万元", "美元", "USD"])
-def test_a_unit_on_a_line_without_a_payment_still_makes_the_rows_below_wait(unit):
-    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
-    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == (0 if unit == "万元" else 3)  # 万元 may speak for the whole table
-
-
-@pytest.mark.parametrize("line, goes_on", [
-    (["户名", "账号", "开户行", "币种"], True), (["账号", OWN, "户名", "虚构甲", "币种", ""], True), (["本页小计", "收入", "5.00", "支出", "10.00"], True),
-    (["本页小计", "收入", "5.00", "单位", "万元"], False)])
-def test_a_block_s_title_without_values_and_a_plain_sum_hold_nothing(line, goes_on):
-    """Without a balance that runs on across the line. Each payment names its own account;
-    another unit is asked about."""
-    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "余额" in name)
-    lines = [[*row[:at], "", *row[at + 1:]] for row in lines]
-    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 0)
-
-
-SIGNED = ["账号", "交易时间", "交易金额", "对方账号", "对方户名", "摘要"]
-
-
-def signed():
-    return [[row[0], row[1], ("" if row[3] == "进" else "-") + row[2], row[4], row[5], ""] for row in ledger(OWN)]
-
-
-@pytest.mark.parametrize("before", [[], [[""] * 6], [["合计", "", "3553.58", "", "", ""]]])
-@pytest.mark.parametrize("title", [["账号", "开户日期", "余额", "户名", "状态", ""], ["账号", "销户日期", "可用余额", "户名", "状态", ""], ["账号", "开户日期", "账户余额", "户名", "币种", ""]])
-def test_an_overview_of_accounts_below_the_payments_counts_no_balance(title, before):
-    overview = [[OWN, "2019-05-06", "5000.00", "虚构甲", "正常", ""], [LATER, "2020-01-02", "70000.00", "虚构甲", "正常", ""]]
-    counted, waits = read(SIGNED, *signed(), *before, title, *overview)
-    assert [amount for _, amount in counted] == [amount for amount, _ in MOVES] and len(waits) >= 2
-
-
-@pytest.mark.parametrize("line", [["", "2024-03-31", "单位", "万元", "", "", ""], ["", "2024-03-31", "第1页", "万元", "", "", ""], ["", "2024-03-31", "人民币", "万元", "", "", ""],
-                                  ["", "2024-03-31", "", "", "", "单位", "万元"], [f"账号：{OWN}", "", "", "", "客户号10000001", "", "单位：万元"],
-                                  ["查询日期20240331", "", "", "", "起止20240101-20240331", "", "单位：万元"], ["账号", LATER, "户名", "虚构乙", "币种", "万元", ""],
-                                  ["账号", LATER, "户名", "虚构乙", "币种", "千元", ""]])
-def test_a_page_head_or_a_block_with_a_unit_is_no_payment(line):
-    rows = ledger(OWN)
-    # 单位：万元 in one cell may speak for the whole table: then the rows above it wait too.
-    assert read(HEAD, *rows[:3], line, *rows[3:])[0] in ([], worth(OWN)[:3])
-    assert read(HEAD, line, *rows)[0] == []
-
-
-@pytest.mark.parametrize("name", ["入账状态", "其他附注", "某某"])
-def test_a_heading_printed_again_with_another_word_for_the_status_goes_on(name):
-    head, rows = [*HEAD[:6], "交易状态"], [[*row[:6], ""] for row in ledger(OWN)]
-    assert read(head, *rows[:3], [*HEAD[:6], name], *rows[3:])[0] == worth(OWN)
-
-
-@pytest.mark.parametrize("place", [0, 1, 2, 3])
-def test_a_heading_printed_again_without_its_word_for_the_money_holds_the_rows(place):
-    again = [*HEAD[:place], "某某", *HEAD[place + 1:]]
-    rows = ledger(OWN)
-    assert read(HEAD, *rows[:3], again, *rows[3:])[0] == worth(OWN)[:3]
-
-
-def test_one_movement_of_one_account_says_nothing_of_the_rows_of_others():
-    """Money in and out in two columns, many accounts of two rows each: only an account's own rows speak against it."""
-    head = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "余额"]
-    row = lambda at, own, into, out, left: [f"2024-03-05 09:{at:02d}:00", f"62009900000001{own:05d}", "6000990000000000011", into, out, left]
-    first = [row(own, own, "100.00", "", "1000.00") for own in range(5)]
-    turned = [row(20 + own, own, "", f"{own + 10}.00", f"{1010 + own}.00") for own in range(1, 5)]
-    assert len(read(head, *first, row(10, 0, "5.00", "", "1005.00"), *turned)[0]) == 10
-
-
-@pytest.mark.parametrize("place", [1, 2, 3, 4])
-def test_a_heading_printed_again_without_its_word_for_the_payer_or_payee_holds_the_rows(place):
-    head = ["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"]
-    rows = [[f"2024-03-{day:02d} 09:12:33", OWN, "虚构甲", f"60009900000000{day:05d}", f"虚构{day}", f"{day}.50"] for day in range(1, 9)]
-    counted = read(head, *rows)[0]
-    assert len(counted) == 8 and read(head, *rows[:3], head, *rows[3:])[0] == counted
-    assert read(head, *rows[:3], [*head[:place], "某某", *head[place + 1:]], *rows[3:])[0] == counted[:3]
-
-
-@pytest.mark.parametrize("name", ["交易状态", "入账状态", "处理结果"])
-@pytest.mark.parametrize("word", ["撤销", "已冲正", "处理中"])
-def test_a_heading_printed_again_without_its_word_for_the_status_holds_a_new_word_there(name, word):
-    head, rows = [*HEAD[:6], name], [[*row[:6], "成功"] for row in ledger(OWN)]
-    again = [*HEAD[:6], "某某"]
-    assert read(head, *rows[:3], again, *rows[3:])[0] == worth(OWN)
-    odd, blank = [*rows[5][:6], word], [*rows[4][:6], ""]
-    assert read(head, *rows[:3], again, rows[3], blank, odd, *rows[6:])[0] == worth(OWN)[:5] + worth(OWN)[6:]
-    # A word that stands above on a payment which did not count is no proof either; a third heading changes nothing.
-    held = [*rows[1][:6], word]
-    below = read(head, rows[0], held, rows[2], again, rows[3], rows[4], again, odd, *rows[6:])[0]
-    assert below[-len(worth(OWN)[6:]):] == worth(OWN)[6:] and len(below) - len(read(head, rows[0], held, rows[2])[0]) == len(worth(OWN)) - 4
-
-
-def test_a_block_that_states_the_second_account_in_full_starts_its_rows():
-    head = [name for name in HEAD if name != "本方账号"]
-    bare = lambda own: [[cell for name, cell in zip(HEAD, row) if name != "本方账号"] for row in ledger(own)]
-    for rest in (("户名", "虚构甲"), ("户名", "虚构甲", "币种", "人民币"), ("户名", "虚构甲", "账户类型", "活期")):
-        found = read(["账号", OWN, *rest], head, *bare(OWN), ["账号", LATER, *rest], *bare(LATER))[0]
-        assert len(found) == 2 * len(ledger(OWN)), rest
-    # A unit in the block is not passed over: it may speak for the whole table, so all rows ask.
-    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == 0
-
-
-@pytest.mark.parametrize("figure,clock", [("090000", "09:00:00"), ("90000", "09:00:00"), ("000000", "00:00:00"), ("990000", "00:00:00")])
-def test_one_clock_on_every_day_is_the_time_its_heading_names(figure, clock):
-    head = ["账号", "交易日期", "交易时间", *HEAD[2:]]
-    raw = "\n".join(",".join(line) for line in [head, *([row[0], row[1][:10], figure, *row[2:]] for row in ledger(OWN))]).encode()
-    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
-    assert [str(row["trade_time"]) for row in plan["rows"]] == [f"2024-03-{at + 5:02d} {clock}" for at in range(8)]
-
-
-def test_an_order_amount_beside_a_zero_lets_the_zero_pass_unless_the_balance_moves():
-    rows = ledger(OWN)
-    nought = [OWN, "2024-03-07 12:00:00", "0.00", "出", "", "", rows[2][-1], "12.00"]
-    head = [*HEAD, "订单金额"]
-    assert read(head, *rows_with(rows[:3]), nought, *rows_with(rows[3:])) == (worth(OWN), {})
-    # The balance of the row itself falls by the sum of the order: the zero is no zero.
-    moved = [[*row[:6], f"{Decimal(row[6]) - 12:.2f}"] for row in rows[3:]]
-    found = read(head, *rows_with(rows[:3]), [*nought[:6], f"{Decimal(rows[2][-1]) - 12:.2f}", "12.00"], *rows_with(moved))
-    assert found[0] == worth(OWN) and list(found[1]) == [5]
-
-
-def rows_with(rows):
-    return [[*row, ""] for row in rows]

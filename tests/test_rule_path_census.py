@@ -90,15 +90,15 @@ def test_a_real_table_with_an_unknown_heading_is_opened_and_asked_with_its_truth
     for number, path in enumerate((book, tmp_path / "合成三.xlsx", packed), 1):
         census.look(found, client, number, path, rename=True)
     renamed = found.report()["renamed"]
-    # 金额不再单凭余额认定，照题作答并由余额旁证（2026-12-28 裁决）；日期照题作答，由流水号里写着的同一天旁证。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
-    assert renamed["amount"] == {"tables": 2, "not_reworded": 1, "opened": 2, "read_by_rule": 0, "true_asked": 2, "true_proved": 2}
+    # 金额由余额逐行接上的规则认出，不必问；日期照题作答，由流水号里写着的同一天旁证。压缩包不改写。日期与时刻分成两列的，日期列仍是唯一的一列。
+    assert renamed["amount"] == {"tables": 2, "not_reworded": 1, "opened": 2, "read_by_rule": 2}
     assert (renamed["trade_time"]["read_by_rule"], renamed["trade_time"]["true_proved"]) == (0, 2)
-    assert {row["truth"] for row in found.truth.values()} == {"amount", "trade_time"}
+    assert {row["truth"] for row in found.truth.values()} == {"trade_time"}
     assert {row["id"] for row in found.unfamiliar} == found.truth.keys()
     votes = {row["id"]: {"choice": found.truth[row["id"]]["truth"], "confidence": .9} for row in found.unfamiliar}
     review = {key: {"verdict": vote, "lead": 3.0} for key, vote in votes.items()}
     counted = census.judged(found.unfamiliar, [votes, votes, review], found.truth)
-    assert counted["three_agree_sure:written_right"] == 4 and "three_agree_sure:written_wrong" not in counted
+    assert counted["three_agree_sure:written_right"] == 2 and "three_agree_sure:written_wrong" not in counted
 
 
 def test_why_a_real_column_was_missed_and_a_file_was_not_read_is_told_in_codes(client, tmp_path):

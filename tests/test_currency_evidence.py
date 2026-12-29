@@ -681,7 +681,7 @@ def test_a_ready_saved_under_interpretation_5_asks_for_a_new_preview(client, dat
     assert client.post(f"{base}/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done" and job["result"]["ok"] == 1
     assert funds(client, cid)[1][0]["currency"] == ""
 

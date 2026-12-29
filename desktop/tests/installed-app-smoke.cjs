@@ -994,11 +994,6 @@ async function restorePresentationPreferences(snapshot) {
     preferencesWrittenOnlyByInstalledClient:true, preferencesRestoredByHelper:false };
   await fs.writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx' }); reportOwned = true;
   if (config.updateFixture) updateFixture = await check('isolatedUpdateHttpsFixture', () => createUpdateFixture(config.updateFixture));
-  if (config.productionUpdate) {
-    // Before publication the prior release takes the candidate from the private fixture instead of the official feed.
-    const { privateFeed, version } = JSON.parse((await fs.readFile(config.productionUpdate, 'utf8')).replace(/^\uFEFF/, ''));
-    if (privateFeed) updateFixture = await check('isolatedUpdateHttpsFixture', () => createUpdateFixture(privateFeed, version));
-  }
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     !/^(FUND_|FUNDS_TRACE_|ELECTRON_|NODE_OPTIONS$)/i.test(name)));
   const executable = path.join(config.installRoot, 'FundsTrace.exe');

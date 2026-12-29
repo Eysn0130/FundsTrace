@@ -184,10 +184,6 @@ def _exchange(held, rows, gaps):
         gap = every[at].index in gaps
         parted = gap or every[at].own != every[at - 1].own
         sense = two_sided and _turned(senses[max(at - _NEAR, 0):at])
-        if sense and sum(map(bool, senses[max(at - _NEAR, 0):at])) == 1:
-            # One movement speaks for its own account alone, not for the rows of others.
-            told_by = next(every[place].own for place in range(at - 1, -1, -1) if senses[place])
-            sense = sense if any(row.own == told_by for row in every[at:at + 2 + _SURE]) else 0
         if follows[at + 1:at + 1 + _LOST] == [False] * _LOST and at >= latest and elsewhere(at) and _nearly_all(
                 [step for step in follows[max(at - _NEAR, 0):at] if step is not None]):
             return at - first + bool(follows[at])

@@ -59,7 +59,7 @@ class Books:
         deadline = time.monotonic() + 60
         while (job := self.client.get(base).json())["stage"] not in {"done", "error"}:
             assert time.monotonic() < deadline, "导入未在 60 秒内结束"
-            time.sleep(.05)
+            time.sleep(0.01)
         assert job["stage"] == "done", job
         return job["result"]["batch_id"]
 

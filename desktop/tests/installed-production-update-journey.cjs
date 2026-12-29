@@ -1,6 +1,5 @@
 'use strict';
-// This journey uses the installed application's unchanged public updater, against the official feed or, before a
-// version is published, against the private HTTPS fixture (privateFeed) that stands in for the same fixed addresses.
+// This journey uses the installed application's unchanged public updater.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -46,9 +45,7 @@ async function runInstalledProductionUpdateJourney({ configFile, primary, evalua
     for (const [key, expected] of Object.entries(value.preferences)) {
       assert.match(key, /^fund_[a-z_]+$/); assert.equal(typeof expected, 'string');
     }
-    assert.ok(['undefined', 'string'].includes(typeof value.privateFeed));
-    assert.equal(primary.child.spawnargs.some(argument => /^--host-resolver-rules(?:=|$)/.test(argument)), !!value.privateFeed);
-    assert.ok(!primary.child.spawnargs.some(argument => /^--(?:ignore-certificate-errors(?:-spki-list)?|allow-insecure-localhost)(?:=|$)/.test(argument)));
+    assert.ok(!primary.child.spawnargs.some(argument => /^--(?:host-resolver-rules|ignore-certificate-errors(?:-spki-list)?|allow-insecure-localhost)(?:=|$)/.test(argument)));
     return value;
   });
   const filename = `FundsTrace-${config.version}-windows-x64-unsigned.exe`;
@@ -160,7 +157,7 @@ async function runInstalledProductionUpdateJourney({ configFile, primary, evalua
     installerSha256: config.installerSha256, installerSha512: config.installerSha512,
     installerBytes: config.installerBytes, downloadMs, downloadAttempts, downloadProgressObserved, maxObservedPercent,
     cacheInitiallyEmpty: true, downloadedInstallerIntegrityVerified: true,
-    productionFeed: !config.privateFeed, privateFixtureOnly: !!config.privateFeed, productionFeedModified: false, tlsVerificationDisabled: false };
+    productionFeed: true, privateFixtureOnly: false, productionFeedModified: false, tlsVerificationDisabled: false };
 }
 
 module.exports = { runInstalledProductionUpdateJourney };

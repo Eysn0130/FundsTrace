@@ -115,13 +115,6 @@ jobs:
           uv venv --python 3.11
           uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
           uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements-ci.lock
-      - name: Install the faster memory allocator
-        # Speed only: without it the tests run as before.
-        run: |
-          sudo apt-get install -y --no-install-recommends libjemalloc2 \
-            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc2; } || true
-          library=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
-          if [ -f "$library" ]; then echo "CI_ALLOCATOR=$library" >> "$GITHUB_ENV"; else echo "::notice::No jemalloc"; fi
       - name: Run synthetic Python and G6 regressions
         # Each synthetic case can create a database. Keep failed cases for diagnosis.
         env:
@@ -173,13 +166,6 @@ jobs:
           uv venv --python 3.11
           uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
           uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements-ci.lock
-      - name: Install the faster memory allocator
-        # Speed only: without it the tests run as before.
-        run: |
-          sudo apt-get install -y --no-install-recommends libjemalloc2 \
-            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc2; } || true
-          library=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
-          if [ -f "$library" ]; then echo "CI_ALLOCATOR=$library" >> "$GITHUB_ENV"; else echo "::notice::No jemalloc"; fi
       - name: Check generated API and pinned G6
         if: matrix.part == 1
         run: |
@@ -194,9 +180,16 @@ jobs:
         run: |
           python scripts/ci.py affected --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/tests"
           cat "$RUNNER_TEMP/tests"
-          # The files named here run whole, and a few tests of every other file.
-          .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
-            --durations=20 --ci-workers 3 --ci-shard "$PART" --ci-shards "$PARTS" --ci-whole "$RUNNER_TEMP/tests"
+          mapfile -t tests < <(grep . "$RUNNER_TEMP/tests" || true)
+          if [ "${#tests[@]}" -gt 0 ]; then
+            code=0
+            .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
+              --durations=20 --ci-workers 3 --ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}" || code=$?
+            # 5: fewer tests than machines left this one none. The first machine always has one.
+            if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
+          else
+            echo "::notice title=No tests selected::No test file matches this change by name; only the API contract and the pinned G6 were checked."
+          fi
 
   # A library made by the prior release, opened by this code: every fact must read the same.
   # Needs no installer, so it runs with and without the full regressions.

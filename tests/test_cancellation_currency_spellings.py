@@ -44,7 +44,7 @@ def _committed_round_trip(client, cid, view):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200, package.text

@@ -1833,7 +1833,7 @@ def reversal_counts(case_id):
 
 
 _QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
-                      "party": "对方账号", "unit": "金额单位"}
+                      "party": "对方账号"}
 
 
 def _subject(field):

@@ -9,7 +9,7 @@ function bindInstalledReport(report) {
   try { value = JSON.parse(raw); } catch { throw invalid(); }
   const fields = {
     testRun: /^[1-9][0-9]*$/, testAttempt: /^[1-9][0-9]*$/, testCommit: /^[0-9a-f]{40}$/,
-    accountRole: /^(main|standard-user|fresh-standard-user|update-user)$/, targetSha256: /^[0-9a-f]{64}$/,
+    accountRole: /^(main|standard-user|fresh-standard-user)$/, targetSha256: /^[0-9a-f]{64}$/,
   };
   if (!value || Object.keys(value).length !== Object.keys(fields).length
       || !Object.entries(fields).every(([key, pattern]) => typeof value[key] === 'string' && pattern.test(value[key]))) {

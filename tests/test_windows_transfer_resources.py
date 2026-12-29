@@ -231,8 +231,7 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     for key, name in CANDIDATE_REPORTS.items():
         original[key] = transfer.digest(base / EVIDENCE_FILES[name])
     return {"standard-user-compatibility.zip": ("standard-user", set(standard)),
-            "fresh-user-compatibility.zip": ("fresh-standard-user", set(fresh)),
-            "update-user-compatibility.zip": ("update-user", {file.name for file in (base / "update-user").iterdir()})}
+            "fresh-user-compatibility.zip": ("fresh-standard-user", set(fresh))}
 
 
 @pytest.mark.parametrize("account", ["", "standard-user", "fresh-standard-user"])
@@ -400,8 +399,7 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
     assert stored[prefix + "windows-candidate.sha256"] == (base / "windows-candidate.sha256").read_bytes()
     for name, (account, members) in archives.items():
         with zipfile.ZipFile(io.BytesIO(stored[prefix + name])) as archive:
-            expected_count = (17 if account == "update-user" else
-                              11 if fault == "without-update" and account == "standard-user" else 13)
+            expected_count = 11 if fault == "without-update" and account == "standard-user" else 13
             assert set(archive.namelist()) == members and len(members) == expected_count
             for member in members:
                 assert archive.read(member) == (base / account / member).read_bytes()

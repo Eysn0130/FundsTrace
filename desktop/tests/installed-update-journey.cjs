@@ -16,13 +16,12 @@ async function until(check, ms = 30000) {
   throw new Error('UPDATE_JOURNEY_TIMEOUT');
 }
 
-/** With offered, the server offers that version at once and without the broken downloads (an old release's own update). */
-async function createUpdateFixture(filename, offered) {
+async function createUpdateFixture(filename) {
   assert.equal(process.platform, 'win32'); assert.equal(process.env.GITHUB_ACTIONS, 'true');
   const config = JSON.parse(await fsp.readFile(filename, 'utf8'));
   const current = require('../package.json').version;
   const parts = current.split('.').map(Number);
-  assert.equal(config.version, offered || `${parts[0]}.${parts[1]}.${parts[2] + 1}`);
+  assert.equal(config.version, `${parts[0]}.${parts[1]}.${parts[2] + 1}`);
   for (const key of ['installer', 'pfx']) assert.ok(path.isAbsolute(config[key]));
   assert.match(config.passphrase, /^[A-Za-z0-9+/=]{24,200}$/);
   const bytes = await fsp.readFile(config.installer);
@@ -34,7 +33,7 @@ async function createUpdateFixture(filename, offered) {
   const url = `https://download.analytix.top${installerPath}`;
   const metadata = { schemaVersion: 1, product: 'com.eysn.fundstrace', version: config.version,
     files: [{ url, sha512, size }], path: url, sha512, releaseDate: new Date().toISOString() };
-  let mode = offered ? 'good' : 'truncate', manifestGate;
+  let mode = 'truncate', manifestGate;
   const requests = { manifest: 0, truncate: 0, corrupt: 0, valid: 0, rejected: 0, tlsFailures: 0,
     transferredBytes: 0, corruptCompleted: 0, validCompleted: 0 };
   const server = https.createServer({ pfx: await fsp.readFile(config.pfx), passphrase: config.passphrase }, async (req, res) => {

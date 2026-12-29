@@ -77,8 +77,7 @@ from .services.import_posting_overlap import vector_relation
 # (``_one_number_written_two_ways``).
 # v24 (the same day): their digits tell which two cells may write one number, not a list of spellings (``account_keys.one_by_writing``).
 # v25 (the same day): two files that print one payment at different times, up to a day apart (``near_times``).
-# v26 (the same day): a row that takes a payment back is no late print of that payment (``near_times``).
-POLICY = "same-side-pending-v26"
+POLICY = "same-side-pending-v25"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"

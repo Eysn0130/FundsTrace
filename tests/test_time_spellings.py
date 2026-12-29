@@ -43,7 +43,7 @@ def _commit(client, cid, view):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     return job
 
 

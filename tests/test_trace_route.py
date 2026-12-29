@@ -1264,16 +1264,7 @@ def test_split_columns_require_the_same_source_and_complete_window(client, make_
                       for line in raw.splitlines())
     elif problem == "zone":
         raw = "".join(f"{line},{'时区' if not n else '+08:00'}\n" for n, line in enumerate(raw.splitlines()))
-    if problem == "missing":
-        # Without 支出金额 the payments out have no amount: the file waits for the user (ruling of 2026-12-28).
-        from test_automatic_table_import import preview
-        from test_folder_evidence import complete
-        view = preview(client, cid, raw.encode(), "split.csv")
-        assert view["automatic"] is False
-        job = complete(client, cid, view, ready=True)
-        assert (job["stage"], job["result"]["ok"]) == ("done", 1)
-    else:
-        job = imported(client, cid, raw.encode(), "split.csv")
+    job = imported(client, cid, raw.encode(), "split.csv")
     if problem == "moved":
         path = db.DATA_DIR / "uploads" / (job["result"]["source_id"] + ".csv")
         path.write_bytes(raw.replace("收入金额(分),支出金额(分)", "支出金额(分),收入金额(分)").encode())

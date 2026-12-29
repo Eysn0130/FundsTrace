@@ -143,7 +143,7 @@ def lifecycle_identity(run, attempt, commit, sha256):
 
 def lifecycle_reader(read, identity, role):
     """Apply the same check to loose JSON, auxiliary reports and archive members."""
-    require(isinstance(identity, dict) and role in ("main", "standard-user", "fresh-standard-user", "update-user"),
+    require(isinstance(identity, dict) and role in ("main", "standard-user", "fresh-standard-user"),
             "Missing lifecycle execution or account")
     expected = {**identity, "accountRole": role}
 
@@ -873,7 +873,7 @@ def validate_production_download(update):
             "Inconsistent production download progress")
 
 
-def validate_upgrade_checks(installer, app, version, *, private_update, production_update=False, prior_update=False, recovery=None):
+def validate_upgrade_checks(installer, app, version, *, private_update, production_update=False, recovery=None):
     """Verify one already identity-bound account. Only the declared journey may supply update evidence."""
     current = dual_library(version)
     checks = installer.get("checks")
@@ -900,8 +900,7 @@ def validate_upgrade_checks(installer, app, version, *, private_update, producti
         _validate_installed_runtime(installer, app, recovery, private_update)
         _validate_prior_preferences(installer)
         required += ("upgradedRereadSettled", "upgradedDefaultLibraryVerified")
-        # prior_update: the same journey of the prior client, before publication, from the private fixture.
-        if production_update or prior_update:
+        if production_update:
             _passed(checks, ("productionUpdateOfficialFeedConfigured", "productionUpdateAutoRelaunch",
                              "productionUpdateRelaunchClose"))
             _validate_update_close(installer.get("productionUpdateClose"), production=True)
@@ -911,8 +910,7 @@ def validate_upgrade_checks(installer, app, version, *, private_update, producti
         require_true(installer.get(section), required, section)
 
 
-def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_update, production_update=False,
-                             prior_update=False):
+def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_update, production_update=False):
     """Read one account's own reports, whether loose or in its public evidence ZIP."""
     version = baseline["targetVersion"]
     current = dual_library(version)
@@ -937,7 +935,6 @@ def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_
                 and "currentSeededDataChecks" not in installer and "currentDataChecks" not in installer,
                 "Mixed fresh and upgrade evidence")
     validate_upgrade_checks(installer, app, version, private_update=private_update, production_update=production_update,
-                            prior_update=prior_update,
                             recovery=report("native-import-recovery-smoke.json") if current else None)
     if private_update:
         require(app["updateCycle"]["installerSha256"] not in (sha256, baseline["prior"]["sha256"]),

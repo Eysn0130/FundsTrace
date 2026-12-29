@@ -191,9 +191,8 @@ def test_a_currency_of_nobody_in_particular_is_asked_about(line):
         assert _outcome(_table(line, "", **options)) == ([], [asked] * 2)
         # Without a currency column the rows count, in no currency.
         assert _outcome(_table(line, None, **options)) == (["", ""], [asked] * 2)
-    # A currency on the own number's line contradicts a written 人民币, and so does a title (changed on 2026-12-29): a table
-    # that contradicts itself is put to the user. The holder's line says neither whose currency it is nor what the table is.
-    assert _outcome(_table(line, "人民币")) == ((["CNY", "CNY"], []) if line == "账号：O 户名：合成 USD" else ([], [asked] * 2))
+    # A currency on the own number's line contradicts a written 人民币; a title does not.
+    assert _outcome(_table(line, "人民币")) == (([], [asked] * 2) if line == "账号：O 合成 USD" else (["CNY", "CNY"], []))
 
 
 @pytest.mark.parametrize("line", OF_NOTHING)
@@ -387,13 +386,3 @@ def test_a_line_that_may_be_a_remark_does_not_turn_a_dollar_block_to_yuan():
     wrapped = ["", "", "", "", "", "", "币种：人民币"]
     assert _kept(_book(_line("账号：" + OWN + " 美元"), BLOCK_HEAD, *_page(1), wrapped, *_page(3))) == ({"USD"}, 2)
     assert _totals(_line("账号：" + OWN), BLOCK_HEAD, *_page(1), wrapped, *_page(3)) == {"CNY": "16.00"}
-
-
-@pytest.mark.parametrize("again", [False, True])
-@pytest.mark.parametrize("line", ["账户币种：HKD", "账户币种,HKD,开户行,虚构银行,账户状态,正常", "美元", "USD", "HKD账户", "(港币)", ",,,美元", "币种,港币",
-                                  "制表：张三,复核：李四,币种：港币", "单位：美元", "甲,乙,丁,金额(美元),戊,己,庚"])
-def test_no_blank_cell_below_a_line_that_names_a_currency_counts_in_yuan(line, again):
-    """Whatever ends the part above, the rows below it never take the yuan for granted; with the account they take its currency."""
-    lines = [_line("账号：" + OWN), BLOCK_HEAD, *_page(1), _line(*line.split(",")), *([BLOCK_HEAD] if again else []), *_page(3)]
-    assert _totals(*lines) in ({"CNY": "8.00"}, {})
-    assert all(row["trade_time"].day < 3 for row in _book(*lines)["rows"])

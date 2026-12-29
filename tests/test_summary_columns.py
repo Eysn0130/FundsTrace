@@ -51,7 +51,7 @@ def _import(client, cid, rows, *, with_revision):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     return view, job
 
@@ -166,7 +166,7 @@ def test_a_ready_saved_before_the_summary_join_asks_for_a_new_preview(client):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
     assert _summaries(client, cid) == {}
 
@@ -183,7 +183,7 @@ def _commit_text(client, cid, name, text):
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     return job["result"]
 
@@ -292,7 +292,7 @@ def test_both_commit_routes_read_formula_text_cells_and_two_channel_columns_alik
     assert client.post(base + "/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     items = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]
     expected = {"SYN-P1": ("合成用途甲；合成附注甲", "合成网银；合成转账"),

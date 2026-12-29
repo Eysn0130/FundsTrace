@@ -167,8 +167,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
   context = vm.createContext(sandbox);
   for (const name of ['money', 'principal-analysis', 'graph-relations', 'graph-presentation', 'workspace-drafts']) vm.runInContext(source(name), context);
   vm.runInContext(section(app, 'function esc(s)', 'const fmtMoney ='), context);
-  // A property, not a const: a test that runs the whole section later declares the const itself.
-  vm.runInContext(section(app, 'function fmtTime(', '// 操作时间（非交易时间）').replace('const CLOCK_UNPROVED', 'globalThis.CLOCK_UNPROVED'), context);
+  vm.runInContext(app.split('\n').find(line => line.startsWith('function fmtTime(')), context);
   sandbox.window.FundsFacts = context.FundsFacts;
   sandbox.newGraphPresentation = value => sandbox.window.FundsGraphPresentation.create(value); state.presentation = sandbox.newGraphPresentation();
   vm.runInContext(section(app, 'function caseContext()', '/* ---------------- 初始化'), context);

@@ -508,7 +508,7 @@ def _repreview_and_commit(client, cid, view, mapping):
     assert client.post(f"{base}/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     return job["result"]
 
@@ -635,7 +635,7 @@ def _import_all(client, cid, name, blob):
     assert client.post(f"{base}/commit", json=body).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     return job["result"]
 

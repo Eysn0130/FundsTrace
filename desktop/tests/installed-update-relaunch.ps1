@@ -25,17 +25,7 @@ function Test-UpdatedWorkbench([IntPtr]$Window, [int]$OwnerId, [string]$CaseName
     # A failed Host can dismiss the curtain too. Require the live conversation
     # editor, not the panel's draft placeholder or a search box elsewhere.
     $Frame = $Root.FindFirst($Scope, [Windows.Automation.PropertyCondition]::new($Name, '循迹会话'))
-    if ($null -eq $Frame) {
-        # A window too narrow to dock the Agent starts with it folded behind its edge tab (dock.js), and a folded
-        # panel is not in this tree. Open it as the user would, then require the same live editor.
-        $Tab = $Root.FindFirst($Scope, [Windows.Automation.AndCondition]::new(
-            [Windows.Automation.PropertyCondition]::new($Name, '展开 Agent'),
-            [Windows.Automation.PropertyCondition]::new($Type, [Windows.Automation.ControlType]::Button)))
-        $Press = $null
-        if ($null -ne $Tab -and -not $Tab.Current.IsOffscreen -and $Tab.Current.IsEnabled -and
-            $Tab.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$Press)) { $Press.Invoke() }
-        return $false
-    }
+    if ($null -eq $Frame) { return $false }
     $Edit = $Frame.FindFirst($Scope, [Windows.Automation.PropertyCondition]::new($Type, [Windows.Automation.ControlType]::Edit))
     if ($null -eq $Edit -or $Edit.Current.IsOffscreen -or -not $Edit.Current.IsEnabled -or
         -not $Edit.Current.IsKeyboardFocusable) { return $false }

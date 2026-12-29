@@ -15,7 +15,6 @@ import pytest
 
 from app import case_packages, import_preview_cache, import_staging, table_import
 from app.services import imports
-from app.services.decisions import trace_route  # noqa: F401  (its uuid4 at first loading must not fall into a test that counts them)
 from test_folder_evidence import account, complete, preview, table, transaction
 from test_import_chunk_transactions import snapshot
 from test_table_cancellations import round_trip, source
@@ -336,11 +335,7 @@ def test_memory_records_and_disk_replay_preserve_all_journals_receipts_and_revis
         # Package import deliberately generates fresh SQL UUID source IDs and
         # flow IDs. Compare its public funds/coverage, while the original full
         # revision, decisions and journals above remain an exact comparison.
-        # The books are compared beside the withdrawal; until then the answer says that they wait.
-        until = time.monotonic() + 120
-        while (stats := client.get(f"/api/v1/cases/{cid}/stats").json()).get("ledgers_pending") and time.monotonic() < until:
-            time.sleep(.1)
-        assert "ledgers_pending" not in stats
+        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
         analysis_revision = stats.pop("analysis_revision")
         assert isinstance(analysis_revision, str) and len(analysis_revision) == 32
         analysis_revisions.append(analysis_revision)

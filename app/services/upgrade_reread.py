@@ -368,19 +368,16 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-#  90  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
-#      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
-#      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
-#  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
-#      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
-#      A payment sheet that names no unit beside one of its workbook that names 万元 counts as written and is asked about once.
-REREAD_GENERATION = 92
+#  89  amount-sign-reading-v30: a table whose balance is a debt or whose title names a ledger between two companies waits
+#      with one question; formerly every payment of it was counted the other way round. A card's table that names itself
+#      and whose rows prove it (消费 raises the balance, 还款 lowers it) is read as a card's. No other table changes.
+REREAD_GENERATION = 89
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {92: "fc1249450b906b3b4a3617ab8baaeb20"}
+READINGS_PINNED = {89: "c82548209c10b1a14b5f124a219dd0ec"}
 
 
 def readings_digest():
@@ -829,7 +826,7 @@ def _capture(name, case_id, side, pair):
                   from source_number_cells where case_id=? and source_id in {here}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
-               f.id flow_id, e.id is not null counted, r.disposition in ('imported','duplicate') booked,
+               f.id flow_id, e.id is not null counted,
                case when f.id is not null then hash({fact}) end fact_digest,
                case when f.id is not null then md5_number_upper({facts}) end fact_hi,
                case when f.id is not null then md5_number_lower({facts}) end fact_lo,
@@ -1548,9 +1545,9 @@ def _counted_among(case_id, import_id, rows):
 def _loses_a_row(case_id, old_id, new_id):
     """Inside the write: whether a row the case counted by the former reading (``reread_before``) counts no longer by the
     new one. Row by row: a payment gained elsewhere in the original never hides one lost. A row that waits because
-    another file counts the same payment the other way is no loss, nor is one that waited before and only stood on the canvas. What a kept row says may change: that is a correction."""
+    another file counts the same payment the other way is no loss. What a kept row says may change: that is a correction."""
     from .import_posting_overlap import BALANCED_REASON
-    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.booked and not exists (
+    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.flow_id is not null and not exists (
         select 1 from import_records r where r.case_id=? and r.source_id=? and r.member_path=b.member_path and r.source_row=b.source_row
           and (r.disposition in ('imported','duplicate') or r.reason_code=?)) limit 1""", [old_id, case_id, new_id, BALANCED_REASON]))
 

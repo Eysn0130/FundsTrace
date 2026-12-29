@@ -217,8 +217,7 @@ def test_a_balance_that_goes_on_shows_that_only_the_end_was_lost(client, make_ca
     assert summary["accepted"] == 3 and summary["question_counts"] == {"cut_tail_question": 1}
     assert {("in", "1200.00"), ("out", "45.00")} <= set(booked(client, case, view))
     del rows[-1][3]
-    # Words stand where the balance stood: the row waits, whichever of the two checks names the reason.
-    assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "ambiguous_region_header")}
+    assert held(read(client, make_case, tsv(head, *rows, end=end))[0]) == {(4, "row_width")}
 
 
 PARTY = "20010000000000000026"

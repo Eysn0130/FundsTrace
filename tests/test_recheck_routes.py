@@ -66,7 +66,7 @@ def _legacy(client, case_id, name, blob):
     deadline = time.monotonic() + 30
     while (job := client.get("/api/import/progress", params={"import_id": body["import_id"], "case_id": case_id}
                              ).json())["stage"] not in ("done", "error") and time.monotonic() < deadline:
-        time.sleep(.05)
+        time.sleep(.01)
     assert job["stage"] == "done", job
     return job["result"]
 
