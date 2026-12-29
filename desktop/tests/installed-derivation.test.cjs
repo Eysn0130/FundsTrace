@@ -55,7 +55,8 @@ test('the verdict names each broken promise', async () => {
   const { verdictOf } = await load();
   const marks = { a: 'v2' }, good = { job: { stage: 'done', ok: 5 }, rows: 5, waited: true, cutWaiting: true, cutMarks: { a: 'earlier' }, cutTables: [],
     marks, before: { flows: 5 }, after: { a: 'v2' }, tables: [], figures: { flows: 5 }, line: { samples: 9, samplesWithServers: 0 }, demand: 3, reason: null,
-    reads: { figures: { answers: 2, first: 3, longest: 119, failed: 0, waiting: null } } };
+    reads: { figures: { answers: 2, first: 3, longest: 29, failed: 0, caseWaits: 0, waiting: null }, records: { answers: 3, first: 0, longest: 0, failed: 0, caseWaits: 3, waiting: null } },
+    rest: { records: { answers: 1, failed: 0, caseWaits: 0 } }, writes: [{ name: 'mark', seconds: 1, status: 200 }], shown: { earlier: 8, before: true, after: true } };
   assert.deepEqual(verdictOf(good), []);
   for (const [change, code] of [
     [{ job: { stage: 'done', ok: 4 } }, 'import'],
@@ -69,10 +70,19 @@ test('the verdict names each broken promise', async () => {
     [{ line: { samples: 0, samplesWithServers: 0 } }, 'not_measured'],
     [{ line: { samples: 9, samplesWithServers: 1 } }, 'models_during_derivation'],
     [{ reason: 'memory' }, 'derivation_memory'],
-    [{ reads: { figures: { answers: 2, longest: 121, failed: 0, waiting: null } } }, 'reads_waited:figures'],
+    [{ reads: { figures: { answers: 2, longest: 31, failed: 0, waiting: null } } }, 'reads_waited:figures'],
     [{ reads: { a: { answers: 0, longest: null, failed: 0, waiting: 700 }, b: { answers: 1, longest: 1, failed: 0, waiting: 121 } } }, 'reads_waited:a+b'],
     [{ reads: { records: { answers: 1, longest: 1, failed: 1, waiting: null } } }, 'reads_without_answer:records'],
     [{ reads: { records: { answers: 0, longest: null, failed: 0, waiting: null } } }, 'reads_without_answer:records'],
+    [{ reads: { sources: { answers: 1, longest: 1, failed: 0, caseWaits: 1, waiting: null } } }, 'reads_refused:sources'],
+    [{ rest: { records: { answers: 1, failed: 0, caseWaits: 1 } } }, 'reads_at_rest'],
+    [{ writes: [] }, 'writes:'],
+    [{ writes: [{ name: 'mark', seconds: 11, status: 200 }] }, 'writes:mark'],
+    [{ writes: [{ name: 'mark', seconds: 1, status: 409 }] }, 'writes:mark'],
+    [{ shown: { earlier: 5, before: true, after: true } }, 'earlier_figures_not_seen'],
+    [{ shown: { earlier: null, before: true, after: true } }, 'earlier_figures_not_seen'],
+    [{ shown: { earlier: 8, before: false, after: true } }, 'page_without_earlier_figures'],
+    [{ shown: { earlier: 8, before: true, after: false } }, 'page_without_new_figures'],
     [{ demand: 0 }, 'no_question_asked_for_the_models'],
   ]) assert.deepEqual(verdictOf({ ...good, ...change }), [code]);
 });
@@ -80,15 +90,19 @@ test('the verdict names each broken promise', async () => {
 test('the reads of a page go on by themselves, and one that waits holds no other back', async () => {
   const { askReads, readsOf } = await load();
   const held = [], target = {}, asked = [], context = vm.createContext({ setTimeout, Date, target,
-    fetch: url => { asked.push(url); return url === '/a' ? new Promise(resolve => held.push(resolve)) : Promise.resolve({ status: url === '/d' ? 500 : 200, text: async () => '' }); } });
+    fetch: url => { asked.push(url); return url === '/a' ? new Promise(resolve => held.push(resolve)) : Promise.resolve({
+      status: { '/d': 500, '/e': 409, '/f': 409 }[url] || 200, headers: new Map(url === '/e' ? [['X-FundsTrace-Case', 'waits']] : []),
+      text: async () => url === '/g' ? '{"flows":7}' : url === '/f' ? '{"error":{"code":"other"}}' : '' }); } });
   // Its source is sent into the page: it must run with nothing around it.
-  vm.runInContext(`(${askReads.toString()})(target,{a:'/a',b:'/b',c:'/c',d:'/d',e:'/e',f:'/f'},5)`, context);
+  vm.runInContext(`(${askReads.toString()})(target,{a:'/a',b:'/b',figures:'/g',d:'/d',e:'/e',f:'/f'},5)`, context);
   await new Promise(resolve => setTimeout(resolve, 80));
   const found = readsOf(target.ftReads.reads, Date.now() + 200000);
   target.ftReads.over = true;
   assert.equal(asked.filter(url => url === '/a').length, 1);
   assert.ok(found.a.answers === 0 && found.a.waiting >= 200 && found.a.longest === null);
-  for (const name of ['b', 'c', 'e', 'f']) assert.ok(found[name].answers > 1 && found[name].failed === 0, name);
+  for (const name of ['b', 'figures', 'e']) assert.ok(found[name].answers > 1 && found[name].failed === 0, name);
+  assert.equal(target.ftReads.reads.figures.flows, 7);
+  assert.ok(found.e.caseWaits === found.e.answers && found.b.caseWaits === 0 && found.f.caseWaits === 0 && found.f.failed === found.f.answers);
   assert.ok(found.d.failed === found.d.answers && found.d.answers > 1);
 });
 

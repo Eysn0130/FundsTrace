@@ -28,6 +28,11 @@ def age(connection, case_id):
     connection.execute("begin")
     for table, column in MARKS:
         connection.execute(f"update {table} set {column}='earlier' where case_id=?", [case_id])
+    # What an earlier version did not find yet: its figures differ, so that they can be told from the new ones.
+    gone = connection.execute("""delete from mirror_pairs where case_id=? and flow_id in
+        (select flow_id from mirror_pairs where case_id=? order by flow_id desc limit 5)""", [case_id, case_id]).fetchone()[0]
+    if gone != 5:
+        raise SystemExit("no five pairs to take away")
     connection.execute("commit")
     return marks(connection, case_id)
 
