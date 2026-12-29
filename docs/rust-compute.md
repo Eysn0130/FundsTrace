@@ -43,6 +43,7 @@ Linux 运行时取进程亲和性、可见逻辑核心和各级 cgroup v2 CPU �
 .venv/bin/python scripts/build_native.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_native_*.py tests/test_wallet_statement.py tests/test_wallet_examples.py
 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py tests/test_trace_identity_priority.py tests/test_financial_membership.py
+FT_BENCH_BANK_ROWS=32800 FT_BENCH_LINKED_ROWS=1567200 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_large_journal_replay.py -s
 FT_BENCH_JOURNAL_ROWS=1599995 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_question_scale.py -s
 out=$(mktemp -d)
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --output "$out/native.json"
@@ -50,6 +51,8 @@ out=$(mktemp -d)
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --lifecycle --output "$out/lifecycle.json"
 .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --tied-ledgers --output "$out/tied.json"
 ```
+
+银行增量复验用 32,800 行可回读的合成银行 CSV 和 1,567,200 行带来源链接的生成旁证，标记一笔到账户画布，再从普通入口追加一笔、撤回。两次必须命中正式增量和既有折计复用。各自冷开，按表对全部列逐行取摘要、排序后保留重复次数，与强制重建身份、事件和折计后的结果比较。撤回后再对照原有活动数据，另保留来源操作历史。小规模默认输入在索引门槛以下，应走全算。
 
 `large_ledger` 的底库用 SQL 生成，初始行没有历史来源日志。生命周期试验通过真实上传入口追加三行，再撤回并比较完整分析。另用 `--tied-ledgers` 给底库逐笔加上生成的来源、原始行位置和滚动余额。160 万笔中有 650,013 笔与另一笔在同一时刻发生，必须读取实际的记账顺序。带来源的核对试验先导入五行原件，再用 SQL 增加其余有登记的旁证。核证结果必须与扩容前相同。重读试验覆盖 420,001 条合成旁证和独立导入的原始记录，使用本机回环合成应答。它们均不构成未见题标定。
 

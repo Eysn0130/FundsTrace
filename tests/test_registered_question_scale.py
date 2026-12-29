@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from app import account_identity, analysis_snapshot, db
 from app.services.decisions import evidence_pair, pair_assessed
 from benchmarks.large_ledger import with_supports
+from benchmarks.runner import rss_high_water_bytes
 from test_pair_assessed import _books
 
 
@@ -13,7 +14,8 @@ from test_pair_assessed import _books
 def _timing(name):
     start = time.perf_counter(), time.process_time()
     yield
-    print(f"synthetic {name} wall={time.perf_counter()-start[0]:.5f} cpu={time.process_time()-start[1]:.5f}")
+    print(f"synthetic {name} wall={time.perf_counter()-start[0]:.5f}"
+          f" cpu={time.process_time()-start[1]:.5f} peak_rss_bytes={rss_high_water_bytes()}", flush=True)
 
 
 def _read(case, payer, payee):
