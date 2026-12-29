@@ -104,12 +104,24 @@ def test_a_refund_is_a_payment_and_a_correction_either_way_is_asked_about():
 
 
 @pytest.mark.parametrize("heading", ["冲正标志", "是否冲正", "撤销标志", "冲补标志", "success_flag"])
-@pytest.mark.parametrize("codes,asked", [(["0", "1", "0"], [2]), (["1", "0", "1"], [2]), (["0", "0", "0"], [1]), (["", "1", ""], [2]),
-                                         (["0", "1", ""], [1, 2]), (["", "", ""], [])])
+@pytest.mark.parametrize("codes,asked", [(["0", "1", "0"], [2]), (["1", "0", "1"], [2]), (["1", "1", "1"], [1]), (["", "1", ""], [2]),
+                                         (["0", "1", ""], [1, 2]), (["", "", ""], []), (["01", "X7", "01"], [2]), (["X7", "X7", ""], [1])])
 def test_a_code_nobody_explains_takes_nothing_out(heading, codes, asked):
     """Where they differ the rarer is asked about; one value alone is told once for the table."""
     plan = _read({heading: codes})
     assert _counted(plan) == [1, 2, 3] and sorted(_dots(plan)) == asked
+
+
+@pytest.mark.parametrize("heading", ["冲正标志", "是否冲正", "撤销标志", "冲补标志"])
+@pytest.mark.parametrize("codes,asked", [(["0", "0", "0"], []), (["000", "000", "000"], []), (["N", "", "N"], []), (["否", "否", "否"], []),
+                                         (["否", "1", "1"], [2, 3]), (["N", "0", "否"], [])])
+def test_a_flag_that_marks_nothing_says_nothing(heading, codes, asked):
+    plan = _read({heading: codes})
+    assert _counted(plan) == [1, 2, 3] and sorted(_dots(plan)) == asked
+
+
+def test_the_number_zero_on_every_row_of_a_success_flag_is_told():
+    assert sorted(_dots(_read({"success_flag": ["0", "0", "0"]}))) == [1]
 
 
 @pytest.mark.parametrize("heading", ["原交易流水号", "原流水号", "被冲正流水号", "冲正原流水号", "冲销流水号"])

@@ -258,7 +258,7 @@ ONE_CODE = "{}一列全表只写「{}」，原表没有说明这个代码的意�
 EITHER_MARK = "{}一列写「{}」，没有说明是冲正还是补账"
 ORIGINAL_NAMED = "{}一列指向本表{}，没有写明是冲正还是退回"
 NAMED_AS_ORIGINAL = "本表{}的{}一列指向本行，没有写明是冲正还是退回"
-_ANSWERS = frozenset(("y", "n"))
+_ANSWERS = frozenset(("y", "n", "yes", "no", "ok"))
 _DENIED_EITHER = re.compile("[未非不无無没沒]")
 REMARKS_DISAGREE = "一列备注写冲正、另一列写不是冲正，不能认定本行是冲正"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
@@ -375,7 +375,8 @@ _ORIGINAL_NUMBER_HEADING = re.compile(
     "(?:被?(?:冲正|冲销|撤销|抹账|红冲))?(?:的)?原(?:始)?(?:交易|业务|记账|核心|主机|系统)?(?:流水|交易|凭证|订单|参考)(?:编?号码?|序号)|"
     "被?(?:冲正|冲销|撤销|抹账|红冲)(?:的)?(?:原)?(?:交易|业务)?(?:流水|交易)(?:编?号码?|序号)|(?:original|orig)(?:transaction|trans|txn|trade)?(?:no|number|id|ref|serial)")
 _SUCCESS_FLAG = re.compile("(?:is)?success(?:flag|ind|indicator)?|succeeded")
-_MARK_CODE = re.compile("[0-9]{1,2}|[a-z]")
+_MARK_CODE = re.compile("[0-9]{1,6}|[a-z][0-9]{1,5}|[a-z]{1,3}")
+_NO_MARK, _SAYS_NO = re.compile("0+|n|no|否|false"), re.compile("n|no|否|false")  # What a mark column writes on every payment that has no mark.
 # Recognition: 撤销 names a reversal unless it revokes one of a closed list
 # of non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销,
 # 不可撤销) or sits in a row table_status reads as a limit action (撤销冻结,
@@ -556,8 +557,8 @@ def silent_heading(name):
 def silent_notes(kind, heading, rows):
     """{row: why it is asked about} of such a column. ``rows``: (row, cell, own number) of each payment.
 
-    A code of a mark column (0, 1) is not explained by the table, so it takes nothing out. Where one value alone is
-    written, the table is told once; where they differ, each row with a rarer one. A number of an original that is
+    A code of a mark column (1, X7) is not explained by the table, so it takes nothing out. Where one value alone is
+    written, the table is told once, and not at all where it is 0, N or 否, which marks nothing; where they differ, each row with a rarer one. A number of an original that is
     another payment's here asks about both."""
     rows = [(row, re.sub(r"\s+", "", unicodedata.normalize("NFKC", cell or "")).lower(), number) for row, cell, number in rows]
     notes = {}
@@ -576,15 +577,18 @@ def silent_notes(kind, heading, rows):
     if kind == "either":
         notes.update((row, EITHER_MARK.format(heading, cell)) for row, cell, _number in rows
                      if cell in REVERSAL_MARK_VALUES or re.search("冲|沖|补|補", cell) and not _DENIED_EITHER.match(cell))
-    codes = Counter(cell for _row, cell, _number in rows if _MARK_CODE.fullmatch(cell) and cell not in _ANSWERS)
+    cells = [(row, "0" if kind != "success" and _NO_MARK.fullmatch(cell) else cell) for row, cell, _number in rows]
+    codes = Counter(cell for _row, cell in cells if cell == "0" or _MARK_CODE.fullmatch(cell) and cell not in _ANSWERS)
     if len(codes) == 1:
-        notes.setdefault(next(row for row, cell, _number in rows if cell in codes), ONE_CODE.format(heading, *codes))
+        if "0" not in codes or kind == "success":
+            notes.setdefault(next(row for row, cell in cells if cell in codes), ONE_CODE.format(heading, *codes))
     elif codes:
         most = codes.most_common(2)
-        usual = most[0][0] if most[0][1] > most[1][1] else None
-        for row, cell, _number in rows:
+        usual = "0" if any(kind != "success" and _SAYS_NO.fullmatch(cell) for _row, cell, _number in rows) else (
+            most[0][0] if most[0][1] > most[1][1] else None)
+        for (row, cell), (_row, written, _number) in zip(cells, rows):
             if cell in codes and cell != usual:
-                notes.setdefault(row, RARER_CODE.format(heading, cell))
+                notes.setdefault(row, RARER_CODE.format(heading, written))
     return notes
 
 
