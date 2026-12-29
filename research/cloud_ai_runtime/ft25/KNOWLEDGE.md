@@ -545,3 +545,19 @@ attempt and the next build. Use separate unused labels.
 python3 -B "$P/test_kb_graph.py"
 python3 -B "$P/kb_graph.py" "$R/kb" graph1
 ```
+
+## V6 build authorization for the isolated trial
+
+The [two clean builds](../DSH_RUNTIME.md#independently-reproduced-lookup-and-policy-binaries)
+of the frozen M53 lookup controller passed local independent readback.
+[Record](../evidence/ft25_batch_build.json) SHA-256
+`e2e0dcbd532fb21090eada02ad35a0c4fac48df86321aec28d9a169b67afdbc7`.
+Use only the staged executable with SHA-256
+`1c46e3e055b854f1540963ee9fe2f84775d85984384a89d6cf272c4ffae33765`
+for the V6 procedure. Keep the M22 control unchanged.
+
+The separate Linux Lite graph check matched all 47,578 ordered
+edges in 3,916,621 bytes, SHA-256
+`b6985fc2851cfe6efb64cde48386b45f91b3fc4acba674ba12d9b7f13ef595a2`.
+The next build passed the unchanged offline package and module
+verification. This does not yet establish a usable knowledge engine.

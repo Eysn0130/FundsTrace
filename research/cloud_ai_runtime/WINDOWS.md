@@ -247,3 +247,13 @@ Do not rebuild into an existing target.
 python3 -B "$P/ft25/test_device_replay.py"
 python3 -B "$P/ft25/device_replay.py" "$R" "$label" "$candidate" "$receipt" "$expected"
 ```
+
+### Simulator build identity
+
+Use [the normalized build pair](DSH_RUNTIME.md#independently-reproduced-lookup-and-policy-binaries)
+for the independent replay above. Both Linux builds and the staged
+copy have SHA-256
+`04ec4a92d5529fa6ad6d9726fe1bd70f353d609d8680e695053d4e2a47e6891d`.
+[Build receipt](evidence/ft25_device_build.json) SHA-256
+`4049295bbd7643bcfaa1b30779d7769a9841e2d527abe7fe69ad49540dca2d21`.
+The simulation has no dispatch capability.

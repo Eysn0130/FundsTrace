@@ -25,21 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M68 Verify actual relay withdrawal and typed headers
-Verified parent c0b38d56626bdfb8a743655de7a84b64f01fabd0.
-M31 86a5bc5096dfd14b0c8f2bbf7f999e822e231e01. Ten real batches,
-12 of 12 citations, 60 negative controls, one post-model withdrawal.
-All eight relay and twelve staging controls pass. M66 headers three
-compatible, 99 refusals, two identical builds. No payment authority.
-V4 sealed including both bounded cuts. Peer 58725bf31394aabba552bc112a8415a52c972c62.
-Linux Lite fetch1 failed offline verification on missing indirect
-module metadata. Graph1 active or recently closed. Keep first error.
-Next inspect graph, require original offline check and license
-before use. See ft25/KNOWLEDGE.md. Publish checked M57 batch and
-device build pairs before use, M60 simulation and Linux Lite.
-Then M22 reverse mixed, profiles, faults, pilot and public fresh
-commitment before blind runs. V6 then V7, with independent V7
-build and public reader pending. No live inference.
+### M69 Pin normalized lookup and simulation executables
+Verified parent 5c546d835ff712d811a318216dda91cf2208d6ff.
+M53 binary 1c46e3e055b854f1540963ee9fe2f84775d85984384a89d6cf272c4ffae33765,
+M56 binary 04ec4a92d5529fa6ad6d9726fe1bd70f353d609d8680e695053d4e2a47e6891d.
+See DSH_RUNTIME.md for receipt pins and sources. Each clean pair
+matched, 11 tests per build and 13 additional controls passed.
+Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7 reviewed M67 public report.
+V5 sealed, V4 failures retained. Linux Lite graph1 recovered from
+fetch1 missing metadata. Build1 passed original offline verification,
+compilation in progress. Next replay M60 simulation using the pinned
+build and inspect Lite compilation and licenses. Publish checked
+build before use. No live inference. M22 reverse mixed, profiles,
+faults, pilot, published fresh commitment before blind work. V6
+then V7 after those. Implement independent V7 build and reader.
 
 ## Permanent priority · ordinary Windows laptops
 

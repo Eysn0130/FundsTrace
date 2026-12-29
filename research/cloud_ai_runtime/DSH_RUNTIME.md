@@ -1014,3 +1014,50 @@ queries, but its grant had been withdrawn. The relay withheld the
 result. The [typed header results](ft25/INTEROP.md#typed-header-results)
 record 99 denials and three compatible synthetic negotiations against
 the original M42 library. These records grant no business authority.
+
+### Independently reproduced lookup and policy binaries
+
+The M57 procedure and M59 readback above now have two complete
+independent clean pairs. Use these records before either experiment.
+Both targets used rustc 1.91.1, Linux x86-64, the normalized release
+environment and 24 locked dependencies. All four builds passed
+formatting, 11 Rust tests each and Clippy with warnings denied.
+All 13 additional build and schedule controls passed. Local readback
+checked the separate roots, test summaries and three byte-identical
+executable copies per program, including the read-only staged copy.
+
+| Program | Source commit | Bytes | Clean build seconds |
+| --- | --- | ---: | ---: |
+| [Lookup](evidence/ft25_batch_build.json) | `a41629d72f1cb676c07cb4344e80d2dfec427aab` | 1,184,296 | 34.887 / 36.204 |
+| [Device simulation](evidence/ft25_device_build.json) | `877183171a14c60c2d9fcbab887d58d3bb682dfa` | 1,036,288 | 34.739 / 36.442 |
+
+The records use virtual mount names only. Compare the checked-in
+digests below before use. Keep each program distinct from M22,
+M27 and previous non-normalized binaries. No inference, GPU
+dispatch or hardware qualification follows from this build check.
+
+```sh
+label=first
+reader="$P/ft25/release_readback.py"
+kind=batch
+candidate=a41629d72f1cb676c07cb4344e80d2dfec427aab
+receipt="$P/evidence/ft25_batch_build.json"
+expected=e2e0dcbd532fb21090eada02ad35a0c4fac48df86321aec28d9a169b67afdbc7
+binary=1c46e3e055b854f1540963ee9fe2f84775d85984384a89d6cf272c4ffae33765
+python3 -B "$reader" "$kind" "$candidate" "$receipt" "$expected"
+kind=device
+candidate=877183171a14c60c2d9fcbab887d58d3bb682dfa
+receipt="$P/evidence/ft25_device_build.json"
+expected=4049295bbd7643bcfaa1b30779d7769a9841e2d527abe7fe69ad49540dca2d21
+binary=04ec4a92d5529fa6ad6d9726fe1bd70f353d609d8680e695053d4e2a47e6891d
+python3 -B "$reader" "$kind" "$candidate" "$receipt" "$expected"
+```
+
+Add `"$R" "$label"` at the end of each read command for the retained
+local checks. In each case require the reported identity to match
+the corresponding `binary` value.
+
+The [peer report](https://github.com/Eysn0130/FundsTrace/blob/8755e2e152d35dcb75d79411c78e241449f4a3c7/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+also identifies the M67 placement handoff, verified here at SHA-256
+`7f3eaddcf998278744cf42788875029b79444014219573f41a56a8298072c8f1`.
+That check relied on the public report only.
