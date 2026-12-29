@@ -13,8 +13,12 @@ DAY = "2024-03-01"
 ONE_DAY = [(DAY, "100", "5000"), (DAY, "140", "4900"), (DAY, "175", "4760")]
 
 
-def table(lines, head=HEAD, more=()):
-    return ("\n".join([head, *(",".join((stamp, amount, OWN, balance, OTHER, *more)) for stamp, amount, balance in lines)]) + "\n").encode()
+HELD = "活期存款账户明细"
+
+
+def table(lines, head=HEAD, more=(), title=""):
+    """``title`` HELD: the table shows that its balance is money held, and does not ask whether it is a debt."""
+    return ("\n".join([*filter(None, [title]), head, *(",".join((stamp, amount, OWN, balance, OTHER, *more)) for stamp, amount, balance in lines)]) + "\n").encode()
 
 
 def read(raw):
@@ -121,9 +125,10 @@ def test_a_code_another_book_of_the_file_explains_asks_nothing():
     (days(("03-04", "100", "5000"), ("03-05", "100", "4900"), ("03-06", "100", "4800")), 4),
     (days(("03-06", "100", "4800"), ("03-05", "100", "4900"), ("03-04", "100", "5000")), 2)], ids=["oldest first", "newest first"])
 def test_equal_sums_in_a_shown_order_ask_about_the_row_at_the_edge(lines, edge):
-    plan = table_import.parse(io.BytesIO(table(lines)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    plan = table_import.parse(io.BytesIO(table(lines, title=HELD)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     asked = {number: json.loads(question)["reason"] for number, record in enumerate(plan["records"], 2)
              if record["disposition"] == "accepted" and (question := record["details"].get("amount_sign_question"))}
+    edge += 1  # the title
     assert list(asked) == [edge] and asked[edge].startswith(table_amount_sign.EDGE_REASON) and len(plan["rows"]) == 2
 
 
@@ -132,7 +137,7 @@ def test_equal_sums_in_a_shown_order_ask_about_the_row_at_the_edge(lines, edge):
     [(f"{DAY} 09:0{n}:00", amount, balance) for n, (amount, balance) in enumerate((("100", "4900"), ("140", "4760"), ("175", "4585")))]],
     ids=["days", "clocks"])
 def test_different_sums_in_a_shown_order_ask_nothing(lines):
-    plan = table_import.parse(io.BytesIO(table(lines)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    plan = table_import.parse(io.BytesIO(table(lines, title=HELD)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     assert not any(record["details"].get("amount_sign_question") for record in plan["records"] if record["disposition"] == "accepted")
 
 
@@ -164,21 +169,47 @@ def test_the_answer_for_a_code_turns_the_rows_the_balances_tell(client, make_cas
     # Unequal sums, each balance after its payment: the first row is told by its code alone.
     (days(("03-04", "100", "4900"), ("03-05", "140", "4760"), ("03-06", "175", "4585")), [2])], ids=["equal sums", "the first row"])
 def test_one_code_on_every_row_tells_no_row_the_balances_do_not_reach(lines, asked):
-    plan = table_import.parse(io.BytesIO(table(lines, head=HEAD + ",收付标志", more=("2",))), suffix=".csv",
+    plan = table_import.parse(io.BytesIO(table(lines, head=HEAD + ",收付标志", more=("2",), title=HELD)), suffix=".csv",
                               _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     found = {number: json.loads(question)["reason"] for number, record in enumerate(plan["records"], 2)
              if (question := record["details"].get("amount_sign_question"))}
-    assert len(plan["rows"]) == 3 and set(asked) <= set(found) and all(why.startswith(table_amount_sign.EDGE_REASON) for why in found.values())
+    assert len(plan["rows"]) == 3 and {row + 1 for row in asked} <= set(found) and all(why.startswith(table_amount_sign.EDGE_REASON) for why in found.values())
 
 
-@pytest.mark.parametrize("title, words, asks", [
-    ("贷款账户明细", ("0", "1"), 1), ("贷款账户明细", ("3", "4"), 2), ("信用卡交易明细", ("0", "1"), None), ("信用卡交易明细", ("3", "4"), 1)])
+@pytest.mark.parametrize("words", [("0", "1"), ("3", "4")])
+@pytest.mark.parametrize("title, asks", [("贷款账户明细", 2), ("信用卡交易明细", 1)])
 def test_codes_settle_nothing_where_the_table_may_be_a_debt(title, words, asks):
-    """1 on what raised the balance and 0 on what lowered it name the direction only of money held: a card's table waits,
-    one that names a loan asks about the debt. Codes nobody has read ask about the order as well."""
+    """On one day the order asks, whatever the codes: 1 on what raised the balance and 0 on what lowered it name the
+    direction only of money held. A table that names a loan asks about the debt as well."""
     lines = [HEAD + ",收付标志"] + [f"{DAY},{amount},{OWN},{balance},{OTHER},{words[code]}" for amount, balance, code in (
         (100, 5100, 1), (140, 4960, 0), (175, 4785, 0), (60, 4845, 1))]
     plan = table_import.parse(io.BytesIO(("\n".join([title, *lines]) + "\n").encode()), suffix=".csv", _structure_reading=True, _amount_sign=True,
                               _source_name="a.csv")
     counted = [record["details"] for record in plan["records"] if record["disposition"] == "accepted"]
-    assert not counted if asks is None else sum(bool(details.get("amount_sign_question")) for details in counted) == asks
+    assert sum(bool(details.get("amount_sign_question")) for details in counted) == asks
+
+
+MOVES = ((8000, 1, "工资"), (120, 0, "餐饮消费"), (300, 0, "超市消费"), (45, 0, "交通"), (950, 1, "转账"), (60, 0, "话费"))
+
+
+def statement(title, words, texts, debt=False):
+    balance, lines = 20000, [title] if title else []
+    lines.append(f"交易时间,交易金额,账号,余额,对方账号,收付标志{',摘要' * texts}")
+    for day, (amount, into, text) in enumerate(MOVES, 1):
+        balance += amount if bool(into) != debt else -amount
+        lines.append(f"2024-03-{day:02d} 09:30:05,{amount},{OWN},{balance},6000990000000000{day:03d},{words[into]}{',' + text if texts else ''}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("words", [("0", "1"), ("1", "0"), ("1", "2"), ("3", "4")], ids="/".join)
+@pytest.mark.parametrize("title, texts, debt, asks", [
+    ("", False, False, 1), ("活期存款账户明细", False, False, 0), ("", True, False, 0), ("", True, True, 1), ("往来明细账", False, False, 1), ("贷款账户明细", False, True, 1)],
+    ids=["shows nothing", "a savings account", "wages and spending", "a debt by its words", "dealings", "a loan"])
+def test_what_codes_mean_only_the_balance_says(title, texts, debt, asks, words):
+    """One rule for all codes (2026-12-29): money held counts without a question, a table that shows nothing asks once,
+    a debt is treated as one. 1 for received and 0 for paid settle it where nothing names a debt."""
+    plan = table_import.parse(io.BytesIO(statement(title, words, texts, debt)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    ways = ["out" if row["payer_account"] == OWN else "in" for row in plan["rows"]]
+    assert ways == [("in" if bool(into) != debt else "out") for _, into, _ in MOVES]
+    settled = words == ("0", "1") and not (title or debt)
+    assert sum(bool(record["details"].get("amount_sign_question")) for record in plan["records"]) == (0 if settled else asks)

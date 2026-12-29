@@ -449,18 +449,24 @@ def moved(*moves, codes=("0", "1"), day="", up=False, own="SYN-OWN", start=1000)
 def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(codes, moves, day, up):
     """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only. A page
     of one day, or of equal sums in turn, closes the other way round too where each balance stands before its payment:
-    1 and 0 settle that, codes nobody has read ask once and count (ruling of 2026-12-29)."""
-    open_ = codes != ("1", "0") and (bool(day) or set(map(abs, moves)) == {5} and moves[1] < 0)
+    1 and 0 settle that. Codes nobody has read ask once and count, about the order or whether the balance is money held."""
+    open_ = codes != ("1", "0")
     expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
     found = read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up))
     assert [(*row[:3], None) for row in found] == (expected[::-1] if up else expected)
     assert sum(row[3] is not None for row in found) == open_
 
 
-@pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, -5, 5, -5)])
-def test_1_and_0_that_say_the_opposite_of_every_balance_wait(moves):
-    """0 where the balance rises and 1 where it falls: other codes, or a balance that is money owed. Both fit every row."""
-    assert {way for way, *_ in read([*FLAGGED, "余额"], moved(*moves, codes=("0", "1")))} == {"balance_direction_conflict"}
+@pytest.mark.parametrize("codes", [("0", "1"), ("1", "2"), ("3", "4")])
+def test_what_a_code_means_only_the_balance_says(codes):
+    """0 where the balance rises and 1 where it falls, or codes nobody has read: other codes, or a balance that is money
+    owed. The rows count by the balance; the table asks once unless it shows that the balance is money held."""
+    rows = moved(8000, -120, -300, -45, 950, codes=codes)
+    ways = [("in" if move > 0 else "out") for move in (8000, -120, -300, -45, 950)]
+    plain = read([*FLAGGED, "余额"], rows)
+    held = read([*FLAGGED, "余额", "摘要"], [[*row, text] for row, text in zip(rows, ("工资", "餐饮消费", "超市消费", "交通", "转账"))])
+    assert [row[0] for row in plain] == ways == [row[0] for row in held]
+    assert sum(row[3] is not None for row in plain) == 1 and not any(row[3] for row in held)
 
 
 def test_two_codes_keep_their_meaning_where_the_days_run_up_the_page_and_a_day_runs_down():
@@ -618,7 +624,7 @@ def test_two_codes_wait_where_the_balances_leave_a_choice_or_do_not_close():
     # One row alone reads itself and no other.
     gap = moved(5, -3, 9)
     gap[2][5] = "7777.00"
-    assert read(head, gap) == [waits, ("out", "3.00", "CNY", None), waits]
+    assert read(head, gap) == [waits, ("out", "3.00", "CNY", "direction"), waits]
     # A code whose rows no balance explains gets no meaning from the other's.
     odd = moved(-3, -7, -2, 9, 4)
     odd[3][5], odd[4][5] = "7000.00", "9000.00"

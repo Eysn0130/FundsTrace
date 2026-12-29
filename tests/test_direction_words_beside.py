@@ -30,7 +30,7 @@ def counts(plan):
     return plan["stats"]["accepted"]
 
 
-WORDS = [("收", "付"), ("进", "出"), ("贷", "借"), ("来账", "往账"), ("I", "O"), ("D", "J"), ("C", "D"), ("1", "0"), ("+", "-")]
+WORDS = [("收", "付"), ("进", "出"), ("贷", "借"), ("来账", "往账"), ("I", "O"), ("D", "J"), ("C", "D"), ("+", "-")]
 
 
 @pytest.mark.parametrize("falls", [False, True])
@@ -44,7 +44,7 @@ def test_words_that_bear_the_balances_out_change_nothing(words):
     assert counts(read("标记", words, debt=False)) >= 11
 
 
-@pytest.mark.parametrize("words", [("1", "2"), ("甲", "乙"), ("柜面", "网银"), ("D", "D"), ("1", "1"), ("+", "+")])
+@pytest.mark.parametrize("words", [("1", "0"), ("1", "2"), ("甲", "乙"), ("柜面", "网银"), ("D", "D"), ("1", "1"), ("+", "+")])
 def test_a_column_that_states_no_direction_is_not_heard(words):
     assert counts(read("标记", words)) >= 11
 
@@ -64,9 +64,14 @@ def test_a_remark_is_never_heard():
     assert counts(read("摘要", ("收", "付"))) >= 11
 
 
-def test_codes_under_a_known_heading_that_deny_the_balances_wait():
-    assert counts(read("借贷标志", ("1", "0"))) == 0
-    assert counts(read("借贷标志", ("1", "0"), debt=False)) == 12
+def test_codes_count_by_the_balances_and_ask_once_whatever_they_mean_elsewhere():
+    """Ruling of 2026-12-29: 1 and 0 against their usual sense may be other codes or a debt; one question tells. In their
+    usual sense they settle the direction."""
+    for heading in ("借贷标志", "标记"):
+        plan = read(heading, ("1", "0"))
+        assert counts(plan) >= 11 and sum("没有写明余额是本账户自己的存款" in (record["details"].get("amount_sign_question") or "") for record in plan["records"]) == 1
+    plan = read("借贷标志", ("1", "0"), debt=False)
+    assert counts(plan) == 12 and not any(record["details"].get("amount_sign_question") for record in plan["records"])
 
 
 def test_only_the_book_whose_balance_is_denied_waits():

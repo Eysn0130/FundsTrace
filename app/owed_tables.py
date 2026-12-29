@@ -221,6 +221,12 @@ def held(rows, moved):
     return bool(rows[0].get("money") == "deposit" or rows[0].get("money") and not contradicted(rows, moved) or fell[True] >= 2 and fell[True] > 3 * fell[False] or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
 
+def names_debt(rows, movements):
+    """Whether the title of the table or the words of its rows speak of a debt or of dealings with another party."""
+    return bool(rows[0].get("titled") in {PARTY, CARD, SHOPS} or rows[0].get("owed") or rows[0].get("balance_kind") in {"owed", "unclear"}
+                or contradicted(rows, _moved(rows, movements)))
+
+
 def exported(rows):
     """Whether the table is one a bank or a lender wrote: its columns say so, or each row prints the holder's own number
     beside the other party's. That tells whose word 借 is, and nothing of whether the balance is held or owed. A

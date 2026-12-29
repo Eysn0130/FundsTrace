@@ -3430,7 +3430,7 @@ def _said_beside(values):
     if "j" in written:
         return {value: way for value, code in codes.items() if (way := PINYIN_LETTERS.get(code))} if written == {"d", "j"} else {}
     if written & {"0", "1"}:
-        return {value: "in" if code == "1" else "out" for value, code in codes.items()} if written == {"0", "1"} else {}
+        return {}  # What a code means only the balances say, whatever 1 and 0 mean elsewhere (ruling of 2026-12-29); see ``owed_tables.unshown``.
     return {} if written == {"d"} else {value: flag_word(code, beside=False) for value, code in codes.items()}
 
 
@@ -5610,7 +5610,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     # A book whose balances alone tell how its rows moved, and fit as well when each stands before its payment, counts as
     # it is read, and asks once; the answer turns every row to the other reading (rulings of 2026-12-29). A code or a word
     # nobody reads tells no more, unless another book of the file shows the order and with it what the code means.
-    unsaid, shown_codes, both, written = defaultdict(list), set(), [], defaultdict(set)
+    unsaid, shown_codes, both, written, plainly, edges = defaultdict(list), set(), [], defaultdict(set), set(), set()
     if words_beside():
         for fact in as_written:
             if fact["status"] != "other":
@@ -5632,8 +5632,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")}:
             other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
         elif by_code and written[rows[0]["path"], rows[0]["header"]] == {"0", "1"} and {
-                (letter_code(fact.get("code")), told[fact["row"]]) for fact in rows if fact["row"] in told} <= {("1", "in"), ("0", "out")}:
-            other = None  # A column of 1 and 0 means received and paid, and every balance bears it out; the other way they wait (_denied_by_words).
+                (letter_code(fact.get("code")), told[fact["row"]]) for fact in rows if fact["row"] in told} <= {("1", "in"), ("0", "out")} and (
+                not owed_tables.names_debt(rows, _chain_movements(rows, (), chain_breaks(rows)))):
+            other = None  # A column of 1 and 0 means received and paid, every balance bears it out, and nothing names a debt.
+            plainly.update(map(at, rows))
         else:
             card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
             # One code on every row says nothing: what only it tells, no balance does.
@@ -5659,6 +5661,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                     outcomes = fallback if watched(fact) else final
                     outcomes[at(fact)] = "direction", told[fact["row"]], outcomes[at(fact)][2], False, EDGE_REASON
                     speakers.add(at(fact))
+                    edges.add(at(fact))
             continue
         if not free:
             continue
@@ -5724,17 +5727,18 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     apart = {(fact["path"], fact["header"]) for _, rows, _ in waits for fact in rows} | cards_read | {
         (fact["path"], fact["header"]) for fact in facts if fact.get("card_ledger")}
     for rows, moved in owed_tables.unshown(
-            as_written, lambda fact: (fallback if watched(fact) else final).get((fact["path"], fact["row"])) or (
+            as_written, lambda fact: None if (fact["path"], fact["row"]) in plainly else (fallback if watched(fact) else final).get((fact["path"], fact["row"])) or (
                 ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else None),
-            {RUNNING_BASIS, SIGN_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
+            {RUNNING_BASIS, SIGN_BASIS, CODE_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
         reason = owed_tables.WAITS["held"]
-        told, (ways, _) = owed_tables.COUNTED[reason], owed_tables.follow(rows, moved, answers or {})
+        told, (ways, _) = owed_tables.COUNTED[reason], owed_tables.follow(
+            rows, moved, {key: way for key, way in (answers or {}).items() if key not in edges})  # That answer tells its own row alone.
         if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, (*TABLE_REASONS, EITHER_WAY_REASON)) for fact in rows):
             continue  # One question stands for the table already.
         for fact in sorted(rows, key=lambda fact: fact["row"]):
             key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
             now = outcomes.get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
-            if now[0] != "direction" or key in paired or key in folded:
+            if now[0] != "direction" or key in paired or key in folded or key in edges:
                 continue
             if key in (answers or {}):
                 outcomes[key] = (*now[:3], False, told)  # Its answer is put in its place below.
