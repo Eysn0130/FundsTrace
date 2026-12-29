@@ -72,7 +72,7 @@ def test_a_newly_read_remark_decides_nothing_else(words):
     assert [sorted(set(a["details"]) ^ set(b["details"])) for a, b in zip(plain["records"], told["records"])] == [[]] * len(plain["records"])
 
 
-@pytest.mark.parametrize("heading", ["对方备注", "交易账户备注", "摘要代码", "交易类型描述", "业务摘要码名称", "对方附言账号", "贷款用途"])
+@pytest.mark.parametrize("heading", ["对方备注", "交易账户备注", "摘要代码", "交易类型代码", "业务摘要码名称", "对方附言账号", "贷款用途"])
 def test_a_heading_that_says_more_is_not_taken_for_a_remark(heading):
     assert all(entry["column"] != heading for entry in _read({heading: ["a", "b", "c"]})["mapping_evidence"])
 
