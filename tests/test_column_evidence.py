@@ -116,6 +116,19 @@ def test_an_answer_stands_only_on_lines_that_speak_for_it(lines, cited, needed, 
     assert evidence_lines.refusal(lines, cited, needed) == reason
 
 
+def test_an_answer_the_program_shows_no_lines_for_may_rest_on_the_heading_and_the_card_says_so():
+    lines = {"PARTY": (Line("ALONE", FOR, "一"), Line("BOOKS", UNKNOWN, "二"))}
+    options = {"PARTY": "对方的号码", "OWN": "本账户", "THIRD": "别的人或单位", "NOT": "不是账号", "NEW": "不属于以上"}
+    card = evidence_lines.cards(lines, options)
+    assert "没有列出核对行的答案不受此限" in card and "没有列出核对行的答案不受此限" in investigate.HANDED_BACK["basis_unsupported"]
+    # Neither text sends the review to one answer: no option is named but the one whose lines follow.
+    assert [name for name in options.values() if name in card] == ["对方的号码"]
+    assert not any(said in text for said in ("判不出", *options.values()) for text in (evidence_lines.CARD, investigate.HANDED_BACK["basis_unsupported"]))
+    asked = investigate.Submission((*options, "OPEN"), evidence_lines.spec(lines, told.needs), False)
+    given_back = {answer for answer in asked.options if investigate.unsupported({"answer": answer, "basis": ["HEADING"]}, asked)}
+    assert given_back == {"PARTY"}
+
+
 def test_the_hand_in_names_lines_and_has_no_field_for_rivals():
     spec = evidence_lines.spec({"balance": LINES}, told.needs)
     assert spec.refs == ("BALANCE", "ONLY", "HEADING") and spec.requires == {"balance": ("BALANCE",)}

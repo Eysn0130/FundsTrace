@@ -49,7 +49,7 @@ from .evidence import Unavailable as EvidenceUnavailable
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
 # v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
-VERSION = "investigate-v14"
+VERSION = "investigate-v15"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"
@@ -1034,8 +1034,8 @@ REFUSALS = {
 HANDED_BACK = {
     "read_first": "终答没有收下：还没有读到本题的原格。先用能写出原格的工具读你所依据的行，再单独一轮交终答，不夹带文字。",
     "basis_unsupported": "终答没有收下：依据撑不起这个答案。basis 只能写核对里在这个答案名下标“支持”的代码和 HEADING，"
-                         "必须写的要写全；“无从核对”和“反对”的行都不能写。只写 HEADING 也不够，还要有一行支持；"
-                         "哪个答案都没有支持的行时，选表示判不出的那一项。请对照核对行重新检查答案和依据，再交一次。",
+                         "必须写的要写全；“无从核对”和“反对”的行都不能写。这些答案只写 HEADING 也不成立，还要有一行支持；"
+                         "没有列出核对行的答案不受此限。请对照核对行重新检查答案和依据，再交一次。",
 }
 # A submission in the same turn as another call is never read and never handed back: the gate serves one call a
 # turn and ends a review on a turn with two under its own stage (native_parallel_calls), read here as
