@@ -899,7 +899,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         plan = heading_meaning.plan(kind, readings, measured.first_threshold if measured else None)
         outcome = plan.outcome
         # Where the judges' lines stop the question, the case's books may still carry it without them: the review is
-        # then asked all the same, and its yes is an offer for the user, never written (`looked_at`). A held-out run
+        # then asked all the same, and its yes is an offer for the user, never written (`looked_at`). Where both judges
+        # surely name another meaning not even that: what the review found stays with the attempt. A held-out run
         # asks about those cases in a pass of its own, after its counted part.
         named_as.update(readings=readings, outcome=outcome, recovered=False)
         if not plan.first_yes and not plan.ask_review and not heading_meaning.HELD_OUT and evidence.binding["review"] != "none":
@@ -976,6 +977,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         result = looked.result
         counts = {**decision.counts, **result.counts, **evidence_lines.cited_counts(result.verdict.basis if result.verdict else ()),
+                  "rows_unchecked": column_evidence.rows_unchecked(lines),
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
             return path_ended(decision, looked.reason, counts)
@@ -1001,8 +1003,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # Without a measured unit nothing is written: the same yes is an offer, which the user confirms.
         offer = gate if measured else heading_meaning.review_gate(kind, found, measured=True, cited=cited)
         allowed, refusal = heading_meaning.may_write(kind, named_as["outcome"], review_yes=offer.passed, proved=check.supported)
-        if named_as["recovered"]:
-            # The judges are not for it: the review's yes stands on the books and is only offered.
+        if named_as["recovered"] and not (named_as["outcome"].state == "agreed" and named_as["outcome"].meaning != kind.yes):
+            # The judges are not for it: the review's yes stands on the books and is only offered. Two judges who agree
+            # on another meaning stop that too (`may_write`); the column stays open with what each of the three said.
             allowed, refusal = offer.passed and check.supported, None if offer.passed else refusal
         # The proof is read again: a second book can be gone since the question was put.
         reason = offer.reason or (None if allowed else check.reason or refusal)
