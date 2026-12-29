@@ -447,7 +447,58 @@ def test_an_update_never_counts_fewer_payments_of_an_original_in_silence(client,
     upgrade_reread.run_pending()
     after, state = facts(database, case), status(client, case)
     assert after["flows"] == before["flows"] and after["flow_sources"] == before["flow_sources"]
-    assert [item["reason"] for item in state["needs_review"]] == (["reread_needs_review"] if fewer else [])
+    assert [item["reason"] for item in state["needs_review"]] == (["reread_loses_payments"] if fewer else [])
+
+
+@pytest.mark.parametrize("name", ["本端户名", "本方户名", "本方名称"])
+def test_a_heading_printed_again_with_another_known_name_of_a_column_is_read(name):
+    head = ["交易时间", "本方账号", "对方账号", "借贷标志", "交易金额", "本方户名", "对方户名"]
+    line = lambda day: [f"2041-01-0{day} 09:01:30", OWN, "6000990000000000002", "借", "10.01", "虚构甲", "虚构乙"]
+    plan = table_import.parse(io.BytesIO("\n".join(map(",".join, [head, line(1), [*head[:5], name, head[6]], line(2)])).encode()), suffix=".csv",
+                              _structure_reading=True, _amount_sign=True)
+    assert [row["payer_name"] for row in plan["rows"]] == ["虚构甲", "虚构甲"]
+
+
+LINES = [f"2024-03-0{n} 09:30:05,6200990000000000001,600099000000000000{n},借,{n}00.00,转账" for n in (1, 2, 3, 4)]
+GAINED = "2024-03-05 09:30:05,6200990000000000001,6000990000000000005,借,50.00,转账"
+
+
+@pytest.mark.parametrize("form", ["reversed", "unit", "two members", "zero", "corrected"])
+def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, make_case, monkeypatch, form):
+    """Row by row: 50.00 comes in, 400.00 would go. The original keeps its four payments and is listed.
+    The zero row waits nowhere: only the write sees it go. A row that only changes its amount is a correction and is applied."""
+    import zipfile
+    from app.services import upgrade_reread
+    from test_upgrade_reread import facts, load, status
+
+    head = "交易时间,账号,对方账号,借贷标志,交易金额,摘要"
+    parting = "(万元),,,,," if form == "unit" else "已冲正,作废,作废,虚构甲,作废,作废"
+    lost = [*LINES[:3], *([] if form == "two members" else [GAINED]), parting, LINES[3]]
+    lost = {"corrected": LINES, "zero": [*LINES[:3], GAINED, LINES[3].replace("400.00", "0.00")]}.get(form, lost)
+    name, data = "statement.csv", ("\n".join([head, *lost]) + "\n").encode()
+    if form == "two members":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("a.csv", data)
+            archive.writestr("b.csv", "\n".join([head, LINES[0].replace("2024", "2025"), GAINED]) + "\n")
+        name, data = "statement.zip", packed.getvalue()
+    case = int(make_case())
+    with monkeypatch.context() as older:
+        older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
+        read_as = {**read_as, "50.00": (None, "invalid_amount")}
+        older.setattr(table_import, "_money", lambda value, *rest: read_as.get(str(value)) or former(value, *rest))
+        load(client, case, data, name)
+    before = facts(database, case)
+    assert len(before["flows"]) == (5 if form == "two members" else 4)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread.run_pending()
+    after, state = facts(database, case), status(client, case)
+    if form == "corrected":
+        assert len(after["flows"]) == 4 and after["flows"] != before["flows"] and not state["needs_review"]
+    else:
+        assert after["flows"] == before["flows"] and after["flow_sources"] == before["flow_sources"]
+        assert [item["reason"] for item in state["needs_review"]] == ["reread_loses_payments"]
 
 
 @pytest.mark.parametrize("balance", ["runs", "own", "breaks", "none"])

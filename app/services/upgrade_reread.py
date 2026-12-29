@@ -1499,6 +1499,7 @@ class _GivesWay(import_progress.Rows):
 
 ONE_SIDE = "reread_one_side_missing"
 ZERO_ROWS = "reread_zero_rows_wait"
+LOSES = "reread_loses_payments"
 _SIDES = frozenset(("income_amt", "expense_amt"))
 
 
@@ -1519,6 +1520,24 @@ def _keeps_every_row(case_id, old, parsed):
            where case_id=? and source_id=? and disposition in ('imported','duplicate')""", [case_id, old["import_id"]]))
 
 
+def _counted_among(case_id, import_id, rows):
+    """Whether the case counts one of these rows (member, physical row) of an original."""
+    return bool(rows) and bool(db.q_raw("""select 1 from import_records r
+        join (select unnest(?::varchar[]) path, unnest(?::bigint[]) source_row) w on w.path=r.member_path and w.source_row=r.source_row
+        where r.case_id=? and r.source_id=? and r.disposition in ('imported','duplicate') limit 1""",
+        [*map(list, zip(*rows)), case_id, import_id]))
+
+
+def _loses_a_row(case_id, old_id, new_id):
+    """Inside the write: whether a row the case counted by the former reading (``reread_before``) counts no longer by the
+    new one. Row by row: a payment gained elsewhere in the original never hides one lost. A row that waits because
+    another file counts the same payment the other way is no loss. What a kept row says may change: that is a correction."""
+    from .import_posting_overlap import BALANCED_REASON
+    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.flow_id is not null and not exists (
+        select 1 from import_records r where r.case_id=? and r.source_id=? and r.member_path=b.member_path and r.source_row=b.source_row
+          and (r.disposition in ('imported','duplicate') or r.reason_code=?)) limit 1""", [old_id, case_id, new_id, BALANCED_REASON]))
+
+
 def _prepare(case_id, old, replacing, budget, gives_way):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -1526,6 +1545,7 @@ def _prepare(case_id, old, replacing, budget, gives_way):
     ``_PARSED_RECORDS``) and the original rows its preview left for review.
     """
     from . import imports
+    from .import_posting_overlap import BALANCED_REASON, HOLD_REASONS
     from .. import source_column_use
     from ..api.models import CommitRequest
     # As for an import redone after an update (F45): the original is previewed as
@@ -1561,16 +1581,20 @@ def _prepare(case_id, old, replacing, budget, gives_way):
             preview["table_summary"]["reason_counts"]["missing_amount"] > db.q_raw(
                 "select count(*) n from import_records where case_id=? and source_id=? and reason_code='missing_amount'",
                 [case_id, old["import_id"]])[0]["n"])
-        # Fewer payments than the case counts are never taken out on the program's own word: they stay, and the original is listed.
+        # A payment the case counts is never taken out on the program's own word: it stays, and the original is listed.
+        # What only the write can tell, it tells there (``_loses_a_row``).
         fewer = (reading := (preview.get("table_summary") or {}).get("accepted")) is not None and reading < db.q_raw(
             "select count(*) n from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')",
             [case_id, old["import_id"]])[0]["n"]
+        fewer = fewer or BALANCED_REASON not in kept.get(HOLD_REASONS, {}).values() and _counted_among(case_id, old["import_id"], held)
         if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
                 or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
             if other_side:
                 raise lacking
             if unread:
                 raise ServiceError(409, ZERO_ROWS, "原先按零金额略过的行写有未认定的数，请重新导入这份原件核对")
+            if fewer and preview.get("automatic") is True and mapped and preview.get("mode") == frozen.get("mode"):
+                raise ServiceError(409, LOSES, "新的读法会漏掉已经计入的流水，仍按原读法保留，其中的金额可能有误")
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
@@ -1917,7 +1941,7 @@ def _reread_pass(case_id, gives_way, left):
                     prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
                 except ServiceError as error:
                     gives_way.check()
-                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE, ZERO_ROWS) or copies == itself:
+                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE, ZERO_ROWS, LOSES) or copies == itself:
                         raise
                     # Registrations of one file, alone or in an archive, refuse or
                     # hold each other's former reading: they are replaced together.
@@ -1997,6 +2021,8 @@ def _reread_pass(case_id, gives_way, left):
                                 # A source it was to be replaced with stays as it was read.
                                 raise _Refused(old["import_id"], "reread_needs_review")
                             held.append(_review_item(old, "reread_held_at_write", len(found)))
+                        elif _loses_a_row(case_id, old["import_id"], new_id):
+                            raise _Refused(old["import_id"], LOSES)
                     if held:
                         raise _NeedsReview(held)
                     if defer_events and case_reversals.concerned(case_id):
