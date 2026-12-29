@@ -13,7 +13,7 @@ const fields = ['source_row','trade_time','kind','counterparty','payer_name','pa
 const order = [0,1,2,8,9,-1,3,4,5,6,7,10,11,12,13,14,15,16,17];
 const baseColumns = order.map(index => index < 0 ? {field:'direction',heading:'交易方向',width:130,index} : {field:fields[index],heading:previewHeadings[index],width:previewWidths[index],index});
 baseColumns[3] = {...baseColumns[3],heading:'交易金额'};
-const moneyColumns = [3,11];
+const moneyFields = ['amount','balance'];
 const needsReview = (row: ImportReviewRecord) => row.disposition === 'review' || row.disposition === 'unresolved';
 function reasons(row: ImportReviewRecord) {
   return [...new Set([row.reason_code,...(row.details.validation_issues || '').split(','),...(row.details.review_reasons || '').split(',')].filter(Boolean))];
@@ -241,7 +241,10 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const sourceOnly=counts?.accepted===0&&knownColumns.length>0;
   const asksWay=!!onReplaced&&!!client.answerRowDirections&&!!data?.items.some(row=>row.row_direction);
   const asksAccount=!!onReplaced&&!!client.answerImport&&!!data?.items.some(row=>row.table_account);
-  const base=sourceOnly?baseColumns.filter(column=>column.index===0||asksWay&&column.field==='direction'||asksAccount&&column.field==='self_account'):baseColumns;
+  const base=sourceOnly?baseColumns.filter(column=>column.index===0||asksWay&&column.field==='direction'||asksAccount&&column.field==='self_account'):[...baseColumns];
+  // The number the question is about stands beside the direction, not at the far end of the table.
+  if(asksAccount&&!sourceOnly)base.splice(base.findIndex(column=>column.field==='direction')+1,0,...base.splice(base.findIndex(column=>column.field==='self_account'),1));
+  const moneyColumns=base.flatMap((column,index)=>moneyFields.includes(column.field)?[index]:[]);
   const extras=sourceOnly?knownColumns:knownColumns.filter(cell=>!cell.fields.some(field=>covered.has(field)));
   const columns=[...base,...extras.map(cell=>({field:`original:${cell.column}:${cell.header}`,heading:sourceOnly?cell.header:`原始·${cell.header}`,width:180,index:-2}))];
   const setView=(view:ImportReviewPage['view'])=>{hide();setQuery({view,page:1,...(view!=='accepted'?{issueIndex:1}:{})});};
@@ -361,9 +364,9 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
             const way=asksWay&&column.field==='direction'?row.row_direction:undefined;
             if(way)return <td key={column.field}><RowDirectionSelect value={way.direction} settled={!way.answered} basis={row.details.sign_convention} place={originalPlace(row)} disabled={settling} onChange={direction=>void settle(row,direction)}/></td>;
             const account=asksAccount&&column.field==='self_account'?row.table_account:undefined;
-            if(account)return <td key={column.field}><TableAccountSelect value={account.value ?? null} place={originalPlace(row)} disabled={settling} onChange={value=>void settleAccount(row,value)}/></td>;
+            if(account)return <td key={column.field} className="ft-table-account">{value&&value!=='—'&&<span>{value}</span>}<TableAccountSelect value={account.value ?? null} place={originalPlace(row)} disabled={settling} onChange={value=>void settleAccount(row,value)}/></td>;
             const problem=bad&&(original?original.fields.some(field=>problems.has(field)):problems.has(column.field));
-            return <td key={column.field} data-problem={problem||undefined} data-fit-text={!values||column.index<0||undefined} className={!sourceOnly&&moneyColumns.includes(index)?'ft-money':undefined}><ImportCellValue fullValue={problem?cellIssueText(row,column.field,original):undefined}>{value}</ImportCellValue></td>;
+            return <td key={column.field} data-problem={problem||undefined} data-fit-text={!values||column.index<0||undefined} className={!sourceOnly&&moneyFields.includes(column.field)?'ft-money':undefined}><ImportCellValue fullValue={problem?cellIssueText(row,column.field,original):undefined}>{value}</ImportCellValue></td>;
           })}
         </tr>;
       })}
