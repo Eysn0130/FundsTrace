@@ -3084,6 +3084,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
         if region_rows is not None:
             table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
+            table_unseen_headings.read_moving(headers, sys.modules[__name__], found, region_rows)
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
@@ -3598,6 +3599,12 @@ def other_sum(heading):
     posting and its currency mean is then not told."""
     name = _norm(_text(heading))
     return bool(_SUM_WORD.search(name)) and not _NOT_THE_SUM.search(name)
+
+
+def unnamed_sum(heading):
+    """Whether a heading leaves open that it names the sum of a payment: no fee, principal, units, total or limit."""
+    name, factor, unit = _header_parts(heading)
+    return bool(name) and unit == "元/默认基础单位" and factor == 1 and not _OTHER_ITEM["amount"].search(name)
 
 
 def _late_headings(headers, profile, found):
@@ -4327,7 +4334,7 @@ def _open_header(rows, profile, *, wordless=False):
         candidates = _candidates(row, profile, region_rows=(rows, index + 1) if table_structure_reading.clocks_and_parties() else None)
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
-        if timed and paid and paid[0].get("basis") == table_unseen_headings.NET_BASIS:
+        if timed and paid and paid[0].get("basis") in {table_unseen_headings.NET_BASIS, table_unseen_headings.MOVES_BASIS}:
             return index  # The figures name the sum that no heading names.
         if other or bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
             continue
@@ -13923,6 +13930,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
+        # The heading of a sum that the balance alone names (table_unseen_headings.read_moving).
+        "moved_by": next((item["heading"] for item in candidates.get("amount", ()) if item.get("basis") == table_unseen_headings.MOVES_BASIS), None),
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
         "bank": book.get("bank"), "money": book.get("money"), "owed": book.get("owed"), "due": owed_tables.due(text or book.get("words")), "collected": owed_tables.collected(text or book.get("words")), "received": owed_tables.received(text or book.get("words")), "drawn": owed_tables.drawn(text or book.get("words")),

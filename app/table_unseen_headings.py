@@ -11,6 +11,7 @@ from functools import lru_cache, partial
 import re
 import unicodedata
 
+from . import owed_tables
 from .importer import UNSEEN_SYNONYMS
 
 
@@ -23,6 +24,11 @@ _TAKEN = {"amount": ("amount", "income_amt", "expense_amt"), "income_amt": ("amo
           "self_name": ("self_name", "payer_name", "payee_name")}
 _SIDES = ("income_amt", "expense_amt")
 NET_BASIS = "gross_less_fee_moves_the_balance"
+MOVES_BASIS = "only_column_that_moves_the_balance"
+# Steps of the balance, different sums among them, and steps each way that name a column nobody can read as the amount.
+_MOVES, _SUMS, _EACH_WAY = 8, 6, 2
+_LEFT_AFTER = re.compile(r"(?:之?后|後).{0,4}[额額余餘结結]|[余餘结結].{0,3}[后後]")
+_TOTAL_OF_THE_EXPORT = re.compile(r"可用|冻结|凍結|日均|市值|积数|積數")
 _OF_THE_PERIOD = {"本期支出", "本期收入"}
 _MAYBE_OF_THE_EXPORT = {"账面余额", "帐面余额", "賬面餘額"}
 _MAYBE_NO_SERIAL = {"业务编号", "業務編號", "核心流水", "核心流水号"}
@@ -269,6 +275,102 @@ def read_net(headers, parser, found, dated):
     proved = {item["index"]: item for item in nets()}
     if len(proved) == 1:
         found["amount"] = list(proved.values())
+
+
+def read_moving(headers, parser, found, region_rows):
+    """Read the one column that moves the balance where no heading of money is known (资金金额, 本次划转, 确认资金).
+
+    The figures alone name it, so nothing may be left over: every payment writes a day, a balance and a sum; the balance
+    moves by that sum on every step, in one order of the page only; no other column fits as well or is all but the same;
+    and no heading, unit, side or word of a row speaks of another thing or of a debt. Else the table waits. Which way
+    the money went is not proven by it: owed_tables asks where nothing shows that the balance is money held."""
+    if any(found.get(field) for field in (*_TAKEN["amount"], "payer_account", "payee_account", "direction")):
+        return
+    rows, first = region_rows[:2]
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+
+    def item(index, **more):
+        _base, factor, unit = parser._header_parts(headers[index])
+        return {"index": index, "factor": factor, "unit": unit, "signed": False, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
+                "basis": MOVES_BASIS, "heading": parser._text(headers[index]).strip(), **more}
+    if len(after := found.get("balance", ())) > 1 or not found.get("trade_time"):
+        return
+    if not after:
+        named = [index for index, header in enumerate(headers) if index not in placed and _LEFT_AFTER.search(parser._text(header))
+                 and not _TOTAL_OF_THE_EXPORT.search(parser._text(header))]
+        if len(named) != 1:
+            return
+        after = [item(named[0], same_entry_before=False, same_entry_after=True)]
+    [after] = after
+    lines, loose = [], False
+    for row in rows[first:]:
+        if not row or not any(parser._text(cell).strip() for cell in row):
+            continue
+        if len(row) == len(headers) and any(parser._posted_day(parser._value(row, one)) is not None for one in found["trade_time"]):
+            if loose:
+                return  # A line of figures between the payments: another table, or a payment without its day.
+            lines.append(row)
+        elif [parser._text(cell).strip() for cell in row] == [parser._text(cell).strip() for cell in headers]:
+            continue
+        elif lines:
+            loose = loose or sum(parser._money_cell(cell) for cell in row) > 0
+    if len(lines) <= _MOVES or any(len({text for row in lines if (text := parser._text(parser._value(row, one)).strip())}) > 1
+                                   for field in ("self_account", "self_card", "currency") for one in found.get(field, ()) if "index" in one):
+        return
+
+    def figures(index, one):
+        cells = [parser._text(row[index]).strip() for row in lines]
+        read = [parser._money(cell, one)[0] if parser._money_cell(cell) else None for cell in cells]
+        return read if sum(figure is not None for figure in read) * 2 > len(read) else None
+    balances = figures(after["index"], after)
+    if balances is None or None in balances:
+        return
+    steps = [later - earlier for earlier, later in zip(balances, balances[1:])]
+    size = [abs(step) for step in steps]
+    if len(set(size)) < _SUMS or 0 in size or min(sum(step > 0 for step in steps), sum(step < 0 for step in steps)) < _EACH_WAY:
+        return
+    columns = {index: read for index in range(len(headers)) if index != after["index"] and not any(
+        index == one["index"] for one in found["trade_time"]) and (read := figures(index, item(index)))}
+    fits = [(index, order) for index, read in columns.items() for order, part in (("down", read[1:]), ("up", read[:-1]))
+            if None not in part and [abs(figure) for figure in part] == size]
+    if len(fits) != 1:
+        return
+    [(index, order)] = fits
+    amounts, taken = columns[index], item(index)
+    if index in placed or None in amounts or 0 in amounts or not parser.unnamed_sum(headers[index]):
+        return
+    if taken["factor"] != after["factor"] or taken["unit"] != after["unit"]:
+        return
+    if any(other != index and sum(one is not None and abs(one) == abs(two) for one, two in zip(read, amounts)) * 2 > len(amounts)
+           for other, read in columns.items()):
+        return  # All but the same: one of the two is the sum before a fee, or of the document.
+    way = dict(zip(range(1, len(lines)) if order == "down" else range(len(lines) - 1), steps if order == "down" else [-step for step in steps]))
+    if any(figure < 0 for figure in amounts) and any((amounts[at] > 0) != (step > 0) for at, step in way.items()):
+        return  # A minus that means something else than money paid out.
+    above = [text for row in rows[max(first - 1 - _LINES_ABOVE, 0):max(first - 1, 0)] for cell in row or () if (text := parser._text(cell).strip())]
+    if _speaks_of_debt(parser, headers, above, lines, way, {index, after["index"]}, after["index"]):
+        return
+    if not found.get("balance"):
+        found["balance"] = [after]
+    found["amount"] = [taken]
+
+
+_LINES_ABOVE = 12
+
+
+def _speaks_of_debt(parser, headers, above, lines, way, sums, balance):
+    """Whether anything written says that the balance is owed, or whose book it is no bank's: a title, a heading, the
+    side beside the balance, a purchase that raises it or a repayment that lowers it."""
+    texts = [*above, *(parser._text(header) for header in headers)]
+    if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above)
+            or parser.table_amount_sign.balance_kind(texts) or any(owed_tables.LENT.search(text) for text in texts)):
+        return True
+    if (beside := owed_tables.side_column(headers, {balance})) and any(owed_tables.side(row[beside[0]]) == "debit" for row in lines):
+        return True
+    if any(owed_tables.marks_debt(cell) for row in lines for cell in row):
+        return True
+    words = {at: owed_tables.word(*(parser._text(cell) for index, cell in enumerate(row) if index not in sums)) for at, row in enumerate(lines)}
+    return any((words[at], step > 0) in {("spent", True), ("repaid", False)} for at, step in way.items())
 
 
 _CARRIED_PAGE = re.compile(r"(?:承|接)(?:上|前)页(?:余额|结余|结转)?|(?:过|转|接)(?:次|下)页(?:余额|结余)?|上页(?:余额|结余|结转)|余额(?:承前|过次|转下)页"
@@ -536,7 +638,8 @@ def prefer_working_day(parser, headers, found, region_rows):
 
 
 def opening_way(parser, rows, header, candidates):
-    """{line: "in" or "out"} of the first payment of a book, by the balance the statement opens with (期初余额).
+    """{line: "in" or "out"} of the first payment of a book, by the balance the statement opens with (期初余额), or the one
+    printed before that payment in its own row (交易前余额 beside 交易后余额).
 
     Read only where every later balance moves by its row's amount, in one order throughout, one own account at most is
     written, one opening balance is stated, and it differs from the first balance by exactly the amount of that row."""
@@ -544,6 +647,7 @@ def opening_way(parser, rows, header, candidates):
     if (len(amounts) != 1 or len(balances) != 1 or "index" not in amounts[0] or "index" not in balances[0]
             or any(candidates.get(field) for field in ("direction", *_SIDES, "payer_account", "payee_account"))):
         return {}
+    before = [item for item in candidates.get("balance_before", ()) if "index" in item]
     figure = lambda row, item: parser._money(parser._value(row, item), item)[0] if parser._text(parser._value(row, item)).strip() else None
     stated, lines, owns = set(), [], set()
     for row in rows[:header - 1]:
@@ -558,18 +662,23 @@ def opening_way(parser, rows, header, candidates):
         if not amount and balance is not None and not lines and any(_OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", parser._text(cell).strip())) for cell in row):
             stated.add(balance)
         elif amount and balance is not None and any(parser._time(parser._value(row, item)) is not None for item in candidates.get("trade_time", ())):
-            lines.append((line, abs(amount), balance))
+            lines.append((line, abs(amount), balance, figure(row, before[0]) if before else None))
             owns |= {text for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item and (text := parser._text(parser._value(row, item)).strip())}
         elif amount or balance is not None:
             break
-    if len(stated) != 1 or None in stated or len(lines) < 2 or len(owns) > 1:
+    if len(lines) < 2 or len(owns) > 1:
         return {}
-    [opening], steps = stated, list(zip(lines, lines[1:]))
+    steps = list(zip(lines, lines[1:]))
     down = all(abs(after[2] - before[2]) == after[1] for before, after in steps)
     up = all(abs(after[2] - before[2]) == before[1] for before, after in steps)
     if down == up:
         return {}
-    line, amount, balance = lines[0] if down else lines[-1]
+    line, amount, balance, printed = lines[0] if down else lines[-1]
+    if len(before) == 1 and None not in {one[3] for one in lines} and all(abs(one[2] - one[3]) == one[1] for one in lines):
+        stated.add(printed)
+    if len(stated) != 1 or None in stated:
+        return {}
+    [opening] = stated
     return {line: "in" if balance > opening else "out"} if abs(balance - opening) == amount else {}
 
 
