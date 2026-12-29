@@ -2404,7 +2404,7 @@ def _parse_with_notes(source, profile, upload_notes=None, **options):
     # A member that writes only D is read again as the others use the letter (table_amount_sign.pinyin_facts).
     facts = frozenset().union(told, *found["letters"].values())
     lone = [path for path, own in found["letters"].items() if "lone" in own]
-    turned = bool(lone and "pair" in facts and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
+    turned = bool(lone and ({"pair", "debit"} & facts if table_import.table_structure_reading.words_beside() else "pair" in facts) and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
     collected = {"notes": [*found["notes"], *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
                  "defaulted": sorted(found["defaulted"]), "lone": lone}
     if not needed and not turned:

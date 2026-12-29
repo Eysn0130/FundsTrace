@@ -725,11 +725,11 @@ PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()} |
 def pinyin_letters(values, company=None):
     """The code under which a flag column's D and J are read: "dj" where it writes both, whatever else it writes, or one
     of them where another direction column of the file writes both (``company`` "pair"); "djc" beside a C, and for a lone
-    D in a file that uses it both ways ("both"); None where D may be debit."""
+    D in a file that uses it both ways ("both") or nowhere else and writes no balance ("alone"); None where D may be debit."""
     found = {code for value in values if (code := letter_code(value)) in {"d", "j", "c"}}
     if "j" in found:
         return "djc" if "c" in found else "dj" if "d" in found or company else None
-    return {"pair": "dj", "both": "djc"}.get(company) if found == {"d"} else None
+    return {"pair": "dj", "both": "djc", "alone": "djc"}.get(company) if found == {"d"} else None
 
 
 _FLAG_HEADING = re.compile(r"借贷|收付|收支|进出|出入|存取|方向|标[志识记]|^(?:dc|cd|jd|dr|cr)|flag|sign|direct", re.I)
@@ -779,7 +779,10 @@ def pinyin_facts(sheets, directs):
 
 def pinyin_company(facts):
     """How the tables beside a column that writes only D or only J use the letters."""
-    return ("both" if "debit" in facts else "pair") if "pair" in facts else None
+    from .table_structure_reading import words_beside
+    if "pair" in facts:
+        return "both" if "debit" in facts else "pair"
+    return "alone" if "lone" in facts and "debit" not in facts and words_beside() else None
 
 
 # A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
@@ -3261,6 +3264,11 @@ def direction_word(value):
     return bool(flag_word(letter_code(value), beside=False)) or letter_code(value) in {"0", "1", "d", "j"}
 
 
+def bare_code(value):
+    """Whether a flag is a number or a sign, which a column of another meaning may write as well."""
+    return letter_code(value) in {"0", "1", "+", "-"}
+
+
 def _said_beside(values):
     """{cell: direction} of a column no heading names, as its cells read together; empty where they leave it open."""
     codes = {value: letter_code(value) for value in values}
@@ -3291,7 +3299,7 @@ def _denied_by_words(facts, beside, outcomes):
             against = Counter(way for fact, way in rows if not fact.get("reversal")
                               and (word := said.get(cells.get(fact["row"]))) and word != way)
             agree = sum(said.get(cells.get(fact["row"])) == way for fact, way in rows if not fact.get("reversal"))
-            bare = all(letter_code(cell) in {"0", "1", "+", "-"} for cell in cells.values())
+            bare = all(map(bare_code, cells.values()))
             if against.total() > agree and (len(against) == 2 or not bare):
                 denied.update((path, fact["row"]) for fact, _way in rows)
     return denied

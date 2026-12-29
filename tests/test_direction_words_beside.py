@@ -78,3 +78,34 @@ def test_only_the_book_whose_balance_is_denied_waits():
             line[5] = f"{balance}.00"
     plan = read("标记", ("收", "付"), change=other)
     assert {row["self_account"] for row in plan["rows"]} == {"6200990000000000002"}
+
+
+def test_a_file_that_writes_only_d_says_nothing_without_a_balance(client, make_case):
+    import zipfile
+
+    from test_automatic_table_import import preview
+    from test_import_letter_directions import flagged, sides
+
+    assert sides(flagged(["D", "D", "D"], balances=False)) == ("0.00", "0.00", 3)
+    paid = flagged(["D", "D", "D"])
+    paid = paid[:1] + [line.rsplit(",", 1)[0] + f",{left}.00" for line, left in zip(paid[1:], (990, 970, 940))]
+    assert sides(paid) == ("0.00", "60.00", 0)
+    empty = [paid[0], *(line.rsplit(",", 1)[0] + "," for line in paid[1:])]
+    assert sides(empty) == ("0.00", "0.00", 3)
+    for other, sums, waiting in ((["D", "J"] * 2, {"in": "100.00", "out": "60.00"}, 0), (["D", "C"] * 2, {"in": "60.00", "out": "100.00"}, 0),
+                                 (["借", "贷"] * 2, {"in": "60.00", "out": "40.00"}, 3)):
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as bundle:
+            bundle.writestr("a.csv", "\n".join(flagged(["D", "D", "D"], balances=False)) + "\n")
+            bundle.writestr("b.csv", "\n".join(flagged(other, balances=False)) + "\n")
+        summary = preview(client, make_case("".join(other)), raw.getvalue(), "letters.zip")["table_summary"]
+        assert (summary["currency_direction_totals"], summary["unresolved"]) == ({"CNY": sums}, waiting), other
+
+
+def test_the_code_of_cash_or_transfer_denies_no_direction():
+    def beside(lines):
+        for line in lines:
+            line[2] = f"{line[2]},{1 - int(line[2])}"
+    assert counts(read("借贷标志,现转标志", ("1", "0"), debt=False, change=beside)) == 12
+    assert counts(read("借贷标志,某标志", ("1", "0"), debt=False, change=beside)) == 12
+    assert counts(read("现转标志", ("0", "1"), debt=False)) >= 11

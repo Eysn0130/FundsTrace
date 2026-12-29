@@ -12148,6 +12148,9 @@ def _open_flags(seen, plan):
                 {"header_row": header_row, "column": column, "heading": heading, "values": values})
 
 
+_ANOTHER_FLAG = re.compile("现转|转现|钞汇|汇钞|冲正|冲补|补正|抹账|红蓝|红字|主动|被动|有效|是否|成功|本他行|境内|境外")
+
+
 def _names_the_direction(heading, profile):
     """Whether a table that writes D and J under this heading reads the column as its direction."""
     headers = ["账号", "交易日期", "交易金额", heading, "对方账号"]
@@ -17919,7 +17922,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      table_amount_sign.paired_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_letters, sheet["path"], row),
                                  "pinyin": table_structure_reading.both_sides() and _flags_all(
-                                     lambda flags: table_amount_sign.pinyin_letters(flags, pinyin_file), raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     lambda flags: table_amount_sign.pinyin_letters(flags, pinyin_file if pinyin_file != "alone" or not any(
+                                         _money(_value(line, item), item)[0] is not None for item in candidates.get("balance", ())
+                                         for line in raw_rows if line and len(line) > item["index"]) else None), raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_pinyin, sheet["path"], row),
                                  "word_pair": _flags_all(
                                      lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
@@ -18380,10 +18385,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             read = {item["index"] for field, items in row_candidates.items() if field != "direction"
                                     for item in items if "index" in item}
                             columns = words_beside.setdefault(region, {})
+                            # 1 and 0 say a direction where the heading asks for one; without such a column, where it asks for
+                            # nothing else (现转标志 writes cash and transfer).
+                            asked = {item["index"] for item in row_candidates.get("direction", ()) if "index" in item}
                             for place, cell in enumerate(row):
                                 if place in read or columns.get(place) is False or not (text := _text(cell).strip()):
                                     continue
-                                if len(text) <= 6 and table_amount_sign.direction_word(text):
+                                if len(text) <= 6 and table_amount_sign.direction_word(text) and (
+                                        place in asked or not table_amount_sign.bare_code(text) or not asked and not (
+                                            place < len(headers) and _ANOTHER_FLAG.search(_text(headers[place])))):
                                     columns.setdefault(place, {})[index] = text
                                 else:
                                     columns[place] = False
