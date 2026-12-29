@@ -25,17 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M83 Freeze paired deadline and cleanup comparison
-Verified parent 71b0cf34f378ad495ece302c193265a10f66dce3.
-M22 45d5ddae4 unchanged. See ft25/DEADLINE.md. Three controls
-and independent source check passed. Prior 50 ms timeout notified
-after worker removal. New V8 follows V7. Keep all earlier FT25
-denials, cuts, timeouts, review misses and Lite ambiguity.
-Peer ab66e16ad9164f4492cbb85d24456977941d1aee. M80 session arms and
-interaction closed. Only live_memory_m22 active, live_grounded_m22
-next in the same launcher. Verify all receipts, then M81, pilot and
-fresh commitment before collecting blind offers. V6 and V7 before V8.
-No GPU or financial approval.
+### M84 Verify all five M22 session and interruption positions
+Verified parent 1d0812ecc588d09595a84b17530075fd4d38f09d.
+Nine tests and both new projections reproduced. See RESULTS.md.
+One-shot 0/3 for each, persistent 3/3 memory and 10/10 grounded,
+ten history digest changes. Withdrawn before delivery, retry wrong.
+No adoption. Peer ab66e16ad9164f4492cbb85d24456977941d1aee.
+M81 initial Git read failed with HTTP 401 before any job. Verified
+the same remote head through GitHub. Normal Git recovered. Only
+flow_m22_direct_a running, remaining five in the same launcher.
+Uncommitted V8 monitor and build reader, 12 Rust tests and Clippy
+plus four build controls passed. Save them next. Finish 2+1, pilot
+then published blind commitment, V6, V7 and V8. Preserve all first
+failures, FT25 cuts and mixed refusals. CPU only.
 
 ## Permanent priority · ordinary Windows laptops
 

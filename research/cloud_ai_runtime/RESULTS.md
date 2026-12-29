@@ -262,3 +262,74 @@ authorized scope at 8.0% higher peak memory. Cold time varied
 substantially. Use uncached operation on an authorized switch or insufficient
 cache headroom if admitted. Refuse stale requests.
 There is no tool, financial or general review qualification here.
+
+## M84 · Session and withdrawal verification on M22
+
+[Commands](RUN.md#m22-session-and-interruption-verification) ·
+[Session readback](evidence/ft25_sessions.json), SHA-256
+`aa66e1117ec9e1aaefdceb479634ca213e0f6e49ab8158b2d9f26d7da909b0f0`.
+All five positions closed with the original supervisor, stock worker
+profiles and CLI. Both filtered records reproduced byte for byte.
+The six session controls passed.
+
+| Session contract | Correct / offered | Rank hits | Starts | Wall s | CPU s | Peak tree KiB | Correct per minute |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| One-shot serial | 0 / 3 | 9 / 9 | 6 | 168.572 | 464.847 | 9,897,552 | 0 |
+| One-shot resident | 0 / 3 | 9 / 9 | 2 | 109.311 | 352.525 | 11,523,260 | 0 |
+| Persistent memory only | 3 / 3 | No retrieval | 1 | 67.816 | 193.407 | 9,860,008 | 2.654 |
+| Persistent grounded | 10 / 10 | 6 / 6 | 2 | 389.757 | 1,444.038 | 11,546,952 | 1.539 |
+
+**All six one-shot attempts failed.** Every rank matched, yet the
+model skipped the original source tool every time. The gate withheld
+delivery. Both policies had identical ordered histories, request
+digests, retrieval results, zero calls to the witness, and the same
+three `missing_source` refusals. Lower load time from 42.663 to
+13.587 s earns no credit on these attempts. Their cost per correct
+response remains undefined.
+
+The persistent CLI used a separate contract with two interleaved
+cases. The grounded run made exactly two authorized calls, supplied
+both original citations and answered all eight subsequent recalls.
+Both vector digests, all 12 rendered Qwen prompts and all ten answer
+hashes match the earlier corresponding records. The history digest
+changed on **all ten** grounded turns. The history includes tool
+messages. The retained hashes cannot isolate each changed byte.
+Each new prompt was checked against the owning case's actual current
+history. Memory-only history and answer digests all matched.
+The first-case lookup lengths across clients differ (658 and 642
+bytes). No speed comparison across contracts is valid.
+
+| Clock or usage | Memory only | Grounded |
+|---|---:|---:|
+| First upstream delta P50 / max s | 14.573 / 33.990 | 33.372 / 44.119 |
+| Turn P50 / max s | 15.099 / 34.539 | 38.208 / 66.114 |
+| Qwen prefill / decode tokens | 999 / 9 | 6,954 / 138 |
+| Qwen prefill / decode seconds | 40.468 / 1.552 | 324.692 / 33.618 |
+| CPU seconds per correct turn | 64.469 | 144.404 |
+
+First delta can be tool output framing or content. Neither establishes
+time to a verified answer. No P95 at these sample sizes. Zero prompt
+hits, process survivors, timeouts or cgroup max events in these four
+positions. One-shot first delta clocks were unavailable.
+
+### Interruption and single blind retry
+
+[Separate receipt](evidence/ft25_interruption.json), SHA-256
+`4fa11eb16e3c5eafc1de1d2d8bacaec7065d55209bb663d96ab4283cb5ad7882`.
+One 360-second window covered preemption, foreground, withdrawal,
+reissue and terminal validation. The first review was preempted
+after 21.695 s with zero completed legs. The correct cited foreground
+answer took 62.825 s, with first upstream delta at 37.782 s.
+A different tool call executed under a live permission and its
+result was withheld on withdrawal. The host erased history and
+rejected a stale request. No terminal or first delta time was
+recorded for the revoked turn. The one permitted tool-free retry
+used the original review input with a new binding. Its 36.582 s included
+19.213 s in the queue. It repeated the prior **incorrect** answer. No implicit retry.
+
+Seven submissions including the invalid offer. Two Qwen starts.
+The sequence consumed 144.799 s with 215.201 s remaining. Capsule
+wall was 148.531 s, CPU 377.182 s and peak tree 10,003,488 KiB.
+No survivor, memory limit event or adoption. Three withdrawal
+and retry controls passed. This experiment is independent of the
+1,800-second investigations and supplies no new proposal authority.
