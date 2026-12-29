@@ -1,5 +1,7 @@
 # FT25-DSH-1800 · Cloud 2 replay and independent acceptance
 
+**Build update** · [Independent exact reproduction](#independent-byte-comparison) succeeded twice. The earlier mismatch and first link failure remain below. No runtime is selected for business acceptance by this check.
+
 **FT25-INTEROP-2** · [Canonical semantic contract](SEMANTICS.md) · [Public conformance vectors](semantic_vectors.json). Both use the [runtime crosswalk at the public pin](https://github.com/Eysn0130/FundsTrace/blob/06c315989c171a6108a87581f236defe63685b95/research/cloud_ai_runtime/ft25/INTEROP.md). Semantic schema `ft25-semantic/1`, evidence revision `synthetic-interchange-rule/1`. No activation, holdout material or inference authority. Existing receipts and readers stay unchanged.
 
 Source `Eysn0130/FundsTrace@684989fb989ea63aede81f09e6a9888ba464d489`, [transport.json](../transport.json), SHA-256 `7caef457718bab24ea328515fe232b5437d65e6db34ff1cae9cc39b0ffd7efb6`. Exactly two public synthetic **development** failures. Use the archived trace first. No trial, answer file, privilege, live case or external provider is needed.
@@ -175,3 +177,21 @@ python -B -m research.cloud_2p1.phase2.know_v1.semantic_delivery "$AB" "$BA"
 [AB](https://github.com/Eysn0130/FundsTrace/blob/c03aec8838c32b4bc706a906ea11d2dff41778a3/research/cloud_ai_runtime/evidence/ft25_registered_ab.json) · [BA](https://github.com/Eysn0130/FundsTrace/blob/47d992bf436aeda19dbc4f5c5a070cbac521fce5/research/cloud_ai_runtime/evidence/ft25_registered_ba.json) · [six public observations](semantic_delivery.json). Both Git objects and both full-file hashes are checked before consuming any event. The archived run exposes the offered names. The peer records expose executed and forwarded calls, plus HTTP status. Neither exposes model cognition. Each chain digest binds every tool, argument, call, result, turn and outbound request digest in order. These are readbacks of producer observations. The raw outbound messages are unavailable for independent reconstruction.
 
 In this table of observations the four semantic flags refer to the **investigation**, with first and blind proposals separate. The two original host timeouts lack an exit field. Both registered issuer streams failed after five deliveries each. Both registered windows matched a terminal response after eight deliveries each. The direct response is bound, the published parsed choice is unknown, the verdict digest is null, and proof failed. Retain null scores. No verified release or adoption. All 100 changed-history challenges failed. The [peer readback](https://github.com/Eysn0130/FundsTrace/blob/7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09/research/cloud_ai_runtime/ft25/readback_v1.py) uses run-relative tool times and decision-relative send times. Review compares the observer's same-clock delta, the actual decision send and consistency across turns. An absolute subtraction of the two origins would be invalid.
+
+## Independent byte comparison
+
+Cloud 2 at `38c076bca97b85d1b4a059b3c9020944d365daa7` used the unmodified [v2 driver](https://github.com/Eysn0130/FundsTrace/blob/7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09/research/cloud_ai_runtime/ft25/rebuild_v2.py) and its v1 companion at `7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09`. Read the [public input and invocation](https://github.com/Eysn0130/FundsTrace/blob/7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09/research/cloud_ai_runtime/DSH_RUNTIME.md), [original identity](peer_build.json) and [independent receipt](peer_reproduction.json). Two canonical offline builds in distinct fresh outputs using Rust 1.91.1 yielded identical files of 1,155,160 bytes with SHA-256 `2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81`. The driver input record matched the original canonical input. Its no-build probe found the compiler absent before the virtual link and GCC 14.2.0 afterwards. Compared both stdout receipts to the corresponding files, verified SHA-256 and compared every byte directly. The [local check](peer_recheck.py) rejects a shared inode or drift in the drivers, input, prior record, size, permissions or output. Neither executable was launched by these checks.
+
+```sh
+set -- --source "$SOURCE" --adapter "$ADAPTER" --receipt "$PEER_BUILD" \
+  --toolchain "$SYSROOT" --cargo-home "$CARGO_HOME"
+python3 -B "$DRIVER" "$@"
+for run in first repeat
+do
+  python3 -B "$DRIVER" "$@" --output "$DEST/$run" > "$DEST/$run.json" || exit 1
+  cmp "$DEST/$run/receipt.json" "$DEST/$run.json" || exit 1
+done
+cmp "$DEST/first/build/target/release/ft25-runtime" "$DEST/repeat/build/target/release/ft25-runtime"
+```
+
+This resolves byte identity for this specific offline build. It leaves both the original 1.97.0 mismatch and running binaries untouched. Use the exact verified artifact only for any later eligible pinned experiment. Timing, delivery, correctness, adoption and production remain separate gates.
