@@ -1098,7 +1098,8 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     if None in times:
         return None, "部分原行缺少记账时刻"
     if not reason:
-        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
+        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False,
+                                           opening=anchor["id"])
         if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
                 or ledger_navigation.told_by_balances(case_id, account, closed)) and (
                 share_only or not _closed_blocks(case_id, rows)):

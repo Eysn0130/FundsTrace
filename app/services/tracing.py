@@ -65,7 +65,8 @@ BATCH_STEP_LIMIT = 10
 # v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
 # v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
 # v38: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
-TRACE_POLICY = "trace-window-v38"
+# v39: a receipt that is the first record of its ledger states by its own balance what was there before it.
+TRACE_POLICY = "trace-window-v39"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
