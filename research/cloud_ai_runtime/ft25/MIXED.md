@@ -67,3 +67,37 @@ observations only. Do not turn an unmeasured review into a correct decision
 or combine reviews and foreground citations into a single correctness score.
 Default remains the independent serial path. To roll back, discard both
 isolated process trees and use v2 `registered` without foreground injection.
+
+## Frozen observer failure and separate v3.1 readback
+
+The first serial AB application and foreground both exited successfully
+with zero surviving workers. The original `summary_v3.py` failed at its
+procedure digest check with `NameError` on `hex_digest`. Its empty output
+and first exception remain in private scratch. Rerunning that reader on
+the same immutable capture produced the same error.
+
+The [v3.1 observer](mixed_readback.py) verifies the original M28 file
+`ba8661b12182323fd54e03d981c32b13bf73d89b649a4bd4f9a85e13f162b9c7`
+before and after use. It runs the same read-only code in a fresh module
+namespace with the omitted `readback_v1.hex_digest` import supplied.
+[Tests](test_mixed_readback.py) check code equality and that no global
+was installed in the original module. No worker, investigation, tool
+handler or scorer changed. A second v3.1 read of serial AB produced
+the same 70,569 bytes and SHA-256
+`f1c59b01f4f6eff205850be299e926bce2c5fe6729cb46f8bfa8f55a6a3a21d6`.
+The private observation contains local process identities. Do not publish it.
+
+Keep the registered order and `box_v3.py` command. For every completed
+capture run the following separate readback. Use a fresh output and
+preserve failures, including an incomplete stream.
+
+```sh
+set -C
+python3 -B "$P/ft25/mixed_readback.py" "$R" "mix_$pair" > "$R/ft25/mix_$pair.m31.json"
+```
+
+Issuer serial AB had six HTTP tool result deliveries, including one
+refusal. The application counted five executed and forwarded evidence
+reads. Preserve both counts. The final chat stream had a terminator
+and mixed text and tool deltas. Its stage was `native_stream_rejected`.
+V3 has no branch-specific parser observation.

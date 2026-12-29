@@ -106,3 +106,15 @@ interpretation. An attempted probe refresh during the mixed trial was
 refused for contention risk before execution. Recheck the same launcher
 and freeze the final observer hashes after that workload exits and before
 any placement trial.
+
+## Frozen child probes
+
+[Commitment](../evidence/ft25_placement.json) SHA-256
+`7d8676ada7217ba0d123ae68bb4095d1ece530b4c80a0673b941e5120b78c26c`.
+M43 source `593ed2b1009d2ccc1ba02519c80175523cc5c8f3`. After the first
+mixed runner exited, both process meters showed zero survivors. No model
+or controller was running. Two isolated probe invocations then agreed byte
+for byte. The original pre-observer mask and child executable checks
+also matched. Only the two observer source hashes changed. Repeat the
+exact probe comparison above before each dispatch. Run all remaining
+mixed arms first.

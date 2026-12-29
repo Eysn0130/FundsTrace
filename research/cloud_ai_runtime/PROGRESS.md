@@ -25,6 +25,23 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M44 Freeze placement masks and recover M28 readback separately
+Verified parent 593ed2b1009d2ccc1ba02519c80175523cc5c8f3.
+M43 launcher unchanged. Only after the mixed runner exited, two isolated
+probes matched. Commitment 7d8676ada7217ba0d123ae68bb4095d1ece530b4c80a0673b941e5120b78c26c.
+First serial AB capture intact. Frozen summary failed on missing
+hex_digest. Keep empty output and exception. Separate mixed_readback.py
+uses the same pinned code and imported check. Repeated v3.1 bytes equal.
+Three new tests pass, 93 including seven pending projection tests.
+Window terminal, vote unmeasured. Issuer rejected complete mixed stream,
+six delivered results with one refusal, five actual reads. No adoption.
+Remaining M28 runs active in order resident AB, resident BA, serial BA.
+Use only m31 outputs. M27 and M38 untouched. Peer
+1f3567adcedbe3bc7e72b5981d1c2a930252b951 unchanged handoff.
+Next finish wave_public.py and trial_public.py. Preserve both delivery
+counts, publish verified serial AB and compare all four. Then run V4 in
+order, V5, KB staging, M22 comparisons, pilot and blind panel.
+
 ### M43 Fix equal-width placement and distinguish native from gateway frames
 Verified parent 6f64d47882cd1e8b23bd7d85c0b8b6575ac104a3.
 M27 unchanged. Rust launcher 662d25ba8009f1d3b83e1806e43fae5c0eb9b0663b1e525c4b4bbab1c07d51fd
