@@ -802,6 +802,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
     checks, granted = {}, {}
+    settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
 
@@ -827,6 +828,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                            column_evidence=column_evidence.VERSION,
                            procedure=procedures.digest(heading_meaning.PARTY_ACCOUNT.procedure if scope.get("second_book")
                                                        else COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+            if not scope.get("second_book"):  # A column settled before these reviews were asked is asked again.
+                current["reviews"] = import_assessed.REVIEWS
         # What a model is shown of a cell decides its answer: the rule's version is part of what was asked.
         current["shown_text"] = shown_text.VERSION
         return Evidence(current, asked.sha256)
@@ -1044,6 +1047,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                                  **({"review_recovered": 1} if named_as["recovered"] else {})})
         else:
             taken_back = gates.contested(decision.gate, closing)
+            if not gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,)) and (
+                    taken_back.reason in ("first_closing", "first_abstained")):
+                # Only `always` asks here: the judges settled the column. What they said stands where the review can't
+                # come to its end, and a table that can't be read whole isn't put to it.
+                region = _whole_region(case_id, import_id, scope)
+                if region is None or not active():
+                    return "stale"
+                if not region:
+                    return decision
+                settled_by["judges"] = decision
             if new_column := taken_back is not decision.gate:
                 decision = replace(decision, gate=taken_back, payload=None)
             decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
@@ -1196,10 +1209,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
         checks.clear()
         granted.clear()
+        settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
             return decision
         gate = decision.review_gate or decision.gate
+        if "judges" in settled_by and not gate.passed and _outcome(gate.reason)[0] not in registry.SETTLED:
+            # The review was asked beyond what the judges left open and didn't end: their answer stays, marked so that
+            # the user can have it reviewed again.
+            decision = replace(settled_by["judges"], counts={**decision.counts, "review_pending": 1, f"review_{gate.reason}": 1})
+            gate = decision.gate
         if not gate.passed:
             return decision
         column, field = decision.payload["column"], decision.payload["field"]

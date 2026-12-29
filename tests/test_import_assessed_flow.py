@@ -8,7 +8,7 @@ import pytest
 
 from app import db
 from app.services import import_column_decision
-from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, review
+from app.services.decisions import calibration, evidence_import, import_agreement, import_assessed, import_queue, review
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, attempts, models, staged  # noqa: F401
 from test_decisions_review import runtime  # noqa: F401
@@ -321,6 +321,31 @@ def test_sure_judges_who_name_no_field_are_always_reviewed(
     assert found == ([admission] if admission else [])
     if outcome:
         assert attempts(case)["c3"] == outcome
+
+
+@pytest.mark.parametrize("said, reason", [("NEW", "new_column_suggested"), ("NONE", "first_abstained")])
+@pytest.mark.parametrize("fails", ["review", "table"])
+def test_a_review_beyond_the_judges_that_does_not_end_leaves_their_answer(client, make_case, monkeypatch, runtime, said, reason, fails):
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+
+    asked = []
+
+    class Reviewer(Answers):
+        def review_counterparty(self, *_args, **_named):
+            asked.append(1)
+            raise TimeoutError
+
+    runtime(Reviewer({"d1-2b": (said, .99), "d3-nano": (said, .99)}, None))
+    if fails == "table":  # past the evidence read's limit: it can never be read whole
+        monkeypatch.setattr(evidence_import, "MAX_CELLS", 1)
+    case = make_case()
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert attempts(case)["c3"] == ("undecided", reason)
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%c3'", [case])
+    assert json.loads(row["counts_json"]).get("review_pending", 0) == bool(asked) == (fails == "review")
 
 
 @pytest.mark.parametrize("confidences, admission", [((.95,), "auto"), ((.3,), "confirm_required"),
