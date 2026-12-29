@@ -49,6 +49,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
 # v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
+# v14: a hand-in before any reading, or on a basis that doesn't carry its answer, is given back once.
+# v15: the heading alone carries no answer the question shows lines for, and the texts say which answers those are.
 VERSION = "investigate-v15"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
