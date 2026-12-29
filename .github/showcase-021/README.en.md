@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Trace payments on your PC, right back to the original statement.</strong></p>
+<p align="center"><strong>Why was the draft freight bill CNY 320 too high?</strong><br>Trace payments on your PC, right back to the original statement.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Tour</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Tour</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
-<p align="center"><sub><strong>Why was the draft bill CNY 320 too high?</strong><br>One arrow covers two freight payments. The Agent points to rows 8 and 11. They add up to CNY 14,291.65. The draft shows CNY 14,611.65.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#en">Read the visual transcript</a></sub></p>
+<p align="center">One arrow covers two payments. The Agent points to rows 8 and 11, a total of CNY 14,291.65.<br>The night rate included handling. The draft added CNY 160 for each of the two trips.<br><sub>Chinese desktop app · Synthetic statement · Three scripted exchanges<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.en.md#agent">Read the visual transcript</a></sub></p>
 
 ## Ask the Agent
 
@@ -138,7 +138,7 @@ Replay transactions in time order. A separate cycle search finds paths that retu
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="A full-window replay adds transfers to the graph as each transaction time is reached." width="1200"></picture></a></p>
 
-<p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/dates.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Watch the recording</a></sub></p>
+<p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/dates.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Watch the timeline · 4.4 s</a></sub></p>
 
 Path and cycle searches are limited by scope, hop count and a cap on results.
 
@@ -180,7 +180,7 @@ FundsTrace must reread and verify the source before accepting a result. Anything
 
 Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 
-The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version. <a href="film.md#en">All videos and transcripts</a>
+The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version. <a href="film.en.md">All videos and transcripts</a>
 
 ## Using FundsTrace on Windows
 

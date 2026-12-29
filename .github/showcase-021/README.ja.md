@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</strong></p>
+<p align="center"><strong>運賃の請求案、なぜ 320 元多い？</strong><br>手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>公&#8288;式&#8288;サ&#8288;イ&#8288;ト</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>サ&#8288;イ&#8288;ト</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
-<p align="center"><sub><strong>請求書の初稿で 320 元多かったのはなぜ？</strong><br>1 本の矢印が運賃の支払い 2 件を表しています。Agent が示す明細の 8 行目と 11 行目の合計は 14,291.65 元。初稿は 14,611.65 元でした。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a> &nbsp;·&nbsp; <a href="film.md#ja">映像の内容を読む</a></sub></p>
+<p align="center">図の矢印は 1 本、支払いは 2 件。Agent が示す明細の 8 行目と 11 行目は計 14,291.65 元です。<br>夜間の 2 便は荷役料込みでしたが、請求案では 1 便ごとに 160 元ずつ加算されていました。<br><sub>中国語の実画面 · 架空の明細 · 台本に沿った 3 往復の会話<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a> &nbsp;·&nbsp; <a href="film.ja.md#agent">映像の内容を読む</a></sub></p>
 
 ## グラフの横で Agent に質問
 
@@ -138,7 +138,7 @@ FT-3917 から入金のあった FT-8046 と FT-9381 は、どちらも後日 FT
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="時系列再生中のウィンドウ全体。各取引の時刻になるとグラフに振込が追加されます。" width="1200"></picture></a></p>
 
-<p align="center"><sub>取引時刻の順に再生して、どの関係が先に現れたかを確認します。<br><a href="assets/dates.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作を見る</a></sub></p>
+<p align="center"><sub>取引時刻の順に再生して、どの関係が先に現れたかを確認します。<br><a href="assets/dates.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">時系列で見る（4.4 秒）</a></sub></p>
 
 経路と循環の探索には対象範囲、経由数、結果件数の上限があります。
 
@@ -180,7 +180,7 @@ FT-3917 から入金のあった FT-8046 と FT-9381 は、どちらも後日 FT
 
 書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 
-中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。 <a href="film.md#ja">すべての映像と説明</a>
+中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。 <a href="film.ja.md">すべての映像と説明</a>
 
 ## Windows で使う
 

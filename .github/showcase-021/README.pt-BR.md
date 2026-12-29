@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Acompanhe as transferências no seu computador e confira cada lançamento no extrato original.</strong></p>
+<p align="center"><strong>Por que a conta do frete veio com 320 CNY a mais?</strong><br>Acompanhe as transferências no seu computador e confira cada lançamento no extrato original.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Vídeo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Vídeo</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
-<p align="center"><sub><strong>Por que o frete ficou 320 CNY mais caro no rascunho?</strong><br>Uma seta reúne dois pagamentos de frete. O Agente localiza as linhas 8 e 11 do extrato, que somam 14.291,65 CNY. O rascunho indica 14.611,65 CNY.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a> &nbsp;·&nbsp; <a href="film.md#pt-br">Ler a descrição das cenas</a></sub></p>
+<p align="center">Uma seta representa dois pagamentos. O Agent indica as linhas 8 e 11 do extrato, que somam 14.291,65 CNY.<br>A tarifa noturna já incluía carga e descarga. A prévia da fatura acrescentou 160 CNY a cada uma das duas viagens.<br><sub>Aplicativo em chinês · Extrato fictício · Três perguntas e respostas roteirizadas<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a> &nbsp;·&nbsp; <a href="film.pt-BR.md#agent">Ler a descrição das cenas</a></sub></p>
 
 ## O Agent ao lado do grafo
 
@@ -138,7 +138,7 @@ Reproduza as transferências em ordem cronológica. A busca por ciclos identific
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Janela inteira durante a reprodução. O grafo recebe novas transferências conforme chega a hora de cada uma." width="1200"></picture></a></p>
 
-<p align="center"><sub>Reproduza as transferências em sequência para ver quando cada conexão surgiu.<br><a href="assets/dates.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Ver gravação</a></sub></p>
+<p align="center"><sub>Reproduza as transferências em sequência para ver quando cada conexão surgiu.<br><a href="assets/dates.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Ver em ordem cronológica · 4,4 s</a></sub></p>
 
 A pesquisa de caminhos e ciclos tem limites de escopo, número de saltos e quantidade de resultados.
 
@@ -180,7 +180,7 @@ O 2+1 depende da compilação para Windows, dos modelos locais e das configuraç
 
 Antes de compartilhar uma exportação, confira os campos sensíveis e as transações ligadas às conexões ocultas. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 
-As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub. <a href="film.md#pt-br">Todos os vídeos e descrições</a>
+As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub. <a href="film.pt-BR.md">Todos os vídeos e descrições</a>
 
 ## Usar no Windows
 

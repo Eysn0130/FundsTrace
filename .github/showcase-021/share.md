@@ -4,7 +4,9 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-night.jpg"><img src="assets/card-day.jpg" width="1200" alt="循迹 FundsTrace"></picture>
 
-## zh-cn
+<a name="zh-cn"></a>
+
+## 🇨🇳&#160;简&#8288;体&#8288;中&#8288;文
 
 ### 循迹 FundsTrace · 资金追踪与案件分析
 
@@ -23,9 +25,11 @@
 - 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
 
-[返回首页](../README.md) · [全部影片与说明](film.md#zh-cn) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载说明](https://fundstrace.cn/download.html)
+[返回首页](../README.md) · [全部影片与说明](film.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载说明](https://fundstrace.cn/download.html)
 
-## en
+<a name="en"></a>
+
+## 🇺🇸&#160;English
 
 ### 循迹 FundsTrace · Transaction tracing and case analysis
 
@@ -44,9 +48,11 @@ FundsTrace icon and translucent glass lettering
 - 1280 × 640 · GitHub · [Day](assets/card-day.jpg) · [Night](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Day](assets/share-day.jpg) · [Night](assets/share-night.jpg)
 
-[Back to the project](README.en.md) · [All videos and transcripts](film.md#en) · [User guide](https://fundstrace.cn/docs.html) · [Windows download guide](https://fundstrace.cn/download.html)
+[Back to the project](README.en.md) · [All videos and transcripts](film.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows download guide](https://fundstrace.cn/download.html)
 
-## ja
+<a name="ja"></a>
+
+## 🇯🇵&#160;日&#8288;本&#8288;語
 
 ### 循迹 FundsTrace · 資金の追跡と案件の分析
 
@@ -65,9 +71,11 @@ FundsTrace icon and translucent glass lettering
 - 1280 × 640 · GitHub · [昼](assets/card-day.jpg) · [夜](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [昼](assets/share-day.jpg) · [夜](assets/share-night.jpg)
 
-[プロジェクトに戻る](README.ja.md) · [すべての映像と説明](film.md#ja) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版の入手方法](https://fundstrace.cn/download.html)
+[プロジェクトに戻る](README.ja.md) · [すべての映像と説明](film.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版の入手方法](https://fundstrace.cn/download.html)
 
-## fr
+<a name="fr"></a>
+
+## 🇫🇷&#160;Français
 
 ### 循迹 FundsTrace · Suivi des flux et analyse des dossiers
 
@@ -86,9 +94,11 @@ Icône de FundsTrace et nom en lettres de verre translucide
 - 1280 × 640 · GitHub · [Jour](assets/card-day.jpg) · [Nuit](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Jour](assets/share-day.jpg) · [Nuit](assets/share-night.jpg)
 
-[Retour au projet](README.fr.md) · [Toutes les vidéos et leurs descriptions](film.md#fr) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Téléchargement pour Windows](https://fundstrace.cn/download.html)
+[Retour au projet](README.fr.md) · [Toutes les vidéos et leurs descriptions](film.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Téléchargement pour Windows](https://fundstrace.cn/download.html)
 
-## ru
+<a name="ru"></a>
+
+## 🇷🇺&#160;Русский
 
 ### 循迹 FundsTrace · Отслеживание платежей и анализ дел
 
@@ -107,9 +117,11 @@ Icône de FundsTrace et nom en lettres de verre translucide
 - 1280 × 640 · GitHub · [День](assets/card-day.jpg) · [Ночь](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [День](assets/share-day.jpg) · [Ночь](assets/share-night.jpg)
 
-[К проекту](README.ru.md) · [Все видео и описания](film.md#ru) · [Руководство](https://fundstrace.cn/docs.html) · [Загрузка для Windows](https://fundstrace.cn/download.html)
+[К проекту](README.ru.md) · [Все видео и описания](film.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Загрузка для Windows](https://fundstrace.cn/download.html)
 
-## pt-br
+<a name="pt-br"></a>
+
+## 🇧🇷&#160;Português
 
 ### 循迹 FundsTrace · Rastreamento de transações e análise de casos
 
@@ -128,9 +140,11 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [Dia](assets/card-day.jpg) · [Noite](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [Dia](assets/share-day.jpg) · [Noite](assets/share-night.jpg)
 
-[Voltar ao projeto](README.pt-BR.md) · [Todos os vídeos e descrições](film.md#pt-br) · [Guia de uso](https://fundstrace.cn/docs.html) · [Guia de download para Windows](https://fundstrace.cn/download.html)
+[Voltar ao projeto](README.pt-BR.md) · [Todos os vídeos e descrições](film.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Guia de download para Windows](https://fundstrace.cn/download.html)
 
-## ko
+<a name="ko"></a>
+
+## 🇰🇷&#160;한&#8288;국&#8288;어
 
 ### 循迹 FundsTrace · 자금 추적과 사건 분석
 
@@ -149,9 +163,11 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [낮](assets/card-day.jpg) · [밤](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [낮](assets/share-day.jpg) · [밤](assets/share-night.jpg)
 
-[프로젝트로 돌아가기](README.ko.md) · [모든 영상과 장면 설명](film.md#ko) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows 다운로드 안내](https://fundstrace.cn/download.html)
+[프로젝트로 돌아가기](README.ko.md) · [모든 영상과 장면 설명](film.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows 다운로드 안내](https://fundstrace.cn/download.html)
 
-## zh-tw
+<a name="zh-tw"></a>
+
+## 🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文
 
 ### 循迹 FundsTrace · 資金追蹤與案件分析
 
@@ -170,4 +186,4 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 - 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
 - 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
 
-[返回首頁](README.zh-TW.md) · [所有影片與說明](film.md#zh-tw) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載說明](https://fundstrace.cn/download.html)
+[返回首頁](README.zh-TW.md) · [所有影片與說明](film.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載說明](https://fundstrace.cn/download.html)

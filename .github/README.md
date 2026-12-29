@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/title-dark.webp"><img src="showcase-021/assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>在本机看资金流向，沿连线查回原始账单。</strong></p>
+<p align="center"><strong>运费差了 320 元，怎么查？</strong><br>在本机看资金流向，沿连线查回原始账单。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
 
 <p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
-<p align="center"><sub><strong>初稿为什么多了 320 元？</strong><br>图上这条线代表两笔运费。Agent 找到第 8 行和第 11 行，合计 14,291.65 元。初稿却写着 14,611.65 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#zh-cn">分镜文字说明</a></sub></p>
+<p align="center">图上一条线，账单两笔款。Agent 列出第 8 行和第 11 行，合计 14,291.65 元。<br>两趟夜班都含装卸费，初稿各多算 160 元。<br><sub>中文界面实拍 · 合成账单 · 三轮对话按脚本回放<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#agent">分镜文字说明</a></sub></p>
 
 ## 图谱旁的 Agent
 
@@ -138,7 +138,7 @@
 
 <p align="center"><a href="showcase-021/assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/chronology.webp"><img src="showcase-021/assets/dates.webp" alt="时间播放的完整桌面窗口。每到一个交易时刻，图上就补入截至当时的转账。" width="1200"></picture></a></p>
 
-<p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/dates.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/chronology.webp?raw=1">操作录像</a></sub></p>
+<p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/dates.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/chronology.webp?raw=1">看时间回放 · 4.4 秒</a></sub></p>
 
 路径和环路的结果受搜索范围、跳数和结果上限约束。
 
@@ -180,7 +180,7 @@
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 
-中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。 <a href="showcase-021/film.md#zh-cn">全部影片与说明</a>
+中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。 <a href="showcase-021/film.md">全部影片与说明</a>
 
 ## 在 Windows 上使用
 

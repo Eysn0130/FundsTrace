@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</strong></p>
+<p align="center"><strong>운송비 초안은 왜 320위안 더 많았을까요?</strong><br>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
 
-<p align="center"><sub><strong>청구서 초안에는 왜 320위안이 더 적혀 있었을까요?</strong><br>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 찾은 8행과 11행의 합계는 14,291.65위안인데 초안에는 14,611.65위안이 적혀 있습니다.<br>중국어 앱에서 가상 거래 내역으로 녹화했습니다. 미리 작성한 세 차례의 문답을 순차적으로 재생하며, 화면의 시간은 모델 응답 속도와 무관합니다.<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.md#ko">장면 설명 읽기</a></sub></p>
+<p align="center">화살표 하나가 두 건의 송금을 나타냅니다. Agent가 짚어 준 8행과 11행을 더하면 14,291.65위안입니다.<br>야간 운임에 상하차비가 포함돼 있었는데, 초안에서는 두 건에 각각 160위안을 더했습니다.<br><sub>중국어 앱 화면 · 가상 거래 명세서 · 미리 작성한 세 차례의 문답<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.ko.md#agent">장면 설명 읽기</a></sub></p>
 
 ## 그래프 옆에서 Agent에 질문하기
 
@@ -138,7 +138,7 @@ FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 �
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="시간순으로 재생 중인 전체 창. 거래 시각에 맞추어 이체가 그래프에 추가됩니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/dates.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">화면 녹화 보기</a></sub></p>
+<p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/dates.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">시간순으로 보기 · 4.4초</a></sub></p>
 
 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
 
@@ -180,7 +180,7 @@ FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 �
 
 내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 
-중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요. <a href="film.md#ko">모든 영상과 장면 설명</a>
+중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요. <a href="film.ko.md">모든 영상과 장면 설명</a>
 
 ## Windows에서 사용하기
 

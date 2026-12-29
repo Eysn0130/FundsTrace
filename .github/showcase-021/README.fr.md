@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</strong></p>
+<p align="center"><strong>D’où viennent les 320 CNY de trop sur la facture de transport ?</strong><br>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Démo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Démo</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
 
-<p align="center"><sub><strong>D’où viennent les 320 CNY en trop sur la facture provisoire ?</strong><br>Une seule flèche pour deux règlements de transport. L’Agent retrouve les lignes 8 et 11 du relevé. Leur total atteint 14 291,65 CNY. La facture provisoire en indique 14 611,65.<br>Séquence enregistrée dans l’application en chinois avec des données fictives. Les trois échanges écrits à l’avance s’affichent progressivement. Les durées ne mesurent pas la vitesse du modèle.<br><a href="assets/north.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Voir les trois échanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#fr">Lire la description des scènes</a></sub></p>
+<p align="center">Une flèche, deux paiements. L’Agent indique les lignes 8 et 11 du relevé, soit 14 291,65 CNY au total.<br>Le tarif de nuit incluait la manutention. La facture provisoire ajoutait 160 CNY pour chacun des deux trajets.<br><sub>Application en chinois · Relevé fictif · Trois échanges scénarisés<br><a href="assets/north.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Voir les trois échanges · 42 s</a> &nbsp;·&nbsp; <a href="film.fr.md#agent">Lire la description des scènes</a></sub></p>
 
 ## L’Agent à côté du graphe
 
@@ -138,7 +138,7 @@ Rejouez les opérations dans l’ordre chronologique. La recherche de cycles rep
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Relecture en plein cadre. Les virements s’ajoutent au graphe à mesure que leur heure est atteinte." width="1200"></picture></a></p>
 
-<p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/dates.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Voir l’enregistrement</a></sub></p>
+<p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/dates.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Voir la chronologie · 4,4 s</a></sub></p>
 
 La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
 
@@ -180,7 +180,7 @@ Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configur
 
 Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 
-Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur. <a href="film.md#fr">Toutes les vidéos et leurs descriptions</a>
+Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur. <a href="film.fr.md">Toutes les vidéos et leurs descriptions</a>
 
 ## Utiliser FundsTrace sous Windows
 

@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>在本機查看資金流向，沿連線查回原始對帳單。</strong></p>
+<p align="center"><strong>運費差了人民幣 320 元，怎麼查？</strong><br>在本機查看資金流向，沿連線查回原始對帳單。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
-<p align="center"><sub><strong>初稿為什麼多了 320 元人民幣？</strong><br>圖上的這條連線代表兩筆運費。Agent 找到第 8 列與第 11 列，合計 14,291.65 元人民幣。初稿卻寫著 14,611.65 元。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答 · 42 秒</a> &nbsp;·&nbsp; <a href="film.md#zh-tw">閱讀分鏡說明</a></sub></p>
+<p align="center">圖上一條線，帳單上有兩筆款項。Agent 列出第 8 列與第 11 列，合計人民幣 14,291.65 元。<br>兩趟夜班的運價都含裝卸費，初稿每趟多算了人民幣 160 元。<br><sub>簡體中文介面實錄 · 模擬帳單 · 三輪對話依腳本重播<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答 · 42 秒</a> &nbsp;·&nbsp; <a href="film.zh-TW.md#agent">閱讀分鏡說明</a></sub></p>
 
 ## 關係圖旁的 Agent
 
@@ -138,7 +138,7 @@
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="完整桌面視窗依交易時間重播，逐步加入當時已發生的轉帳。" width="1200"></picture></a></p>
 
-<p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/dates.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作錄影</a></sub></p>
+<p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/dates.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">看時間重播 · 4.4 秒</a></sub></p>
 
 路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
 
@@ -180,7 +180,7 @@
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 
-簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。 <a href="film.md#zh-tw">所有影片與說明</a>
+簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。 <a href="film.zh-TW.md">所有影片與說明</a>
 
 ## 在 Windows 上使用循迹
 

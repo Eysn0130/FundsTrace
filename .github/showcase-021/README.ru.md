@@ -2,13 +2,13 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</strong></p>
+<p align="center"><strong>Откуда в счёте за перевозку лишние 320 юаней?</strong><br>Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> &thinsp;<a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> &thinsp;<a href="https://fundstrace.cn/docs.html"><strong>Справка</strong></a> &thinsp;<a href="assets/conversation.mp4?raw=1"><strong>Обзор</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Гид</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Обзор</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="1200"></a></p>
 
-<p align="center"><sub><strong>Откуда в черновике счёта лишние 320 юаней?</strong><br>Одна стрелка объединяет два платежа за перевозку. Агент находит их в строках 8 и 11. Вместе это 14 291,65 юаня, а в черновике — 14 611,65.<br>Запись китайского интерфейса с вымышленными данными. Три заранее написанных ответа появляются по частям. Время на экране не отражает скорость модели.<br><a href="assets/north.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Посмотреть три вопроса и ответа · 42 с</a> &nbsp;·&nbsp; <a href="film.md#ru">Прочитать описание сцен</a></sub></p>
+<p align="center">Одна стрелка на графе объединяет два платежа. Агент указывает на строки 8 и 11 выписки на общую сумму 14 291,65 юаня.<br>Погрузка и разгрузка уже входили в ночной тариф. В черновике за каждый из двух рейсов добавили ещё по 160 юаней.<br><sub>Китайский интерфейс · Учебная выписка · Три вопроса и ответа по сценарию<br><a href="assets/north.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Посмотреть три вопроса и ответа · 42 с</a> &nbsp;·&nbsp; <a href="film.ru.md#agent">Прочитать описание сцен</a></sub></p>
 
 ## Панель Agent рядом с графом
 
@@ -138,7 +138,7 @@
 
 <p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Полное окно при воспроизведении операций. При наступлении времени очередного перевода он добавляется на граф." width="1200"></picture></a></p>
 
-<p align="center"><sub>Воспроизведите платежи по времени, чтобы увидеть порядок появления связей.<br><a href="assets/dates.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Запись действий</a></sub></p>
+<p align="center"><sub>Воспроизведите платежи по времени, чтобы увидеть порядок появления связей.<br><a href="assets/dates.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Воспроизвести по времени · 4,4 с</a></sub></p>
 
 Поиск путей и циклов ограничен областью поиска, числом переходов и максимальным количеством результатов.
 
@@ -180,7 +180,7 @@
 
 Перед передачей файла проверьте конфиденциальные поля и операции по скрытым связям. <a href="../../docs/workspace-guide.md">Рабочее пространство</a>
 
-Китайский интерфейс записан на вымышленных данных в приложении, запущенном из исходного кода FundsTrace 0.2.1. Версия установщика указана в разделе Releases на GitHub. <a href="film.md#ru">Все видео и описания</a>
+Китайский интерфейс записан на вымышленных данных в приложении, запущенном из исходного кода FundsTrace 0.2.1. Версия установщика указана в разделе Releases на GitHub. <a href="film.ru.md">Все видео и описания</a>
 
 ## Работа в Windows
 
