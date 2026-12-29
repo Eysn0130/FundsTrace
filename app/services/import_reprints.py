@@ -1039,9 +1039,9 @@ def candidates(case, incoming, history, replays):
         apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
         columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
         pairs = _crowd_pairs(
-            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,case when company then '' else other end other,number from w", apart)},
             db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
-                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
+                         select w.crowd,v.id,v.balance bal,case when {company} then '' else {there} end other,v.trade_no number
                          from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
         flows = {row["id"]: row for row in db.q_raw(
             f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",

@@ -9,6 +9,7 @@ import time
 import pytest
 
 from app import case_packages, db, table_printed_party, table_unseen_headings
+from app.services import import_reprints
 from test_statements_of_unseen_banks import ABOVE, OWN, upload, workbook  # noqa: F401
 
 COMPANY, ITS_NUMBER = "财付通支付科技有限公司", "2088000000000000019"
@@ -341,6 +342,13 @@ def test_one_book_counts_once_whether_a_file_names_the_company_or_the_shop(commi
 @pytest.mark.parametrize("one, other", [("company", "shop"), ("both", "company")])
 def test_so_does_a_book_without_balances(commit, one, other):
     assert commit(*map(without_balance, (books()[one], books()[other]))) == [(f"虚构小店{n}", "") for n in MONEY]
+
+
+def test_so_do_more_equal_payments_of_one_moment_than_are_compared_one_by_one(commit, monkeypatch):
+    monkeypatch.setattr(import_reprints, "PAIR_LIMIT", 10)
+    def listed(party):
+        return [HEAD, *(["2025-03-01", "10:00:00", "10.00", "", f"{990 - 10 * n}.00", *party(n + 1), "消费"] for n in range(4))]
+    assert commit(listed(lambda n: [COMPANY, ITS_NUMBER]), listed(lambda n: [f"虚构小店{n}", number(n)])) == [(f"虚构小店{n}", number(n)) for n in range(1, 5)]
 
 
 def test_two_companies_stay_two_payments(commit):
