@@ -228,20 +228,20 @@ def test_five_equal_facts_alone_never_lose_a_payment(client, make_case):
 
 def dealings(kind, count, index, number=lambda index, turn: 815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)):
     """The rows two numbers of one table share, for ``test_only_the_holders_own_dealings_prove_one_book``."""
-    kind, once_a_day = kind.removesuffix(" at one hour"), kind not in OWN
+    kind, once_a_day, alone = kind.removesuffix(" at one hour").removesuffix(" with one"), not kind.endswith(OWN) and not kind.endswith("with one"), kind.endswith("with one")
     held, rows = {"opening": 70123 + index, "both ways": 70123 + index, "swept": 0}.get(kind, 0), []
     for turn in range(count):
         out = kind in ("both ways", "own payments", "swept", "one party paid") and turn % 2 == 1
         amount = rows[-1]["amount"] if out and kind == "swept" else 5000 + index + (turn if kind == "the amount" else 0) if kind in ("wages", "the amount", "still") else 1500 + index + 13 * turn - 700 * out
         held += -amount if out else amount
-        peer = f"60009900000000{400 + (turn if kind == 'own payments' else 1 if out else 0) % 13:05}"
+        peer = f"60009900000000{400 + (turn if kind == 'own payments' else 1 + (turn // 2 % 4 if kind == 'both ways' and not alone else 0) if out else 0) % 13:05}"
         rows.append(payment(DAY + (timedelta(days=turn, seconds=11 * turn) if once_a_day else timedelta(hours=5 * turn)), amount, amount if kind == "the amount" else 5000 if kind == "still" else held,
                             str(number(index, turn)), peer, "借" if out else "贷"))
     return rows
 
 
 # A batch may do all of these to two accounts of one holder, or a standing order once a day; what is paid at many hours it cannot.
-BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", "one party paid", "own payments at one hour", "both ways at one hour")
+BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", "one party paid", "own payments at one hour", "both ways at one hour", "both ways with one")
 OWN = ("own payments", "both ways")
 
 
@@ -253,8 +253,8 @@ NUMBERED = {"issued": lambda index, turn: 815_000_000_000_000_000 + 7_919_000_03
 @pytest.mark.parametrize("number", NUMBERED)
 def test_only_the_holders_own_dealings_prove_one_book(client, make_case, number):
     """What one table lists under two numbers of one holder, alike in every cell. Two accounts one batch pays alike look so,
-    however many rows there are: each counts, and is asked (rulings of 2026-12-29). Payments at many hours of the day to many
-    parties, or beside balances that do not follow from the amounts, prove one book, whatever number the rows bear. The list of accounts and that of transactions say the same."""
+    however many rows there are: each counts, and is asked (rulings of 2026-12-29). So does what one party alone is paid, at whatever
+    hours. Payments at many hours of the day to many parties, or to four beside balances that do not follow from the amounts, prove one book, whatever number the rows bear. The list of accounts and that of transactions say the same."""
     case, text, said, couples = make_case("batches"), {}, {}, []
     for index, (kind, count) in enumerate(product(BATCHES + OWN, (12, 40, 110))):
         one, other, rows = account(index), twin(index), dealings(kind, count, index, NUMBERED[number])
@@ -403,6 +403,8 @@ PAYROLLS = [(pace, 15, 1, number, True) for pace in ("one second", "seconds", "m
 PAYROLLS += [("all day", 40, 4, False, True), ("seconds", 15, 4, False, True), ("seconds", 20, 6, True, True), ("days alone", 20, 6, False, True), ("minutes", 20, 6, True, False)]
 # Three paydays at three hours, and six at six: the run takes its hour with it.
 PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True)]
+# A firm of two or three people: no run (review of 2026-12-29).
+PAYROLLS += [("another hour", 2, 6, False, True), ("another hour", 2, 12, True, True), ("another hour", 3, 12, False, True)]
 PACE = {"another hour": timedelta(seconds=1), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
 
 
