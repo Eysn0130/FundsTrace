@@ -273,3 +273,20 @@ def test_only_the_one_record_is_read_as_the_book(client, make_case):
     ends = {row["amount"]: row["payee_account"] for row in db.q_raw(
         "select cast(amount as int) amount,payee_account from effective_flows where case_id=? and self_account=payer_account and amount>2", [cid])}
     assert ends[300] != ends[70]
+
+
+EARLY = "2041-03-15 09:59:20", "进"  # B's clock runs behind: the receipt stands 40 seconds before the payment.
+
+
+@pytest.mark.parametrize("later", ["10:01:00", "12:00:00", "2041-03-17 10:00:00"])
+def test_a_receipt_on_a_clock_that_runs_behind_is_neither_passed_over_nor_lost(client, make_case, later):
+    """The named book holds the true receipt a little before the payment and an equal one after it: both may be it."""
+    paid = _book(A, "", ("10:00:00", "出", B, "300.00"))
+    cid = _case(client, make_case, paid, _whole(B, "", FIRST, (*EARLY, NOTE, "300.00"), (later, "进", NOTE, "300.00"), LAST))
+    rules, count, _ = _facts(client, cid)
+    assert (rules, count) == ([], 3)
+
+
+def test_the_only_receipt_on_a_clock_that_runs_behind_waits(client, make_case):
+    cid = _case(client, make_case, _book(A, "", ("10:00:00", "出", B, "300.00")), _whole(B, "", FIRST, (*EARLY, NOTE, "300.00"), LAST))
+    assert _facts(client, cid) == ([], 2, 1) and _why(cid) == {"order": 1}
