@@ -5,22 +5,20 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M21 Reconcile seven-session traffic, priority waits and resident memory cost
-Parent 463cb63fefb6b1d90874d2385771c3e17030cc4c. Verify this candidate with git rev-parse HEAD and remote.
+### M22 Predeclare matched cold and warm blocks with independent blind scoring
+Parent 682a86ce51f8982dc5dd0c9b1a3b29c247d87af0. Verify this candidate with git rev-parse HEAD and remote.
 M20 binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
-22 Rust, 36 Python, Clippy. Both mixed20 arms 12/12 terminal, 11/12 correct.
-Job 11 wrong in both, identical judge bytes. Same rotation, no timeout.
-Resident 5 vs 8 starts, 121.47 vs 154.97 s, higher RSS and 1229 cgroup
-memory.max events. No OOM. See RESULTS.md. Fixed nondeterministic reload
-key ordering and byte-rechecked. Recheck in reverse order before conclusions.
-Active external session 40934 in /workspace/ft5/dev runs cli20_a1 b1 c1
-c2 b2 a2 sequentially with cli_play buffered / uncached / scoped depth 8.
-Do not change mounted files, isolate.py or release binary. Monitor counters,
-then use cli_report.py. Next implement fresh paired run controls, stage
-verified public WeKnora v0.9.1 and Go 1.26.12 in /workspace/ft5/kb for
-isolated retrieval (public metadata only so far). Serialize builds, Q
-profiles and mixed repeat. Then pilot, commit and collect blinded pairs.
-Keep failures, holds and Linux CPU limits.
+22 Rust, 41 Python, Clippy. Defined ten matched cohorts, forward then
+reverse, 20 cold and 124 warm per strategy. Corrupt stamp and unpaired
+tests pass. No hidden collection yet. First run the public panel-dev
+through pilot / run / reveal. Preserve every failed attempt. See RUN.md.
+Active session 40934 in /workspace/ft5/dev, cli20_a1 buffered 13/13,
+b1 uncached streaming in progress then c1 c2 b2 a2. Do not change
+mounted files, isolate.py or release binary. Score all with cli_report.py.
+Next stage verified Go 1.26.12 and WeKnora v0.9.1 public archives into
+/workspace/ft5/kb, verify module and license pins. Serialize heavy jobs.
+Then reverse mixed, Q profiles, current-binary checks, public panel-dev,
+fresh freeze and push before collection. No hardware or adoption claims.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -440,3 +438,20 @@ Next score with mixed_report.py, inspect any timeouts. Repeat three CLI
 arms with longer histories and Q profiles. Recheck current binary and
 resource limits. Freeze and push fresh commitment before blind collection.
 No OOM, adoption, Windows or GPU run.
+
+### M21 Reconcile seven-session traffic, priority waits and resident memory cost
+Parent 463cb63fefb6b1d90874d2385771c3e17030cc4c. Verify this candidate with git rev-parse HEAD and remote.
+M20 binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
+22 Rust, 36 Python, Clippy. Both mixed20 arms 12/12 terminal, 11/12 correct.
+Job 11 wrong in both, identical judge bytes. Same rotation, no timeout.
+Resident 5 vs 8 starts, 121.47 vs 154.97 s, higher RSS and 1229 cgroup
+memory.max events. No OOM. See RESULTS.md. Fixed nondeterministic reload
+key ordering and byte-rechecked. Recheck in reverse order before conclusions.
+Active external session 40934 in /workspace/ft5/dev runs cli20_a1 b1 c1
+c2 b2 a2 sequentially with cli_play buffered / uncached / scoped depth 8.
+Do not change mounted files, isolate.py or release binary. Monitor counters,
+then use cli_report.py. Next implement fresh paired run controls, stage
+verified public WeKnora v0.9.1 and Go 1.26.12 in /workspace/ft5/kb for
+isolated retrieval (public metadata only so far). Serialize builds, Q
+profiles and mixed repeat. Then pilot, commit and collect blinded pairs.
+Keep failures, holds and Linux CPU limits.

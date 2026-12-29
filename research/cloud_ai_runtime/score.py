@@ -155,7 +155,7 @@ def read_run(path,packets,labels,*,reversals=True,attested=False):
             report.update(sampled_rss_kib=foot['sampled_rss_kib'],samples=foot['samples'])
         else:
             report['sample_warning']='M7 /proc children unavailable. Use per-server HWM only.'
-        report.update(queue_ms=dist(q),cold_job_ms=round(elapsed[0],3),warm_job_ms=dist(elapsed[1:]))
+        report.update(queue_ms=dist(q),queue_trace_ms=q,cold_job_ms=round(elapsed[0],3),warm_job_ms=dist(elapsed[1:]))
     for role in FIRST:
         v=decisions[role]
         w=workers[role]

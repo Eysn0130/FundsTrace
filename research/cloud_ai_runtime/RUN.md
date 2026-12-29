@@ -290,3 +290,73 @@ A failure can have a separate `failed` record. An incomplete directory,
 a failure record or inconsistent memory and process evidence cannot score.
 Historical pilots used earlier runner versions. Compare like-for-like arms
 only, preserving initial errors and denied attempts.
+
+## Committed first-judge campaign
+
+Use the public development panel first. It replays three already generated
+cases plus their exact option reversals through the same collection and
+reveal path. The two rounds pass through control, serial, paired13 and paired
+in forward then reverse order. Retain every failed directory.
+
+```sh
+python3 -B "$P/holdout.py" pilot "$R" "$R/panel-dev" > "$R/panel-dev.spec"
+python3 -B "$P/holdout.py" run "$R" "$R/panel-dev" "$R/panel-dev.spec"
+python3 -B "$P/holdout.py" reveal "$R" "$R/panel-dev" "$R/panel-dev.spec" > "$R/panel-dev.json"
+python3 -B "$P/paired_summary.py" holdout "$R/panel-dev.json"
+```
+
+Once validation is complete, generate a new independent 192-bit seed in
+private scratch. The freeze command uses 36 synthetic originals across
+column, mirror and trace tasks. Independent SQL joins compare full original
+IDs, source positions, times relative to the synthetic reference,
+counterparties, currencies, scaled amounts and all rivals as applicable.
+The checker compares per-currency integer totals with Decimal totals.
+The second option order never adds a second original to those totals.
+
+```sh
+python3 -B "$P/holdout.py" freeze "$R" "$R/fresh" > "$R/commitment.json"
+```
+
+Publish only the emitted commitment as evidence/frozen.json and verify its
+branch SHA before collection. Use that file as the additional argument to
+both run and reveal. Until all 80 arm receipts are pinned, inspect only
+progress counters, capsule digests and resource status. The capsule exposes
+one packet slice and an empty result volume. No generator, seed, answers,
+other results or production dataset is mounted. A complete, unchanged arm
+can be resumed at the next boundary. A partial arm is retained and stops
+that campaign, with no replacement or result filtering.
+
+```sh
+python3 -B "$P/holdout.py" run "$R" "$R/fresh" "$P/evidence/frozen.json"
+python3 -B "$P/holdout.py" reveal "$R" "$R/fresh" "$P/evidence/frozen.json" > "$R/revealed.json"
+python3 -B "$P/paired_summary.py" holdout "$R/revealed.json"
+```
+
+For a public replay of a completed panel, pass the revealed JSON to
+`holdout.py replay "$R" "$R/replay" "$R/revealed.json"` and use the resulting
+local spec with run and reveal. The inputs must match the earlier
+commitment. New binary and runner hashes are recorded as new experiments.
+
+### Estimands fixed before scoring
+
+One process-cold request per arm uses an absent process and unknown OS file
+cache. A matched block contains six or eight packets with both choice
+orders intact. The ten blocks are visited twice in reverse order with the
+strategy order also reversed. Per strategy there are 20 starts of each
+judge, 20 cold and 124 warm pair timings, 144 offers and 36 distinct
+originals. Choice reversals and repeated visits are dependent. Sample P50
+and P95 use nearest ranks. The descriptive intervals resample the ten
+matched blocks 4,000 times with replacement, keeping both visits together,
+and use the 2.5th and 97.5th percentiles of candidate minus direct control.
+These describe this run's variation. They do not establish equivalence.
+
+The primary measures are both answers correct per minute including the
+allocated share of generator and audit time plus independent readback,
+CPU seconds per jointly correct packet, and P95 host pair time. Also
+report the isolated capsule wall rate, acceptance gates, abstentions,
+wrong proposals, worker identities, native durations, actual overlaps,
+resource and memory events. Record all raw-byte, probability, confidence,
+token and routing differences from the first matched control, including
+the second control. A per-currency original is never folded or posted.
+Settlement throughput is zero and its unit cost undefined. A nonzero
+quality regression or route drift precludes promotion.

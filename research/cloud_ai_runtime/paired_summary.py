@@ -68,27 +68,92 @@ def dialogue(trials):
     return out
 
 
+def intervals(reference,other,draws=4000):
+    """Cluster both visits, both choice orders and all tasks in one cold-load cohort."""
+    from collections import defaultdict
+    import math
+    import random
+    def group(rows):
+        out=defaultdict(list)
+        for row in rows:
+            out[row['arm']['group']].append(row)
+        check(all(len(xs)==2 and {x['arm']['visit'] for x in xs}=={0,1} for xs in out.values()),'visits')
+        return out
+    a,b=group(reference),group(other)
+    check(a.keys()==b.keys() and set(a)==set(range(len(a))),'unmatched cohorts')
+    if len(a)<3:
+        return {}
+    def features(data,ix):
+        runs=[x for i in ix for x in data[i]]
+        vals=sorted(t for x in runs for t in x['pair_trace_ms'])
+        warm=sorted(t for x in runs for t in x['pair_trace_ms'][1:])
+        cold=sorted(x['pair_trace_ms'][0] for x in runs)
+        def q(v,p):
+            return v[math.ceil(p*len(v))-1]
+        correct=sum(x['both_correct'] for x in runs)
+        return dict(host_p50_ms=q(vals,.50),host_p95_ms=q(vals,.95),cold_p50_ms=q(cold,.50),
+            warm_p95_ms=q(warm,.95),cpu_s=sum(x['cpu_s'] for x in runs),
+            capsule_ms=sum(x['capsule_ms'] for x in runs),
+            correct_per_min=correct*60000/sum(x['analysis_ms'] for x in runs))
+    def delta(ix):
+        before=features(a,ix)
+        after=features(b,ix)
+        return {k:after[k]-v for k,v in before.items()}
+    observed=delta(range(len(a)))
+    rng=random.Random(0xF7ABA)
+    boot=[delta([rng.randrange(len(a)) for _ in a]) for _ in range(draws)]
+    out={}
+    for k,v in observed.items():
+        values=sorted(x[k] for x in boot)
+        out[k]=dict(delta=round(v,4),lo95=round(values[math.ceil(.025*draws)-1],4),
+                   hi95=round(values[math.ceil(.975*draws)-1],4))
+    return out
+
+
 def holdout(report):
+    from collections import Counter
+    from holdout import STRATEGIES,schedule
     frozen=report['frozen']
     rows=report['runs']
-    check([x['mode'] for x in rows]==frozen['arms']==[
-          'control','serial','paired13','paired','paired','paired13','serial','control'],'arm order')
-    records=frozen['packets']
+    check([x['arm'] for x in rows]==frozen['arms']==schedule(frozen['groups'])
+          and all(x['arm']['mode']==x['mode'] for x in rows),'arm order')
+    check(sum(frozen['groups'])==frozen['packets'],'panel size')
+    by_group={x['arm']['group']:x for x in rows if x['mode']=='control' and x['arm']['visit']==0}
+    check(len(by_group)==len(frozen['groups']),'unmatched controls')
+    reference=[x for x in rows if x['mode']=='control']
     out={}
-    for mode in dict.fromkeys(frozen['arms']):
+    for mode in STRATEGIES:
         group=[x for x in rows if x['mode']==mode]
-        offered=records*len(group)
+        offered=2*frozen['packets']
         pairs=[]
         warm=[]
+        routes=Counter()
+        strata=Counter()
+        drift=[]
         for x in group:
+            a=x['arm']
+            records=a['length']
+            expect=by_group[a['group']]
             check(len(x['offers'])==len(x['pair_trace_ms'])==x['unresolved']==records,'denominator')
             check(x['formal_adoptions']==x['settled']==0,'unauthorized settlement')
-            check(all(a['request']==b['request'] and a['source']==b['source'] for a,b in
-                      zip(rows[0]['offers'],x['offers'])),'offered inputs')
+            check(all(e['request']==v['request'] and e['source']==v['source'] and
+                      v['i']==a['start']+i and v['reversed']==bool(i%2) and
+                      e['required_abstention']==v['required_abstention'] for i,(e,v)
+                      in enumerate(zip(expect['offers'],x['offers']))),'offered inputs')
+            check(x['meter']['exit']==x['meter']['survivors']==x['memory_events']['oom_kill']==0,
+                  'process failure')
             if mode!='control':
                 check(x['binary']==frozen['code']['ft-lab'],'wrong binary')
+            for e,v in zip(expect['offers'],x['offers']):
+                if any(v[k]!=e[k] for k in ('choice_index','probability_sha','confidence','route',
+                         'correct','input_tokens','response_hashes')):
+                    drift.append(dict(visit=a['visit'],i=v['i']))
+                routes[v['route']]+=1
+                if all(v['correct']):
+                    strata[v['kind']]+=1
             pairs.extend(x['pair_trace_ms'])
             warm.extend(x['pair_trace_ms'][1:])
+        check(len(pairs)==offered and len(warm)==offered-len(group),'missing packet')
         capsule_ms=sum(x['capsule_ms'] for x in group)
         cpu=sum(x['cpu_s'] for x in group)
         both=sum(x['both_correct'] for x in group)
@@ -104,7 +169,17 @@ def holdout(report):
                       changed_confidence=sum(len(x['diff'][k]['confidence']) for x in group),
                       changed_probabilities=sum(len(x['diff'][k]['probabilities']) for x in group))
                for i,k in enumerate(keys)}
-        out[mode]=dict(runs=len(group),packets=offered,
+        analysis=sum(x['analysis_ms'] for x in group)
+        out[mode]=dict(runs=len(group),packets=offered,paired_drift=drift,routes=routes,
+            cold_n=len(group),warm_n=len(warm),cold_ms=dist(x['cold_pair_ms'] for x in group),
+            answer_order_flips={k:sum(len(x['roles'][k]['reversal_flips']) for x in group) for k in keys},
+            cohort_vs_control=intervals(reference,group) if mode!='control' else {},
+            queue_ms=dist(q for x in group for q in x.get('queue_trace_ms',[])),
+            analysis_ms=round(analysis,3),both_correct_per_analysis_min=ratio(60000*both,analysis),
+            by_kind_correct=strata,incorrect_abstention_proposals=sum(
+                x['must_abstain'].get('incorrect_proposal',0) for x in group),
+            changed_routes=sum(len(m['route_changes']) for x in group for k,m in x['diff'].items() if k not in keys),
+            reclaim_events=sum(x['memory_events']['max'] for x in group),
             cold_pair_ms=[x['cold_pair_ms'] for x in group],host_ms=dist(pairs),warm_ms=dist(warm),
             run_wall_s=[round(x['capsule_ms']/1000,3) for x in group],
             total_wall_s=round(capsule_ms/1000,3),cpu_s=round(cpu,3),

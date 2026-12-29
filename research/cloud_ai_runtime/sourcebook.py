@@ -151,6 +151,7 @@ def make(seed,blocks=1):
 def audit(packets,labels):
     totals,counts,kinds=Counter(),Counter(),Counter()
     seen=set()
+    locations=set()
     check(len(packets)==len(labels)>0 and len(labels)%2==0,'denominator')
     for i,(p,label) in enumerate(zip(packets,labels)):
         x=decode(p)
@@ -158,7 +159,11 @@ def audit(packets,labels):
         actual=prove(src)
         check(dict(request=sha(p.encode()),**actual)==label,'changed evidence')
         q=x['questions']['choice']
-        check(set(q['criteria'])=={'unknown',*actual['rivals']} and
+        expected={k:'Original '+k for k in actual['rivals']}
+        expected['unknown']='No unique match'
+        check(set(x)=={'state','questions'} and set(x['questions'])=={'choice'} and
+              set(q)=={'type','criteria','instructions'} and q['type']=='choice'
+              and q['criteria']==expected and
               q['instructions']==RULES[src['kind']]+END,'incomplete input')
         if i%2==0:
             original=x['state']
@@ -169,7 +174,9 @@ def audit(packets,labels):
             rows=src['register'] if 'register' in src else [src['debit'],*src['rivals']]
             for r in rows:
                 check(r['id'] not in seen,'duplicate ID')
+                check(r['cell'] and r['cell'] not in locations,'duplicate source position')
                 seen.add(r['id'])
+                locations.add(r['cell'])
         else:
             check(x['state']==original and list(q['criteria'])==order[::-1],'reversal')
     return dict(original_records=len(seen),tasks=dict(kinds),counts=dict(counts),minor_units=dict(totals),
