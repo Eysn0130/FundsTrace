@@ -1463,6 +1463,8 @@ def _stated_currency_level(value):
 # Other labels of an account block a currency label may sit beside or above.
 _BLOCK_LABELS = frozenset(_norm(word) for word in (*table_source_roles._ACCOUNT, "户名", "姓名", "开户行", "开户银行",
                                                    "证件号码", "证件号", "证件类型", "客户名称", "查询期间", "起止日期"))
+_BLOCK_ACCOUNTS = frozenset(_norm(word) for word in ("账号", "卡号", "客户账号", "客户卡号", "本方账号", "本方卡号", "主账号", "银行账号", "银行卡号",
+                                                     "账户", "账户号", "账户账号", "查询账号", "Account No", "Account Number", "Account"))
 
 
 def _readable_currency_cell(cell):
@@ -5654,22 +5656,40 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         return None if len(into) + len(out) != 1 or (into or out)[0] < 0 else into[0] if into else -out[0]
 
     def account_block(index):
-        """Whether this line and the next are an account's own heading and values (开户日期, 账号, 户名, 账户币种, 余额), and the
-        payments below go on under the heading above: each names its own account there, and none is a further account."""
-        if index + 1 >= len(rows) or not _account_currency_row(rows[index - 1] or (), rows[index]):
-            return False
+        """The value lines of an account's own heading at this line (开户日期, 账号, 户名, 账户币种, 余额), where the payments
+        below go on under the heading above: each names its own account there, and none is a further account. Otherwise
+        nothing. Blank lines may stand between them. The account the rows name is one of the block's, or the block
+        states a currency beside its account as every such line did before."""
         names = [_norm(_simplified(_text(cell))) for cell in rows[index - 1]]
-        if not all(name in _BLOCK_LABELS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name):
-            return False
+        if not all(name in _BLOCK_LABELS or name in _BLOCK_ACCOUNTS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name):
+            return ()
+        numbered = [place for place, name in enumerate(names) if name in _BLOCK_ACCOUNTS]
+        at, values, numbers = index, [], set()
+        while at < len(rows):
+            row = [_text(cell) for cell in rows[at] or ()]
+            if any(row):
+                told = {re.sub(r"\D", "", row[place]) for place in numbered if place < len(row)}
+                paid = any(_time(_value(row, item)) is not None for item in times) and any(money(row, item) is not None for item in moneys)
+                # The first line below the heading is its value line however it reads; a further one is no payment.
+                if any(cell and not (place < len(names) and names[place]) for place, cell in enumerate(row)) or values and paid or not (
+                        any(len(number) >= 8 for number in told) or not values and _account_currency_row(rows[index - 1], row)):
+                    break
+                values.append(at + 1)
+                numbers |= told
+            at += 1
         written = [place for place, name in enumerate(names) if _currency_heading(name)]
         below = []
-        for row in rows[index + 1:]:
+        for row in rows[at:] if values else ():
             if not row or not any(_cell_present(cell) for cell in row) or not any(_time(_value(row, item)) is not None for item in times):
                 break
             below.append(row)
         kept = {item["index"] for item in items("currency")}
-        return bool(below) and all(sum(map(str.isdigit, number(row, owns))) >= 8 and any(money(row, item) is not None for item in moneys) and not any(
-            place not in kept and place < len(row) and _currency_codes(_simplified(_text(row[place]))) for place in written) for row in below)
+        agreed = len(values) == 1 and values[0] == index + 1 == at and _account_currency_row(rows[index - 1], rows[index])
+        fits = below and all(
+            len(own := re.sub(r"\D", "", number(row, owns))) >= 8 and (agreed or own in numbers)
+            and any(money(row, item) is not None for item in moneys) and not any(
+                place not in kept and place < len(row) and _currency_codes(_simplified(_text(row[place]))) for place in written) for row in below)
+        return values if fits else ()
 
     entries, again, seen, block_values = [], set(), [], set()
     for index in range(header_row + 1, len(rows) + 1):
@@ -5701,9 +5721,9 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         if index in stated or known(row):
             break
-        if account_block(index):
+        if values := account_block(index):
             entries.append((table_second_part.GAP, index))
-            block_values.add(index + 1)
+            block_values.update(values)
             continue
         if other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
             # A unit always counts, in however few cells and right below the heading.
