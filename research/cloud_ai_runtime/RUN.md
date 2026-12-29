@@ -360,3 +360,50 @@ token and routing differences from the first matched control, including
 the second control. A per-currency original is never folded or posted.
 Settlement throughput is zero and its unit cost undefined. A nonzero
 quality regression or route drift precludes promotion.
+
+### Independent publication checks for the M22 campaign
+
+Use the [publication reader](ft25/panel_public.py) outside all
+inference processes. It changes no packet, trial, scorer or gate. For
+the public development pilot set `spec="$R/panel-dev.spec"`. For
+the fresh comparison, validate the locally generated commitment first,
+review its complete contents, publish it alone with the recovery notes,
+and verify the remote commit before running. Recheck the exact
+`spec="$P/evidence/frozen.json"` before collection.
+
+```sh
+python3 -B "$P/ft25/test_panel_public.py"
+python3 -B "$P/ft25/panel_public.py" check "$R" "$spec"
+```
+
+The check requires the locked M22 source, binary, schedule and digest
+structure. It reads no seed, evidence packet or label. The pilot has
+eight arms and 48 pair offers. The fresh run has 80 arms and 576 pair
+offers. Preserve all incomplete directories, failures and stamps.
+Only the original reveal command above can provide the post-run input.
+Use these commands after the corresponding reveal, writing to fresh
+private files for review.
+
+```sh
+python3 -B "$P/ft25/panel_public.py" publish "$R" "$R/panel-dev" \
+  "$R/panel-dev.spec" "$R/panel-dev.json" > "$R/panel-dev.public"
+python3 -B "$P/ft25/panel_public.py" publish "$R" "$R/fresh" \
+  "$P/evidence/frozen.json" "$R/revealed.json" > "$R/fresh.public"
+```
+
+Publication rechecks the entire closed chain before reading the reveal.
+It checks measured role identities, both choice orders, overlap, failure
+accounting, original counts and strings of scaled units per currency.
+All original amounts in this synthetic generator have scale two, including
+the synthetic JPY rows. No currency convention, conversion or rounding
+is inferred. Each original contributes once to those totals. Both visits
+and both directions remain in the offered-packet denominator. The
+original scorer and matched cohort estimator supply the results. The
+projection replaces individual drift positions with counts and includes
+separate maxima for probability and confidence drift, the two existing
+threshold comparisons, response-order digests and preparation costs.
+
+Only commitments, summaries and public provenance are eligible to leave
+the isolated store. Do not publish the revealed JSON, seed, raw receipt
+files, labels or answer positions. The six synthetic publication tests
+have no bearing on model performance or formal adoption.

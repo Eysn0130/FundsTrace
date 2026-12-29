@@ -118,3 +118,40 @@ for byte. The original pre-observer mask and child executable checks
 also matched. Only the two observer source hashes changed. Repeat the
 exact probe comparison above before each dispatch. Run all remaining
 mixed arms first.
+
+## Separating response production from parsing
+
+The additional [cost reader](reader_cost.py) consumes only the public
+V4 receipts committed to [paired_trials.py](paired_trials.py). It
+rechecks the original reader and gateway source hashes. For each
+completed native POST it joins the case, sequence, response digest,
+reader result and duration. A local gateway serialization is a separate
+event. It cannot increase the model call count, token total or reuse.
+An observed prefix has no complete native response, parser duration
+or server counters. The two HTTP timing measurements use different
+endpoints in the [observer](clock_v1.py). Both remain explicit.
+
+| Observed reader site | Interpretation restricted to the pinned source |
+| --- | --- |
+| Return without an exception site | The reader returned. A matching terminal, proof and business verification each require their own evidence. |
+| TerminalFailure at 721 | Text plus a non-submission tool. The rejection precedes a tool result. No tool identity can be recovered from this line alone. |
+| MixedSubmission at 720 | Text plus a submission. A later tool-free request needs its own dispatch receipt. |
+| TerminalFailure at 705 or 709 | Rejected finish signal or missing finish or terminator, respectively. |
+| Other exception | Preserve its original class and site. Do not infer a cause. |
+| No parser on the confirmed bounded prefix | The byte cap stopped collection upstream of the reader. No inferred complete body or decoding duration. |
+
+The observed server prefill and decode counters are inside the HTTP
+interval. The difference is unassigned. It does not time a queue,
+a parser or a particular CPU operation. The paired tail runs from
+the last body observation through exit from that arm and can include
+the parser. Never add these overlapping times. No branch in an earlier
+capture can be located retroactively with this tool.
+
+```sh
+python3 -B "$P/ft25/test_reader_cost.py"
+python3 -B "$P/ft25/reader_cost.py" "$R/ft25/v1/transport.json" "$P/evidence" "$name"
+```
+
+Five synthetic controls passed. They cover changed identities, type
+confusion, a bounded prefix, an unrelated exception and the separate
+timing endpoints. A missing or unpublished arm must fail.

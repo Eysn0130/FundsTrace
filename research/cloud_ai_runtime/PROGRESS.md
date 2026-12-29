@@ -25,6 +25,23 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M54 Separate reader timing and publishable panel checks
+Verified parent a41629d72f1cb676c07cb4344e80d2dfec427aab.
+M43 packed AB active. Window had ten parser returns. Issuer at
+six sends. Next inspect the closed stamp, both clocks, meter and
+original observer, then the public receipt with reader_cost.py.
+The V4 command checks the M44 probe before each launch. Preserve
+all first failures and finish spread AB, spread BA, packed BA.
+Keep the M28 cap and missing observer import recorded separately.
+Peer 1584f801e7f1a51176e91edac1e5f77553847539 acknowledges M52 with
+no approval. See RUN.md for M22 panel_public.py and ft25/TOPOLOGY.md
+for the V4 readback. All 150 Python controls passed. No panel started.
+M53 V6 source a41629d72f1cb676c07cb4344e80d2dfec427aab locked but
+uncompiled. Never build, probe or launch competing models during V4.
+V5, Lite, M22 reverse mixed, profiles, faults, pilot and fresh
+published commitment before scoring are pending. Validate V6 in its
+own empty target while idle. Preserve M22, M27 and M43 binaries.
+
 ### M53 Bind source and query sessions in the opt-in lookup controller
 Verified parent 8e4085354b025aa072a9cef6fa719151caef6cee.
 M43 packed AB active. Window reached ten chats and eight tools.
