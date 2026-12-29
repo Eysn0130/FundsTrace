@@ -33,3 +33,5 @@
 ## 怎样用参考资料
 
 [横向对读](editor/references.md)和[实页研究](editor/visual-study.md)记录了各项目的入口、示例和下载路径。借鉴 Evil Martians 的 good-readme，把可运行的小例子改成能自己加总、比对的桌面文件。按 Taste 2.6.0 的 [design-taste-frontend](https://github.com/Leonxlnx/taste-skill/blob/7de35f0ae302b709f3d3e402d637288bd0298632/skills/taste-skill/SKILL.md)、[taste-copywriting](https://github.com/Leonxlnx/taste-skill/blob/7de35f0ae302b709f3d3e402d637288bd0298632/skills/taste-copywriting/SKILL.md) 与 [data-picture](https://github.com/Leonxlnx/taste-skill/blob/7de35f0ae302b709f3d3e402d637288bd0298632/skills/taste-skill/subskills/data-picture/SKILL.md) 逐轮检查焦点、句子、动作和图示。站点遵循仓库固定的 Modern Web Guidance，保留无需脚本的正文和原生播放器。各项比较为编辑判断，未进行用户样本研究。
+
+[逐项核对产品陈述](editor/claims.md) · [发行材料的替换条件](editor/target.md) · [商宣镜头复盘](editor/motion.md)

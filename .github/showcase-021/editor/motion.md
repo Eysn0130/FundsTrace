@@ -17,7 +17,7 @@
 
 ## 按什么改
 
-1. [OpenAI 的 Sora 2 动作与节奏指引](https://developers.openai.com/cookbook/examples/sora/sora2_prompting_guide/#control-motion-and-timing)把每个镜头拆成一个清楚的相机动作和一个主体动作。借用这个分镜原则。先规定该看哪一笔，再决定是否需要移动相机。
+1. [OpenAI 的 Sora 2 动作与节奏指引](https://developers.openai.com/cookbook/examples/sora/sora2_prompting_guide/#control-motion-and-timing)把每个镜头拆成一个清楚的相机动作和一个主体动作。该教程已归档。这里借用分镜原则，不依赖其中的模型或接口。先规定该看哪一笔，再决定是否需要移动相机。
 2. [The Little Door](https://developers.openai.com/showcase/the-little-door)交替使用快动作与停顿，动作方向延续到下一镜。这里将收付视角的金额对位，等观众读完结论才移向实物，三份文件顺着同一方向依次进入视野。
 3. [OpenAI 的 Astra 制作实录](https://developers.openai.com/blog/architectural-visualization-with-astra)先看低分辨率运动，再定构图和速度。[代码动画指引](https://developers.openai.com/api/docs/guides/latest-model#code-driven-animation)强调检查相邻帧。这里检查相机位姿、屏幕边界、节点位置和压制后的视频。方法适用于现有的离线摄影棚，不需要额外的 MCP、视频模型或上传账单。
 

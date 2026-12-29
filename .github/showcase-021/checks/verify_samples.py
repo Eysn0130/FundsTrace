@@ -130,9 +130,14 @@ def check_office(filename):
             require(len(slides) == 3, "Presentation length")
         for name in sorted(names):
             require(name.endswith((".xml", ".rels")), f"Unexpected binary {name}")
+            require(not any(part in name.lower() for part in (
+                "notesslides", "notesmasters", "comments", "embeddings", "printersettings", "thumbnail",
+            )), f"Unexpected attachment or note in {name}")
+            member = doc.getinfo(name)
+            require(not member.comment and not member.extra and not doc.comment, f"Archive metadata in {name}")
             require(not name.startswith(("/", "customXml/")) and ".." not in name, name)
             data = doc.read(name)
-            require(not re.search(rb"<!ENTITY|<!DOCTYPE|file://|mailto:|/tmp/|/workspace/", data, re.I), name)
+            require(not re.search(rb"<!ENTITY|<!DOCTYPE|file:|mailto:|/(?:tmp|workspace|home|users|root|private)/|[a-z]:\\[a-z]", data, re.I), name)
             root = ElementTree.fromstring(data)
             if name.endswith(".rels"):
                 base = posixpath.dirname(posixpath.dirname(name))
@@ -144,6 +149,16 @@ def check_office(filename):
             for node in root.iter():
                 tag = node.tag.split("}")[-1]
                 require(tag not in {"hyperlink", "altChunk", "oleObject", "instrText", "hlinkClick"}, tag)
+                require(tag not in {
+                    "delText", "vanish", "webHidden", "del", "ins", "commentReference", "hlinkHover",
+                    "lastModifiedBy", "lastPrinted", "modified", "created",
+                }, f"Hidden content or edit history in {name}")
+                require(node.get("hidden") not in {"1", "true"} and node.get("show") not in {"0", "false"},
+                        f"Hidden element in {name}")
+                if tag == "creator":
+                    require(node.text == "循迹 FundsTrace", f"Unexpected author in {name}")
+                if name.startswith(("ppt/slideLayouts/", "ppt/slideMasters/")):
+                    require(tag not in {"t", "fld", "ph"}, f"Unused template field in {name}")
                 if tag == "t" and name.startswith(("word/document.", "word/footer", "ppt/slides/slide")):
                     strings.append(node.text or "")
     check_text("".join(strings), filename)
