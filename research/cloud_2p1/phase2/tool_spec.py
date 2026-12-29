@@ -79,10 +79,11 @@ def verified(client, kind):
     source = (fixtures.carriers("issuer",adversaries.wide(604727,4,2)[0])
               if kind == "issuer" else observe.development()["window"])
     case = intake.new_case(client)
-    books = tuple(intake.register(client,case,raw,f"book{n}.csv") for n,raw in enumerate(source.bodies))
+    books = tuple(intake.register(client,case,raw,f"book{n}.csv",window=(kind=="window"))
+                  for n,raw in enumerate(source.bodies))
     registered = inventory(case,books)
     if kind == "window":
-        intake.checked(client.post("/api/main-accounts",json={"case_id":case,"account":registered.cells[0,3][1]}))
+        require(intake.automatic_owner(case,registered.cells[0,3][1]), "wrong tool scope")
     revision = analysis_snapshot.revision(case)
 
     def current():

@@ -10,7 +10,7 @@ from app import analysis_snapshot, db, ledger_navigation as ledger
 from app.services import tracing
 from app.services.decisions import trace_route as routes
 
-from . import scopes
+from . import intake, scopes
 from .composition import controlled
 from .engine import evaluate
 from .inventory import Incomplete, check_flows, digest, ensure, inventory
@@ -38,7 +38,8 @@ def complete_ledger(case, source, ids, manifest):
     ensure(not db.q_raw("select 1 from trace_judgments where case_id=?", [case]), "judged")
     ensure(not db.q_raw("select 1 from mirror_pairs where case_id=?", [case]), "other ledger")
     ensure(rows[0]["self_account"] == rows[0]["payee_account"] and
-           rows[0]["self_account"] in tracing.main_accounts(case), "not a main account")
+           rows[0]["self_account"] in tracing.main_accounts(case)
+           and intake.automatic_owner(case, rows[0]["self_account"]), "not the automatic main account")
     return current, proof, rows
 
 

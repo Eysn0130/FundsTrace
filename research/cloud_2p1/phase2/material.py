@@ -188,11 +188,12 @@ def question(client, runtime, f):
             service.close()
         return
     require(f.kind in ("window", "issuer"), "domain")
-    sources = tuple(intake.register(client, case, data, f"book{i}.csv") for i, data in enumerate(f.bodies))
+    sources = tuple(intake.register(client, case, data, f"book{i}.csv", window=(f.kind=="window"))
+                    for i, data in enumerate(f.bodies))
     current = inventory(case, sources)
     if f.kind == "window":
         ensure(f.manifest == f.ids and len(set(f.ids)) == len(f.ids) == len(current.by_id)-1, "incomplete_manifest")
-        intake.checked(client.post("/api/main-accounts", json={"case_id": case, "account": current.cells[0, 3][1]}))
+        ensure(intake.automatic_owner(case, current.cells[0, 3][1]), "not_automatic")
     revision = analysis_snapshot.revision(case)
 
     def active():

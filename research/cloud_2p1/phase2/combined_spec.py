@@ -58,10 +58,9 @@ def work(folder, stage):
                          for n, (value, post, peer) in enumerate([(7,12,"H"), (3,9,"J"), (7,2,"K"), (2,0,"L")]))
             sample = carriers("window", Window(5, rows, ids, "CNY"))
             window = client.create_case()
-            original = client.register(window, sample.bodies[0], "window.csv")
-            require(original, "ordinary ledger preview required a choice")
-            owner = sample.bodies[0].decode().splitlines()[1].split(",")[1]
-            intake.checked(client.client.post("/api/main-accounts", json={"case_id": window, "account": owner}))
+            original = client.register_window(window, sample.bodies[0], "window.csv")
+            require(original and intake.automatic_owner(window, intake.window_owner(sample.bodies[0])),
+                    "ordinary ledger preview required a choice")
             require(client.mixed_allocation(window, original, ids[:3], ids) is None, "partial request")
             result = client.mixed_allocation(window, original, ids, ids)
             require(result and client.read(window, "window") == result, "window API")

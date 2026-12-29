@@ -35,6 +35,13 @@ def validate(module, results):
                 if not proof:
                     require(observed["reason"] == ("unrepresentable_manifest" if ref["reason"] == "manifest"
                             else ref["reason"]), "incorrect reason for withholding")
+                    old = baseline["routes"] if name == "trace" else baseline["open_readers"]["window"]
+                    limit = old[key].get("unrepresented")
+                    require(observed["original_limit"] == limit and (limit is not None) == (ref["reason"] == "manifest")
+                            and len(observed["manifest_sha256"]) == 64
+                            and set(observed["checks"]) == {"automatic_owner", "source_reopened", "refused",
+                                "cold_refused", "stale_withdraw", "withdraw", "cold_empty", "duplicate_withdraw"},
+                            "unverified refused manifest or lifecycle")
                     continue
                 require(observed["currency"] == proof["currency"] and observed["kind"] == proof["kind"]
                         and observed["joint"] == proof["joint"] and observed["rows"] == 1+len(proof["targets"])
@@ -42,8 +49,8 @@ def validate(module, results):
                                                     for item in proof["targets"]], "wrong allocation")
                 expected_draw = [t["id"] for t in proof["targets"]] if proof["kind"] == "destination" else []
                 require(observed["selected"] == expected_draw, "unsupported drawing")
-                expected = {"whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
-                            "cold_empty", "rollback", "stale", "scope_retired"}
+                expected = {"automatic_owner", "whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+                            "cold_empty", "duplicate_withdraw", "rollback", "stale", "scope_retired"}
                 if observed["extended"]:
                     require(proof["kind"] == "range", "new unverified destination")
                 require(key not in group["priority"] or observed["extended"], "missing priority adoption")

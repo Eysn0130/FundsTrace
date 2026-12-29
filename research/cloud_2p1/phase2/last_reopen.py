@@ -37,10 +37,7 @@ def population(folder):
     cases = set()
     sources = set()
     for entry in originals.values():
-        if "case" not in entry:
-            require(entry["status"] == "withheld" and entry["reason"] == "unrepresentable_manifest",
-                    "missing case")
-            continue
+        require("case" in entry, "missing application case")
         case = intake.case_id(entry["case"])
         require(case not in cases, "reused case")
         cases.add(case)

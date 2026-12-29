@@ -58,12 +58,10 @@ def exercise(client, mode):
     first = None
     for cycle in range(2):
         print("register", mode, cycle, flush=True)
-        sources = tuple(intake.register(client, case, b, f"book{i}.csv") for i,b in enumerate(f.bodies))
+        sources = tuple(intake.register(client, case, b, f"book{i}.csv", window=(mode=="routes"))
+                        for i,b in enumerate(f.bodies))
         if mode == "routes":
-            owner = f.bodies[0].decode().splitlines()[1].split(",")[1]
-            from app.services import tracing
-            if owner not in tracing.main_accounts(case):
-                intake.checked(client.post("/api/main-accounts", json={"case_id": case, "account": owner}))
+            require(intake.automatic_owner(case,intake.window_owner(f.bodies[0])), "wrong owner")
             grant = routes.offer(case, sources[0], f.ids, f.manifest)
         else:
             grant = issuer.offer(case, sources)

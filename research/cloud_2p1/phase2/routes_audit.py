@@ -7,7 +7,7 @@ from app.services import tracing
 from app.services.decisions import trace_route
 from .. import conditional, windows
 from ..lifecycle import snapshot
-from . import intake, ordinary, routes, scopes
+from . import fresh, intake, ordinary, routes, scopes
 from .engine import evaluate, require
 from .inventory import Incomplete, check_flows, inventory
 
@@ -101,15 +101,41 @@ def track(client, case, anchor, count):
     return detail
 
 
+def sidecar(f):
+    """Compare the external source-record inventory to the physical order before authorizing a trace."""
+    reason = None
+    if len(set(f.ids)) != len(f.ids):
+        reason = "repeated_source_id"
+    elif f.ids != f.manifest:
+        reason = "missing_manifest_member"
+    return dict(original_limit=reason, manifest_sha256=fresh.digest(fresh.binary([f.ids, f.manifest])))
+
+
+def refused(client, f, source):
+    from app.services import imports
+    case = source.case
+    receipt = imports._source_session(case, source.upload)
+    require(receipt["sha256"] == source.digest and receipt["stage"] == "done", "missing ledger")
+    with imports._source(receipt, snapshot=True) as stream:
+        require(stream.read() == f.bodies[0], "different ledger bytes")
+    require(intake.automatic_owner(case, intake.window_owner(f.bodies[0])), "explicit owner")
+    for policy in (ordinary, routes):
+        require(policy.offer(case, source, f.ids, f.manifest) is None
+                and not scopes.get(case, policy.POLICY), "unexpected authority")
+    for table in ("trace_requests", "trace_judgments", "tracked_flows", "trace_pending"):
+        require(not db.q_raw(f"select 1 from {table} where case_id=?", [case]), "unexpected trace")
+    graph = intake.checked(client.get("/api/graph", params={"case_id": case}))
+    require(not graph["tracked_ids"] and not graph["trace_pending"], "unverified drawing")
+
+
 def apply(client, f):
     verdict = evaluate("window", f.originals(), ids=f.ids, manifest=f.manifest)
-    if f.ids != f.manifest or len(set(f.ids)) != len(f.ids):
-        require(verdict.get("reason") == "manifest", "inconsistent invalid ledger")
-        return dict(status="withheld", reason="unrepresentable_manifest", sources=[v.digest for v in f.originals()])
+    record = sidecar(f)
+    require(bool(record["original_limit"]) == (verdict.get("reason") == "manifest"),
+            "inconsistent external manifest")
     case = intake.new_case(client)
-    source = intake.register(client, case, f.bodies[0], "matching.csv")
-    own = f.bodies[0].decode().splitlines()[1].split(",")[1]
-    intake.checked(client.post("/api/main-accounts", json={"case_id": case, "account": own}))
+    source = intake.register(client, case, f.bodies[0], "matching.csv", window=True)
+    require(intake.automatic_owner(case, intake.window_owner(f.bodies[0])), "explicit owner")
     extension = routes.offer(case, source, f.ids, f.manifest)
     native = ordinary.offer(case, source, f.ids, f.manifest)
     require(not (extension and native), "ambiguous authorization")
@@ -117,7 +143,9 @@ def apply(client, f):
     if verdict["status"] != "supported":
         require(permit is None and not db.q_raw("select 1 from trace_requests where case_id=?", [case]),
                 "trace without full ledger")
-        return dict(status="withheld", reason=verdict["reason"], **scope(f, source))
+        refused(client, f, source)
+        reason = "unrepresentable_manifest" if record["original_limit"] else verdict["reason"]
+        return dict(status="withheld", reason=reason, **record, **scope(f, source))
     proof = verdict["proof"]
     _, links = movements(f, source)
     anchor = next(iter(links))
@@ -143,10 +171,12 @@ def apply(client, f):
 
 
 def cold(client, f, prior):
-    if "source" not in prior:
-        return dict(status="withheld")
     source = intake.Source(**prior["source"])
-    if prior["status"] == "supported":
+    if prior["status"] == "withheld":
+        require(all(prior[k] == value for k,value in sidecar(f).items()), "different cold manifest")
+        refused(client, f, source)
+    else:
+        require(prior["status"] == "supported", "unknown trace status")
         proof = evaluate("window", f.originals(), ids=f.ids, manifest=f.manifest)["proof"]
         expected = prior["answer"], prior["bound"]
         (routes if prior["extended"] else ordinary).read(source.case)
@@ -163,15 +193,18 @@ def cold(client, f, prior):
 
 
 def revoked(client, f, prior):
-    if "source" in prior:
-        case = prior["case"]
-        require(not intake.checked(client.get("/api/graph", params={"case_id": case}))["tracked_ids"]
-                and snapshot(client, case)["count"] == 0
-                and not db.q_raw("select 1 from trace_requests where case_id=?", [case]), "surviving route")
-        if "bound" in prior:
-            conditional.retired(client, prior["bound"])
+    case = prior["case"]
+    source = intake.Source(**prior["source"])
+    require(case == source.case and source.withdraw(client).status_code == 409, "duplicate withdrawal")
+    require(not intake.checked(client.get("/api/graph", params={"case_id": case}))["tracked_ids"]
+            and snapshot(client, case)["count"] == 0
+            and not db.q_raw("select 1 from trace_requests where case_id=?", [case]), "surviving route")
+    if "bound" in prior:
+        conditional.retired(client, prior["bound"])
     if prior["status"] == "withheld":
-        return dict(status="withheld", sources=prior["sources"], reason=prior["reason"])
+        return dict(status="withheld", sources=prior["sources"], reason=prior["reason"], **sidecar(f),
+                    checks=["automatic_owner", "source_reopened", "refused", "cold_refused",
+                            "stale_withdraw", "withdraw", "cold_empty", "duplicate_withdraw"])
     return dict(status="supported", sources=prior["sources"], extended=prior["extended"],
-                checks=["whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
-                        "cold_empty","rollback","stale","scope_retired"], **prior["answer"])
+                checks=["automatic_owner", "whole_ledger", "review", "graph", "cold", "repeat", "stale_withdraw", "withdraw",
+                        "cold_empty","duplicate_withdraw","rollback","stale","scope_retired"], **prior["answer"])

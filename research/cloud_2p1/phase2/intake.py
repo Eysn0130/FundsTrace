@@ -69,14 +69,41 @@ class Source:
                              params={"expected_batch_id": batch if batch is not None else self.batch})
 
 
-def request(view):
+def window_owner(data):
+    """Only a single declared owner, repeated on every physical row, can enter the automatic path."""
+    header = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,交易币种,余额,摘要"
+    lines = data.decode("utf-8").splitlines()
+    require(4 <= len(lines) <= 26 and lines[0] == header and b'"' not in data, "expected an original bank window")
+    cells = [line.split(",") for line in lines[1:]]
+    require(all(len(r) == 10 for r in cells), "incomplete rows")
+    owner = cells[0][1]
+    require(owner and owner == owner.strip() and all(r[1] == owner for r in cells), "competing ledger owners")
+    return owner
+
+
+def automatic_owner(case, account):
+    """Validate both the native declaration and its effective owner. No explicit marking or aliasing."""
+    controlled()
+    from app import db
+    with db._lock:
+        for table in ("main_accounts", "effective_main_accounts"):
+            if db.q_raw(f"select account,source from {table} where case_id=?", [case]) != [
+                    dict(account=account, source="auto")]:
+                return False
+    return True
+
+
+def request(view, *, window=False):
     result = dict(mode=view["mode"], mapping=view["mapping"], mark_accounts=[])
+    if window:
+        # No explicit markings. FundsTrace consumes self_accounts from its own detected receipt.
+        del result["mark_accounts"]
     if ready := view.get("ready_evidence") or view.get("layout_review"):
         result["ready_revision"] = ready["revision"]
     return result
 
 
-def commit(client, case, view, data, timeout=240):
+def commit(client, case, view, data, timeout=240, *, window=False):
     controlled()
     from app.services import imports
     case_id(case)
@@ -89,7 +116,13 @@ def commit(client, case, view, data, timeout=240):
             and json.loads(session["mapping_json"]) == view["mapping"], "preview changed")
     imports._source(session)
     url = f"/api/v1/cases/{case}/imports/{upload}"
-    checked(client.post(url + "/commit", json=request(view)))
+    require(type(window) is bool, "window flag")
+    if window:
+        owner = window_owner(data)
+        from app import db
+        require(not db.q_raw("select 1 from main_accounts where case_id=? and (account!=? or source!='auto')",
+                             [case, owner]), "another principal or manual setup")
+    checked(client.post(url + "/commit", json=request(view, window=window)))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         job = checked(client.get(url))
@@ -98,10 +131,13 @@ def commit(client, case, view, data, timeout=240):
         if job["stage"] == "done":
             receipt = job["result"]
             require(receipt["source_id"] == upload and receipt["batch_id"], "misbound receipt")
+            if window:
+                require([a["account"] for a in receipt["main_detected"]] == [owner]
+                        and automatic_owner(case, owner), "missing automatic owner on native receipt")
             return Source(case, upload, str(receipt["batch_id"]), digest)
         time.sleep(.1)
     raise TimeoutError("commit pending, inspect original job before retrying")
 
 
-def register(client, case, data, name="deposit.csv"):
-    return commit(client, case, preview(client, case, data, name), data)
+def register(client, case, data, name="deposit.csv", *, window=False):
+    return commit(client, case, preview(client, case, data, name), data, window=window)

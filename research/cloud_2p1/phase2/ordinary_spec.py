@@ -49,11 +49,8 @@ def one(client,case,kind,stage):
         return sources
 
     sample = ledger(kind)
-    src = client.register(case,sample.bodies[0],"original.csv")
-    require(src, "not automatic")
-    if stage == "apply":
-        owner = sample.bodies[0].decode().splitlines()[1].split(",")[1]
-        intake.checked(client.client.post("/api/main-accounts",json={"case_id":case,"account":owner}))
+    src = client.register_window(case,sample.bodies[0],"original.csv")
+    require(src and intake.automatic_owner(case, intake.window_owner(sample.bodies[0])), "not automatic")
     ids = sample.ids
     if kind in ("direct","native_range") and stage=="apply":
         permit = ordinary.offer(case,src,ids,ids)

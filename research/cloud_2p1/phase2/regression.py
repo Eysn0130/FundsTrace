@@ -40,13 +40,17 @@ def verified(mode, batch, last):
         correct.update((name,k) for k,v in group.items() if v["status"] == "supported")
     require(priority == expected-before and correct == expected and len(members) == count, "different support")
     unrepresented = {(g,k) for g,k in members if batch[g][k].get("reason")=="unrepresentable_manifest"}
-    require(unrepresented == ({("trace","t08"),("trace","t15")} if mode=="routes" else set()),
-            "carrier coverage")
+    legacy = json.loads((HERE.parent/"evidence.json").read_bytes())["evidence"]
+    manifests = {(name,k) for name, table in (("trace",legacy["routes"]),
+                 ("window",legacy["open_readers"]["window"])) for k,item in table.items() if "unrepresented" in item}
+    require(len(manifests) == 18 and len([k for g,k in manifests if g == "trace"]) == 2
+            and unrepresented == (manifests & members), "carrier coverage")
     require(last["module"] == mode and last["positions"] == count and last["cases"] == last["empty_graphs"]
-            == count-len(unrepresented) and last["inactive_grants"] and last["empty_tables"] == list(last_reopen.CLEARED),
+            == count and last["inactive_grants"] and last["empty_tables"] == list(last_reopen.CLEARED),
             "final withdrawal coverage")
     require(len(before) == sum(d["before"] for d in details.values()), "changed baseline")
-    return dict(positions=count, representable=count-len(unrepresented), previously_complete=len(before),
+    return dict(positions=count, application_cases=last["cases"], external_manifest_conflicts=len(unrepresented),
+                previously_complete=len(before),
                 supported=len(expected), correct_autonomous=len(correct), new=len(correct-before),
                 priorities=len(priority), withheld=len(members-correct), incorrect_adoptions=len(correct-expected),
                 supported_omissions=len(expected-correct))

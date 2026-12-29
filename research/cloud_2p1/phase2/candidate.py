@@ -88,6 +88,19 @@ class Candidate:
         return intake.commit(self.client, case, view, raw)
 
     @_serial
+    def register_window(self, case, raw, name):
+        """Ask FundsTrace to determine the account during import of this single original."""
+        existing = _existing(case, raw, name, exclusive=True)
+        owner = intake.window_owner(raw)
+        if existing:
+            require(intake.automatic_owner(case, owner), "missing native automatic owner")
+            return existing
+        view = intake.preview(self.client, case, raw, name)
+        if view.get("automatic") is not True:
+            return
+        return intake.commit(self.client, case, view, raw, window=True)
+
+    @_serial
     def map_direction(self, case, raw):
         """Apply a complete explicit-before rule. A refusal leaves the preview for normal review."""
         from app import db
@@ -133,7 +146,7 @@ class Candidate:
 
     @_serial
     def mixed_allocation(self, case, original, ids, manifest):
-        """The main account must already be designated in this synthetic case."""
+        """Require the automatically recognized main account of this synthetic case."""
         from . import routes, scopes
         intake.case_id(case)
         for values in (ids, manifest):
