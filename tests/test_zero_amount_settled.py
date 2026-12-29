@@ -49,7 +49,8 @@ def test_a_zero_between_two_rows_that_close_is_settled(client, make_case, odd, n
 def test_an_unknown_status_leaves_a_zero_a_zero(client, make_case, odd):
     """An unrecognised status withholds no row (docs/automatic-import.md); one of zero moves nothing, whatever stands around it."""
     reasons = read(client, make_case, table(**{"flag": "", "status": "合成待定", **odd}))[2]
-    assert reasons == {"transaction_valid": 8, "zero_amount": 1}
+    # The ruling of 2026-12-29: a balance that moves at the zero row contradicts the zero.
+    assert reasons == {"transaction_valid": 8, "missing_amount" if odd.get("balance") == "1045.00" else "zero_amount": 1}
 
 
 def test_a_zero_of_no_account_waits(client, make_case):

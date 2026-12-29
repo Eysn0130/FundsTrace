@@ -485,6 +485,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
     case = int(make_case())
     with monkeypatch.context() as older:
         older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}
         older.setattr(table_import, "_money", lambda value, *rest: read_as.get(str(value)) or former(value, *rest))
@@ -643,3 +644,59 @@ def test_payments_booked_by_the_day_go_on():
     assert every(interest) == 1  # One row alone is told by nothing.
     assert every(*[[*row[:1], row[1][:10], *row[2:]] for row in signed()]) == len(MOVES)  # Each names the other party.
     assert every(interest, [OWN, "2024-09-21", "1.26", "", "", "结息"], *signed()) == 2 + len(MOVES)
+
+
+@pytest.mark.parametrize("place", [1, 2, 3, 4])
+def test_a_heading_printed_again_without_its_word_for_the_payer_or_payee_holds_the_rows(place):
+    head = ["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"]
+    rows = [[f"2024-03-{day:02d} 09:12:33", OWN, "虚构甲", f"60009900000000{day:05d}", f"虚构{day}", f"{day}.50"] for day in range(1, 9)]
+    counted = read(head, *rows)[0]
+    assert len(counted) == 8 and read(head, *rows[:3], head, *rows[3:])[0] == counted
+    assert read(head, *rows[:3], [*head[:place], "某某", *head[place + 1:]], *rows[3:])[0] == counted[:3]
+
+
+@pytest.mark.parametrize("name", ["交易状态", "入账状态", "处理结果"])
+@pytest.mark.parametrize("word", ["撤销", "已冲正", "处理中"])
+def test_a_heading_printed_again_without_its_word_for_the_status_holds_a_new_word_there(name, word):
+    head, rows = [*HEAD[:6], name], [[*row[:6], "成功"] for row in ledger(OWN)]
+    again = [*HEAD[:6], "某某"]
+    assert read(head, *rows[:3], again, *rows[3:])[0] == worth(OWN)
+    odd, blank = [*rows[5][:6], word], [*rows[4][:6], ""]
+    assert read(head, *rows[:3], again, rows[3], blank, odd, *rows[6:])[0] == worth(OWN)[:5] + worth(OWN)[6:]
+    # A word that stands above on a payment which did not count is no proof either; a third heading changes nothing.
+    held = [*rows[1][:6], word]
+    below = read(head, rows[0], held, rows[2], again, rows[3], rows[4], again, odd, *rows[6:])[0]
+    assert below[-len(worth(OWN)[6:]):] == worth(OWN)[6:] and len(below) - len(read(head, rows[0], held, rows[2])[0]) == len(worth(OWN)) - 4
+
+
+def test_a_block_that_states_the_second_account_in_full_starts_its_rows():
+    head = [name for name in HEAD if name != "本方账号"]
+    bare = lambda own: [[cell for name, cell in zip(HEAD, row) if name != "本方账号"] for row in ledger(own)]
+    for rest in (("户名", "虚构甲"), ("户名", "虚构甲", "币种", "人民币"), ("户名", "虚构甲", "账户类型", "活期")):
+        found = read(["账号", OWN, *rest], head, *bare(OWN), ["账号", LATER, *rest], *bare(LATER))[0]
+        assert len(found) == 2 * len(ledger(OWN)), rest
+    # A unit in the block is not passed over: it may speak for the whole table, so all rows ask.
+    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == 0
+
+
+@pytest.mark.parametrize("figure,clock", [("090000", "09:00:00"), ("90000", "09:00:00"), ("000000", "00:00:00"), ("990000", "00:00:00")])
+def test_one_clock_on_every_day_is_the_time_its_heading_names(figure, clock):
+    head = ["账号", "交易日期", "交易时间", *HEAD[2:]]
+    raw = "\n".join(",".join(line) for line in [head, *([row[0], row[1][:10], figure, *row[2:]] for row in ledger(OWN))]).encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert [str(row["trade_time"]) for row in plan["rows"]] == [f"2024-03-{at + 5:02d} {clock}" for at in range(8)]
+
+
+def test_an_order_amount_beside_a_zero_lets_the_zero_pass_unless_the_balance_moves():
+    rows = ledger(OWN)
+    nought = [OWN, "2024-03-07 12:00:00", "0.00", "出", "", "", rows[2][-1], "12.00"]
+    head = [*HEAD, "订单金额"]
+    assert read(head, *rows_with(rows[:3]), nought, *rows_with(rows[3:])) == (worth(OWN), {})
+    # The balance of the row itself falls by the sum of the order: the zero is no zero.
+    moved = [[*row[:6], f"{Decimal(row[6]) - 12:.2f}"] for row in rows[3:]]
+    found = read(head, *rows_with(rows[:3]), [*nought[:6], f"{Decimal(rows[2][-1]) - 12:.2f}", "12.00"], *rows_with(moved))
+    assert found[0] == worth(OWN) and list(found[1]) == [5]
+
+
+def rows_with(rows):
+    return [[*row, ""] for row in rows]

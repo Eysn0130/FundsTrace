@@ -366,3 +366,44 @@ def test_a_sum_in_words_or_in_a_remark_on_the_other_side_speaks_against_a_zero(h
     raw = f"账号,交易日期,收入金额,对方账号,{heading}\n6200990000000000001,2024-03-01,0,6000990000000000011,{cell}\n6200990000000000001,2024-03-02,5.00,6000990000000000011,\n".encode()
     reasons = read(raw)["stats"]["reason_counts"]
     assert reasons["transaction_valid"] == 1 and ("zero_amount" in reasons) is not waits
+
+
+def _steps(balances, clocks, newest_first=False, figure="12.00"):
+    """10.00 in, 0.00 with a figure under 说明, 10.00 out, 5.00 in; the balances printed after each."""
+    import csv
+    rows = [["10.00", "收", "a"], ["0.00", "收", figure], ["10.00", "付", "a"], ["5.00", "收", "b"]]
+    rows = [[clock, "6200990000000000001", amount, way, balance, "6200880000000000019", said]
+            for clock, (amount, way, said), balance in zip(clocks, rows, balances)]
+    out = io.StringIO()
+    csv.writer(out).writerows([["交易时间", "本方账号", "交易金额", "收付标志", "余额", "对方账号", "说明"], *(rows[::-1] if newest_first else rows)])
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    return len(plan["rows"]), [record["reason_code"] for record in plan["records"] if record["disposition"] != "accepted"]
+
+
+CLOCKS = {"clocks": [f"2026-05-01 08:01:0{n}" for n in range(1, 5)], "one second": ["2026-05-01 08:01:01"] * 4, "days only": ["2026-05-01"] * 4}
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("clocks", CLOCKS)
+@pytest.mark.parametrize("balances, waits", [
+    (["110.00", "110.00", "100.00", "105.00"], False), (["110.00", "", "100.00", "105.00"], False), (["", "", "", ""], False),
+    (["110.00", "98.00", "88.00", "93.00"], True),  # By the figure of a remark, which proves nothing of its own.
+    (["110.00", "97.50", "87.50", "92.50"], True), (["110.00", "130.00", "120.00", "125.00"], True)])
+def test_a_zero_beside_which_the_balance_moves_waits(balances, waits, clocks, newest_first):
+    """The coordinator's ruling of 2026-12-29: a zero row passes only where the balance stays, or none is printed."""
+    assert _steps(balances, CLOCKS[clocks], newest_first) == (3, ["missing_amount" if waits else "zero_amount"])
+
+
+def test_a_missing_payment_beside_a_zero_row_makes_it_wait_only_on_its_own_side():
+    # The step is above the zero row: a payment is missing there, or the zero row moved it.
+    assert _steps(["110.00", "60.00", "50.00", "55.00"], CLOCKS["clocks"], figure="") == (3, ["missing_amount"])
+    # It is below: the balance of the zero row is the one before it.
+    assert _steps(["110.00", "110.00", "50.00", "55.00"], CLOCKS["clocks"], figure="") == (3, ["zero_amount"])
+    # 0.00 beside 0.00 stands for no balance where the payments go on across it, and for a balance where they don't.
+    assert _steps(["110.00", "0.00", "100.00", "105.00"], CLOCKS["clocks"]) == (3, ["zero_amount"])
+    assert _steps(["110.00", "0.00", "88.00", "93.00"], CLOCKS["clocks"]) == (3, ["missing_amount"])
+    assert _steps(["110.00", "0.00", "-10.00", "-5.00"], CLOCKS["clocks"]) == (3, ["missing_amount"])
+    # A clock out of order beside balances that go on as the rows stand.
+    odd = ["2026-05-01 08:01:01", "2026-05-20 08:01:01", "2026-05-01 08:01:03", "2026-05-01 08:01:04"]
+    assert _steps(["110.00", "110.00", "100.00", "105.00"], odd) == (3, ["zero_amount"])
+    assert _steps(["110.00", "98.00", "88.00", "93.00"], odd) == (3, ["missing_amount"])

@@ -182,3 +182,73 @@ def test_a_unit_as_a_value_of_a_block_between_the_payments_is_never_passed_over(
         assert "12.50" not in _amounts(between=[*BLOCKS[form](label, unit), *([HEAD] if again else [])])[3:]
     if label != "单位" or form != "four columns":
         assert _amounts(between=[*BLOCKS[form](label, "元"), *([HEAD] if again else [])]) == ["12.50"] * 6
+
+
+@pytest.mark.parametrize("line, scale", [
+    (["以万元为单位"], "125000.00"), (["注：金额以万元为单位"], "125000.00"), (["Unit: thousand yuan"], "12500.00"), (["Unit", "thousand yuan"], "12500.00"),
+    (["单位", "W"], None), (["单位", "K"], None), (["单位：", "W"], None), (["Unit: RMB 10,000"], None), (["Unit: 10,000 yuan"], None),
+    (["Amount unit: 10,000 yuan"], None), (["Expressed in thousands of RMB"], None), (["Unit: RMB'000"], None), (["单位：千万"], None)])
+def test_a_scale_beside_the_word_unit_is_read_or_asked(line, scale):
+    """The review of d2cfd8b2: each of the lower ones, and three of the upper, counted plain yuan."""
+    assert _amounts([line]) == [scale] * 6 if scale else _waits([line])
+    assert _waits(between=[line]) or not _plan(between=[line])["rows"]
+
+
+@pytest.mark.parametrize("line", [["授信额度（万元）", "500"], ["可用额度(万元)", "1,200.50"], ["Unit: yuan"], ["以元为单位"], ["Unit price 1,000"], ["Unit 1000, Tower B"],
+                                  ["打印单位", "0001"], ["Units 3000"], ["本行以客户为单位提供服务"], ["单位", "虚构公司", "10,000"], ["角色", "角"], ["单位 元 角 分"]])
+def test_the_unit_of_one_figure_and_other_units_hold_nothing(line):
+    assert _amounts([line]) == ["12.50"] * 6
+
+
+NOTES = {"one cell": [["说明"], ["单位：万元"]], "two cells": [["单位", "万元"]], "a sentence": [["本表金额以万元列示"]], "yuan": [["单位：元"]], "other words": [["说明"], ["虚构万家公司"]],
+         "one figure": [["授信额度（万元）", "500"]]}
+
+
+def _book(note, table_first, own=()):
+    import openpyxl
+    book, held = openpyxl.Workbook(), io.BytesIO()
+    sheets = [("说明", note), ("流水", [*own, HEAD, *_rows()])]
+    for at, (name, lines) in enumerate(sheets[::-1] if table_first else sheets):
+        page = book.create_sheet(name, at)
+        for line in lines:
+            page.append(line)
+    del book["Sheet"]
+    book.save(held)
+    return held.getvalue()
+
+
+@pytest.mark.parametrize("table_first", [False, True])
+@pytest.mark.parametrize("form", NOTES)
+def test_a_unit_on_a_sheet_of_its_own_asks_and_never_multiplies(form, table_first):
+    plan = table_import.parse(io.BytesIO(_book(NOTES[form], table_first)), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+    assert [str(row["amount"]) for row in plan["rows"]] == ([] if form in {"one cell", "two cells", "a sentence"} else ["12.50"] * 3)
+    if form == "one cell":  # A table that names its own unit needs no answer.
+        plan = table_import.parse(io.BytesIO(_book(NOTES[form], table_first, [["单位：元"]])), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+        assert [str(row["amount"]) for row in plan["rows"]] == ["12.50"] * 3
+
+
+@pytest.mark.parametrize("name", ["说明.csv", "说明.txt", "说明.xlsx"])
+@pytest.mark.parametrize("form", NOTES)
+def test_a_unit_in_another_file_of_the_package_asks(client, make_case, form, name):
+    import zipfile
+    if form in {"other words", "one figure"} and name.endswith("xlsx"):
+        pytest.skip("as in the csv")
+    raw = io.StringIO()
+    csv.writer(raw).writerows([HEAD, *_rows()])
+    if name.endswith("xlsx"):
+        import openpyxl
+        book, held = openpyxl.Workbook(), io.BytesIO()
+        for line in NOTES[form]:
+            book.active.append(line)
+        book.save(held)
+        note = held.getvalue()
+    else:
+        note = "\n".join(",".join(line) for line in NOTES[form]).encode()
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as bundle:
+        bundle.writestr("流水.csv", raw.getvalue().encode())
+        bundle.writestr(name, note)
+    response = client.post(f"/api/v1/cases/{make_case('Synthetic units')}/imports/preview", files={"file": ("包.zip", held.getvalue())})
+    assert response.status_code == 200, response.text
+    amounts = [row["amount"] for row in response.json()["preview"]]
+    assert len(amounts) == (0 if form in {"one cell", "two cells", "a sentence"} else 3) and "125000.00" not in map(str, amounts)

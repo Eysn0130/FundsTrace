@@ -2596,8 +2596,8 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         for index, entry in enumerate(done, 1):
             names, result, found = entry
             others = set(notes) - set(found.get("notes", ()))
-            letters = set(table_archive.LETTER_NOTES.values())
-            if (found.get("defaulted") and others - letters
+            letters, units = set(table_archive.LETTER_NOTES.values()), {note for note in others if note.startswith(table_archive.UNIT_NOTE)}
+            if (found.get("defaulted") and others - letters - units or units
                     or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
