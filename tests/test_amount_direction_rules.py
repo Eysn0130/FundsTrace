@@ -212,7 +212,7 @@ def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, dat
     import time
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     if differs:
         assert job["stage"] == "error" and "amount_sign_repreview" in json.dumps(job, ensure_ascii=False)
     else:
