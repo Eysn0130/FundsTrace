@@ -131,11 +131,13 @@ def stages(root,cohort):
     stamp=digest(binary(cohort))
     require(info["mode"]==cohort["mode"] and info["source"]==stamp and
             re.fullmatch("isolated-[a-z0-9_]{8}",info["application"]),"different installation")
-    inventory=digest(binary(native_box.identities()))
     history={}
+    standard=digest(binary(native_box.identities()))
     for stage in ("measure","withdraw","empty"):
         start=fresh.read(root/(stage+"-start.json"))
         cmd=native_box.command(root,stage=stage,mode=cohort["mode"])
+        measured=native_box.identifies_measurement(stage,cohort["mode"])
+        inventory=digest(binary(native_box.identities(measurement=True))) if measured else standard
         expected=dict(stage=stage,mode=cohort["mode"],mount=inventory,cases=stamp,
                       command=digest(binary(list(map(str,cmd)))))
         same(expected,start,"wrong projection")

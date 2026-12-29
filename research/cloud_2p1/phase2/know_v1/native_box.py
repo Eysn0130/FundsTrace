@@ -51,18 +51,24 @@ def shared():
     return files
 
 
-def sources():
+def sources(*,measurement=False):
     out=shared()
     prefix="research/cloud_2p1/"
     out.extend(prefix+x for x in BASE)
     out.extend(prefix+"phase2/"+x for x in ORIGINAL)
     out.extend(prefix+"phase2/know_v1/"+x for x in FOLLOW)
+    if measurement:
+        out.append(prefix+"phase2/know_v1/subject_tap.py")
     require(len(set(out))==len(out),"duplicate mount")
     return sorted(out)
 
 
-def identities():
-    return {p:fresh.digest(safe(fresh.ROOT/p).read_bytes()) for p in sources()}
+def identifies_measurement(stage,mode):
+    return stage=="measure" and mode in ("registered","reference","pinned")
+
+
+def identities(*,measurement=False):
+    return {p:fresh.digest(safe(fresh.ROOT/p).read_bytes()) for p in sources(measurement=measurement)}
 
 
 def command(folder,*,stage,mode):
@@ -91,7 +97,8 @@ def command(folder,*,stage,mode):
             Path(sys.executable)==package/"bin/python", "unverified interpreter")
     expose(package)
     expose(python)
-    for relative in sources():
+    measurement=identifies_measurement(stage,mode)
+    for relative in sources(measurement=measurement):
         expose(fresh.ROOT/relative,LAB/relative)
     for p in (LAB/"static",LAB/"tests",WORK/"tmp",WORK/"models"):
         args.extend(["--dir",p])
@@ -115,7 +122,8 @@ def command(folder,*,stage,mode):
             peer_recheck.verify()
             expose(peer_recheck.executable("first"),LAB/"ft25-runtime")
             expose(peer_package.HOOKS/"source/bridge_v2.py",LAB/"bridge_v2.py")
-    args.extend(["--chdir",LAB,package/"bin/python","-B","-u","-m",__package__+".projection",stage,mode])
+    entry=".subject_tap" if measurement else ".projection"
+    args.extend(["--chdir",LAB,package/"bin/python","-B","-u","-m",__package__+entry,stage,mode])
     return args
 
 
@@ -137,7 +145,8 @@ def execute(folder,stage,mode):
         from . import native_lock
         native_lock.check_permit(folder,stage,mode)
     args=command(folder,stage=stage,mode=mode)
-    manifest=identities()
+    measurement=identifies_measurement(stage,mode)
+    manifest=identities(measurement=measurement)
     mark=dict(stage=stage,mode=mode,mount=fresh.digest(fresh.binary(manifest)),
               cases=fresh.digest((folder/"questions.json").read_bytes()),
               command=fresh.digest(fresh.binary(list(map(str,args)))))
@@ -146,7 +155,8 @@ def execute(folder,stage,mode):
         start=monotonic()
         trial=subprocess.run(args,env={},stdout=logfile,stderr=subprocess.STDOUT)
         elapsed=round(monotonic()-start,3)
-    require(identities()==manifest and fresh.digest((folder/"questions.json").read_bytes())==mark["cases"],
+    require(identities(measurement=measurement)==manifest and
+            fresh.digest((folder/"questions.json").read_bytes())==mark["cases"],
             "mounted file changed while running")
     if stage=="probe" or mode in ("reference","pinned"):
         peer_recheck.verify()
