@@ -5442,6 +5442,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 outcomes[key] = (*outcomes[key][:2], BOOK_BASIS, *(*outcomes[key][3:5], False, None)[:2], owed_tables.OWN_CONVENTION)
     for reason, rows, moved in waits:
         rows = [fact for fact in rows if (fact["path"], fact["row"]) not in paired]
+        # A card whose own classes prove its debt is read so already (_owed_by_kind): what counts stands against its balance.
+        if reason == owed_tables.WAITS[owed_tables.CARD] and owed_tables.classed(rows, moved):
+            read = {fact["row"]: ((fallback if watched(fact) else final).get((fact["path"], fact["row"])) or ("",))[:2] for fact in rows}
+            ways = {way == ("out" if moved[row] > 0 else "in") for row, (state, *way) in read.items() if state == "direction" and moved.get(row) for way in way}
+            if ways == {True}:
+                continue
         ways, owes = owed_tables.follow(rows, moved, answers or {})
         # The first row that nothing else holds back asks.
         first = next((fact for fact in sorted(rows, key=lambda fact: fact["row"]) if fact.get("countable") and fact["sign"] != "0"), None)

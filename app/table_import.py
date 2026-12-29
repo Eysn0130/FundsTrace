@@ -13353,6 +13353,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
                                           for item in candidates.get(field, ()) if "index" in item),
         "says": owed_tables.says(text or book.get("words")) or ("out" if book.get("shop") else None),
+        "card_kind": owed_tables.word(*book.get("kinds", ())),
         "card_word": owed_tables.word(text, book.get("type")) or owed_tables.word(book.get("words")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
