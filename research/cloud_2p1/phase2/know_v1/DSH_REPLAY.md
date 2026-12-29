@@ -330,3 +330,9 @@ Keep the [127-position results](CENSUS.md) and [four original unit discrepancies
 * [Subset exposure](EXPOSURE.md) verifies the earlier balance and every debit for the 21 supported windows. In the three priority windows, none of six matching subsets forced attribution of the full incoming amount. Four can be completely funded from the earlier balance. Preserve interval evidence without a selected destination.
 
 The public runtime report at `ef66686599a3cb10ad53ee859990152181637f7e` adds a distinct packed AB attempt. It identifies a completed issuer transfer followed by a parser refusal of text with a non-submission tool. The window produced a terminal with a failed proof. This is a new observation with no passing gate. The measured parser intervals apply only to that attempt. Preserve the original timeouts, opaque aliases and incomplete histories independently.
+
+## Explicit-unit application check
+
+The [six-position study](CURRENCY_TRIAL.md) closed its [observations](currency_observations.json) at `9988890fdc3bd612dc63c6f6e5ff4148c1783bef`. The [independent comparison](currency_metrics.json) followed remote verification. One reciprocal fold retained its unpaired competitor. One CNY and USD near-match retained two separate payments. Five physical observations were checked over four registered sources. Three observations survived the respective first removals as expected. The four missing or incompatible unit challenges stopped before any preview. A refusal gives no evidence of the absent currency.
+
+All four registered sources were withdrawn and all six cases had an empty final read. Zero comparison errors in this study. The earlier four defaulted currency entries remain unresolved in the original ledger evidence. No inference, change to any frozen score or production activation.

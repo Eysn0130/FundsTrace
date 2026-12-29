@@ -868,3 +868,9 @@ Verified da01526841a7256e99ea59ceef7342cc9da0ed5e. The independent currency tria
 Separate open preview diagnostics found a stock rule decision conflicting with both printed first movements. No registration attempted. Preserve the first observation for cold checking. The Cloud 5 public handoff at 62ee6a128aaa22ef119694981fad16413af6150f adds input checks for pending builds. No new invocation accepted.
 
 Next verify this observation commit on the dedicated remote, run currency_review --record and check the aggregate independently. Keep all earlier denials, the four unbound units and original scores. Continue the active original verifier and blind comparison.
+
+### Independent unit assessment · 20:34 UTC
+
+Verified 9988890fdc3bd612dc63c6f6e5ff4148c1783bef before running currency_review --record. It exited zero. The aggregate in currency_metrics.json has SHA-256 90f2c60cc6baf6ec948314100f94868bdfc959eaf6d89d974da55b342031d2cd. One correct fold and retained rival, one correct mixed-unit withhold and four blocked before preview. The two admitted bundles accounted for all five physical observations across four sources, exact per-currency balances after each first withdrawal, three expected survivors and six empty final reads overall. Zero measured errors here. No retroactive credit for the original four blank unit findings.
+
+Cold inspection of the original eight new open direction previews verified retained sources, including the contrary first movements, with no ledger registration. An executable open reproducer is under test. Next replay the committed unit assessment, finish those diagnostics and require both competing columns and every physical movement to be checked. Keep the original model run, verifier, frozen studies and runtime exclusions intact.
