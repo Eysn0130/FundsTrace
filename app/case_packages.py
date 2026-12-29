@@ -1859,6 +1859,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     _invalid("用户指定的收付方向无效")
                 if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:
                     _invalid("收付方向未定的原行事实无效")
+                from . import table_unseen_headings
+                detail_fields |= {table_unseen_headings.UNREAD_COLUMNS}
+                if (isinstance(details, dict) and table_unseen_headings.UNREAD_COLUMNS in details
+                        and table_unseen_headings.read_unread_note(details[table_unseen_headings.UNREAD_COLUMNS]) is None):
+                    _invalid("未读取的列无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
                     _invalid("冲正行所写的事实无效")

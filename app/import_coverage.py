@@ -3,6 +3,7 @@ import hashlib
 import json
 
 from . import db, table_import, table_archive, table_cancellation_links
+from .table_amount_sign import OTHER_TABLE_REASON
 
 
 def _table_cancellation_conflicts(case_id):
@@ -491,7 +492,11 @@ def import_coverage(case_id, *, known_excluded=None):
                 on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict') event_conflicts,
               exists (select 1 from import_sessions i left join import_source_operations o on o.case_id=i.case_id and o.source_id=i.import_id
                 where i.case_id=? and i.stage='done' and coalesce(o.active,true)
-                  and len(json_extract(i.result_json,'$.table_summary.unread_regions[*].columns'))>0) beside""", [case_id] * 2)[0]
+                  and len(json_extract(i.result_json,'$.table_summary.unread_regions[*].columns'))>0)
+                -- A case that was exported and opened has no such receipt, but the payments beside the table keep its question.
+                or exists (select 1 from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+                  where r.case_id=? and coalesce(o.active,true) and not exists (select 1 from import_sessions i where i.case_id=r.case_id and i.import_id=r.source_id)
+                    and contains(r.details_json,?)) beside""", [*[case_id] * 3, OTHER_TABLE_REASON])[0]
         if row["table_proofs"]:
             conflicts = _table_cancellation_conflicts(case_id)
             if conflicts:
