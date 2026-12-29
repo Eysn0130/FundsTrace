@@ -84,7 +84,7 @@ UNIT_KNOWN = re.compile(rf"(?:户名|戶名|账户名称|(?:客户|单位)(?:名
                         rf"|(?:对方|收款|付款|往来|交易|开户|所属|本方|我方)单位|单位(?:名称|全称|账号|帐号|代码|地址)|(?:金额|计量|货币)?单位\s*[:：]?\s*{_CURRENCY}?\s*元(?![/a-z整])"
                         rf"|以\s*{_CURRENCY}?\s*元\s*为\s*单位|(?:币种|幣種|货币|貨幣|currency)\s*[:：]?\s*{_CURRENCY}元?", re.I)
 # Two columns by these names say that money came and went. 收方 and 付方, 入库 and 出库, 增加 and 减少 are said of goods and debts too.
-_SUM = r"(?:金额|金額|额|款|款项|数|发生额|资金)?"
+_SUM = r"(?:金额|金額|额|款|款项|发生额|资金)?"
 RECEIVED = re.compile(rf"(?:本期|本次|交易)?(?:收入|存入|转入|轉入|汇入|匯入|进账)(?:方)?{_SUM}|(?:money|paid|transfer(?:red)?)in|deposits?|received", re.I)
 PAID = re.compile(rf"(?:本期|本次|交易)?(?:支出|支取|取出|提取|转出|轉出|汇出|匯出|付出|付款)(?:方)?{_SUM}|(?:money|paid|transfer(?:red)?)out|withdrawals?|withdrawn", re.I)
 # Kinds of account that hold money.
@@ -96,14 +96,19 @@ HOLDER = re.compile(r"(?:户名|戶名|账户名称|帐户名称|account (?:name
 NUMBER = re.compile(r"(?:账号|帐号|賬號|卡号|account (?:no|number)\.?)\s*[:：]?\s*[\d*][\d* -]{7,}", re.I)
 # What only a debt, goods or a plan of payments has among its headings and lines.
 BORROWED = re.compile(r"贷款|貸款|借款(?:合同|余额|账户)|放款|本金|罚息|利息[费額额]?|期数|分期|额度|額度|循环|垫款|入库|出库|发出|发货|供应商|供货|对账函|loan|principal|instal|credit (?:line|limit)|supplier", re.I)
+# Goods, units and holdings, by the title or a heading: they come and go under the words of money.
+HOLDINGS = re.compile(r"原料|物料|物资|收发|领料|库存|庫存|存货|仓库|持仓|持倉|份额|份額|申购|申購|赎回|贖回|计提|inventory|stock|units? held|holdings", re.I)
+SHOP = re.compile(r"商店|超市|便利店|餐厅|餐饮|饭店|酒店|宾馆|药店|药房|加油站|影城|影院|百货|商场|专卖|咖啡|书店|面包|火锅|外卖|\b(?:store|market|mart|cafe|restaurant|hotel|pharmacy)\b", re.I)
+TRADE = re.compile(r"货款|貨款|结算|結算|转账|轉賬|汇|匯|工资|薪|租|服务费|往来", re.I)
 GOODS = re.compile(r"数量|數量|单价|單價|规格|品名|quantity|unit price", re.I)
 # Two parties to a trade: the paper is one's account of the other, whatever bank is printed for paying.
 RELATION = re.compile(r"供应商|供應商|供货|供貨|购货|销货|采购|採購|购销|甲方|乙方|往来(?:单位|客户|款项?|余额|结算)?\s*(?:对账|對賬|明细|明細|账(?!号|户)|函|单(?!位))|往来单位\s*[:：]|收款(?:银行|銀行|账户|帐户|账号|帐号|单位|人)\s*[:：]"
                       r"|(?:公司|厂|廠|集团|商行|经营部|门市部|合作社)\S{0,6}\s*(?:对账单|對賬單|对账函)|(?:欠|应收|应付|未付|未收|未结)(?:款|货款)|vendor|remit(?:tance)? to|pay(?:able)? to|invoice", re.I)
 CUSTOMER = re.compile(r"客户|客戶|customer", re.I)
 # Rows a debt rises or falls by. On an account of money each of them goes the other way.
-RAISES_DEBT = re.compile(r"消费|消費|取现|取現|放款|年费|手续费|购物|purchase|cash advance|drawdown", re.I)
-LOWERS_DEBT = re.compile(r"结息|还款到账|存款利息|payment received", re.I)
+RAISES_DEBT = re.compile(r"计提|計提|申购|申購|消费|消費|取现|取現|放款|年费|手续费|购物|purchase|cash advance|drawdown", re.I)
+LOWERS_DEBT = re.compile(r"赎回|贖回|结息|还款到账|存款利息|payment received", re.I)
+SPENT = re.compile(r"消费|消費|购物|purchase", re.I)
 # Money a holder receives, by the words of a row, and what is lent or drawn on credit.
 PAID_IN = re.compile(r"工资|薪资|薪金|奖金|代发|公积金|养老金|存款|现金存入|存入现金|结息|存款利息|利息收入|salary|payroll|deposit|interest paid", re.I)
 LENT = re.compile(r"贷|貸|借款|放款|垫|分期|额度|loan|advance|drawdown", re.I)
@@ -399,13 +404,29 @@ def money_held(shape, rows, moved):
     if not _plain(shape, rows, stated=agree >= 2 and not against and _both_ways(shape, rows, moved)):
         return False
     words, holding = f"{above} {' '.join(shape.headings.values())}", HOLDING.search(above)
-    if against > 1 or BORROWED.search(words) or RELATION.search(above) or GOODS.search(words) and not holding or _like_a_debt(shape, rows, moved):
+    if against > 1 or BORROWED.search(words) or HOLDINGS.search(words) or RELATION.search(above) or GOODS.search(words) and not holding or _like_a_debt(shape, rows, moved):
         return False
     name = lambda column: _UNIT.sub("", unicodedata.normalize("NFKC", shape.headings.get(column, "")).split("·")[-1])
     return bool(reading.kind == "split" and RECEIVED.fullmatch(name(reading.received)) and PAID.fullmatch(name(reading.paid))
-                or holding or not against and _received(shape, rows, moved) >= 2
-                or not (CASH_BOOK.search(above) or CUSTOMER.search(words)) and STATEMENT.search(above) and HOLDER.search(above) and NUMBER.search(above)
-                or _both_accounts(shape, rows))
+                or not against and _received(shape, rows, moved) >= 2
+                or _fits(shape, rows, moved) and (
+                    holding or _both_accounts(shape, rows) or not (CASH_BOOK.search(above) or CUSTOMER.search(words))
+                    and STATEMENT.search(above) and HOLDER.search(above) and NUMBER.search(above)))
+
+
+def _texts(shape, rows, moved):
+    """(how the balance moved, the words) of the rows that moved it. A side (贷) is no word: `doubt` reads it."""
+    read = {*shape.dates, *figures(shape, rows)}
+    return [(sum_, " ".join(str(cell) for column, cell in rows[row].items()
+                             if cell and column not in read and _side(cell) not in SIDES))
+            for row, sum_ in moved.items() if sum_]
+
+
+def _fits(shape, rows, moved):
+    """Whether any row moves the balance as money held moves and a debt doesn't: a title alone leaves that open."""
+    return any(not SAYS_NOTHING.search(text) and not LENT.search(text) and (
+        (SAYS_IN.search(text) or PAID_IN.search(text)) if sum_ > 0 else (SAYS_OUT.search(text) or SPENT.search(text)))
+        for sum_, text in _texts(shape, rows, moved))
 
 
 def _both_accounts(shape, rows):
@@ -419,20 +440,14 @@ def _both_accounts(shape, rows):
 
 def _like_a_debt(shape, rows, moved):
     """Whether any row moves the balance the way a debt moves: up with a purchase, down with a payment received."""
-    read = {*shape.dates, *figures(shape, rows)}
-    for row, sum_ in moved.items():
-        text = " ".join(str(cell) for column, cell in rows[row].items() if cell and column not in read)
-        if sum_ and (RAISES_DEBT if sum_ > 0 else LOWERS_DEBT).search(text) and not re.search(r"退|返|冲|撤|refund|revers", text, re.I):
-            return True
-    return False
+    return any((RAISES_DEBT.search(text) or SHOP.search(text) and not TRADE.search(text) if sum_ > 0 else LOWERS_DEBT.search(text))
+               and not re.search(r"退|返|冲|撤|refund|revers", text, re.I) for sum_, text in _texts(shape, rows, moved))
 
 
 def _received(shape, rows, moved):
     """How many rows rise under words that name money a holder receives."""
-    read = {*shape.dates, *figures(shape, rows)}
-    texts = {row: " ".join(str(cell) for column, cell in rows[row].items() if cell and column not in read)
-             for row, sum_ in moved.items() if sum_ and sum_ > 0}
-    return sum(bool(PAID_IN.search(text)) and not (SAYS_NOTHING.search(text) or LENT.search(text)) for text in texts.values())
+    return sum(bool(sum_ > 0 and PAID_IN.search(text)) and not (SAYS_NOTHING.search(text) or LENT.search(text))
+               for sum_, text in _texts(shape, rows, moved))
 
 
 def check(shape, rows, said, *, reviewed=None):

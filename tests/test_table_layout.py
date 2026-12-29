@@ -24,8 +24,8 @@ def chosen(columns, **more):
 
 
 def test_the_one_movement_that_closes_fills_the_money_columns():
-    assert chosen({"划付": OUT, "划收": IN, "余额": AFTER}) == {"income_amt": 4, "expense_amt": 3}
-    assert chosen({"划转": SUM, "余额": AFTER}) == {"amount": 3}
+    assert chosen({"划付": OUT, "划收": IN, "余额": AFTER, **WAYS}) == {"income_amt": 4, "expense_amt": 3}
+    assert chosen({"划转": SUM, "余额": AFTER, **WAYS}) == {"amount": 3}
 
 
 @pytest.mark.parametrize("columns", [

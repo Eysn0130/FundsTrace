@@ -20,7 +20,10 @@ def checked(sheet, said, *, reviewed=...):
     return question.check(table_shape.read(sheet), sheet, said, reviewed=said if reviewed is ... else reviewed and {**book, **reviewed})
 
 
-def titled(columns, *args, title=ACCOUNT, **more):
+def titled(columns, *args, title=ACCOUNT, words=True, **more):
+    """A statement whose rows say what they are, unless ``words`` is off: the title alone proves nothing."""
+    if words and "说明" not in columns:
+        columns = {**columns, "说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
     return {1: {1: title}, **rows(columns, *args, head=2, **more)}
 
 
@@ -69,7 +72,7 @@ def test_debit_and_credit_are_not_asked_and_tell_no_way():
 
 def test_a_running_total_said_to_be_the_balance_moves_nothing():
     totals = [str(sum(Decimal(text) for text, _ in SUMS[:place + 1])) for place in range(len(SUMS))]
-    sheet = titled({"数额": SUM, "余额": lambda *row: totals[row[4]]})
+    sheet = titled({"数额": SUM, "余额": lambda *row: totals[row[4]], "说明": lambda *_: "工资转入"})
     assert checked(sheet, {2: "SUM", 3: "HELD"}).reason == "one_way_only"
 
 
@@ -180,7 +183,7 @@ def test_no_three_wrong_answers_turn_or_invent_a_payment(kind):
     judges and the review err alike, in every way."""
     title, columns, right, moved = KINDS[kind]
     book = next((code for code, words in BOOKS.items() if any(word in kind for word in words)), "BANK")
-    sheet = titled(columns, title=title)
+    sheet = titled(columns, title=title, words=False)
     asked = {question.DOCUMENT: book, **{at: said for at, said in enumerate(right, 2) if said}}
     shape, true = table_shape.read(sheet), dict(zip(range(3, 11), moved or ()))
     assert shape.reading
@@ -193,7 +196,7 @@ def test_no_three_wrong_answers_turn_or_invent_a_payment(kind):
 
 
 def test_whose_book_it_is_is_asked_without_a_figure_and_settled_by_all_three():
-    sheet = titled({**NAMES, "说明": lambda text, way, before, after, place: f"货款{place} {text}"})
+    sheet = titled({**NAMES, "说明": lambda text, way, before, after, place: f"{'转入' if way > 0 else '转出'}货款{place} {text}"})
     ask = question.ask_document(table_shape.read(sheet), sheet)
     assert ask.column == question.DOCUMENT and "合成银行" in ask.material and "说明" in ask.material
     assert not any(text in ask.material for text, _ in SUMS) and set(ask.options) == set(question.DOCUMENTS)

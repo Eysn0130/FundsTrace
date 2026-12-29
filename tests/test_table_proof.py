@@ -16,6 +16,9 @@ DEBT = lambda text, way, before, after, place: str(Decimal("90000.00") - after)
 SHORT = DEBT  # the account is short by this much
 
 
+WAYS = {"说明": lambda _, way, *__: "工资转入" if way > 0 else "转出"}
+
+
 def say(word):
     return lambda *_: word
 
@@ -36,16 +39,16 @@ def stands(sheet, said, book="BANK"):
 
 
 @pytest.mark.parametrize("title, columns, said", [
-    (BANK, {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
-    ("活期存款 对账", {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    ("活期存款 对账", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
     ("", {"支出": OUT, "收入": IN, "余额": AFTER}, {2: "OUT", 3: "IN", 4: "HELD"}),
     ("", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "工资" if way > 0 else "购物"}, {2: "SUM", 3: "HELD"}),
-    (BANK + " 单位：元", {"划转(人民币元)": SUM, "余额(元)": AFTER}, {2: "SUM", 3: "HELD"}),
-    (BANK.replace("合成甲", "合成百万（以千计）贸易"), {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
-    (BANK + " 币种：美元", {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
-    (BANK + " 单位名称：合成百万贸易有限公司", {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
-    (BANK, {"划转": SUM, "余额": AFTER, "向": lambda _, way, *__: "贷" if way > 0 else "借"}, {2: "SUM", 3: "HELD"}),
-    (BANK, {"划转": SUM, "余额": AFTER, "余额方向": say("贷")}, {2: "SUM", 3: "HELD"}),
+    (BANK + " 单位：元", {"划转(人民币元)": SUM, "余额(元)": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    (BANK.replace("合成甲", "合成百万（以千计）贸易"), {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    (BANK + " 币种：美元", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    (BANK + " 单位名称：合成百万贸易有限公司", {"划转": SUM, "余额": AFTER, **WAYS}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER, **WAYS, "向": lambda _, way, *__: "贷" if way > 0 else "借"}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER, **WAYS, "余额方向": say("贷")}, {2: "SUM", 3: "HELD"}),
 ])
 def test_a_statement_that_shows_whose_money_it_is_stands(title, columns, said):
     assert stands(paper(columns, title), said)[0]
@@ -53,13 +56,13 @@ def test_a_statement_that_shows_whose_money_it_is_stands(title, columns, said):
 
 @pytest.mark.parametrize("name", ["划转（万美元）", "划转（百万）", "划转（千港元）", "划转 x1000", "划转'000", "划转(K)", "划转（万）", "划转 RMB m", "划转【分】"])
 def test_a_unit_in_a_heading_that_is_not_understood_stops(name):
-    assert stands(paper({name: SUM, "余额": AFTER}), {2: "SUM", 3: "HELD"}) == (False, False)
+    assert stands(paper({name: SUM, "余额": AFTER, **WAYS}), {2: "SUM", 3: "HELD"}) == (False, False)
 
 
 @pytest.mark.parametrize("line", ["以千为单位", "RMB K", "单位：万美元", "金额单位：百万", "in thousands", "单位：分", "（万元）", "USD mn", "金额以万计"])
 @pytest.mark.parametrize("below", [False, True])
 def test_a_unit_named_above_or_below_stops(line, below):
-    sheet = paper({"划转": SUM, "余额": AFTER}, BANK if below else f"{BANK} {line}", line if below else None)
+    sheet = paper({"划转": SUM, "余额": AFTER, **WAYS}, BANK if below else f"{BANK} {line}", line if below else None)
     assert stands(sheet, {2: "SUM", 3: "HELD"}) == (False, False)
 
 
@@ -86,6 +89,15 @@ def test_a_balance_overdrawn_throughout_stops(side, gap):
     (BANK + " 供货方：合成乙", {"支出": OUT, "收入": IN, "余额": DEBT}, {2: "OUT", 3: "IN", 4: "HELD"}),
     (BANK + " 往来单位：合成乙", {"支出": OUT, "收入": IN, "余额": DEBT}, {2: "OUT", 3: "IN", 4: "HELD"}),
     ("对账单 收款银行：合成银行 收款账号：6200000000000000001 户名：合成乙 活期", {"支出": OUT, "收入": IN, "余额": DEBT}, {2: "OUT", 3: "IN", 4: "HELD"}),
+    ("原料收发明细", {"转入数": IN, "转出数": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
+    ("原料明细", {"转入": IN, "转出": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
+    ("资金账户 理财持仓变动", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "申购" if way > 0 else "赎回"}, {2: "SUM", 3: "HELD"}),
+    ("资金账户 变动", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "申购" if way > 0 else "赎回"}, {2: "SUM", 3: "HELD"}),
+    ("张三 明细", {"划转": SUM, "余额": AFTER, "说明": lambda _, way, *__: "计提工资" if way > 0 else "银行付款"}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER, "对象": lambda _, way, *__: "合成超市" if way > 0 else "本人"}, {2: "SUM", 3: "HELD"}),
+    (BANK, {"支出": OUT, "收入": IN, "余额": AFTER, "对象": lambda _, way, *__: "合成超市" if way > 0 else "本人"}, {2: "OUT", 3: "IN", 4: "HELD"}),
+    (BANK, {"划转": SUM, "余额": AFTER}, {2: "SUM", 3: "HELD"}),
+    ("活期存款 明细", {"划转": SUM, "余额": AFTER, "说明": lambda *row: f"货款{row[4]}"}, {2: "SUM", 3: "HELD"}),
     ("库存账", {"入库": IN, "出库": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
     ("材料账", {"收": IN, "付": OUT, "结存": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
     ("往来", {"收方": IN, "付方": OUT, "余额": AFTER}, {2: "IN", 3: "OUT", 4: "HELD"}),
