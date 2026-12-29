@@ -2790,6 +2790,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -11323,6 +11330,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [

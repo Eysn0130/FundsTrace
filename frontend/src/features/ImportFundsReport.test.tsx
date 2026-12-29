@@ -291,6 +291,13 @@ describe('file funds report', () => {
     fireEvent.click(screen.getByRole('button', { name: '导出简报' }));
     await waitFor(() => expect(download).toHaveBeenCalledWith(expect.objectContaining({ currency: '' }), expect.any(AbortSignal)));
   });
+  it('states the first and last contact by the day alone where no clock is known', async () => {
+    const relation = { account: 'entity-A', account_number: '000SYN-A', counterparty: 'entity-B', counterparty_number: '000SYN-B', names: ['合成对手'], time_basis: 'unqualified',
+      in_count: 1, out_count: 1, in_amount: '1.00', out_amount: '2.00', first_time: '2026-01-01 00:00:00', last_time: '2026-01-02 09:08:07' };
+    render(<ImportFundsReport {...props(client(report({ relations: { items: [relation], total: 1, page: 1, page_size: 20 } } as Partial<ImportReport>)))} />);
+    const cells = [...(await screen.findByText('2026-01-02 09:08:07')).closest('tr')!.querySelectorAll('td')].map(cell => cell.textContent);
+    expect(cells.slice(-2)).toEqual(['2026-01-01', '2026-01-02 09:08:07']);
+  });
   it('pages relationships independently while retaining the single account table', async () => {
     const data = report({ relations: { items: [], total: 21, page: 1, page_size: 20 } }), value = client(data);
     value.importFundsReport = vi.fn(async (_source, query) => ({ ...data, relations: { ...data.relations, page: query.relationsPage ?? 1 } }));

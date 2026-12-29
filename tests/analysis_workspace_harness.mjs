@@ -337,6 +337,9 @@ test('time-ordered paths print the compared credit and debit times, their precis
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [path] } })},['paths'])`);
   const timed = h.element('results').textContent;
   assert.match(timed, /（时序未确定）/);
+  assert.match(timed, /2026-01-02 → 2026-01-02 00:05:00（时序未确定）/);  // the first clock is unknown: its day alone
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, written_midnights: ['2026-01-02'] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /2026-01-02 00:00:00 → 2026-01-02 00:05:00（时序未确定）/);
   assert.match(timed, /SYN-B<卡>：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
   assert.equal(!!h.element('results').querySelector('script'), false);
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);

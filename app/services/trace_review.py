@@ -547,6 +547,7 @@ def _decorate_rows(case_id, rows, roles):
                 row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
                 row["same_side_kept_id"] = str(fold["kept_id"])
     _recorded_counter_columns(case_id, locators)
+    time_precision.show_midnights(case_id, rows.values())
     for row in rows.values():
         row["review_roles"] = roles.get(row["id"], [])
         locator = locators.get(row["id"])

@@ -550,6 +550,11 @@ test('relationship summary shows only count and money and keeps actual date prec
   await opened(h, data);
   assert.match(cells(h.rows()[1])[4].textContent, /2026-10-17\s*时刻未证/);
   assert.doesNotMatch(cells(h.rows()[1])[4].textContent, /00:00:00/);
+  data.rows[1] = { ...data.rows[1], written_midnights: ['2026-10-17'] };
+  data.rows[1].review_fields = { ...data.rows[1].review_fields, trade_time_source_date: '2026-10-17' };
+  await opened(h, data);
+  assert.match(cells(h.rows()[1])[4].textContent, /2026-10-17\s*00:00:00/);
+  assert.doesNotMatch(cells(h.rows()[1])[4].textContent, /时刻未证/);
 });
 
 test('a reviewed relation states each currency of its lines, their sum and their difference', async () => {

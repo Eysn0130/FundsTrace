@@ -157,6 +157,10 @@ describe('FundsPanel host isolation', () => {
     expect(within(facts as HTMLElement).queryByText('待重新核对')).toBeNull();
     expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
     view.unmount();
+    const dated = render(<FundsPanel host={host(session('1', 'dated', 0, { stats: async () => ({ ...dense, tmin: '2026-01-01 00:00:00' }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(within(dated.container.querySelector('.case-facts') as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 – 2026-01-28 10:55:00');
+    dated.unmount();
     const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [], unjudged_files: 2 }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');

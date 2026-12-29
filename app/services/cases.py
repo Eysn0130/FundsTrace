@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import duckdb
 
-from app import analysis_snapshot, db, foreground, transaction_time
+from app import analysis_snapshot, db, foreground, time_precision, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -198,7 +198,8 @@ TEXT_FIELDS = ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_n
 
 def preview_flow(row):
     return {**{field: row.get(field) or "" for field in TEXT_FIELDS},
-            **transaction_time.public(row), "amount": amount(row["amount"]) if row["amount"] is not None else None,
+            **transaction_time.public(row), "written_midnights": row.get("written_midnights") or [],
+            "amount": amount(row["amount"]) if row["amount"] is not None else None,
             "balance": amount(row["balance"]) if row.get("balance") is not None else None}
 
 
@@ -289,6 +290,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
         source_ledger.decorate(cid, rows)
+        time_precision.show_midnights(cid, rows)
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"],
             "items": [{**preview_flow(row), "id": str(row["id"]), "case_id": str(row["case_id"]),
