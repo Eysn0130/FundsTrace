@@ -91,7 +91,7 @@ def observe(page, args):
         arm='base' if args.base else 'rust',
         n=args.n,
         edits=len(elapsed),
-        peakRss=peak.peak,
+        **peak.results(),
         medianMs=median(elapsed),
         p95Ms=sorted(elapsed)[math.ceil(0.95 * len(elapsed)) - 1],
         worstMs=max(elapsed),

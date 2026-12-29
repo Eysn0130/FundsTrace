@@ -139,10 +139,11 @@ def stop_service(server, thread):
 
 
 class Peak:
-    """Sample this runner and its private browser descendants only."""
+    """Sample browser and Python runner RSS separately and in the same sweep."""
 
     def __init__(self):
         self.peak = 0
+        self.runner = self.combined = self.samples = self.max_delay = 0
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.sample, daemon=True)
 
@@ -156,16 +157,39 @@ class Peak:
                         rss += process.memory_info().rss
                 except psutil.Error:
                     pass
+            runner = root.memory_info().rss
             self.peak = max(self.peak, rss)
+            self.runner = max(self.runner, runner)
+            self.combined = max(self.combined, runner + rss)
+            self.samples += 1
+            self.mark()
             self.stop.wait(0.1)
 
+    def mark(self):
+        now = time.monotonic()
+        self.max_delay = max(self.max_delay, now - self.last)
+        self.last = now
+
+    def results(self):
+        assert not self.thread.is_alive() and self.samples and self.peak and self.runner
+        assert max(self.peak, self.runner) <= self.combined <= self.peak + self.runner
+        return dict(
+            peakRss=self.peak,
+            runnerRss=self.runner,
+            combinedRss=self.combined,
+            rssSamples=self.samples,
+            rssWorstGapMs=self.max_delay * 1000,
+        )
+
     def __enter__(self):
+        self.last = time.monotonic()
         self.thread.start()
         return self
 
     def __exit__(self, *ignored):
         self.stop.set()
         self.thread.join()
+        self.mark()
 
 
 def run(args):
@@ -244,7 +268,7 @@ def run(args):
                             '([id,target])=>lab.settled(id,target)', arg=[args.n + 1, included]
                         )
                         sample = page.evaluate('lab.end()')
-                sample["peakRss"] = peak.peak
+                sample.update(peak.results())
                 if args.wasm:
                     stats = page.evaluate('canvasDelta')
                     assert bool(stats.get('fullControl')) == args.full_control

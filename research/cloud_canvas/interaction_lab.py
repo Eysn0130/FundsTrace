@@ -423,7 +423,7 @@ def endurance(page, cycles, account):
                 sample(i + 1)
         stats = page.evaluate('gestures.finish()')
         sample(cycles, True)
-        report(endurance=stats, samples=samples, peakRss=peak.peak)
+    report(endurance=stats, samples=samples, **peak.results())
     assert page.evaluate('id=>gestures.pickNode(id)', account)
 
 

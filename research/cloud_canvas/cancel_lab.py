@@ -14,7 +14,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from detail_lab import fixture, open_edge
-from lab import serve, stop_service
+from lab import Peak, serve, stop_service
 from workbench import mount
 
 
@@ -223,18 +223,20 @@ def run(args):
             collect = watch_replaced(page) if args.retirement else None
             if collect:
                 collect()
-            for fan in (False, True):
-                if fan:
-                    page.evaluate("showNodeDrawer('Root3')")
-                else:
-                    open_edge(page, 'Root2')
-                page.wait_for_function('ledgerLab.current?.members.length===501')
-                for mode in ('events', 'observations'):
-                    trials(page, queue, fan, mode, args.rounds)
-                if fan and args.relations:
-                    trials(page, queue, fan, 'relations', args.rounds)
-                page.evaluate('closeDrawer()')
-                assert page.evaluate('!ledgerLab.current')
+            with Peak() as peak:
+                for fan in (False, True):
+                    if fan:
+                        page.evaluate("showNodeDrawer('Root3')")
+                    else:
+                        open_edge(page, 'Root2')
+                    page.wait_for_function('ledgerLab.current?.members.length===501')
+                    for mode in ('events', 'observations'):
+                        trials(page, queue, fan, mode, args.rounds)
+                    if fan and args.relations:
+                        trials(page, queue, fan, 'relations', args.rounds)
+                    page.evaluate('closeDrawer()')
+                    assert page.evaluate('!ledgerLab.current')
+            print(json.dumps(peak.results()), flush=True)
             stats = page.evaluate('ledgerLab.stats')
             count = (4 + int(args.relations)) * args.rounds
             assert stats['aborted'] == stats['stale'] == count and stats['denied'] == 0, stats

@@ -164,6 +164,7 @@ def summarize(folder, sizes, rounds):
     latency, stages, tail, visual, motion = [], [], [], [], []
     frame_checks = FrameChecks()
     contrasts = []
+    memory = []
     intervals = []
     inputs = []
     neutral = []
@@ -175,6 +176,21 @@ def summarize(folder, sizes, rounds):
             def values(key):
                 return [v[key] for v in rows]
 
+            if 'combinedRss' in rows[0]:
+                for row in rows:
+                    chrome, runner, combined = (row[k] for k in ['peakRss', 'runnerRss', 'combinedRss'])
+                    assert min(chrome, runner) > 0 and max(chrome, runner) <= combined <= chrome + runner
+                    assert row['rssSamples'] > 0 and row['rssWorstGapMs'] > 0
+                memory.append(
+                    [
+                        n,
+                        arm,
+                        sum(values('rssSamples')),
+                        max(values('rssWorstGapMs')),
+                        *[max(values(k)) / 1048576 for k in ['peakRss', 'runnerRss', 'combinedRss', 'heap']],
+                        max(row.get('rust', {}).get('wasmBytes', 0) for row in rows) / 1048576,
+                    ]
+                )
             if 'intervals' in rows[0]:
                 for row in rows:
                     assert abs(sum(row['intervals']) - row['queryMs']) < 0.001
@@ -358,6 +374,10 @@ def summarize(folder, sizes, rounds):
         stages,
     )
     table('Accounts Arm Down95 Pick95 Event95 Frame95 Gap95 Worst RSSMax HeapMax'.split(), tail)
+    if memory:
+        table(
+            'N Arm Samples MaxGapMs BrowserMiB RunnerMiB TogetherMiB EndHeapMiB IndexWasmMiB'.split(), memory
+        )
     if intervals:
         table('Accounts Arm QuerySpans Median P95 Worst Over50 TimeInOver50%'.split(), intervals)
     if inputs:
