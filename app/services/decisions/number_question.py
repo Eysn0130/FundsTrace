@@ -73,6 +73,12 @@ def _same(case_id):
     return {pair for pair, fact in mirror_pairs._standing_facts(case_id)[0].items() if fact[0] == "same"}
 
 
+def _joined(case_id):
+    """The pairs of records that stand as one transfer, by an answer or by a rule: of these nothing is left to ask."""
+    return _same(case_id) | {frozenset((int(row["flow_id"]), int(row["peer_id"]))) for row in db.q_raw(
+        "select flow_id,peer_id from mirror_pairs where case_id=? and flow_id<>kept_id and peer_id is not null", [case_id])}
+
+
 def candidates(case_id, revision):
     """Every open question of the case at this revision. Reads the stored records only, never an original."""
     key = str(db.DB_PATH), int(case_id), revision
@@ -80,7 +86,7 @@ def candidates(case_id, revision):
         if key in _kept:
             return _kept[key]
     case = number_proof.Case(case_id)
-    found, same = [], _same(case_id)
+    found, same = [], _joined(case_id)
     for number, met in case.pairs.items():
         books = {pair.book for pair, _ in met}
         for book in sorted(books):
@@ -232,8 +238,8 @@ def _looked(provider, case_id, item, heading, table, decision, places, active):
 
 
 def _left(case_id, payments):
-    """Those of the payments that no answer has made one transfer yet."""
-    same = _same(case_id)
+    """Those of the payments that neither an answer nor a rule has made one transfer yet."""
+    same = _joined(case_id)
     return tuple(pair for pair in payments if frozenset(pair) not in same)
 
 

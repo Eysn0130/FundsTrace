@@ -17,7 +17,7 @@ What must hold, each by the records and never by a remark:
 - For REACH either side no other row of A's book may be the payment (``rival``): one counts that no proof has given its own
   counterpart and that does not name another book here, whatever it writes. So does one near it that may hold the amount with
   its fee (``fee``), and one that brings the amount back, from A or from anyone who has no book here (``back``). No other row claims it, in any book (``claim``).
-- The number the row writes belongs to nobody the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
+- The number the row writes belongs to nobody else the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
 - No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
 
 What the balances cannot show: a payment and an equal sum the other way that are both missing. Such a hole is seen only through
@@ -264,7 +264,8 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
         listed = {book(one) for one in links.listed.get(number, ())}
         if any(twin not in ids for row in pair["rows"] for twin in twins.get(row["id"], ())):
             why = "bank number of a third row"
-        elif number and (number in case.known or listed - {book(other)}):
+        # Known as this very book's is no objection: as an answer about another payment of the number has it.
+        elif number and (number in case.known and {book(one) for one in case.stated.get(number, ())} != {book(other)} or listed - {book(other)}):
             why = "number known"
         elif number and (len(whose[number]) > 1 or {book(one) for one in case.whose.get(number, ())} - {book(other)} or any(
                 book(met.book) != book(other) and (met.open or met.by_model or met.unsaid) or against == "apart"
