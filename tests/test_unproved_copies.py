@@ -497,10 +497,33 @@ def test_the_banks_own_numbers_prove_one_book(client, make_case, forms):
     waiting = Counter(questions(case))
     # Only a heading that names the bank's own number counts, however the column was mapped.
     headed = {name: account_identity._bank_serial([{"field": "trade_no", "raw": "8150079190", "column": name}], "8150079190")
-              for name in ("交易流水号", "核心流水号", "流水号", "凭证号", "业务流水号", "订单号")}
+              for name in ("交易流水号", "核心流水号", "流水号", "凭证号", "凭证号码", "业务流水号", "订单号")}
     assert [name for name, own in headed.items() if own] == ["交易流水号", "核心流水号"]
     for form, (one, other, once, held) in said.items():
         assert (told[one][0], told[other][0]) == (48, 48 if once else held) and (waiting[tuple(sorted((one, other)))] == 0) == once, form
+
+
+@pytest.mark.parametrize("column", ["凭证号", "凭证号码", "订单号", "交易流水号"])
+def test_a_payroll_in_halves_under_one_number_loses_no_half(client, make_case, column):
+    """The voucher or the order a company writes stands on both halves of a wage, and what is paid in one run proves nothing
+    under the bank's own number either: people paid from two accounts funded alike, 15 in a run and four an hour apart. The same
+    four under the bank's own numbers are one book."""
+    case, text, whole = make_case("halves"), {}, {}
+    for index, pace in enumerate(("another hour", "hours apart")):
+        rows = payroll(index, "another hour", 15 if pace == "another hour" else 4, 6, True, True)
+        if pace == "hours apart":  # No run, and the balance never moves: the number alone is left to tell.
+            rows = [{**row, "at": row["at"] + timedelta(hours=turn % 5), "balance": 0} for turn, row in enumerate(rows)]
+        head, *told = listed([(account(index), rows), (twin(index), rows)]).split("\n")
+        text[account(index)] = "\n".join([head.replace("交易流水号", column) + ",本方户名,对方户名", *(
+            f"{line},合成户{index},{'合成拨款人甲' if row['side'] == '贷' else '合成收款人乙'}" for line, row in zip(told, rows + rows))])
+        whole[index] = len(rows)
+    brought(client, case, text)
+    asked = Counter(questions(case))
+    # The bank gives two payments two numbers: its own on every row, outside runs, tells one book.
+    found = [asked[tuple(sorted((account(index), twin(index))))] for index in range(2)]
+    once = column == "交易流水号"
+    assert found == [whole[0], 0 if once else whole[1]]
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2 * whole[0] + (1 if once else 2) * whole[1]
 
 
 def answer(client, case, verdict, own, other, row=0):
