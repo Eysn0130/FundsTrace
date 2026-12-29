@@ -2070,6 +2070,42 @@ def complete_family(source):
         source.seek(0)
 
 
+def states_accounts(source):
+    """Whether a package holds a bank's own account list that ties a card to its account by itself.
+
+    A row that writes a whole account, a whole card and the bank says so whatever else the package lacks: a task
+    list, a folder of the request, other tables. It opens the evidence reading, no more: the package is not taken
+    for a complete export, no request is assigned to it, and each statement is weighed on its own afterwards
+    (_card_accounts, _Disputes).
+    """
+    import csv
+    import io
+    import zipfile
+    from . import table_archive, rar_archive
+    try:
+        source.seek(0)
+        for payload in table_archive.csv_leaves(source):
+            headers, encoding = table_archive._header(payload)
+            if not encoding or table_archive._auxiliary_role(headers, table_archive.BANK_SOURCE_EVIDENCE_PROFILE)[0] != "account":
+                continue
+            try:
+                rows = csv.reader(io.StringIO(table_quotes.readable(payload.decode(encoding)), newline=""), strict=True)
+                next(rows)
+                for cells in rows:
+                    if len(cells) == len(headers) and (note := auxiliary_evidence(headers, cells, "account", native_observations=True)):
+                        stated = _projection_evidence(validate_evidence(note))
+                        if (stated["bank"] and stated["account"] != stated["card"]
+                                and _whole_number(stated["account"]) and _whole_number(stated["card"])):
+                            return True
+            except (UnicodeError, csv.Error):
+                continue  # The parser reports the damaged member; another list may still say it.
+        return False
+    except (ValueError, OSError, zipfile.BadZipFile, RuntimeError):
+        return False
+    finally:
+        source.seek(0)
+
+
 _SCOPE_POLICY = "feedback-export-request-institution-v1"
 _ROLE_SUFFIXES = {"transaction": "交易明细信息.csv", "account": "账户信息.csv", "subaccount": "关联子账户信息.csv"}
 

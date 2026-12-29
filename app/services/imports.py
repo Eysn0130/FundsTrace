@@ -2730,7 +2730,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                 resolve_evidence = True
             elif suffix in rar_archive.ARCHIVE_SUFFIXES and batch is None:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
-                                    or evidence_resolution.declared_auxiliary_family(source))
+                                    or evidence_resolution.declared_auxiliary_family(source)
+                                    or evidence_resolution.states_accounts(source))
                 readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
                 if (archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings

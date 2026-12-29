@@ -500,6 +500,36 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
                 yield member_reading(name)
 
 
+def csv_leaves(source):
+    """The bytes of every CSV leaf, also in containers within, inside the bounds of the listing; a damaged or
+    locked container is passed over. The normal parser owns every public error."""
+    left = {"members": MAX_BATCHED_MEMBERS, "bytes": MAX_BATCHED_EXPANDED_BYTES}
+
+    def leaves(stream, depth):
+        with rar_archive.open_archive(stream, decoded_limit=max(left["bytes"], 0)) as archive:
+            for info in archive.infolist():
+                left["members"] -= 1
+                left["bytes"] -= info.file_size
+                if left["members"] < 0 or left["bytes"] < 0:
+                    return
+                suffix = PurePosixPath(info.orig_filename).suffix.lower()
+                nested = suffix in rar_archive.ARCHIVE_SUFFIXES
+                if (info.is_dir() or info.flag_bits & 1 or not 0 <= info.file_size <= MAX_MEMBER_BYTES
+                        or system_metadata(info.orig_filename) or not nested and suffix != ".csv" or nested and depth >= MAX_DEPTH):
+                    continue
+                with archive.open(info) as member:
+                    payload = member.read(MAX_MEMBER_BYTES + 1)
+                if not nested:
+                    yield payload
+                    continue
+                try:
+                    yield from leaves(io.BytesIO(payload), depth + 1)
+                except (zipfile.BadZipFile, ValueError, OSError, RuntimeError):
+                    continue
+
+    yield from leaves(source, 0)
+
+
 # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
 _NAMED_READINGS = {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
 
