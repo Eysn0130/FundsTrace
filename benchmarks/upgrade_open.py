@@ -1,0 +1,543 @@
+"""Process-isolated synthetic ledger upgrade comparison.
+
+Use --make once on the starting revision, then --from-seed for each
+comparison. The latter always works on a new copy. --resume reopens
+only an interrupted or completed copy of this benchmark. Run with
+python -B -m benchmarks.upgrade_open in a standalone process. Reports
+contain aggregate measurements only, never names, paths or source text.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import threading
+import time
+
+from .runner import require
+from . import upgrade_books as fixture
+
+KIND = "synthetic-upgrade-021-v1"
+
+
+def _rss():
+    if sys.platform.startswith("linux"):
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+
+
+def _values():
+    return time.perf_counter(), time.process_time(), time.thread_time()
+
+
+def _delta(a, b):
+    return [round(y-x, 6) for x, y in zip(a, b)]
+
+
+class Recorder:
+    def __init__(self, path, interrupt):
+        self.file = path.open("x", encoding="utf-8")
+        self.start = _values()
+        self.lock = threading.RLock()
+        self.active = Counter()
+        self.visits = Counter()
+        self.waits = {}
+        self.stop = threading.Event()
+        self.interrupt = interrupt
+        self.next = {}
+        self.retries = 0
+        self.comparisons = Counter()
+        self.steps = 0
+
+    def write(self, kind, **values):
+        with self.lock:
+            wall, cpu, _ = _delta(self.start, _values())
+            event = dict(event=kind, wall=wall, cpu=cpu, rss=_rss(), **values)
+            self.file.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
+            self.file.flush()
+
+    def follow(self):
+        while not self.stop.wait(5):
+            with self.lock:
+                self.write("progress", active=+self.active, steps=self.steps,
+                           waiting=len(self.next), retries=self.retries, locks=self.waits)
+
+    def cut(self, where):
+        if self.interrupt == where:
+            self.write("interruption", stage=where)
+            os._exit(84)  # this benchmark child alone, leaving the actual journal for recovery
+
+    @contextmanager
+    def stage(self, label):
+        with self.lock:
+            self.active[label] += 1
+            self.visits[label] += 1
+            self.write("enter", stage=label, attempt=self.visits[label])
+        self.cut("enter-"+label)
+        began = _values()
+        error = None
+        try:
+            yield
+        except BaseException as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            elapsed = _delta(began, _values())
+            with self.lock:
+                self.active[label] -= 1
+                self.write("exit", stage=label, seconds=elapsed, error=error)
+            if error is None:
+                self.cut("exit-"+label)
+
+    def observe(self, target, name, stage, *, once=False, shape=None):
+        fn = getattr(target, name, None)
+        if fn is None:
+            return
+
+        def observed(*a, **kw):
+            if once:
+                setattr(target, name, fn)
+            with self.stage(stage):
+                result = fn(*a, **kw)
+                if shape:
+                    size = shape(result)
+                    if size is not None:
+                        self.write("size", stage=stage, n=size)
+                return result
+
+        setattr(target, name, observed)
+
+    def watch_lock(self, lock, label):
+        if lock is None or not hasattr(lock, "__dict__"):
+            return
+        take = lock.acquire
+        summary = self.waits[label] = [0, 0.0, 0.0]
+
+        def acquire(*a, **kw):
+            if lock._is_owned():
+                return take(*a, **kw)
+            start = time.perf_counter()
+            result = take(*a, **kw)
+            elapsed = time.perf_counter()-start
+            with self.lock:
+                summary[0] += 1
+                summary[1] += elapsed
+                summary[2] = max(summary[2], elapsed)
+                if elapsed >= .05:
+                    self.write("lock", stage=label, elapsed=round(elapsed, 6), acquired=bool(result))
+            return result
+
+        lock.acquire = acquire
+
+    def attach(self):
+        from app import account_identity as ledger, db, event_resolution, evidence_resolution
+        from app import same_side_pairs, mirror_pairs, source_ledger
+        from app.services import imports, upgrade_reread, tracing
+        self.watch_lock(db._lock, "writer")
+        self.watch_lock(getattr(db, "_loans", None), "memory")
+        self.observe(db, "con", "open_database", once=True)
+        steps = (
+            (imports, "_run", "commit_worker"),
+            (imports, "recover_interrupted", "P6_receipts"),
+            (imports, "wait_resumed", "P6_wait"),
+            (upgrade_reread, "_mark_due", "P5_due"),
+            (upgrade_reread, "run_pending", "P5_worker"),
+            (upgrade_reread, "_snapshot", "P5_snapshot"),
+            (upgrade_reread, "reread_case", "P5_reread"),
+            (upgrade_reread, "_lost_payments", "P5_loss"),
+            (upgrade_reread, "_diff", "P5_diff"),
+            (evidence_resolution, "ensure_card_projection", "card_projection"),
+            (event_resolution, "ensure_bank_projection", "bank_projection"),
+            (same_side_pairs, "ensure", "same_side_ensure"),
+            (same_side_pairs, "backfill", "number_cells"),
+            (same_side_pairs, "rebuild", "same_side_rebuild"),
+            (mirror_pairs, "ensure", "mirror_ensure"),
+            (mirror_pairs, "rebuild", "mirror_rebuild"),
+            (ledger, "ensure_all", "queue_identities"),
+            (db, "_migrate", "migration"),
+            (db, "_migrate_source_operations", "source_operations"),
+            (source_ledger, "refresh_index", "index_refresh"),
+            (source_ledger, "_refresh_stale", "stale_index"),
+            (source_ledger, "refresh_cards", "card_index"),
+            (ledger, "_take_up", "identity_publish"),
+            (ledger, "refresh", "identity_store"),
+            (tracing, "refresh_all", "trace_refresh"),
+        )
+        for module, name, stage in steps:
+            self.observe(module, name, stage)
+
+        def sizes(result):
+            if isinstance(result, tuple):
+                return [len(x) for x in result if isinstance(x, (dict, list, tuple, set))]
+            if isinstance(result, (dict, list, set)):
+                return len(result)
+
+        for name in ("_candidates", "_groups", "_alike_in_two_books", "_number_or_party", "_numbered", "_two_numbers"):
+            self.observe(same_side_pairs, name, "side"+name, shape=sizes)
+        for name in ("_coinciding", "_joined", "_leg_folds"):
+            self.observe(ledger, name, "ledger"+name, shape=sizes)
+        if hasattr(ledger, "_step"):
+            step = ledger._step
+
+            def progress(*args, **kw):
+                self.steps += 1
+                return step(*args, **kw)
+
+            ledger._step = progress
+        if hasattr(ledger, "_queue"):
+            queue = ledger._queue
+
+            def queued(cases, *args, **kw):
+                cases = list(cases)
+                with self.lock:
+                    for case in cases:
+                        self.next.setdefault(case, time.perf_counter())
+                return queue(cases, *args, **kw)
+
+            ledger._queue = queued
+        compare = ledger._compared
+
+        def compare_once(case, *a, **kw):
+            with self.lock:
+                if self.comparisons[case]:
+                    self.retries += 1
+                self.comparisons[case] += 1
+            with self.stage("identity_compare"):
+                return compare(case, *a, **kw)
+
+        ledger._compared = compare_once
+        read = ledger._read
+
+        def compared(case, *a, **kw):
+            if threading.current_thread().name != "ledger-identity":
+                with self.stage("synchronous_identity"):
+                    return read(case, *a, **kw)
+            with self.lock:
+                now = time.perf_counter()
+                self.write("queue", waited=round(now-self.next.pop(case, now), 6), retries=self.retries)
+            with self.stage("identity_worker"):
+                return read(case, *a, **kw)
+
+        ledger._read = compared
+        if hasattr(db, "case_derivation") or "app.case_derivation" in sys.modules:
+            from app import case_derivation
+            for name in ("at_opening", "_derive", "settle_all"):
+                self.observe(case_derivation, name, "derived_"+name)
+
+
+def _fixtures(variant):
+    if variant == "range":
+        return []
+    rows = fixture.extended() if variant == "long" else fixture._statement()
+    return fixture._exports(rows)[:1]
+
+
+def _register(client, case, pair):
+    url = f"/api/v1/cases/{case}/imports"
+    view = client.post(url+"/preview", files={"file": pair}).raise_for_status().json()
+    command = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        command["ready_revision"] = ready["revision"]
+    path = url + "/" + view["import_id"]
+    client.post(path+"/commit", json=command).raise_for_status()
+    deadline = time.monotonic()+30
+    while time.monotonic() < deadline:
+        job = client.get(path).raise_for_status().json()
+        if job["stage"] in ("done", "error"):
+            require(job["stage"] == "done", "Synthetic registration failed")
+            return
+        time.sleep(.01)
+    # The test still fails. Observe a late durable receipt separately, so
+    # the subsequent upgrade experiment has its own starting condition.
+    for thread in threading.enumerate():
+        if thread.name.startswith("import-"):
+            thread.join(120)
+    job = client.get(path).raise_for_status().json()
+    require(job["stage"] == "done", "Synthetic registration missed 30s and did not drain")
+    return "late"
+
+
+def _finish(case, log):
+    from app import account_identity, db
+    from app.services import tracing, upgrade_reread
+    with log.stage("drain"):
+        for thread in threading.enumerate():
+            if thread.name == "trace-refresh":
+                thread.join(7200)
+                require(not thread.is_alive(), "Startup trace work unfinished")
+        upgrade_reread.wait_idle(7200)
+        worker = getattr(upgrade_reread, "_worker", None)
+        require(worker is None or not worker.is_alive(), "Reread unfinished")
+        require(account_identity.wait_idle(7200), "Identity work unfinished")
+        pending = account_identity.unread(case) is not None
+        stale = tracing.needs_refresh(case)
+        # Same-side and ledger receipts are separate authorities.
+        current = db.q_raw("""select policy, recheck is not null recheck from ledger_identity_state
+                              where case_id=?""", [case])
+        approved = len(current) == 1 and current[0]["policy"] == account_identity.POLICY and not current[0]["recheck"]
+        p5 = db.q_raw("select state,count(*) n from case_rereads where case_id=? group by state", [case])
+        from app import same_side_pairs
+        sides = db.q_raw("select policy from same_side_state where case_id=?", [case])
+        fresh = len(sides) == 1 and sides[0]["policy"] == same_side_pairs.POLICY
+        log.write("published", pending=pending, stale_trace=bool(stale), identity_current=approved, side_current=fresh,
+                  reread={row["state"]: row["n"] for row in p5})
+        require(fresh, "Same-side policy unfinished")
+        require(approved and not pending, "Empty queue without an applied ledger")
+        require(not stale, "Trace revision unfinished")
+
+
+def _make(client, spec, log):
+    from app import db, account_identity
+    from .large_ledger import _fixture, with_supports
+    with log.stage("create"):
+        con = db.con()
+        case = con.execute("insert into cases(name) values ('SYN upgrade 021') returning id").fetchone()[0]
+        for pair in _fixtures(spec["variant"]):
+            if _register(client, case, pair) == "late":
+                spec["late"] = True
+                log.write("missed", seconds=30)
+            account_identity.ensure_all()
+            require(account_identity.wait_idle(60), "Prior registration unfinished")
+            require(account_identity.unread(case) is None, "Prior ledger failed")
+        if spec["background"]:
+            generate = with_supports if spec["tied"] else _fixture
+            batch = generate(con, case, spec["background"], tied=spec["tied"])
+            spec["batch"] = batch
+        spec["case"] = case
+        db.x("checkpoint")
+    log.write("created", rows=spec["background"]+len(_fixtures(spec["variant"]))*88)
+
+
+def _verify(case, client, spec, log):
+    from app import db, same_side_pairs
+    from .large_ledger import controls
+    with log.stage("verify"):
+        count = spec["background"]
+        stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+        totals = {r["currency"]: Decimal(r["amount"]) for r in stats["amount_totals"]}
+        base = controls(count)
+        extras = stats["flows"] - count
+        expected = {key: Decimal(value) for key, value in base.items()}
+        if spec["variant"] != "range":
+            rows = fixture.extended() if spec["variant"] == "long" else fixture._statement()
+            links = db.q_raw("""select l.source_id,r.source_row,f.id,f.trade_time,f.self_account,f.payer_account,f.payee_account,
+                     f.amount,f.balance,f.currency,coalesce(f.trade_no,'') serial,coalesce(fold.kept_id,f.id) kept
+                from flow_sources l join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+                join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+                join flows f on f.case_id=l.case_id and f.id=l.flow_id
+                left join fact_fold_members fold on fold.case_id=l.case_id and fold.flow_id=l.flow_id
+                where l.case_id=? and f.self_account in (?,?)""", [case, fixture.ACCOUNT, fixture.THIRD])
+            require(len({v["source_id"] for v in links}) == 1 and sorted(v["source_row"] for v in links) == list(range(2,90)),
+                    "Missing physical posting")
+            reps = {}
+            for v in links:
+                at, i = divmod(v["source_row"]-2, 44)
+                owner = (fixture.ACCOUNT, fixture.THIRD)[at]
+                moment, peer, direction, amount, balance, number = rows[i]
+                src, dst = (owner, peer) if direction=="借" else (peer, owner)
+                require((v["self_account"],v["trade_time"],v["amount"],v["balance"],v["serial"],v["currency"],
+                         v["payer_account"],v["payee_account"]) == (owner,moment,amount,balance,number,"CNY",src,dst),
+                        "An observation differs from its source")
+                require(reps.setdefault(v["kept"], (i, amount)) == (i,amount), "Two payments folded as one")
+            require(len(reps)==extras, "Effective count differs from representative set")
+            expected["CNY"] = expected.get("CNY", Decimal(0))+sum(n for _,n in reps.values())
+        require(totals == expected, "Per-currency error")
+        questions = same_side_pairs.undecided_count(case)
+        log.write("truth", observations=stats["funds"]["observation_count"], flows=stats["flows"],
+                  payments=extras, questions=questions, totals={key:str(value) for key,value in totals.items()},
+                  exposure=stats["funds"]["count"], exact=extras==(0 if spec["variant"]=="range" else 44))
+        require(stats["funds"]["observation_count"]==count+(0 if spec["variant"]=="range" else 88),
+                "Mismatched number of observations")
+        if count:
+            _background(case, spec, log)
+    return extras
+
+
+def _background(case, spec, log):
+    # Independently reconstruct all untouched fields by record ordinal. No
+    # hash or aggregate is accepted in lieu of per-position comparisons.
+    from app import db
+    tied = spec["tied"]
+    clock = ("timestamp '2041-01-01 00:00:01.125' + to_seconds(i - if(i%96<52 and i%4<3,i%4,0))"
+             if tied else "timestamp '2041-01-01 00:00:01' + to_seconds(i)")
+    running = ("9000000000.00-sum(price) over(partition by sender,denom order by i rows unbounded preceding)"
+               if tied else "null")
+    [check] = db.q_raw(f"""
+      with numbered as (
+        select *,row_number() over(order by id)-1 i from flows where case_id=? and batch_id=?),
+      truth as (
+        select *, 'SYN-'||cast((i%8192)//4 as varchar)||'-' prefix_,
+          if(i%28>=24,'USD','CNY') denom, [1000.11,999.99,999.01,8.02][i%4+1] price
+        from numbered),
+      owners as (
+        select *,prefix_||['A','B','C','B'][i%4+1] sender,prefix_||['B','C','A','D'][i%4+1] receiver
+        from truth),
+      expected as (select *,{running} after_ from owners)
+        select count(*) n,count(*) filter(where
+            (trade_time,trade_no,payer_account,payee_account,self_account,amount,balance,currency,
+             payer_name,payee_name,self_name,summary,channel) is distinct from
+            ({clock},'SYN-NO-'||i,sender,receiver,sender,price,after_,denom,
+             'SYN payer '||sender,'SYN recipient '||receiver,'SYN payer '||sender,'SYN sale','SYN transfer')) bad
+        from expected""", [case,spec["batch"]])
+    log.write("background", **check)
+    require(check["n"]==spec["background"] and not check["bad"], "Unrelated ledger rows changed")
+    if tied:
+        [check] = db.q_raw("""with numbers as (
+             select id,row_number() over(order by id) n from flows where case_id=? and batch_id=?)
+             select count(*) n,count(*) filter(where (l.source_row,r.source_row,r.member_path,r.record_key,l.disposition)
+                  is distinct from (n,(n-1)%100000+2,'SYN range '||((n-1)//100000),'SYN-row-'||n,'imported')) bad
+               from numbers join flow_sources l on l.case_id=? and l.flow_id=numbers.id
+               join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row""",
+                [case,spec["batch"],case])
+        log.write("background_links", **check)
+        require(check["n"]==spec["background"] and not check["bad"], "Unrelated source links changed")
+
+
+def _open(client, spec, log):
+    from app import db, account_identity
+    from app.services import imports
+    case = spec["case"]
+    imports.expect_first_screen()
+    with log.stage("lifespan"):
+        client.__enter__()
+    try:
+        with log.stage("first_list"):
+            client.get("/").raise_for_status()
+            cases = client.get("/api/cases").raise_for_status().json()
+            require(any(int(c["id"]) == case for c in cases), "Missing case")
+        with log.stage("first_totals"):
+            answer = client.get("/api/stats", params={"case_id": case})
+            if answer.status_code == 200:
+                summary = answer.json()
+                log.write("initial", unread=summary.get("ledgers_unread"),
+                          pending=summary.get("ledgers_pending"), count=summary.get("flows"))
+            else:
+                log.write("deferred", status=answer.status_code)
+                require(answer.status_code==409, "Error reading case totals")
+        with log.stage("first_page"):
+            page = client.get(f"/api/v1/cases/{case}/flows",
+                              params={"granularity": "observations", "page_size": 20})
+            if page.status_code == 200:
+                payload = page.json()
+                require(len(payload["items"])==min(20,payload["total"]), "Incomplete first page")
+                log.write("page", records=payload["total"])
+            else:
+                log.write("deferred", status=page.status_code)
+                require(page.status_code==409, "Error reading ledger page")
+        with log.stage("first_status"):
+            status = client.get("/api/graph/ledgers-unread", params={"case_id": case})
+            if status.status_code == 200:
+                log.write("indication", unread=status.json().get("ledgers_unread") is not None)
+            else:
+                log.write("status_code", status=status.status_code)
+        _finish(case, log)
+        with db.read_lock():
+            params = db.q_raw("""select current_setting('memory_limit') budget,
+                       current_setting('threads') threads, current_setting('temp_directory')='' no_spill""")[0]
+            log.write("settled", steps=log.steps, locks=log.waits, retries=log.retries, **params)
+        return _verify(case,client,spec,log)
+    finally:
+        client.__exit__(None,None,None)
+
+
+def _args():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--store", type=Path, required=True)
+    p.add_argument("--report", type=Path, required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--make", action="store_true")
+    mode.add_argument("--from-seed", type=Path)
+    mode.add_argument("--resume", action="store_true")
+    p.add_argument("--variant", choices=["short","long","range"], default="short")
+    p.add_argument("--background", type=int, default=0)
+    p.add_argument("--tied", action="store_true")
+    p.add_argument("--reference", action="store_true")
+    p.add_argument("--interrupt")
+    return p.parse_args()
+
+
+def _store(opts):
+    path = opts.store.resolve()
+    marker = "upgrade-021.json"
+    if opts.make:
+        require(0<=opts.background<=1_600_000 and (opts.variant=="range") == bool(opts.background),
+                "Choose one statement or a nonempty range")
+        path.mkdir(mode=0o700)
+        return path, dict(kind=KIND, background=opts.background, variant=opts.variant, tied=opts.tied)
+    src = path if opts.resume else opts.from_seed.resolve()
+    spec = json.loads((src/marker).read_text(encoding="utf-8"))
+    require(spec.get("kind")==KIND and (src/"data").is_dir() and not any(p.is_symlink() for p in src.rglob("*")),
+            "Expected an isolated synthetic store")
+    if not opts.resume:
+        require(src not in path.parents, "Copies must be outside the original")
+        path.mkdir(mode=0o700)
+        shutil.copytree(src/"data", path/"data")
+        (path/marker).write_text(json.dumps(spec),encoding="utf-8")
+    return path,spec
+
+
+def main():
+    opts = _args()
+    root,spec = _store(opts)
+    for key in tuple(os.environ):
+        if key.startswith(("FUNDS_TRACE_", "FUND_")):
+            del os.environ[key]
+    os.environ.update(FUND_DATA_DIR=str(root/"data"), MPLCONFIGDIR=str(root/"mpl"),
+                      FUNDS_TRACE_NATIVE="0" if opts.reference else "1", FUND_DB_LOCK_CHECKS="raise",
+                      FUNDS_TRACE_LICENSE_SECRET="synthetic-benchmark-key-not-for-use")
+    for var in ("OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","POLARS_MAX_THREADS","RAYON_NUM_THREADS"):
+        os.environ[var] = "1"
+    from fastapi.testclient import TestClient
+    from app import main as application, db, native, account_identity, same_side_pairs
+    from app.services import upgrade_reread
+    require(db.DB_PATH.resolve().is_relative_to(root), "Expected isolated database")
+    require(db.DB_PATH.exists()!=opts.make, "Unexpected database state")
+    client = TestClient(application.app)
+    log = Recorder(opts.report, opts.interrupt)
+    core = getattr(native, "core", native.module)
+    require((core is None) == opts.reference, "Mismatched native configuration")
+    log.write("revision", identity=account_identity.POLICY, side=same_side_pairs.POLICY,
+              generation=upgrade_reread.REREAD_GENERATION, native=core is not None,
+              digest=core.SOURCES if core else None,
+              size=spec["background"], tied=spec["tied"], variant=spec["variant"],
+              late_seed=spec.get("late", False))
+    log.attach()
+    monitor = threading.Thread(target=log.follow,daemon=True)
+    monitor.start()
+    try:
+        if opts.make:
+            if spec["variant"] != "range":
+                with client:
+                    upgrade_reread.wait_idle(30)
+                    require(upgrade_reread._running is None, "Initial reread did not end")
+                    _make(client, spec, log)
+            else:
+                _make(client, spec, log)
+        else:
+            excess = _open(client,spec,log)
+        client.close()
+        db.close()
+        if opts.make:
+            (root/"upgrade-021.json").write_text(json.dumps(spec),encoding="utf-8")
+        log.write("closed", calls=log.visits, locks=log.waits)
+        if opts.make:
+            require(not spec.get("late"), "Synthetic registration still pending after 30s")
+        else:
+            require(excess==(0 if spec["variant"]=="range" else 44), "Disputed effective count")
+    except BaseException as exc:
+        log.write("failure", error=type(exc).__name__)
+        raise
+    finally:
+        log.stop.set()
+        monitor.join()
+        log.file.close()
+
+
+if __name__ == "__main__":
+    main()
