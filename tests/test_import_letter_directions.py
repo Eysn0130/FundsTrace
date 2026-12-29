@@ -264,3 +264,34 @@ def test_letters_of_another_column_below_an_older_table_are_no_pair(client, make
     sheets.save(book)
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
     assert summary["currency_direction_totals"] == {"CNY": {"in": "20.00", "out": "20.00" if ledger else "10.00"}}  # The lone D waits.
+
+
+@pytest.mark.parametrize("ways", [["收", "支"], ["贷", "借"], ["1", "0"], ["+", "-"], ["C", "D"]], ids="/".join)
+@pytest.mark.parametrize("placed", ["sheet", "archive", "below"])
+def test_a_table_with_d_alone_is_judged_by_itself_beside_other_words(client, make_case, ways, placed):
+    """Only a table that writes C and D says that D is paid; words, codes and signs elsewhere say nothing of a D."""
+    import zipfile
+
+    import openpyxl
+
+    from test_automatic_table_import import preview
+
+    def result(*tables):
+        raw = io.BytesIO()
+        if placed == "archive":
+            with zipfile.ZipFile(raw, "w") as bundle:
+                for n, lines in enumerate(tables):
+                    bundle.writestr(f"{n}.csv", "\n".join(lines) + "\n")
+        else:
+            book = openpyxl.Workbook()
+            for n, lines in enumerate(tables):
+                sheet = book.active if placed == "below" or n == 0 else book.create_sheet(f"表{n}")
+                for line in lines:
+                    sheet.append(line.split(","))
+            book.save(raw)
+        found = preview(client, make_case(), raw.getvalue(), "tables.zip" if placed == "archive" else "tables.xlsx")["table_summary"]
+        return found["accepted"], found["unresolved"], float(found["currency_direction_totals"].get("CNY", {}).get("out", 0))
+
+    first, d_alone = flagged(ways * 2, balances=False), flagged(["D"] * 3, balances=False)
+    before, both = result(first), result(first, d_alone)
+    assert tuple(after - was for was, after in zip(before, both)) == ((3, 0, 60.0) if ways == ["C", "D"] else (0, 3, 0.0))
