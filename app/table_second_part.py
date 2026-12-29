@@ -82,12 +82,12 @@ def _of_a_debt(rows, senses):
         if run <= _SURE:
             continue
         way = said[0][1]
-        first, last = own[0], own[-1] + 1
-        same, against = ((counts[last] - counts[first]) - sum(sense == one for _at, sense in said)
+        first, last = own[0], said[run - 1][0] + 1
+        same, against = ((counts[last] - counts[first]) - sum(sense == one for _at, sense in said[:run])
                          for counts, one in ((ones, 1), (others, -1))[::way])
         # One stretch of others that turn, amid a book that keeps its way, is the exchanged one: a debt stands among them throughout.
         other = others if way == 1 else ones
-        among = sum(other[at] > other[before + 1] for (before, _), (at, _) in zip(said, said[1:]))
+        among = sum(other[at] > other[before + 1] for (before, _), (at, _) in zip(said[:run], said[1:run]))
         if against >= max(2 * same, _SURE) and among >= _SURE:
             for at, _sense in said[:run]:
                 found[at] = 0
