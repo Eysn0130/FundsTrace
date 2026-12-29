@@ -1,0 +1,179 @@
+{
+  "build": "4049295bbd7643bcfaa1b30779d7769a9841e2d527abe7fe69ad49540dca2d21",
+  "dispatch_allowed": false,
+  "executable": "04ec4a92d5529fa6ad6d9726fe1bd70f353d609d8680e695053d4e2a47e6891d",
+  "format": "ft25-policy-observation/1",
+  "hardware_qualified": false,
+  "recovery": {
+    "completions": 1,
+    "observations_sha256": "8565c9f9d53791327d42d4af3abcf96689333d357c239a740daa5734ff85530a",
+    "offers": 8,
+    "schedule": "6cd7bea39f73009cea3e09cb6fe4a882e936b94f7f1f205c3f55a4b29d4f8d63"
+  },
+  "runner": "2069d7e7c9e7346e14a550ec58595c5b7400ab00d150d2db675d490796969a9a",
+  "schedule": "49d597413a9ea682606532855de7811305f46e96602988ef86af1bddf3487f61",
+  "simulated_grid": {
+    "dispatch_allowed": false,
+    "hardware_qualified": false,
+    "negative_controls": 5324,
+    "pre_input_retries": 306,
+    "profile_completions": 436,
+    "profile_denials": 188,
+    "profile_offers": 624,
+    "rows": [
+      {
+        "capacity_gib": 0,
+        "label": "CPU only",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 0,
+          "cuda135": 0,
+          "vulkan": 0
+        }
+      },
+      {
+        "capacity_gib": 4,
+        "label": "GTX 10",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 6,
+          "cuda135": 0,
+          "vulkan": 6
+        }
+      },
+      {
+        "capacity_gib": 4,
+        "label": "GTX 16",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 6,
+          "cuda135": 6,
+          "vulkan": 6
+        }
+      },
+      {
+        "capacity_gib": 6,
+        "label": "RTX 20",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 4,
+        "label": "RTX 3050",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 6,
+          "cuda135": 6,
+          "vulkan": 6
+        }
+      },
+      {
+        "capacity_gib": 6,
+        "label": "RTX 3050",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 4,
+        "label": "RTX 3050 Ti",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 6,
+          "cuda135": 6,
+          "vulkan": 6
+        }
+      },
+      {
+        "capacity_gib": 6,
+        "label": "RTX 3060",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 8,
+        "label": "RTX 3070",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 8,
+        "label": "RTX 3070 Ti",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 8,
+        "label": "RTX 3080",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 16,
+        "label": "RTX 3080",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      },
+      {
+        "capacity_gib": 16,
+        "label": "RTX 3080 Ti",
+        "simulated_completions": {
+          "cpu": 10,
+          "cuda124": 10,
+          "cuda135": 10,
+          "vulkan": 10
+        }
+      }
+    ],
+    "simulation_only": true,
+    "stale_replies_ignored": 306
+  },
+  "simulation_only": true,
+  "source": "877183171a14c60c2d9fcbab887d58d3bb682dfa",
+  "standard_input": {
+    "matched": {
+      "allocation_exceeded": 3,
+      "ambiguous": 1,
+      "binding_changed": 6,
+      "complete": 10,
+      "device_pressure": 1,
+      "host_pressure": 2,
+      "invalid_trace": 1,
+      "profile_changed": 1,
+      "retune": 3,
+      "timeout": 1,
+      "unavailable": 29,
+      "worker_fault": 4
+    },
+    "observations_sha256": "d48b1721563e1fc6b82a93ced32a1182ff87e3b835e1e2dc36a3100cdc9a0a76",
+    "total": 62
+  },
+  "template": "ac2fab32ce77c0a7816372986963cd0f8f9df2d56ccb8154770c2ffc795cc26b"
+}

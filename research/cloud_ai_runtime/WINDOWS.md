@@ -257,3 +257,53 @@ copy have SHA-256
 [Build receipt](evidence/ft25_device_build.json) SHA-256
 `4049295bbd7643bcfaa1b30779d7769a9841e2d527abe7fe69ad49540dca2d21`.
 The simulation has no dispatch capability.
+
+### Verified offline observations
+
+[Machine-readable replay](evidence/ft25_device_replay.json) SHA-256
+`c548665e915e4d61a930ce5bb87316328f677b82ca415347c2795517b54e0f30`.
+The first and second Linux CPU simulations agreed byte for byte.
+The five external schedule tests passed. The portable example reached
+simulated cleanup with both hardware qualification and dispatch false.
+
+| Illustrative backend | Offered | Passed within simulated envelope | Denied |
+| --- | ---: | ---: | ---: |
+| CPU | 156 | 130 | 26 |
+| Vulkan | 156 | 104 | 52 |
+| CUDA 12.4 | 156 | 104 | 52 |
+| CUDA 13.5 | 156 | 98 | 58 |
+| Total | 624 | 436 | 188 |
+
+All 5,324 adverse transitions matched. All 306 permitted pre-input
+CPU retries ignored the stale callback from their first worker. Each
+of the 62 independent traces and eight separate recovery traces
+matched its predeclared outcome. Only ten and one respectively
+completed. These counts describe the synthetic scenarios, including
+the assumed budgets, incompatible images and missing GPUs. They
+cannot estimate laptop success rates, speed or available memory.
+
+[Additional stream checks](ft25/device_frames.py) target the exact
+binary above. Three valid traces passed, including 256 KiB exactly
+and 64 events exactly. Seventeen denials covered one byte over the
+limit, a final byte beyond the limit, a missing closing byte, a second
+record, zero or excess events, unsupported versions, invalid simulation
+markers, duplicate fields, a foreign dispatch field, a shared-memory
+field, fractional byte counts and overflow. All returned explicit
+denials without a simulation completion or dispatch capability.
+The ordered result digest is
+`5745f9e39daee41703dba5e2160d56633170c1e088861ddb8c99eb7b74f0ebc1`.
+
+```sh
+set -e
+candidate=877183171a14c60c2d9fcbab887d58d3bb682dfa
+receipt="$P/evidence/ft25_device_build.json"
+expected=4049295bbd7643bcfaa1b30779d7769a9841e2d527abe7fe69ad49540dca2d21
+python3 -B "$P/ft25/device_replay.py" "$R" first "$candidate" "$receipt" "$expected" |
+  cmp - "$P/evidence/ft25_device_replay.json"
+python3 -B "$P/ft25/device_frames.py" "$R"
+```
+
+Use these commands with the retained builds. No hardware process was
+opened. Keep CPU admission subject to measured headroom. Leave physical
+driver, VRAM, RAM, heat, power, device attribution, performance and
+desktop validation pending.

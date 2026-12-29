@@ -25,6 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M70 Verify Linux simulation across allocation and recovery
+Verified parent 2843af7841f9413c332fb3d3018e2687f8fdda60.
+M69 normalized device build 2843af7841f9413c332fb3d3018e2687f8fdda60.
+M56 and M60 schedules unchanged. 624 simulations, 70 independent
+traces and 20 stream checks matched. See WINDOWS.md. No GPU or
+Windows run, dispatch or qualification. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
+Linux Lite build1 compiling with original offline verification
+restored after fetch1 failure. Preserve original logs and binaries.
+Next inspect compilation, module and license result and disk guards.
+Publish checked build before use. No live inference. M22 reverse
+mixed, profiles, faults, pilot and published fresh commitment before
+blind work. V6 with M69 binary then V7. Independent V7 build and
+reader pending. Retain all earlier DSH refusals, cuts and timeouts.
+
 ### M69 Pin normalized lookup and simulation executables
 Verified parent 5c546d835ff712d811a318216dda91cf2208d6ff.
 M53 binary 1c46e3e055b854f1540963ee9fe2f84775d85984384a89d6cf272c4ffae33765,
