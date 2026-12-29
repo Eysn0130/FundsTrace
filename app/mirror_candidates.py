@@ -36,6 +36,15 @@ def _eligible(cid):
     return row["n"] >= _MIN_LEDGER and row["n"] * 132 + row["chars"] <= min(budget // 6, 384 * 1024**2)
 
 
+def _probe(books, cid):
+    """Only for amount, holder and direction probes. Include any map
+    private to the comparison by using its ordinary source in that case."""
+    from .financial_membership import unmapped
+    if not books and (keys := unmapped(cid, mirror=True)):
+        return keys, []
+    return mirror_relations.comparison_source(books, cid)
+
+
 def _sparse(books, cid):
     """A complete candidate set when few ledgers can meet.
 
@@ -60,7 +69,7 @@ def _sparse(books, cid):
         where f.case_id=? limit {limit}""", [cid, cid])
     if len(numbered) >= limit:
         return
-    source, params = mirror_relations.comparison_source(books, cid)
+    source, params = _probe(books, cid)
     # Each selected key supplies at least two rows. Hitting any bound
     # chooses the full pass, never a prefix of the competitive domain.
     data = db.q_raw(f"""with entries as materialized (
@@ -130,7 +139,7 @@ class Roster(dict):
         cid = self.case_id
         if db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] < _MIN_LEDGER:
             return True
-        source, params = mirror_relations.comparison_source(self, cid)
+        source, params = _probe(self, cid)
         return bool(db.q_raw(f"""select 1 from {source} f
             where f.case_id=? and f.amount>0
             group by f.amount,f.currency

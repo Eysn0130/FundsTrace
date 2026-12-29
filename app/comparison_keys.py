@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from threading import get_ident
 from uuid import uuid4
 
-from . import db, native
+from . import db, financial_membership, native
 
 _KEYS = ContextVar("ledger_comparison_keys", default=None)
 _MIN_ROWS = 32768
@@ -45,7 +45,11 @@ def reading(case_id):
     with db.import_transaction(single_thread=True) as con:
         before = _written(case_id)
         enabled = bool(before[0]) and _eligible(con, case_id)
+        direct = None
         if enabled:
+            with financial_membership.fixed(case_id):
+                direct = financial_membership.unmapped(case_id)
+        if enabled and not direct:
             # This projection contains exactly the active record IDs. A
             # missing raw number and a number that became blank differ.
             db.x(f"""create temp table {name} as select id,{','.join(changed)}
@@ -53,7 +57,9 @@ def reading(case_id):
     if not enabled:
         yield
         return
-    view = f"""(select f.* replace({','.join(replacements)}),{','.join(original)}
+    # Both alternatives have the same revision lease. A writer adding
+    # even the first alias forces the next read through the public view.
+    view = direct or f"""(select f.* replace({','.join(replacements)}),{','.join(original)}
         from main.flows f join temp.main.{name} p on p.id=f.id where f.case_id={int(case_id)})"""
     token = _KEYS.set((get_ident(), con, case_id, before, view))
     try:
@@ -63,7 +69,7 @@ def reading(case_id):
         # The shared connection can have been closed while stopping the
         # program. Never reopen a database to remove a temporary table.
         with db._lock:
-            if db._con is con and not db._closed:
+            if not direct and db._con is con and not db._closed:
                 con.execute(f"drop table if exists temp.main.{name}")
 
 

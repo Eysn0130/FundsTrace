@@ -230,6 +230,18 @@ class Recorder:
             self.observe(mirror_candidates.Roster, "may_meet", "mirror_domain", shape=int)
             self.observe(mirror_candidates, "_sparse", "mirror_shortlist", shape=sizes)
             self.observe(account_keys, "refresh", "account_keys")
+            self.observe(account_keys, "_refresh_spellings", "account_spellings")
+            self.observe(account_keys, "_refresh_partials", "account_partials")
+            if find_spec("app.own_transfers"):
+                from app import own_transfers
+                self.observe(own_transfers, "refresh", "internal_transfers")
+                self.observe(own_transfers, "_find", "internal_read")
+                self.observe(own_transfers, "_facts", "internal_stamps")
+            if find_spec("app.listed_books"):
+                from app import listed_books
+                self.observe(listed_books, "_disputed", "reference_competition")
+                self.observe(listed_books, "fingerprint", "reference_stamps")
+            self.observe(ledger, "_sources", "ledger_sources")
         self.observe(ledger, "_print", "ledger_digest")
         if find_spec("app.booking_clocks"):
             from app import booking_clocks

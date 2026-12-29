@@ -1723,7 +1723,10 @@ def con():
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    {key_joins}), stated as (
+                    {key_joins})"""
+                # Mirror candidate keys and the display view must use exactly
+                # the same ledger identities, repeated legs and internal moves.
+                ledger_changes = """, stated as (
                     select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
                       coalesce(lf.payee,k.payee_account) as payee_account),
                       lf.payer is not null restated_
@@ -1752,7 +1755,7 @@ def con():
                     from joined j"""
                 # A record between two numbers of one account is one posting of it (own_transfers).
                 from . import own_transfers
-                effective_projection = own_transfers.sql_projection(effective_projection)
+                effective_projection = own_transfers.sql_projection(effective_projection + ledger_changes)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
@@ -1779,7 +1782,8 @@ def con():
                 candidate.execute("create or replace macro case_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, case_projection))
                 from . import financial_membership
-                financial_membership.install(candidate, scoped_flows.qualified, case_projection, key_projection)
+                financial_membership.install(candidate, scoped_flows.qualified, case_projection, key_projection,
+                                             ledger_changes)
                 # All that is seen of a case whose source-effective records the reader already has (case_book).
                 seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
                                                         effective="(select cid case_id,unnest(effective::bigint[]) id)")
@@ -1974,7 +1978,8 @@ def case_source_flows(case_id):
 def ledger_keys(case_id):
     """The keys of these financial rows, without the display joins."""
     from . import financial_membership
-    return financial_membership.scoped(case_id, "scoped_ledger_keys") or "ledger_key_flows"
+    return (financial_membership.unmapped(case_id)
+            or financial_membership.scoped(case_id, "scoped_ledger_keys") or "ledger_key_flows")
 
 
 def q_raw(sql, params=None):

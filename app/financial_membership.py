@@ -19,7 +19,7 @@ _MAX_COINCIDING = 65_536
 _SCOPE = ContextVar("frozen_financial_membership", default=None)
 
 
-def install(connection, qualified, case_projection, key_projection):
+def install(connection, qualified, case_projection, key_projection, ledger_changes):
     """Use the same readers for the keys and the final endpoints."""
     connection.execute("""create or replace macro scoped_source_rows(cid,excluded_ids) as table
         select f.* from main.flows f anti join (select unnest(excluded_ids::bigint[]) id) missing
@@ -31,6 +31,18 @@ def install(connection, qualified, case_projection, key_projection):
             raise RuntimeError("The scoped projection must have one source reader")
         sql = sql.replace(original, "from scoped_source_rows(cid,excluded_ids) f")
         connection.execute(f"create or replace macro {name}(cid,excluded_ids) as table " + qualified(connection, sql))
+    # With no key changes before ledger interpretation, this is the
+    # exact subset of effective_flows needed for the two mirror probes.
+    from . import own_transfers
+    base = """with keyed as (
+        select f.case_id,f.id,f.amount,f.currency,f.self_name,f.payer_account,f.payee_account,f.self_account,
+               f.payer_account raw_payer_account,f.payee_account raw_payee_account,
+               ot.direction _moved,ot.own _own
+        from scoped_source_rows(cid,excluded_ids) f
+        left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id)"""
+    sql = own_transfers.sql_projection(base + ledger_changes)
+    connection.execute("create or replace macro scoped_mirror_keys(cid,excluded_ids) as table "
+                       + qualified(connection, sql))
 
 
 def _connection():
@@ -78,6 +90,44 @@ def source_cache(case_id):
     snapshot = _binding(case_id)
     if snapshot and snapshot.transaction is not None:
         return snapshot.cache
+
+
+def unmapped(case_id, *, mirror=False):
+    """Exact keys in a fixed source scope, for immediate use under its lock.
+
+    Check every live lookup used by account_keys_sql on every call. Only
+    the presence of placeholders in the original cells is immutable. A
+    single possible replacement sends the whole query to the public rules.
+    The mirror probe still applies the ledger and internal-transfer rules.
+    """
+    from . import counterparty, db
+    snapshot = _binding(case_id)
+    if not snapshot or not native.core:
+        return
+    if db.q_raw("""select 1 from account_spellings where case_id=?
+             union all select 1 from account_partials where case_id=?
+             union all select 1 from resolved_endpoints where case_id=?
+             union all select 1 from card_account_aliases where case_id=? limit 1""", [case_id] * 4):
+        return
+    if "placeholders" not in snapshot.cache:
+        # A non-zero ASCII digit survives removal of punctuation. It
+        # cannot occur in a zero run or any of today's placeholder words.
+        def possible(field):
+            test = counterparty.sql_is_placeholder(field)
+            if any(c in "123456789" for word in counterparty.WORDS for c in word):
+                return test
+            return f"case when regexp_matches({field},'[1-9]') then false else {test} end"
+
+        snapshot.cache["placeholders"] = bool(db.q_raw(f"""select 1 from flows where case_id=?
+            and ({possible("payer_account")} or {possible("payee_account")}) limit 1""", [case_id]))
+    if snapshot.cache["placeholders"]:
+        return
+    if mirror:
+        return scoped(case_id, "scoped_mirror_keys")
+    source = scoped(case_id, "scoped_source_rows")
+    return f"""(select f.* exclude(payer_account,payee_account,self_account),
+                  f.payer_account,f.payee_account,f.self_account,f.payer_account raw_payer_account,
+                  f.payee_account raw_payee_account,f.self_account raw_self_account from {source} f)"""
 
 
 def coinciding_rows(case_id):

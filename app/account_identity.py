@@ -2383,13 +2383,20 @@ def _print(case_id):
     column or a precise clock can disappear without removing its flow.
     A statement can change a balance proof without changing any links.
     Hash which marked rows it covers, so unrelated notes leave them standing."""
-    from . import db, listed_books
+    from . import db, financial_membership, listed_books
     books = listed_books.fingerprint(case_id)
     if not db.q_raw("""select 1 from ledger_identities where case_id=?
             union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
                     [case_id, case_id]):
         # Nothing joined or counted as one leg: no record names such a number (the digest of none).
         return _NOTHING + books
+    with financial_membership.fixed(case_id):
+        return _marked_print(case_id, books)
+
+
+def _marked_print(case_id, books):
+    from . import db
+    keys = db.ledger_keys(case_id)
     rows = db.q_raw(f"""with marked as (
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
@@ -2404,7 +2411,7 @@ def _print(case_id):
                  f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name,
                  f.trade_time_utc,fs.source_id,fs.source_row,
                  f.id in (select unnest(?::bigint[])))::hugeint) digest
-        from {db.ledger_keys(case_id)} f
+        from {keys} f
         left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
@@ -2591,8 +2598,8 @@ def _marked(case_id):
 def _sources(case_id, numbers):
     """The sources with a record naming any of ``numbers``, in any role, as its keys read them."""
     from . import db
-    return sorted(row["source_id"] for row in db.q_raw("""
-        select distinct fs.source_id from ledger_key_flows f
+    return sorted(row["source_id"] for row in db.q_raw(f"""
+        select distinct fs.source_id from {db.ledger_keys(case_id)} f
         join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select unnest(?::varchar[]))
           or f.payer_account in (select unnest(?::varchar[])) or f.payee_account in (select unnest(?::varchar[])))""",
@@ -2668,7 +2675,9 @@ def _take_up(case_id, former=frozenset()):
         # Only the records of those numbers read otherwise now (``former``: the identities that stood
         # until this read): the events of their sources are derived again, the rest stay. A delta the
         # event cache cannot take derives every event, as before.
-        event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
+        from . import financial_membership
+        with financial_membership.fixed(case_id):
+            event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
         _retrace(case_id)
     else:
         # No ledger changed a key, so the ordinary rebuild that publishes
