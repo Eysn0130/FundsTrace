@@ -5,6 +5,7 @@ outflows or a conditional range. The product rereads the bound originals
 and computes all feasible shares before publishing, never using FIFO or
 a counterparty-column receipt as a destination.
 """
+from decimal import Decimal
 from functools import cache
 from hashlib import sha256
 import json
@@ -1106,6 +1107,16 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     if interval["reasons"] == ["unresolved_source_records"] and _outside_window(case_id, account, rows):
         interval.update(status="ready", reasons=[],
                         competition=ledger_navigation.group_competition(case_id, account, rows))
+    # A receipt into an account that owed money covers the debt first. Only what then stood above zero can go on, and
+    # only where the row before the receipt prints that debt itself (checked with the closed rows below).
+    owed = (Decimal(anchor["amount"]) - Decimal(anchor["balance"])
+            if anchor["balance"] is not None and 0 < anchor["balance"] < anchor["amount"] else 0)
+    if owed:
+        covered = principal_ledger.units(owed)
+        anchor = {**anchor, "amount": anchor["amount"] - owed}
+        rows = [anchor, *outgoing]
+        interval = {**interval, "rows": [{**row, "amount": row["amount"] - covered} if row["id"] == str(anchor["id"]) else row
+                                         for row in interval["rows"]]}
     # _originals verified each source-ledger sign independently of the
     # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
@@ -1138,8 +1149,12 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
                                            opening=anchor["id"])
         if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
                 or ledger_navigation.told_by_balances(case_id, account, closed)) and (
-                share_only or not _closed_blocks(case_id, rows)):
+                share_only or owed or not _closed_blocks(case_id, rows)):
             reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+        elif owed and (len(closed) == len(ids) or closed[-len(ids) - 1]["balance"] != -owed):
+            reason = "入账前的欠款没有印在原件上"
+    if reason and owed:
+        return None, reason
     if reason:
         # The source's own numbering does not carry it: ask the balances of the whole ledger.
         if not (rebuilt := _rebuilt(case_id, rows, interval)):
@@ -1177,11 +1192,14 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
                 if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
+    if owed:
+        debt, left = (principal_ledger.money(principal_ledger.units(value)) for value in (owed, anchor["amount"]))
+        sentence = f"入账前账上欠 {debt}，本笔先抵欠款，余下 {left} 继续追踪。" + sentence
     if open_peer and not settled:
         sentence += _OPEN_PEER[open_peer]
     elif open_peer:
         grade = "balance_range"
-        sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
+        sentence = (sentence[:sentence.index("。") + 1] if owed else "") + "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
         sentence += "".join(told[key][1] for key in unnamed if key in told)
         sentence += "" if all(key in told for key in unnamed) else "其余原件未写对方账号。" if any(

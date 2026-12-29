@@ -859,30 +859,31 @@ def _without_own_twin(case_id, account, rows, zoned):
     others = {row["id"]: row for row in db.q_raw(
         "select id,payer_account,payee_account,amount,currency from effective_flows_among(?,?)", [case_id, sorted(row["id"] for row in timed)])}
 
-    def read():
-        own = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.amount,f.currency,f.trade_time,f.trade_time_utc
-            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.trade_time is not null and f.balance is not null
-              and f.payer_account is distinct from f.payee_account and not {counterparty.SQL_REPEATED_IN_LEDGER.format("f")}
-              and not exists(select 1 from (select m.flow_id mine,o.flow_id theirs from fact_fold_members m join fact_fold_members o
-                    on o.case_id=m.case_id and o.kept_id=m.kept_id where m.case_id=?
-                union all select m.flow_id,o.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
-                    where m.case_id=? and m.status='confirmed' and o.status='confirmed') j join flows t on t.case_id=? and t.id=j.theirs
-                where j.mine=f.id and coalesce(t.self_account,'')<>f.self_account)""", [case_id, account, case_id, case_id, case_id])
-        dated, minutes = _dated(case_id, own), _minutes(case_id, own)
-        found = {}
-        for row in own:
-            key = row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["trade_time_utc"] is not None
-            found.setdefault(key, []).append((*_clock_span(row, dated, minutes), row["id"]))
-        return {key: sorted(spans) for key, spans in found.items()}
-    own, taken, twins = _once(("own twins", case_id, account), read), set(), set()
+    ends = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
+    asked = {ends(row) for row in others.values() if row["payer_account"] and row["payee_account"]}
+    # Only the own records that could answer are read, and only their joins: a large account has many of either.
+    own = [row for row in db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.amount,f.currency,f.trade_time,f.trade_time_utc
+        from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.trade_time is not null and f.balance is not null
+          and f.payer_account is distinct from f.payee_account and not {counterparty.SQL_REPEATED_IN_LEDGER.format("f")}
+          and f.amount in (select cast(unnest(?::varchar[]) as decimal(38,8)))""",
+        [case_id, account, sorted({str(key[2]) for key in asked})]) if ends(row) in asked and (row["trade_time_utc"] is not None) == zoned] if asked else []
+    joined = {row["mine"] for table, key, confirmed in (("fact_fold_members", "kept_id", "true"), ("event_members", "event_id", "status='confirmed'"))
+              for row in db.q_raw(f"""with mine as (select flow_id,{key} from {table}
+                      where case_id=? and flow_id in (select unnest(?::bigint[])) and {confirmed})
+                  select distinct mine.flow_id mine from mine join (select * from {table} where case_id=? and {confirmed}) other using({key})
+                  join flows t on t.case_id=? and t.id=other.flow_id where coalesce(t.self_account,'')<>?""",
+                                  [case_id, [row["id"] for row in own], case_id, case_id, account])} if own else set()
+    dated, minutes, held = _dated(case_id, own), _minutes(case_id, own), defaultdict(list)
+    for row in own:
+        if row["id"] not in joined:
+            held[ends(row)].append((*_clock_span(row, dated, minutes), row["id"]))
+    taken, twins = set(), set()
     spans = {int(key): (first, last) for key, first, last in _opposing_spans(case_id, timed, zoned)}
     for row in sorted(timed, key=lambda row: (spans[int(row["id"])][1], int(row["id"]))):
         first, last = spans[int(row["id"])]
         other = others.get(row["id"])
-        if other is None or not other["payer_account"] or not other["payee_account"]:
-            continue
-        key = other["payer_account"], other["payee_account"], other["amount"], other["currency"], zoned
-        if mine := next((key for low, high, key in own.get(key, ()) if key not in taken and low <= last and high >= first), None):
+        if mine := next((key for low, high, key in sorted(held.get(ends(other), ())) if key not in taken and low <= last and high >= first)
+                        if other else (), None):
             taken.add(mine)
             twins.add(row["id"])
     return [row for row in rows if row["id"] not in twins]

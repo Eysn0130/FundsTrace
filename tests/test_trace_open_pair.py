@@ -48,3 +48,26 @@ def test_a_record_of_the_same_payment_in_another_book_keeps_nothing_open(client,
 def test_a_record_the_own_book_does_not_answer_for_keeps_the_step_open(client, make_case, own, other):
     _, detail = traced(client, make_case, own, other)
     assert detail["decision"]["status"] == "pending" and detail["picked_ids"] == []
+
+
+def test_a_large_account_is_read_within_a_small_memory(client, make_case):
+    """Only the own rows that could answer are read, and only their joins: never every joined pair of the case beside
+    every row of the account."""
+    from app import db, ledger_navigation
+    cid, many = int(make_case("SYN large account")), 400_000
+    db.x("""insert into flows(id,case_id,trade_time,payer_account,payee_account,self_account,amount,currency,balance)
+            select 9000000+n,?,timestamp '2020-01-01'+interval (n) minute,'SYN-A','SYN-B',case when n<=? then 'SYN-A' else 'SYN-B' end,
+                   1+n%?,'CNY',1000 from range(1,?) t(n)""", [cid, many, many, 2 * many + 1])
+    # Every pair but the first is joined already.
+    db.x("""insert into event_members(case_id,flow_id,event_id,status,reason) select ?,9000000+n,'e'||(n%?),'confirmed','synthetic'
+            from range(1,?) t(n) where n not in (1,?)""", [cid, many, 2 * many + 1, many + 1])
+    asked = [{"id": 9000000 + many + n, "stamp": f"2020-01-01 00:0{n}:00.000000", "trade_time_utc": None} for n in (1, 2)]
+    limit = db.q_raw("select current_setting('memory_limit') m")[0]["m"]
+    db.x("set memory_limit='150MB'")
+    try:
+        with ledger_navigation.one_reading():
+            left = ledger_navigation._without_own_twin(cid, "SYN-A", asked, False)
+    finally:
+        db.x(f"set memory_limit='{limit}'")
+    # The first has a row of its own to answer it; that of the second is joined with another record.
+    assert [row["id"] for row in left] == [9000000 + many + 2]
