@@ -16,7 +16,7 @@ from app.services.desktop_model_trial import Choice
 from app.services.official_review_gateway import OfficialReviewProvider
 from test_automatic_table_import import preview
 from test_decisions_review import Provider, runtime  # noqa: F401
-from test_official_review_tools import calls, gate
+from test_official_review_tools import calls, gate, hands_in
 
 # Twelve rows, the amount under a heading no rule knows, every amount different.
 STATEMENT = ("交易时间,本方账号,本方户名,收付标志,动账数目,账户余额,对方账号,对方户名,摘要\n" + "".join(
@@ -64,7 +64,7 @@ def _attempt(case):
 
 def test_the_balance_tool_answers_on_a_column_with_a_different_value_in_every_row(client, make_case, runtime):
     provider = Split([calls("column_profile", {"column": 5}), calls("direction_balance", {"column": 5}, "call_2"),
-                      gate.says({"answer": "NONE"})])
+                      hands_in("NONE")])
     runtime(provider)
     case = make_case()
     preview(client, case, STATEMENT)
@@ -113,7 +113,7 @@ def test_a_failed_call_of_an_evidence_tool_is_told_in_one_line_and_counted_by_na
 
     monkeypatch.setattr(evidence_import, "direction_balance", fail)
     provider = Split([calls("direction_balance", {"column": 5}), calls("column_profile", {"column": 5}, "call_2"),
-                      gate.says({"answer": "NONE"})])
+                      hands_in("NONE")])
     runtime(provider)
     case = make_case()
     preview(client, case, STATEMENT)
@@ -140,7 +140,7 @@ def test_an_answer_that_is_not_adopted_after_a_failed_read_is_unfinished_not_set
     if fails:
         monkeypatch.setattr(evidence_import, "direction_balance", fail)
     # The model names the field all the same. Nothing lets the program adopt it.
-    provider = Split([calls("direction_balance", {"column": 5}), gate.says({"answer": "amount"})])
+    provider = Split([calls("direction_balance", {"column": 5}), hands_in("amount")])
     runtime(provider)
     case = make_case()
     preview(client, case, STATEMENT)
@@ -166,7 +166,7 @@ def test_a_review_ended_by_too_many_failed_calls_is_unfinished_and_counted_towar
 
     monkeypatch.setattr(evidence_import, "direction_balance", fail)
     same = [calls("direction_balance", {"column": 5}, f"call_{number}") for number in range(1, 5)]
-    provider = Split([*same, gate.says({"answer": "NONE"})])
+    provider = Split([*same, hands_in("NONE")])
     runtime(provider)
     case = make_case()
     preview(client, case, STATEMENT)

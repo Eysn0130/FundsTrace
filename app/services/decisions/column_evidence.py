@@ -236,17 +236,44 @@ def party_lines(case_id, region, column):
 
 # What each refusal of the whole-column check says about the use: (code, how it stands, the sentence).
 _REFUSALS = {
-    "assessed_shape_refused": ("FITS", AGAINST, "整列的内容或表头的字样，与这种用途不合。"),
-    "assessed_chain_broken": ("BALANCE", AGAINST, "按这种用途读，余额接不上。"),
     "assessed_chain_missing": ("BALANCE", UNKNOWN, "余额不足以证明或否定这种用途。"),
     "assessed_sum_not_its_own": ("BALANCE", UNKNOWN, "余额的变动别的列也能说明，不能只归到这一列。"),
-    "assessed_rows_state_another_day": ("DAYS", AGAINST, "交易自己的流水号里写着另一天。"),
     "assessed_day_unwitnessed": ("DAYS", UNKNOWN, "表里没有别的内容能证明这是交易本身的时间。"),
-    "assessed_time_against_order": ("DAYS", AGAINST, "这一列的时间与余额排出的先后相反。"),
+    # One payment booked late is enough for it, in the right column too.
+    "assessed_time_against_order": ("DAYS", UNKNOWN, "有的行的时间与余额排出的先后相反；个别交易晚记也会这样。"),
 }
 _FITS = {"column_fits": ("FITS", "每一格都能按这种用途读。"), "chain_closes": ("BALANCE", "按这种用途读，余额逐笔都接得上。"),
          "balance_moves": ("BALANCE", "余额每一步的变动都等于这一列的数。"),
          "days_in_numbers": ("DAYS", "交易自己的流水号里写着同一天。")}
+
+
+def _broken(region, field, column):
+    """The line for a balance that does not close with the column read as this use. Payments left out of a statement
+    and a reversal under its old word break single steps of the right column; most steps broken is another column."""
+    from . import import_assessed
+
+    compared, broken = import_assessed.broken_steps(region, field, column)
+    against = broken >= ROWS and broken * 2 > compared
+    return Line("BALANCE", AGAINST if against else UNKNOWN, f"按这种用途读，余额核对了{compared}步，有{broken}步接不上" + (
+        "。" if against else "；个别交易没有列出或是冲正也会这样，说明不了。"), (column,), numbers={"steps": compared, "broken": broken})
+
+
+def _unfit(region, field, column, profile):
+    """The line for a column the whole check refused by its look. Only what cannot be this use at all speaks against
+    it. A way of writing the rules do not know, such as J and D for the two directions, an empty cell or a single code
+    leaves the program unable to check it: called evidence against, it would end a right answer."""
+    from . import import_assessed, import_proofs, import_queue
+
+    if column in region.decided:
+        return Line("FITS", AGAINST, "这一列已经另有用途。", (column,))
+    if import_assessed.names_other(field, region.headings.get(column, ""), profile):
+        return Line("FITS", AGAINST, "表头的字样写明是别的用途。", (column,))
+    if field == "direction":
+        if import_queue._direction_refusal(region, column, require_pair=False) == import_proofs.DIRECTION_CONFLICT:
+            return Line("BALANCE", UNKNOWN, "有的行写的收付与余额的增减相反；个别交易是冲正也会这样。", (column,))
+    elif import_queue._field_shape(field, column, region, profile) == "misfits":
+        return Line("FITS", AGAINST, "整列的内容与这种用途不合。", (column,))
+    return Line("FITS", UNKNOWN, "有的写法程序认不出，或有空格，或整列只有一种写法，核对不了。", (column,))
 
 
 def use_lines(case_id, region, field, column, profile):
@@ -264,10 +291,17 @@ def use_lines(case_id, region, field, column, profile):
         elif fact.kind in _FITS:
             code, said = _FITS[fact.kind]
             lines.append(Line(code, FOR, said, (column,), numbers=dict(fact.numbers)))
-    if check.reason in _REFUSALS:
+    if check.reason == import_assessed.SHAPE:
+        lines.append(_unfit(region, field, column, profile))
+    elif check.reason == import_assessed.CHAIN_BROKEN:
+        lines.append(_broken(region, field, column))
+    elif check.reason == import_assessed.OTHER_DAY:
+        rows, other = len(region.rows), import_assessed._days_in_numbers(region, column, profile)[0]
+        against = other >= ROWS and other * 2 > rows
+        lines.append(Line("DAYS", AGAINST if against else UNKNOWN, f"{rows}行里有{other}行的交易流水号写着另一天" + (
+            "。" if against else "；个别交易隔日入账也会这样，说明不了。"), (column,), numbers={"rows": rows, "other": other}))
+    elif check.reason in _REFUSALS:
         code, stands, said = _REFUSALS[check.reason]
-        if stands == AGAINST and check.status != "refuted":
-            stands, said = UNKNOWN, said.rstrip("。") + "，但表头写明就是这种用途，两者说不到一起。"
         lines = [line for line in lines if line.code != code]
         lines.append(Line(code, stands, said, (column,)))
     open_ = tuple(int(item.rival[7:]) for item in check.exclusions if not item.excluded)

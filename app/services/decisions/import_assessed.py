@@ -310,6 +310,41 @@ def _ledgers(region, roles):
     return list(ledgers.values())
 
 
+def _written_steps(region, roles, combination):
+    """The (rows, balance entries) of each ledger under `roles`; None in place of the entries where a row has no movement."""
+    from . import import_queue
+
+    for indexes in _ledgers(region, roles):
+        rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
+        entries, carried = [], Decimal(0)
+        for row in rows:
+            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
+            if movement is None:
+                yield rows, None
+                break
+            carried += movement
+            if (written := import_queue._chain_money(row.get(combination.balance))) is not None:
+                entries.append(balance_chain.Entry(written, (carried,)))
+                carried = Decimal(0)
+        else:
+            yield rows, entries
+
+
+def broken_steps(region, field, column):
+    """(steps compared, steps that do not close) of the balance with `column` read as `field`. One payment left out of
+    a statement breaks a step of the right column as well; a column that is something else breaks nearly all."""
+    roles = {**_roles(region), field: column}
+    if (combination := _combination(region, roles)) is None:
+        return 0, 0
+    compared = broken = 0
+    for _rows, entries in _written_steps(region, roles, combination):
+        if entries is None:
+            return 0, 0
+        if len(entries) > 1:
+            compared, broken = compared + len(entries) - 1, broken + len(balance_chain.analyse(entries).breaks)
+    return compared, broken
+
+
 def _chain(region, roles):
     """(steps, closes) of the balance equation under `roles` {field: column}.
 
@@ -322,23 +357,13 @@ def _chain(region, roles):
     To be corrected before any path of this check is opened: a blank balance carries its movement on in the order of
     the file only, which is wrong where the file lists the newest row first (import_balance_proof._segment sums each
     order for itself)."""
-    from . import import_queue
-
     if (combination := _combination(region, roles)) is None:
         return 0, None
-    balance, clock = combination.balance, roles.get("trade_time")
+    clock = roles.get("trade_time")
     steps, orders, unread = 0, set(), False
-    for indexes in _ledgers(region, roles):
-        rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
-        entries, carried = [], Decimal(0)
-        for row in rows:
-            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
-            if movement is None:
-                return 0, None
-            carried += movement
-            if (written := import_queue._chain_money(row.get(balance))) is not None:
-                entries.append(balance_chain.Entry(written, (carried,)))
-                carried = Decimal(0)
+    for rows, entries in _written_steps(region, roles, combination):
+        if entries is None:
+            return 0, None
         if len(entries) < 2:
             continue
         read = balance_chain.analyse(entries)

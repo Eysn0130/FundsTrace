@@ -17,7 +17,7 @@ from test_decisions_queue import make_queue
 from test_decisions_review import Answers, direction_attempt, runtime
 from test_knowledge_lookup import _edition
 from test_knowledge_service import Models
-from test_official_review_tools import agent_review, calls, gate
+from test_official_review_tools import agent_review, calls, gate, hands_in
 from test_product_card_queue import _settled, local, model_paths
 from test_proven_destinations import trace
 from test_trace_review import review
@@ -95,7 +95,8 @@ def _script(provider, case, blind, answer, *, mixed=False, page="投资收益"):
         assert args[-1]["case_id"] == int(case)
         provider.lent = {t.name: t for t in tools}
         second = calls("group_list", {}, "call_2") if mixed else calls("wiki_page", {"ref": page}, "call_2")
-        return agent_review(provider, [calls("knowledge_search", {"query": "预付款"}), second, gate.says(answer)],
+        return agent_review(provider, [calls("knowledge_search", {"query": "预付款"}), second,
+                                       answer if isinstance(answer, bytes) else gate.says(answer)],
                             prompt, *args, **kwargs)
     provider.review_counterparty = decide
 
@@ -128,13 +129,14 @@ VARIANTS = ["normal", *TITLES]
 title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
 
 
-def _check(provider, published=None):
+def _check(provider, published=None, handed=()):
+    """`handed`: the call an import answer is handed in by, after the two reads."""
     variant = published.variant if published else "normal"
     blind, offered = provider.offered
     assert not blind and {"knowledge_search", "wiki_page"} <= set(offered)
     receipt = provider.official_review_receipt
-    assert receipt["native_and_host_proposal_identical"] and receipt["tool_count"] == 2
-    assert [call["tool"] for call in receipt["tool_calls"]] == ["knowledge_search", "wiki_page"]
+    assert receipt["native_and_host_proposal_identical"] and receipt["tool_count"] == 2 + len(handed)
+    assert [call["tool"] for call in receipt["tool_calls"]] == ["knowledge_search", "wiki_page", *handed]
     assert len(provider.turns) == 3
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         provider.lent["knowledge_search"].run({"query": "旧回调"})
@@ -143,7 +145,7 @@ def _check(provider, published=None):
         original, assertion, allowed = TITLES[variant]
         if variant != "unpaid":
             page_content = assertion if allowed else original
-    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"], ("预付款返还应", page_content)):
+    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"][:2], ("预付款返还应", page_content)):
         message = turn["messages"][-1]
         assert message["role"] == "tool" and expected in message["content"] and "仅供定位" in message["content"]
         assert not call["summary"]["cited"]
@@ -165,13 +167,13 @@ def _check(provider, published=None):
                 assert received["title"] == title and original in received["content"]
         if variant != "unpaid":
             assert published.backlink == "pre-payment" if allowed else published.backlink.startswith("review/")
-    print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
+    print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"][:2]],
           "turns", len(provider.turns))
 
 
 def _import(client, runtime, case, page="投资收益"):
     provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .6)}, {})
-    _script(provider, case, "NONE", {"answer": "direction"}, page=page)
+    _script(provider, case, "NONE", hands_in("direction"), page=page)
     runtime(provider)
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 15)
@@ -182,7 +184,7 @@ def _import(client, runtime, case, page="投资收益"):
 def test_import_review(client, make_case, runtime, published):
     case = make_case()
     published(case)
-    _check(_import(client, runtime, case, published.target), published)
+    _check(_import(client, runtime, case, published.target), published, handed=("submit_verdict",))
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
@@ -197,7 +199,7 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     case = make_case()
     request.getfixturevalue("published")(case)
     provider = _import(client, runtime, case)
-    _check(provider)
+    _check(provider, handed=("submit_verdict",))
     search = provider.turns[1]["messages"][-1]["content"]
     assert safe in search and "待核：" in search
     assert all(unsafe not in turn["messages"][-1]["content"] for turn in provider.turns[1:])
@@ -427,7 +429,7 @@ def test_direction_hint_needs_delivery_of_its_own_column(client, make_case, runt
         if not kwargs.get("tools"):
             return {"choice": "direction"}
         requests = [calls(name, target, f"call_{i}") for i, (name, target) in enumerate(reads, 1)]
-        reply = agent_review(p, [*requests, gate.says({"answer": "direction"})], prompt, *args, **kwargs)
+        reply = agent_review(p, [*requests, hands_in("direction")], prompt, *args, **kwargs)
         if source == "wrong_digest":
             p.official_review_receipt["tool_calls"][0]["result_sha256"] = "0" * 64
         return reply

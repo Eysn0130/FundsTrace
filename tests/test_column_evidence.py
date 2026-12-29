@@ -114,3 +114,28 @@ def test_the_hand_in_names_lines_and_has_no_field_for_rivals():
 def test_a_calibration_entry_can_name_every_question_the_lines_belong_to(narrowed, second_book):
     named = import_assessed.question(narrowed, second_book)
     assert told.VERSION in named and calibration._QUESTION.fullmatch(named)
+
+
+def _marks(codes, balances=None):
+    heads = "交易时间,交易金额,标记,账号,对方" + (",余额" if balances else "")
+    rows = [(at + 2, {1: f"2026-01-01 10:0{at}:00", 2: amount, 3: codes[at], 4: "SYN-A", 5: "SYN-B",
+                      **({6: balances[at]} if balances else {})}) for at, amount in enumerate(("100.00", "20.00", "3.00", "4.00"))]
+    return evidence_import.region("t.csv", 1, dict(enumerate(heads.split(","), 1)), rows, decided={
+        1: "txn_time", 2: "amount", 4: "self_account", 5: "counter_name", **({6: "balance"} if balances else {})})
+
+
+@pytest.mark.parametrize("codes,balances,stands", [
+    # Codes the rules do not know, an empty cell or one code alone: nothing speaks against the use, it cannot be checked.
+    (("J", "D", "J", "D"), None, UNKNOWN),
+    (("借", "贷", "", "贷"), None, UNKNOWN),
+    # One step that does not close happens in the right column too: a payment left out, a reversal under its old word.
+    (("贷", "借", "借", "借"), ("1100.00", "1080.00", "1077.00", "1081.00"), UNKNOWN),
+    # Four rows that close leave more than one reading; every step the wrong way is another matter.
+    (("借", "借", "贷", "贷"), ("1100.00", "1120.00", "1117.00", "1113.00"), AGAINST),
+    (("贷", "借", "借", "借"), ("1100.00", "1080.00", "1077.00", "1073.00"), UNKNOWN),
+])
+def test_only_a_balance_that_fails_nearly_everywhere_speaks_against_a_direction(codes, balances, stands):
+    lines = told.use_lines(0, _marks(codes, balances), "direction", 3, None)
+    assert (AGAINST in {line.stands for line in lines}) == (stands == AGAINST)
+    assert [line.stands for line in lines if line.code == "BALANCE"] == [stands] * bool(balances)
+    assert (evidence_lines.refusal(lines, ("HEADING",), ("HEADING",)) == evidence_lines.CONTRADICTED) == (stands == AGAINST)

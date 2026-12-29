@@ -16,14 +16,14 @@ DOMAINS = {
     "import-column": {
         "tools": {"column_profile", "column_cell", "compare_columns", "direction_balance"},
         "rivals": set(),
-        "answers": set(),
+        "answers": {"HEADING"},
     },
     "number-link": {
         "tools": {evidence_number.TOOL, case_database_review.QUERY_TOOL},
         "rivals": set(),
         "answers": set(),
     },
-    "party-account": {"tools": set(), "rivals": set(), "answers": set()},
+    "party-account": {"tools": set(), "rivals": set(), "answers": {"HEADING"}},
     "pair-correspondence": {
         "tools": set(evidence_pair.REVIEW_TOOLS),
         "rivals": set(),

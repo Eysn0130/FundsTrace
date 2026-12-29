@@ -380,7 +380,7 @@ def test_native_pair_reaches_only_post_blind_investigation(subset, client, make_
     from app.services.decisions import import_queue
     from test_automatic_table_import import preview
     from test_decisions_import_queue import NO_DIRECTION, staged
-    from test_official_review_tools import calls
+    from test_official_review_tools import calls, hands_in
     from test_official_review_transport import _reply
 
     # Extra precision, whitespace and the alternative scores cannot be recovered from a Choice.
@@ -389,7 +389,7 @@ def test_native_pair_reaches_only_post_blind_investigation(subset, client, make_
     two = ('{"answers":{"choice":{"choice":"' + ("NONE" if split else "direction") +
            '","confidence":8.2e-1}}, "usage":{"input_tokens":64,"output_tokens":0}}')
     replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
-               gate.says({"answer": "NONE"})]
+               hands_in("NONE")]
     with (gate._model([_reply(one.encode(), mime="application/json")]) as (p, a),
           gate._model([_reply(two.encode(), mime="application/json")]) as (q, b),
           gate._model(replies) as (r, seen)):
@@ -428,14 +428,14 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
     from app.services.decisions import import_queue
     from test_automatic_table_import import preview
     from test_decisions_import_queue import DIRECTION, NO_DIRECTION, by_field, staged
-    from test_official_review_tools import calls
+    from test_official_review_tools import calls, hands_in
 
     first, rule = import_models
     rule["answer"] = by_field({DIRECTION: [("C3", 0.49), ("C3", 0.68)]})
     stub = client.app.state.model_runtime
     stub._host = host.ReviewHost(subset, NODE, PROFILE)
     replies = [gate.says({"choice": "direction"}), calls("column_profile", {"column": 3}),
-               calls("direction_balance", {"column": 3}, "call_2"), gate.says({"answer": "direction"})]
+               calls("direction_balance", {"column": 3}, "call_2"), hands_in("direction")]
     with gate._model(replies) as (port, seen):
         stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
         case = make_case()
