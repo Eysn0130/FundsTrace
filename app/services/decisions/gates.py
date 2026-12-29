@@ -12,7 +12,7 @@ from ..desktop_model_trial import Choice, normalized_confidence
 
 
 FIRST = ("d1-2b", "d3-nano")
-REASONS = frozenset({"first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate"})
+REASONS = frozenset({"first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate", "first_closing"})
 
 
 class Gate(NamedTuple):
@@ -42,11 +42,22 @@ def first_agreement(first: Mapping[str, Choice], *, threshold: float, abstain: C
     return Gate(True, choice, None)
 
 
-def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = ()) -> bool:
+def contested(gate: Gate, closing: Collection[str]) -> Gate:
+    """The gate of an agreement on an answer that settles nothing and ends the question (`closing`), taken back so
+    that the review is asked: a mistake the two share is as sure as a right answer, and nothing after it would show it."""
+    return Gate(False, None, "first_closing") if gate.passed and gate.choice in closing else gate
+
+
+def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = (),
+               always: bool = False) -> bool:
     """Review disagreements and weak agreements, including a weak
-    decision to abstain. Malformed replies stay on the retry path."""
+    decision to abstain. Malformed replies stay on the retry path.
+
+    `always`: a sure decision to abstain is reviewed as well."""
+    if gate.reason == "first_closing":
+        return True
     if gate.reason == "first_abstained":
-        return any(answer.confidence < threshold for answer in first.values())
+        return always or any(answer.confidence < threshold for answer in first.values())
     return gate.reason in {"first_disagree", "confidence_below_gate"}
 
 

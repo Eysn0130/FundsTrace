@@ -289,6 +289,40 @@ def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_
         assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
 
 
+@pytest.mark.parametrize("said, look, admission, outcome", [
+    # A mistake the two judges share, however sure they are: the review finds the direction and it is written.
+    ("NEW", "direction", "auto", None), ("NONE", "direction", "auto", None),
+    ("NEW", "NEW", None, ("undecided", "new_column_suggested")),
+    ("NEW", "NONE", None, ("undecided", "review_abstained")), ("NONE", "NONE", None, ("undecided", "review_abstained"))])
+def test_sure_judges_who_name_no_field_are_always_reviewed(
+        client, make_case, monkeypatch, runtime, said, look, admission, outcome):
+    from app.services import official_review_wire as wire
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+    from test_official_review_tools import agent_review, calls
+
+    class Reviewer(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if not tools:
+                return {"choice": look}
+            answer = {"answer": look, "basis": ["BALANCE" if look == "direction" else "HEADING"], "confidence": 0.97}
+            return agent_review(self, [calls("column_profile", {"column": 3}), calls(wire.SUBMIT, answer, "c9")],
+                                prompt, offers, read, fresh, binding, tools=tools, answer_schema=answer_schema, thinking=thinking)
+
+    runtime(Reviewer({"d1-2b": (said, .99), "d3-nano": (said, .99)}, None))
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False), model, 0.9, 0.95, 300, 0, "0" * 64),))
+    case = make_case()
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    found = [d["admission"] for d in staged(client, case, view).raise_for_status().json()["decisions"]]
+    assert found == ([admission] if admission else [])
+    if outcome:
+        assert attempts(case)["c3"] == outcome
+
+
 @pytest.mark.parametrize("confidences, admission", [((.95,), "auto"), ((.3,), "confirm_required"),
                                                     ((.95, .3), "confirm_required")])
 def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(

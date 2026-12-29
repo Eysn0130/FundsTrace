@@ -1023,13 +1023,17 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                              else (import_columns.answer(provider, asked, active=active), False))
         if settled or isinstance(decision, str):
             return decision
+        # "No standard field" and "can't tell" end the question without a proof: two judges who share that mistake
+        # would leave a readable column unread, and no check of the program would show it. So the review always looks.
+        closing = () if scope.get("second_book") else (import_columns.NEW_COLUMN,)
         if evidence.binding["review"] == "none":
             if scope.get("second_book"):
                 if heading_meaning.HELD_OUT:  # A held-out run without a review model measures nothing.
                     return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
-            if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
-                                abstain=(import_columns.ABSTAIN,)):
+            # Without a review host the first answers are kept as they are, and marked so that they can be asked again.
+            if gates.reviewable(decision.first, gates.contested(decision.gate, closing), threshold=import_columns.THRESHOLD,
+                                abstain=(import_columns.ABSTAIN,), always=True):
                 return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         second_book = bool(scope.get("second_book"))
@@ -1039,9 +1043,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             decision = replace(decision, counts={**decision.counts, "review_asked": 1,
                                                  **({"review_recovered": 1} if named_as["recovered"] else {})})
         else:
+            taken_back = gates.contested(decision.gate, closing)
+            if new_column := taken_back is not decision.gate:
+                decision = replace(decision, gate=taken_back, payload=None)
             decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                           threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                          measured=review_measured, active=active)
+                                          measured=review_measured, active=active, always=True)
         if not active():
             return "stale"
         # Even an independent match is only a proposal. If we have no
@@ -1149,6 +1156,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     return "stale"
                 elif stands:
                     # Checked whole, under a unit whose review votes were measured.
+                    pass
+                elif new_column and result.answer == import_columns.NEW_COLUMN:
+                    # Judges and review say the same: the column is kept as an extra one, which settles no field.
                     pass
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
