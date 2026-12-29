@@ -13347,7 +13347,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
-        "bank": book.get("bank"), "subject": bool(book.get("subject")),
+        "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text),
+        "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"),
         "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
                                           for item in candidates.get(field, ()) if "index" in item),
@@ -18773,6 +18774,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
                                  "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["bank"],
                                  "subject": owed_tables.subject_column(region_header),
+                                 "money": owed_tables.names_money((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["money"],
+                                 "shop": owed_tables.shop_column(region_header), "exported": owed_tables.bank_columns(region_header),
                                  "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
                                  "side": owed_tables.side_column(region_header, {
                                      item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
@@ -18788,6 +18791,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 sign_options = ({"off": sign_off,
                                  "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
                                  "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds,
+                                          "shop": _text(row[sign_book["shop"]]) if sign_book["shop"] is not None and sign_book["shop"] < len(row) else "",
                                           "subject": sign_book["subject"] is not None and sign_book["subject"] < len(row) and owed_tables.own_subject(
                                               _text(row[sign_book["subject"]])), "side": sign_book["side"] and (
                                      owed_tables.side(marked := _text(row[sign_book["side"][0]]) if sign_book["side"][0] < len(row) else ""),
@@ -19509,12 +19513,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if (disposition == "accepted" and table_amount_sign.QUESTION not in details
+                    and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
+                details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
-                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}
-                    and len(open_debts[debt_table := (sheet["path"], *document["header_rows"][-1:])]) < 50):
-                debt = table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
+                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}):
+                debt_table = sheet["path"], *document["header_rows"][-1:]
+                debt = "" if len(open_debts[debt_table]) >= 50 else table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
             if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
                 # One question for the part whose account nobody can tell, put at its first row (F89).
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
@@ -19756,7 +19763,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}, "postings": postings or {}, "prints": prints or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
-                              or overrides.get("unread") or overrides.get("again")):
+                              or overrides.get("unread") or overrides.get("again") or overrides.get("asked_by")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()
@@ -19885,7 +19892,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                     if not isinstance(value, tuple)}}})
     for asking in open_debts.values():
         # Once a table, at a row no note withheld.
-        if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
+        if found := next(((record, debt) for record, debt in asking if debt and record["disposition"] == "accepted"), None):
+            for record, _ in asking:
+                if record is not found[0] and record["disposition"] == "accepted":
+                    details = {**record["details"], table_amount_sign.DIRECTION_ASKED_BY: str(found[0]["source_row"])}
+                    record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:

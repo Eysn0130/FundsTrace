@@ -105,13 +105,17 @@ def test_a_ledger_between_two_companies_books_nothing(client, make_case, title):
 
 
 @pytest.mark.parametrize("columns", [["日期", "摘要", "发生额"], ["日期", "摘要", "借方发生额", "贷方发生额", "余额"]])
-def test_such_a_ledger_waits_without_a_balance_and_with_two_columns(client, make_case, columns):
+def test_such_a_ledger_without_a_balance_and_with_two_columns(client, make_case, columns):
     rows = _rows(PLAIN, signed=len(columns) == 3, balance=len(columns) > 3)
     if len(columns) > 3:
         rows = [[day, word, amount if Decimal(money) < 0 else "", "" if Decimal(money) < 0 else amount, balance]
                 for (day, word, amount, balance), (_, money) in zip(rows, PLAIN)]
-    ways, waits, *_ = _read(client, make_case, [["往来对账单"], [f"账号：{OWN}"]], columns, rows)
-    assert ways == {} and len(waits) == len(PLAIN)
+    ways, waits, _, records, _ = _read(client, make_case, [["往来对账单"], [f"账号：{OWN}"]], columns, rows)
+    if len(columns) == 3:
+        assert ways == {} and len(waits) == len(PLAIN)
+    else:   # What the original writes as 借 or 贷 counts as written, with one question.
+        assert waits == [] and ways == _truth(PLAIN)
+        assert sum(table_amount_sign.QUESTION in item["details"] for item in records.values()) == 1
 
 
 @pytest.mark.parametrize("heading,word", [("方向", "借"), ("借贷标志", "借")])
@@ -243,7 +247,7 @@ def _split(moves, received="借方", headings=SIDES, extra=(), **options):
     ("银行存款日记账", "借方", {"extra": ("借",)}),
     ("银行存款日记账", "借方", {"balance": False}),
     ("科目：1002 银行存款", "借方", {"balance": False}),
-    ("明细账", "借方", {}), ("日记账", "借方", {}), ("", "借方", {}), ("", "借方", {"newest": True}),
+    ("日记账", "借方", {}), ("银行日记账", "借方", {}), ("基本存款账户", "借方", {}),
     ("分户账", "贷方", {}), ("对公账户明细账", "贷方", {}), ("中国银行存款明细账", "贷方", {}), ("银行存款对账单", "贷方", {"newest": True}),
     ("明细账", "贷方", {}), ("银行存款日记账", "贷方", {}), ("", "贷方", {}),
     ("分户账", "贷方", {"balance": False}), ("中国银行存款明细账", "贷方", {"balance": False}), ("银行存款对账单", "贷方", {"balance": False}),
@@ -265,39 +269,164 @@ def test_a_book_of_one_row_goes_by_its_title(client, make_case):
     assert waits == [] and ways == _truth(PLAIN[:1])
 
 
-@pytest.mark.parametrize("title", ["明细账", "日记账"])
-def test_a_book_that_does_not_say_whose_it_is_asks_once(client, database, make_case, title):
-    ways, waits, questions, records, case = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, balance=False))
-    assert ways == {} and len(waits) == len(PLAIN)
-    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.BOOK])
-    settle(client, database, int(case), "in", row=4)
+def _counted_with_one_question(ways, waits, records, truth, reason):
+    """Every row counts as the bank writes it, and the first asks for all."""
+    assert waits == [] and ways == {amount: "in" if way == "out" else "out" for amount, way in truth.items()}
+    asked = [json.loads(question) for item in records.values() if (question := item["details"].get(table_amount_sign.QUESTION))]
+    assert [item["reason"] for item in asked] == [owed_tables.COUNTED[reason]]
+    _names_the_row_that_asks(records)
+
+
+def _names_the_row_that_asks(records):
+    """Every other row that counts names the one whose answer it hangs on (read by the confirmed totals)."""
+    [asks] = [row for row, item in records.items() if table_amount_sign.QUESTION in item["details"] and item["disposition"] != "unresolved"]
+    others = [item["details"] for row, item in records.items() if row != asks and item["disposition"] != "unresolved" and "direction_basis" in item["details"]]
+    assert others and {details.get(table_amount_sign.DIRECTION_ASKED_BY) for details in others} == {str(asks)}
+    assert table_amount_sign.DIRECTION_ASKED_BY not in records[asks]["details"]
+
+
+def _booked(client, case):
     from test_signed_amount_direction import _observations
-    assert {item["amount"]: "in" if item["payee_account"] == OWN else "out" for item in _observations(client, case)
-            if item.get("source_ledger") is None} == _truth(PLAIN)
+    return {item["amount"]: "in" if item["payee_account"] == OWN else "out" for item in _observations(client, case)
+            if item.get("source_ledger") is None}
 
 
-@pytest.mark.parametrize("title,options", [("中国银行账户明细", {}), ("", {"extra": ("借",)})])
+@pytest.mark.parametrize("title", ["明细账", "日记账", ""])
+def test_a_book_that_does_not_say_whose_it_is_counts_and_asks_once(client, database, make_case, title):
+    ways, waits, _, records, case = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, balance=False))
+    _counted_with_one_question(ways, waits, records, _truth(PLAIN), owed_tables.WAITS[owed_tables.BOOK])
+    settle(client, database, int(case), "in", row=4)
+    assert _booked(client, case) == _truth(PLAIN)
+    settle(client, database, int(case), None, row=4)
+    assert _booked(client, case) == ways
+
+
+@pytest.mark.parametrize("title,options", [("中国银行账户明细", {}), ("", {"extra": ("借",)}), ("", {}), ("", {"newest": True}), ("明细账", {})])
 def test_sides_against_the_balance_never_count_in_silence(client, make_case, title, options):
-    ways, waits, questions, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, **options))
-    assert ways == {}
-    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.BOOK])
+    ways, waits, _, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, **options))
+    _counted_with_one_question(ways, waits, records, _truth(PLAIN), owed_tables.WAITS[owed_tables.BOOK])
 
 
 def test_sides_half_against_the_balance_ask(client, make_case):
     headers, rows = _split(PLAIN)
-    for row in rows[5:]:
+    for row in rows[:6]:
         row[2], row[3] = row[3], row[2]
-    ways, waits, *_ = _read(client, make_case, [["银行存款日记账"], [f"账号：{OWN}"]], headers, rows)
-    assert ways == {} and len(waits) == len(PLAIN)
+    _, waits, _, records, _ = _read(client, make_case, [["银行存款日记账"], [f"账号：{OWN}"]], headers, rows)
+    # Columns whose balances deny each other wait by an older rule; the rest count with a question.
+    assert len(waits) < len(PLAIN)
+    assert any(table_amount_sign.QUESTION in item["details"] for row, item in records.items() if row not in waits)
+
+
+def test_a_flag_against_its_balances_names_the_row_that_asks(client, make_case):
+    """As written, with one question for the book, as before (Atlas, 2026-12-24)."""
+    rows = [[row[0], row[1], "借" if Decimal(money) > 0 else "贷", *row[2:]] for (_, money), row in zip(PLAIN, _rows(PLAIN))]
+    ways, waits, _, records, _ = _read(client, make_case, [[""], [f"账号：{OWN}"]], ["日期", "摘要", "借贷标志", "金额", "余额"], rows)
+    assert waits == [] and ways == {amount: "in" if way == "out" else "out" for amount, way in _truth(PLAIN).items()}
+    _names_the_row_that_asks(records)
+
+
+def test_a_loan_named_in_the_title_names_the_row_that_asks(client, make_case):
+    *_, records, _ = _read(client, make_case, [["贷款账户明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"], _rows(PLAIN, start="90000.00"))
+    _names_the_row_that_asks(records)
+
+
+NO_SIGN = owed_tables.COUNTED[owed_tables.WAITS["held"]]
+
+
+def _says_money(records):
+    return sum(NO_SIGN in item["details"].get(table_amount_sign.QUESTION, "") for item in records.values()) == 0
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("title", ["购物通账单", "随借随还", ""])
+def test_a_debt_under_a_name_nobody_listed_is_never_silent(client, database, make_case, title, signed):
+    """No list of debts is whole: without a sign of money held, the table counts and asks once; one answer turns it."""
+    moves = [("合成贸易" + "甲乙丙丁戊"[number % 5], money) for number, (_, money) in enumerate(PLAIN)]
+    ways, waits, _, records, case = _read(client, make_case, [[title], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
+                                          _rows(moves, DEBT, "90000.00", signed))
+    assert len(waits) <= 1 and not _says_money(records)
+    asks = next(row for row, item in records.items() if NO_SIGN in item["details"].get(table_amount_sign.QUESTION, ""))
+    _names_the_row_that_asks(records)
+    truth = _truth(moves)
+    assert all(ways[amount] != truth[amount] for amount in ways)
+    settle(client, database, int(case), "in" if Decimal(moves[asks - 4][1]) > 0 else "out", row=asks)
+    booked = _booked(client, case)
+    assert booked.items() <= truth.items() and len(booked) >= len(truth) - 1
+
+
+@pytest.mark.parametrize("titles,headers,words", [
+    ([["活期存款账户"], [f"账号：{OWN}"]], None, None),
+    ([["中国银行账户明细"], ["户名：合成贸易有限公司"], [f"账号：{OWN}"]], None, None),
+    ([["明细"], [f"账号：{OWN}"]], None, True),
+    ([["明细"]], ["日期", "摘要", "本方账号", "对方账号", "金额", "余额"], None),
+])
+def test_a_sign_of_money_held_leaves_nothing_to_ask(client, make_case, titles, headers, words):
+    rows = _rows([({2: "存款利息", 5: "工资"}.get(number, word) if words else word, money) for number, (word, money) in enumerate(PLAIN)])
+    if headers:
+        rows = [[*row[:2], OWN, f"95588012345678901{number:02d}", *row[2:]] for number, row in enumerate(rows)]
+    ways, waits, _, records, _ = _read(client, make_case, titles, headers or ["日期", "摘要", "金额", "余额"], rows)
+    assert _says_money(records) and len(waits) <= 1 and ways.items() <= _truth(PLAIN).items()
+
+
+@pytest.mark.parametrize("title", ["银行日记账", "存款日记账"])
+def test_a_cash_book_with_one_amount_and_a_mark(client, make_case, title):
+    rows = [[row[0], row[1], "借" if Decimal(money) > 0 else "贷", *row[2:]] for (_, money), row in zip(PLAIN, _rows(PLAIN))]
+    ways, waits, *_ = _read(client, make_case, [[title], [f"账号：{OWN}"]], ["日期", "摘要", "借贷", "金额", "余额"], rows)
+    assert waits == [] and ways == _truth(PLAIN)
+
+
+FLAGS = [("出", "入"), ("付", "收"), ("支出", "收入")]
+
+
+@pytest.mark.parametrize("words", FLAGS)
+@pytest.mark.parametrize("kind", [HELD, DEBT, "out of order"])
+def test_words_of_the_holders_side_neither_turn_nor_wait(client, make_case, words, kind):
+    """收付标志 says what the holder paid: a card's balance rises on 出, and that is right."""
+    rows = [[row[0], row[1], words[Decimal(money) > 0], *row[2:]]
+            for (_, money), row in zip(PLAIN, _rows(PLAIN, DEBT if kind == DEBT else HELD, "90000.00"))]
+    if kind == "out of order":
+        rows[3], rows[5] = rows[5], rows[3]
+    ways, waits, *_ = _read(client, make_case, [[""], [f"账号：{OWN}"]], ["日期", "摘要", "收付标志", "金额", "余额"], rows)
+    assert waits == [] and ways == _truth(PLAIN)
+
+
+@pytest.mark.parametrize("title,headers,asks", [
+    ("", ["日期", "摘要", "借贷标志", "金额"], True), ("账户明细", ["日期", "摘要", "借贷标志", "金额"], False),
+    ("", ["交易时间", "对方户名", "借贷标志", "金额"], False), ("", ["日期", "交易流水号", "借贷标志", "金额"], True), ("", ["日期", "柜员", "借贷标志", "金额"], False), ("", ["日期", "摘要", "收付标志", "金额"], False)])
+def test_a_flag_without_a_balance_or_a_title_asks_once(client, make_case, title, headers, asks):
+    words = ("付", "收") if "收付标志" in headers else ("借", "贷")
+    rows = [[row[0], row[1], words[Decimal(money) > 0], row[2]] for (_, money), row in zip(PLAIN, _rows(PLAIN))]
+    ways, waits, _, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], headers, rows)
+    assert waits == [] and ways == _truth(PLAIN)
+    assert sum(owed_tables.COUNTED[owed_tables.WAITS[owed_tables.BOOK]] in item["details"].get(table_amount_sign.QUESTION, "")
+               for item in records.values()) == asks
+
+
+@pytest.mark.parametrize("kind", [HELD, DEBT])
+def test_shops_alone_whose_balance_mostly_rises_ask(client, make_case, kind):
+    moves = [(f"合成超市{number}", money) if word == "消费" else (word, money) for number, (word, money) in enumerate(CARD)]
+    ways, waits, *_ = _read(client, make_case, [["交易明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"], _rows(moves, kind, "5000.00"))
+    if kind == DEBT:
+        assert ways == {} and len(waits) == len(moves)
+    else:
+        assert ways.items() <= _truth(moves).items() and len(waits) <= 1
 
 
 def test_two_kinds_of_ledger_in_one_file(client, make_case):
+    from io import BytesIO
+
+    from openpyxl import Workbook
     headers, own = _split(PLAIN)
     bank_moves = [(word, f"{Decimal(money) * 3 + (1 if Decimal(money) > 0 else -1)}") for word, money in PLAIN]
     _, bank = _split(bank_moves, "贷方")
-    ways, waits, *_ = _read(client, make_case, [["银行存款日记账"], [f"账号：{OWN}"]], headers,
-                            [*own, [""] * 5, ["对公账户明细账", *[""] * 4], [f"账号：{OWN}", *[""] * 4], headers, *bank])
-    assert waits == [] and ways == {**_truth(PLAIN), **_truth(bank_moves)}
+    book, stream = Workbook(), BytesIO()
+    for sheet, title, rows in ((book.active, "银行存款日记账", own), (book.create_sheet("二"), "对公账户明细账", bank)):
+        for row in [[title], [f"账号：{OWN}"], headers, *rows]:
+            sheet.append(row)
+    book.save(stream)
+    case = make_case("two ledgers")
+    _import(client, case, "t.xlsx", stream.getvalue())
+    assert _booked(client, case) == {**_truth(PLAIN), **_truth(bank_moves)}
 
 
 def test_columns_that_say_themselves_which_is_received_stay(client, make_case):
