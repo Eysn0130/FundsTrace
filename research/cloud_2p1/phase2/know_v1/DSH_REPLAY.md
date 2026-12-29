@@ -222,3 +222,9 @@ Use the two linked reference JSONs as `REF_AB`, `REF_BA` and the unchanged regis
 ```sh
 python -B -m research.cloud_2p1.phase2.know_v1.peer_reference "$REF_AB" "$REF_BA" "$AB" "$BA"
 ```
+
+## Right and wrong physical columns
+
+Run `python -B -m research.cloud_2p1.phase2.know_v1.physical_tools` for the public [column probe](physical_tools.json). The initial sample covers three of sixteen data rows. The two candidate columns agree until physical row 17. One case reverses their positions, then a third makes every cell identical. Both complete currency histories are recomputed independently with exact decimal balances. The proof selects only the column consistent with all movements in the first two cases and retains both candidates in the third.
+
+The actual application preview, queue, scoped review wrappers and evidence readers return distinct findings for each requested column, including the identical control. The comparison reports the right difference count and row. The tail read cites the requested header and original cell. A retired read fails. Distinct hashes establish neither financial correctness nor that a model consumed a result. This is a direct tool exercise with zero model calls, imports or adoptions.
