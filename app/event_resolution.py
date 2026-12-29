@@ -264,7 +264,8 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
-    again under the identities it has just read.
+    again under the identities it has just read, or a start
+    (``mirror_pairs.derive``), which changes no record.
     """
     from . import (account_identity, account_keys, case_derivation, case_reversals, counterparty_copies, mirror_cards, mirror_pairs,
                    same_side_pairs)

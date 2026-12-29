@@ -201,6 +201,10 @@ describe('FundsPanel host isolation', () => {
     expect(within(facts as HTMLElement).queryByText('待重新核对')).toBeNull();
     expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
     view.unmount();
+    const dated = render(<FundsPanel host={host(session('1', 'dated', 0, { stats: async () => ({ ...dense, tmin: '2026-01-01 00:00:00' }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(within(dated.container.querySelector('.case-facts') as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 – 2026-01-28 10:55:00');
+    dated.unmount();
     const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [], unjudged_files: 2 }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
@@ -307,6 +311,40 @@ describe('FundsPanel host isolation', () => {
     expect(row.querySelector('.flow-arrow')?.textContent).toBe('—');
     fireEvent.click(button);
     expect(within(await screen.findByRole('dialog', { name: '流水核对' })).getByText(/方向未提供 · 本方 SYN-OWN/)).toBeTruthy();
+  });
+
+  it('names every listed row that is not counted on its own, so that the counts add up to the list', async () => {
+    const funds = (folded?: number) => ({ policy: 'evidence-bounded-funds-v1', status: 'bounded', observation_count: 5523, confirmed_event_count: 0,
+      unresolved_observation_count: 5523, ...(folded ? { folded_observation_count: folded } : {}), count: { lower: 0, upper: 5475 }, totals: [] });
+    const aside = (paired_count: number, zero_count = 0, unknown_effect_count = 0) => ({ count: paired_count + zero_count + unknown_effect_count, paired_count, zero_count, unknown_effect_count });
+    const small = async (scope: string, values: object) => {
+      const view = render(<FundsPanel host={host(session('1', scope, 0, { stats: async () => ({ ...stats('1'), flows: 5475, ...values }) as CaseStats }).value)} />);
+      await screen.findByText(/^来源记录/);
+      const text = view.container.querySelector('.case-facts small')!.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await small('paired', { funds: funds(48), source_ledger: aside(50) })).toBe('来源记录 5,523 条 · 对侧 48 条 · 已匹配抵销 50 条');
+    expect(await small('all-kinds', { funds: funds(48), source_ledger: aside(50, 3, 1) })).toBe('来源记录 5,523 条 · 对侧 48 条 · 已匹配抵销 50 条 · 零额 3 条 · 资金影响未确定 1 条');
+    expect(await small('none', { funds: funds(), source_ledger: aside(0) })).toBe('来源记录 5,523 条');
+    expect(await small('older-service', { funds: funds() })).toBe('来源记录 5,523 条');
+  });
+
+  it('marks the second side of a payment in the list and in its details, and no other row', async () => {
+    const row = (id: string, values: Partial<Flow>) => ({ ...flow('1', id), id, ...values });
+    const items = [row('KEPT', { mirror_role: 'kept', mirror_peer_id: '2' }), row('SECOND', { mirror_role: 'folded', mirror_peer_id: '1' }),
+      row('GROUP', { mirror_role: 'folded', mirror_peer_id: null }), row('SAME-SIDE', { same_side_role: 'folded', same_side_kept_id: '1' }), row('PLAIN', {})];
+    const view = render(<FundsPanel host={host(session('1', 'second-side', 0, { flows: async () => ({ ...page('1'), items, total: 5 }) }).value)} />);
+    const note = (id: string) => screen.getByRole('button', { name: `核对流水 ${id}` }).closest('tr')!.querySelector('.ledger-source')!.textContent;
+    await screen.findByRole('button', { name: '核对流水 KEPT' });
+    expect(screen.getByRole('columnheader', { name: '来源记账' })).toBeTruthy();
+    expect(['KEPT', 'SECOND', 'GROUP', 'SAME-SIDE', 'PLAIN'].map(note)).toEqual(['', '对侧账本记录，与另一行为同一笔', '与对侧账本的几笔整组对应', '与另一行为同一笔', '']);
+    fireEvent.click(screen.getByRole('button', { name: '核对流水 SECOND' }));
+    expect(within(await screen.findByRole('dialog', { name: '流水核对' })).getByText('对侧账本记录，与另一行为同一笔')).toBeTruthy();
+    view.unmount();
+    render(<FundsPanel host={host(session('1', 'no-second-side', 0).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(screen.queryByRole('columnheader', { name: '来源记账' })).toBeNull();
   });
 
   it.each(['confirmed_event', 'observation'] as const)('keeps the null balance description accurate for %s', async granularity => {

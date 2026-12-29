@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
-import { formatMoney, displayTime, displayTradeTime } from '../lib/format';
+import { formatMoney, displayTime, displayTimeBound, displayTradeTime } from '../lib/format';
 import { certainPart, comparing, nextLook, OpenPart } from '../lib/certainty';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
@@ -225,7 +225,11 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
   const unread = unreadText(cover?.unread_files, cover?.unread_sheets);
-  const ledgerNotes = !!page?.items.some(row => row.source_ledger);
+  // What the list holds beside the payments counted, so that its number follows from theirs.
+  const aside = stats?.source_ledger;
+  const listedAside = ([['已匹配抵销', aside?.paired_count], ['零额', aside?.zero_count], ['资金影响未确定', aside?.unknown_effect_count]] as const)
+    .map(([label, value]) => value ? ` · ${label} ${count(value)} 条` : '').join('');
+  const ledgerNotes = !!page?.items.some(bookNote);
   if (page?.cnt != null) ranged.current = true;
   const appliedRange = rangeOf(filters);
   const edited = filters.account !== accountDraft.trim() || filters.kw !== keywordDraft.trim()
@@ -289,7 +293,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
         <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(certain?.cnt ?? stats.flows)} 笔` : '—'}</strong>
           {stats?.flows != null && <OpenPart certainty={stats.certainty} amounts={false} />}
-          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
+          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}{listedAside}</small>}</div>
         <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
@@ -300,7 +304,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
             币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
-        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
+        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
       </section>
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}
@@ -350,7 +354,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               <td className="extra-column">{row.channel}</td>
               <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
               <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
-              {ledgerNotes && <td className="ledger-source" title={sourceLedgerText(row)}>{sourceLedgerText(row)}</td>}
+              {ledgerNotes && <td className="ledger-source" title={bookNote(row)}>{bookNote(row)}</td>}
               <td className="align-right money-cell mono">{row.undecided && <span className="undecided-dot" role="img" aria-label="待认定" title="待认定" />}<span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
               <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
@@ -393,7 +397,7 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {field('来源收款标识', row.raw_payee_account || row.payee_account, true)}
     </dl>
     <dl className="flow-details" aria-label="流水与批次">
-      {row.source_ledger && <div className="ledger-context"><dt>来源记账</dt><dd>{sourceLedgerText(row)}</dd></div>}
+      {bookNote(row) && <div className="ledger-context"><dt>来源记账</dt><dd>{bookNote(row)}</dd></div>}
       {field('摘要', row.summary)}
       {field('渠道', row.channel)}
       {field('所属案件', caseName)}
@@ -402,6 +406,13 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {field('批次 ID', row.batch_id, true)}
     </dl>
   </div>;
+}
+
+/** Why a listed row is not counted on its own: the second side of a payment (worded as in static/app.js), or a source
+ *  posting without a counted amount. */
+function bookNote(row: Flow) {
+  if (row.mirror_role === 'folded') return row.mirror_peer_id ? '对侧账本记录，与另一行为同一笔' : '与对侧账本的几笔整组对应';
+  return row.same_side_role === 'folded' ? '与另一行为同一笔' : sourceLedgerText(row);
 }
 
 function sourceLedgerText(row: Flow) {

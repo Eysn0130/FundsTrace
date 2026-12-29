@@ -721,7 +721,7 @@ def _table(kind, table):
             + (_TABLE_LEFT.format(left) if left else "") + "\n")
 
 
-def review_packet(kind, heading, fact, order="forward", *, facts=(), table=None):
+def review_packet(kind, heading, fact, order="forward", *, facts=(), table=None, card=""):
     """(text, question, options) of one place for the review model's answer: the first models' question word for
     word (`packet`), under the kind's procedure where it has one, after the place's table (`table`, see `_table`)
     and, where the kind has it so (`Kind.look_text`), what the review's own tools returned when it looked
@@ -731,7 +731,8 @@ def review_packet(kind, heading, fact, order="forward", *, facts=(), table=None)
 
     A measurement of the other form asks with `kind._replace(look_text=...)`: another question by its version.
 
-    The program adds nothing of its own: no count of matches in other books and nobody's conclusion. The look's
+    `card` is the program's comparisons for and against the allowing meaning as their fixed lines
+    (`evidence_lines`), the same bytes the look was shown; the program adds nothing else of its own, and nobody's conclusion. The look's
     tool results are shown as the tools gave them and may hold counts and the import's reading of a column."""
     found = packet(kind, heading, fact, order)
     if found is None or shown_text.names(" ".join(str(heading or "").split()), (OPEN, _OPEN)):
@@ -739,7 +740,7 @@ def review_packet(kind, heading, fact, order="forward", *, facts=(), table=None)
     material, question, options = found
     procedure = "" if kind.procedure is None else procedures.block(kind.procedure).strip("\n") + "\n"
     front = _facts(kind, facts)[0] if kind.look_text else ""
-    return procedure + _table(kind, table) + front + material, question, {**options, OPEN: _OPEN}
+    return procedure + _table(kind, table) + card + front + material, question, {**options, OPEN: _OPEN}
 
 
 class Look(NamedTuple):
@@ -758,14 +759,16 @@ def _place(kind, heading, fact):
 
 
 def look(provider, kind, heading, fact, decision, tools, schemas, binding, active, *, context="", witness=None,
-         trace=None, table=None):
+         trace=None, table=None, card="", verdict=None):
     """The review model investigates one place with the domain's tools, on the narrow question and under the
     kind's procedure: `Look`. None for a heading that is not asked about.
 
     `decision` carries the first answers the domain formed (`formed`), so the investigation matches no exchange
     of the first models and shows none of their answers. `tools`, `schemas`, `binding`, `witness` and `trace` are
     the domain's, as for every investigation (`investigate.agent`); `context` says what the tools reach, and
-    `table` is the place's table (`_table`), which the program shows ahead of it. The domain builds its tools so
+    `table` is the place's table (`_table`), which the program shows ahead of it. `card` is the program's
+    comparisons as fixed lines and `verdict` what the look's hand-in may cite of them (`evidence_lines.spec`): the
+    domain then checks what it rests on. The domain builds its tools so
     that no result writes one of this question's options (`_review_options`): a result that does is left out
     when the review answers.
 
@@ -808,10 +811,10 @@ def look(provider, kind, heading, fact, decision, tools, schemas, binding, activ
             trace(event, **fields)
 
     shown = _table(kind, table)
-    context = shown + (context if not context or context.endswith("\n") else context + "\n")
+    context = shown + card + (context if not context or context.endswith("\n") else context + "\n")
     result = investigate.agent(provider, decision, material, question, {**options, OPEN: _OPEN}, tools, schemas,
                                binding, active, supplement=context + procedure, witness=witness, abstain=(OPEN,),
-                               trace=told)
+                               trace=told, **({} if verdict is None else {"verdict": verdict}))
     if result.answer is not None and result.answer != kind.yes and result.unread:
         result = investigate.left_unread(result)
     answer = result.answer if result.answer in options or result.answer == OPEN else None
@@ -839,6 +842,9 @@ class Reviewed(NamedTuple):
     shown: int = 0
     received: int = 0
     table: bool = False
+    # Why the program let no answer stand on its own comparisons (`evidence_lines.refusal`): a line against the
+    # allowing meaning, or a look that did not rest on what speaks for it. The answers are then not asked.
+    refused: str | None = None
 
     def both_orders(self, kind):
         """Whether both answers name the allowing meaning: a measure, not a yes. Asked once, the model leans to
@@ -850,7 +856,7 @@ class Reviewed(NamedTuple):
 REVIEW_EXCHANGES = len(ORDERS)
 
 
-def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=False, table=None):
+def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=False, table=None, card=""):
     """Part two of a review: the review model answers the narrow question about one place in both option orders
     (`REVIEW_EXCHANGES` turns through the review host), with the place's table in front and, where the kind has
     it so, what its look returned: `Reviewed`.
@@ -881,7 +887,7 @@ def ask_review(provider, kind, heading, fact, active, *, looked=None, measure=Fa
         return Reviewed(None, None, review.UNAVAILABLE, **seen) if active() else None
     answers = []
     for order in ORDERS:
-        asked = review_packet(kind, heading, fact, order, facts=() if looked is None else looked.facts, table=table)
+        asked = review_packet(kind, heading, fact, order, facts=() if looked is None else looked.facts, table=table, card=card)
         if asked is None or not active():
             return None
         try:
@@ -918,6 +924,8 @@ def review_gate(kind, reviewed, *, measured, cited):
     result of the question's own tools, nor answers that did not have the place's table in front."""
     if not isinstance(reviewed, Reviewed):
         raise ValueError("the review of a place")
+    if reviewed.refused is not None:
+        return gates.Gate(False, None, reviewed.refused)
     if reviewed.failure is not None:
         return gates.Gate(False, None, reviewed.failure)
     if reviewed.looked and reviewed.look is None:

@@ -247,6 +247,13 @@ describe('AccountWorkspace', () => {
     expect((screen.getByLabelText('身份证号') as HTMLInputElement).value).toBe('00000020000101000X');
   });
 
+  it('states the first and last time by the day alone where no clock is known', async () => {
+    const h = fixture(); h.api.profile = async () => profile(accountA, '1', { tmin: '2026-01-01 00:00:00', tmax: '2026-01-20 12:30:00' });
+    render(<AccountWorkspace {...h.props} />); await ready();
+    expect(within(details()).getByText('最早交易时间').nextElementSibling?.textContent).toBe('2026-01-01');
+    expect(within(details()).getByText('最晚交易时间').nextElementSibling?.textContent).toBe('2026-01-20 12:30:00');
+  });
+
   it('saves identity input as a string and requires explicit confirmation to clear the saved identity', async () => {
     const h = fixture(); let idNo = '';
     h.api.profile = async () => profile(accountA, '1', { id_no: idNo });

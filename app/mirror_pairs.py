@@ -60,7 +60,6 @@ from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
-from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 from itertools import accumulate
@@ -69,6 +68,7 @@ import re
 import unicodedata
 
 from . import counterparty, db, foreground, mirror_relations, time_precision
+from .lazy_value import lazy_value
 from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
@@ -128,12 +128,25 @@ from .table_import import _ISO_CURRENCIES
 # v69: a pair only its day joins stands where no other row of the amount that may be either half is left over within
 # PENDING_DAYS (proved, without_lone); it waits otherwise, and no later rule takes it up. v68 belongs to another change.
 # v70: v69 joined with the comparison of whole books (PR 872, 878, 884); no rule of its own.
-# v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
-# (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
+# v70, beside that: a card the account table gives to one account without a book here is the card of the only book that prints it, where the
+# very row of the match prints it (mirror_cards._Step._printed_here).
+# v71: a row that names a book by its account, or by a card that book alone prints, is one transfer with the only row of the
+# book it can be, where the book's balances prove that it lacks none and nothing shows that it holds transfers in sums
+# (mirror_sums), whatever number that row writes, or none (mirror_named).
+# v72: v70 and v71 of two changes joined; no rule of its own.
+# v73: a row no import posted stands at the time its cell writes, read as an import reads it (table_import._time): one that
+# writes 2026年3月2日10:00:00 stood on the 21st beside the pairs it could compete with.
+# v74: v72 and v73 of two changes joined; no rule of its own.
+# v75: v74 joined with a change of its own number v73: that nobody knows the holder of the only book that prints a card is no
+# contradiction to the account table's holder; a name the row writes must then be the table's (mirror_cards._Step._printed_here).
+# v76: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
+# (mirror_unequal); before, both counted without a word.
 # v77: a pair of that kind that waits behind another open question is noted (mirror_waiting), marked and open with it.
 # v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
-# v79: the two joined; no rule of its own.
-POLICY = "ledger-mirror-pairs-v79"
+# v79: v76 of the joined changes together with v77 and v78; no rule of its own.
+# v81: the same rules in train 4, whose trials also bore v80.
+# v82: with a currency that no original states read as the other party's book, or the user, states it (assumed_currency).
+POLICY = "ledger-mirror-pairs-v82"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4875,15 +4888,15 @@ class _Classes:
         self.order = {}
         self.stable(set(self.kept) | set(self.kept.values()))
 
-    @cached_property
+    @lazy_value
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
 
-    @cached_property
+    @lazy_value
     def one_book(self):
         return mirror_relations.one_book(self.case_id)
 
-    @cached_property
+    @lazy_value
     def _list_sizes(self):
         return {row["self_account"]: row["n"] for row in db.q_raw(
             f"""select self_account,count(*) n from {db.case_flows(self.case_id)}
@@ -4902,29 +4915,29 @@ class _Classes:
             return {**row, "self_account": one["book"], "raw_self_account": one["raw_self_account"], "balance": one["balance"]}
         return [(under(payer), under(payee)) for payer, payee in pairs]
 
-    @cached_property
+    @lazy_value
     def owed(self):
         from . import balance_chain
         return balance_chain.owed_ledgers(self.case_id, account_claims=self.ledger_claims[1], same_side=self.kept)
 
-    @cached_property
+    @lazy_value
     def reversals(self):
         return _reversals(self.case_id)
 
-    @cached_property
+    @lazy_value
     def pending_rows(self):
         # One rebuild can reopen disputed pairs. Only the candidate records
         # are fixed; each pass selects its own rows and recomputes their order.
         return self.distinct(_pending_candidates(self.case_id, set(), self), _pending_key)
 
-    @cached_property
+    @lazy_value
     def pending_coverage(self):
         # Each own ledger is one of the two endpoints. Include both ends
         # even for records the first pass holds out of a date-only check.
         return _coverage(self.case_id, {row[side] for row in self.pending_rows
                                        for side in ("payer_account", "payee_account")})
 
-    @cached_property
+    @lazy_value
     @db.read_lock()
     def reused_serial_rows(self):
         """A repeated number in one issuing account, side and source region.
@@ -4996,12 +5009,12 @@ class _Classes:
         affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
         return {flow_id for scope in affected for flow_id in supports[scope]}
 
-    @cached_property
+    @lazy_value
     def reused_numbers(self):
         """``reused_numbers`` of the case, read once per rebuild."""
         return reused_numbers(self.case_id, self.books, self.rep)
 
-    @cached_property
+    @lazy_value
     def unposted(self):
         """``_unposted_rows`` of the case, those that write no ledger's account among them, read once per rebuild."""
         return _unposted_rows(self.case_id, unnamed=True)
@@ -5588,6 +5601,17 @@ def rebuild(case_id):
             or assumed_currency.state(case_id) != unstated)
 
 
+def derive(case_id):
+    """``rebuild`` at a start, of a case an earlier version derived; whether its counts may have changed. Whichever step
+    of the start comes to the pairs first marks them as of this version: which payment a reversal of another file takes
+    back is found again there, before them. The records are the same, so the identities read from them stand."""
+    from . import case_reversals, event_resolution
+    if not case_reversals.concerned(case_id):
+        return rebuild(case_id)
+    event_resolution.rebuild(case_id, force_full=True, ledgers_read=True)
+    return True
+
+
 def stale(case_id=None):
     """The cases (or this one) written before this policy existed."""
     return [row["case_id"] for row in db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
@@ -5607,8 +5631,8 @@ def ensure(only=None):
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
             with budget, db.import_transaction(single_thread=True):
-                # Only a case whose counts actually change gets a new revision.
-                if rebuild(case_id):
+                # Only a case whose counts may have changed gets a new revision.
+                if derive(case_id):
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         if only is None:
             with db._lock:
@@ -6364,7 +6388,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则", "named": "一方写明规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -6424,6 +6448,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，一本账写的卡号属于另一本账的账号，两分钟内一付一收，只有这一对"
         elif row["rule"] == "number":
             basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
+        elif row["rule"] == "named":
+            basis += "，一本账写明另一本账的账号，两分钟内一付一收；被写明的那本账余额连续、没有缺行，前后 15 天同额同向只有这一笔可能是它"
         elif row["rule"] == "serial":
             ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
             basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"
@@ -6509,8 +6535,14 @@ def _pair_group(case_id, members, verdict, facts):
             if payers[0]["trade_time"] == payees[0]["trade_time"] else None)
     group = _group(payers, payees, _precision(case_id, members), keys=keys)
     # Several such pairs can share the anchor: the clocks of both records tell them apart.
-    times = [row["trade_time"].isoformat(sep=" ") for row in (payers[0], payees[0])]
-    return {"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], **facts, "times": times},
+    sides = (payers[0], payees[0])
+    times = [row["trade_time"].isoformat(sep=" ") for row in sides]
+    # For the screen alone, side by side with ``times``: the day whose midnight that record states.
+    shown = time_precision.written_midnights(case_id, {row["id"]: row["trade_time"] for row in sides if row["trade_time_utc"] is None})
+    midnights = [[stamp[:10]] if row["id"] in shown or row["trade_time_utc"] is not None and stamp.endswith(" 00:00:00") else []
+                 for row, stamp in zip(sides, times)]
+    return {"group_key": group["key"], "score_same": group["score"],
+            "facts": {**group["facts"], **facts, "times": times, **({"written_midnights": midnights} if any(midnights) else {})},
             "verdict": verdict, "oversize": False, "payer_ids": [str(payers[0]["id"])],
             "payee_ids": [str(payees[0]["id"])], "member_ids": sorted(map(str, group["members"]), key=int)}
 

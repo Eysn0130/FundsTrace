@@ -375,8 +375,8 @@ def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
 
     rule["answer"] = late
     view = preview(client, case, OPEN_DIRECTION)
-    # The region has three open fields and two unresolved physical columns.
-    assert view["column_questions"] == 3
+    # The region has two open fields; 对方 is read by its rule.
+    assert view["column_questions"] == 2
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
@@ -400,7 +400,7 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
-    assert view["column_review_positions"] == 3
+    assert view["column_review_positions"] == 2  # 对方 is read by its rule
 
 
 def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):
@@ -409,7 +409,7 @@ def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, m
     view, decision = ready(client, case, rule)
     choice = {"receipt_id": decision["position"], "confirmed_by_user": True}
     changed = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
-                          json={"mode": view["mode"], "mapping": {**view["mapping"], "counter_name": "对方"},
+                          json={"mode": view["mode"], "mapping": {**view["mapping"], "summary": "标记"},
                                 "ready_revision": view["ready_evidence"]["revision"], "column_decisions": [choice]})
     assert changed.status_code == 422 and changed.json()["error"]["code"] == "column_decision_invalid"
     twice = repreview(client, case, view, column_decisions=[choice, choice])

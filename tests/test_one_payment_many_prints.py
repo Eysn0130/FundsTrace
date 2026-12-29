@@ -67,15 +67,58 @@ def test_each_payment_counts_once_whatever_export_comes_first(client, make_case,
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": _total(rows)}]
 
 
-def test_a_table_under_two_numbers_with_short_transaction_numbers_is_asked(client, make_case):
-    """Fewer than eight digits may be a counter: they prove no posting of two accounts. The table that lists the statement
-    under two numbers then counts each payment twice, and asks about every one of them (ruling of 2026-12-29)."""
-    cid, rows = make_case(), _statement(number=lambda i: 71003 + 7919 * i)
+NUMBERS = {"short": lambda i: 71003 + 7919 * i, "a counter": lambda i: 12 + i, "one batch": lambda i: 71003}
+
+
+@pytest.mark.parametrize("number", NUMBERS)
+def test_a_table_under_two_numbers_counts_once_whatever_number_its_rows_bear(client, make_case, number):
+    """The rows are the whole proof: one opening balance, a chain without a gap, 16 amounts to 4 parties, no row of its own under
+    either number (decision of 2026-12-29). A number that proves nothing doesn't stand against it."""
+    cid, rows = make_case(), _statement(number=NUMBERS[number])
     register(client, cid, _exports(rows, "")[0])
-    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (2 * len(rows), len(rows))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (len(rows), 0)
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": _total(rows)}]
+
+
+def _further(rows, stamp, amount, peer=COUNTERS[0]):
+    """The statement with one more payment, and every balance after it the lower."""
+    rows = sorted([*rows, (stamp, peer, "借", Decimal(amount), None, "SYN-R-999001")], key=lambda row: row[0])
+    held, told = Decimal(20000), []
+    for at, whom, side, money, _, number in rows:
+        held += money if side == "贷" else -money
+        told.append((at, whom, side, money, held, number))
+    return told
+
+
+# What each lacks of the whole proof. The first two are two real accounts that were opened alike.
+def _near(kind):
+    rows = _statement(number=NUMBERS["short"])
+    if kind == "one row differs":
+        at, peer, side, amount, _, number = rows[-1]
+        other = [*rows[:-1], (at, peer, side, amount + 1, rows[-1][4] + (1 if side == "贷" else -1), number)]
+        return rows, other
+    if kind in ("a row of one's own last", "a row of one's own within"):
+        stamp = rows[-1][0] + timedelta(hours=1) if kind.endswith("last") else rows[-3][0] + timedelta(seconds=1)
+        return rows, _further(rows, stamp, 17)
+    if kind == "a gap":
+        rows = rows[:20] + rows[21:]
+    return rows, rows
+
+
+@pytest.mark.parametrize("kind", ["one row differs", "a row of one's own last", "a row of one's own within", "a gap", "a balance missing"])
+def test_what_lacks_a_part_of_the_proof_is_counted_apart_and_asked(client, make_case, kind):
+    """A short number proves nothing by itself: without the whole proof both listings count, and every row both state is asked."""
+    cid, (one, other) = make_case(), _near(kind)
+    listed = [_rows(rows, form=FORMS[0]) for rows in (one, other)]
+    if kind == "a balance missing":
+        for cells in listed:
+            cells[30][cells[30].index(f"{one[30][4]:.2f}")] = ""
+    register(client, cid, _table("near.csv", list(zip((ACCOUNT, THIRD), listed))))
+    shared = len({row[:5] for row in one} & {row[:5] for row in other})
+    assert _counted(client, cid) == len(one) + len(other)
     asked = db.q_raw("""select count(distinct left_id) one,count(distinct right_id) other from same_side_group_pairs
         where case_id=? and judged is null""", [int(cid)])[0]
-    assert (asked["one"], asked["other"]) == (len(rows), len(rows))
+    assert min(asked["one"], asked["other"]) >= shared, (kind, shared, dict(asked))
 
 
 def test_the_count_stands_through_copies_restart_package_and_withdrawal(client, make_case, database):

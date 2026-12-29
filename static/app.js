@@ -112,12 +112,9 @@ function certainHtml(certainty, count, totals, fallback) {
       : sure ? `<small class="open-part">待认定 ${esc(fundsCount(null, open.cnt))}${open.amount_totals.length ? `<br>${fundsTotalHtml(null, open.amount_totals)}` : ''}</small>` : ''};
 }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
-// 一笔的交易时间。没有时区的零点只证明到日：原件只写日期，或时刻没有认出、不是交易时刻（与 time_precision.day_only 同一口径）。
+// 一笔的交易时间。没有时区的零点只证明到日（FundsTime.day，与 time_precision.day_only 同一口径）。
 const CLOCK_UNPROVED = '时刻未证';
-function provedDay(row) {
-  return row?.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row?.trade_time || '')?.[1] ?? null;
-}
-function fmtTradeTime(row) { const day = provedDay(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
+function fmtTradeTime(row) { const day = FundsTime.day(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(utc || ''));
@@ -4961,7 +4958,7 @@ async function loadGraph(retry = true, context = caseContext()) {
 // Automatically drawn steps a withdrawal or refresh took off the canvas are said, as on import.
 function traceWithdrawnNotice(answer, context) {
   const steps = Number(answer?.trace_withdrawn?.steps || 0);
-  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条追踪的去向没有足够证明，已撤下。`, 'info');
 }
 
 const TRACE_REFRESH_BACKOFF = [10000, 30000, 60000];
@@ -5246,10 +5243,9 @@ function nodeLabel(n) {
 
 /* ---------- 边标签（多选分行） ---------- */
 // 连线标签随画布进入 PNG、PDF 与 HTML。没有时区的零点只证明到日，只写日期（transaction_time.written）。
-function fmtEdgeSpan(a, b) {
+function fmtEdgeSpan(edge) {
+  const a = FundsTime.text(edge, 'tmin'), b = FundsTime.text(edge, 'tmax');
   if (!a) return '';
-  const written = value => String(value || '').replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1');
-  a = written(a); b = written(b);
   return a === b ? a : `${a} ~ ${b}`;    // 完整年月日时分秒
 }
 
@@ -5278,7 +5274,7 @@ function edgeLabel(e) {
   }
   if (s.has('summary') && e.summaries?.length) lines.push(e.summaries.join('\n'));
   if (s.has('time')) {
-    const t = fmtEdgeSpan(e.tmin, e.tmax);
+    const t = fmtEdgeSpan(e);
     if (t) lines.push(t);
   }
   return lines.join('\n');
@@ -6794,7 +6790,7 @@ function renderNodeStats(workspace = nodeWorkspace) {
   $('#ndStats').innerHTML = `<div><span>转入 ${esc(got.count)}</span><strong>${got.total}</strong>${got.open}</div>
     <div><span>转出 ${esc(paid.count)}</span><strong>${paid.total}</strong>${paid.open}</div>
     ${elsewhere ? `<p class="open-part">${esc(fundsCount(null, elsewhere))}可能与其他账户的同一笔，待认定</p>` : ''}
-    <dl><div><dt>首笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmin) || '—')}</dd></div><div><dt>末笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmax) || '—')}</dd></div></dl>`;
+    <dl><div><dt>首笔时间</dt><dd>${esc(FundsTime.text(workspace.profile, 'tmin') || '—')}</dd></div><div><dt>末笔时间</dt><dd>${esc(FundsTime.text(workspace.profile, 'tmax') || '—')}</dd></div></dl>`;
   $('#ndStatsScope').hidden = !graph;
   $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';
 }
@@ -7343,8 +7339,7 @@ async function showEdgeDrawer(model, item) {
   const view = state.graphView, data = model.data || model;
   const hasSource = data.source_ledger?.count > 0;
   const displayAccount = account => (state.lastGraph?.nodes || []).find(node => String(node.account) === String(account))?.display_account || account;
-  const start = fmtTime(data.tmin), end = fmtTime(data.tmax);
-  const span = start && end ? `${start} — ${start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end}` : start || end || '—';
+  const span = FundsTime.span(data, 'tmin', 'tmax') || '—';
   const amountBasis = data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '';
   const totals = `${amountBasis}<span>${fundsTotalHtml(data.funds, data.amount_totals, data.total, data.currencies?.[0])}</span>`;
   const workspace = edgeWorkspace = { context: caseContext(), sequence: ++drawerSequence, view,
@@ -7874,8 +7869,8 @@ function mirrorGroupBasis(group) {
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
-  const [paid, received] = Array.isArray(facts.times) ? facts.times.map(String) : [];
-  const sameDay = paid && received && paid.slice(0, 10) === received.slice(0, 10);
+  const [paid, received] = Array.isArray(facts.times) ? facts.times.map((stamp, side) => FundsTime.text({ trade_time: String(stamp), written_midnights: facts.written_midnights?.[side] })) : [];
+  const sameDay = paid?.length > 10 && received?.length > 10 && paid.slice(0, 10) === received.slice(0, 10);
   const clocks = paid && received ? `付 ${esc(sameDay ? paid.slice(11) : paid)} · 收 ${esc(sameDay ? received.slice(11) : received)} · ` : '';
   const pair = facts.pairs?.[0];
   if (clocks) return clocks + (pair?.gap_seconds != null ? `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ` : '') + money + conflicts;
@@ -8026,7 +8021,8 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
         item.judged && item.withdrawable ? answer('open', '撤回认定') : ''}</span>`;
       const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
         ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
-      const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
+      const [first, second] = [item.left, item.right].map(row => Date.parse(`${String(row.trade_time || '').replace(' ', 'T')}Z`));
+      const tags = [SAME_SIDE_RELATIONS[item.relation], Math.abs(first - second) === 864e5 && '相差 1 天', judged[item.judged], via].filter(Boolean);
       /* F47 item 3: a pair whose amounts differ says which record's amount
        * counts once it is judged one payment (the kept record, by the stable
        * content key) and the exact difference left uncounted. */
@@ -8035,8 +8031,10 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
       const kept = !item.kept ? '' : `<span class="sg-pair-amounts">${esc(`两条金额不同，${difference}${
         keptRow ? `认定同一笔时计“${item.kept === 'left' ? '一' : '二'}”的 ${moneyLabel(keptRow.amount, keptRow.currency)}（按原行稳定顺序保留），另一条不计`
           : '已认定同一笔，计组内另一条保留记录的金额，这两条均不计'}`)}</span>`;
+      const covers = !item.covers_rows ? '' : `<span class="sg-pair-amounts">${esc(
+        `${item.covers_accounts ? `${item.covers_accounts.join('、')} 在同一张表里逐行相同` : '两份文件写的编号种类不同，其余逐行对应'}，认定或撤回都用于这 ${fmtCount(item.covers_rows)} 行`)}</span>`;
       return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
-        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${kept}${actions}</li>`;
+        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${kept}${covers}${actions}</li>`;
     }).join('');
     const dormant = (group.dormant || []).map(note => `<p class="sg-judgment">${esc(
       `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');
@@ -8503,15 +8501,15 @@ async function loadContext() {
   if (!request.edge && ['pair', 'trace'].includes(value.review.model_check?.domain)) watchContextCheck(request, value.review.model_check);
 }
 
-function contextLineTime(times, format) {
-  if (!times?.length) return '—';
+function contextLineTime(meta, format) {
+  if (!meta?.times?.length) return '—';
   const formatStamp = stamp => {
-    const text = fmtTime(stamp);
+    const text = FundsTime.text({ trade_time: stamp, written_midnights: meta.written_midnights });
     const iso = /^(\d{4})-(\d{2})-(\d{2})(.*)$/.exec(text);
     if (!iso) return text;
     return `${iso[1]}年${iso[2]}月${iso[3]}日${format === 'long' ? iso[4] : ''}`;
   };
-  return [...new Set(times.map(formatStamp))].join(' – ');
+  return [...new Set(meta.times.map(formatStamp))].join(' – ');
 }
 
 function contextFundsMarkup(directions, options = {}, aggregate = true) {
@@ -8519,7 +8517,7 @@ function contextFundsMarkup(directions, options = {}, aggregate = true) {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
     const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
     const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
-    const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
+    const time = options.time ? `<small>${esc(contextLineTime(meta, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
     const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
     return `<span class="context-fund-line ${direction}">
@@ -8836,7 +8834,7 @@ function renderSuggestions(rows) {
           complete ? traceAnswerMarkup(step?.answer, role, ids) : ''}</div>`;
     }).join('');
     const settled = step?.status === 'none';
-    const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
+    const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true) || step?.conditional_range === true;
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
@@ -9782,7 +9780,7 @@ function renderContextModelTrial(wrap, selection, detail) {
           || !Number.isInteger(original.source_row) || original.source_row < 1) continue;
         const source = document.createElement('p'), link = document.createElement('a');
         const bookSide = kind !== 'pair' && (facts.source_refs?.includes(ref) ? '入账' : facts.target_refs?.includes(ref) ? '出账' : '');
-        const clock = bookSide && (entry.raw.trade_time_wall || entry.raw.trade_time);
+        const clock = bookSide && FundsTime.text(entry.raw, entry.raw.trade_time_wall ? 'trade_time_wall' : 'trade_time');
         source.textContent = `${original.sheet || original.member_path} · 原行 ${original.source_row} · ${bookSide ? `${bookSide} · ` : ''}${clock ? `${clock} · ` : ''}`;
         if (pendingRefs.has(ref)) {
           const { reference, reason } = separate.find(item => item.ref === ref);
@@ -9814,11 +9812,11 @@ function renderCtxRows(rows, picked) {
     const anchor = relation === 'anchor' || relation === 'same_transaction';
     const marker = anchor ? '本笔' :
       ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
-    const date = fields.trade_time_source_date;
-    const day = fields.trade_time_precision === 'date_or_midnight' ? provedDay(row) : null;
-    const stamp = !date && !day && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
-    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || day || row.trade_time);
-    const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
+    const day = fields.trade_time_precision === 'date_or_midnight' ? FundsTime.day(row) : null;
+    const date = fields.trade_time_precision === 'date_or_midnight' ? day : fields.trade_time_source_date;
+    const stamp = !date && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
+    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
+    const uncertainTime = day ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
       user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
@@ -9838,7 +9836,7 @@ function renderCtxRows(rows, picked) {
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
-      <td class="context-row-action"><button type="button" class="btn small ctx-record" data-id="${esc(id)}" aria-label="明细 ${esc(row.trade_time || id)}">明细</button>
+      <td class="context-row-action"><button type="button" class="btn small ctx-record" data-id="${esc(id)}" aria-label="明细 ${esc(fmtTradeTime(row) || id)}">明细</button>
 </td></tr>`;
   }).join('') : `<tr><td colspan="${contextColumns}" class="context-empty">当前范围暂无可查看的流水</td></tr>`;
 }
@@ -9872,7 +9870,7 @@ async function openContextRecord(id, button) {
       if (index > 0) comparison.unshift(...comparison.splice(index, 1));
     }
     const fields = contextRow?.review_fields;
-    const clock = fields?.trade_time_source_date || fmtTradeTime(contextRow);
+    const clock = !contextRow?.written_midnights?.length && fields?.trade_time_source_date || fmtTradeTime(contextRow);
     const rowDescription = contextRow ? `<p>${esc(clock || '时间待核')} ·
       ${moneyHtml(contextRow.amount, contextRow.currency)} · 该记录余额 ${contextRow.balance == null ? '—' : moneyHtml(contextRow.balance, contextRow.currency)}</p>` : '';
     const comparisonTitle = '对侧原记录';
@@ -10342,7 +10340,7 @@ async function deleteBatch(batch, context) {
     toast('批次已删除');
     // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
     const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
-    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条追踪的去向没有足够证明，已撤下。`, 'info');
     const again = answer?.import_again?.filenames || [];
     if (again.length) toast(`“${again[0]}”${again.length > 1 ? `等 ${again.length} 份文件` : ''}曾与它一起核对，无法自动重新核对，请撤回后重新导入。`, 'warn');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }

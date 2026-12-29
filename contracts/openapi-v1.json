@@ -3034,6 +3034,13 @@
             "default": false,
             "title": "Undecided",
             "type": "boolean"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -9390,7 +9397,8 @@
               "mutual_later",
               "serial",
               "card",
-              "number"
+              "number",
+              "named"
             ],
             "title": "Rule",
             "type": "string"
@@ -11691,6 +11699,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -13172,6 +13187,31 @@
               }
             ],
             "title": "Amount Difference"
+          },
+          "covers_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Accounts"
+          },
+          "covers_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Rows"
           },
           "judged": {
             "anyOf": [

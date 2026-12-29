@@ -433,7 +433,7 @@ def _project_results(rows, result_key, group):
     if rows and any("fact_status" not in row for row in rows):
         return
     by_id = {str(row["id"]): row for row in rows}
-    counted = []
+    counted, stated = [], []
 
     def project(item, selected, prefix=""):
         item[prefix + "funds"] = funds_projection.summarize_rows(selected)
@@ -455,6 +455,7 @@ def _project_results(rows, result_key, group):
             return
         clock = (selected.get("_ledger_entries") or {}).get(account) or selected
         value.update({key: value for key, value in transaction_time.public(clock).items() if key != "trade_time"})
+        stated.append((value, clock if clock is not selected else selected.get("_shown_entry") or selected))
         value["funds"] = funds_projection.summarize_rows([selected])
         value["granularity"] = "confirmed_event" if selected["fact_status"] == "confirmed" else "unresolved_observation"
         value["observation_count"] = selected["observation_count"]
@@ -501,6 +502,52 @@ def _project_results(rows, result_key, group):
                 for _, selected in counted])):
             if waiting:
                 item["undecided_payments"] = waiting
+    case_id = rows[0].get("case_id") if rows else None
+    if case_id is None:  # Rows of no stored case have no originals to read.
+        return
+    sequences = {"paths": "path", "cycles": "edges"}
+    _show_midnights(case_id, stated, [(item, item[sequences[result_key]]) for item, _ in counted] if result_key in sequences else [])
+    show_check_midnights(case_id, [check for item, _ in counted for check in item.get("hop_checks") or ()], rows)
+
+
+def show_check_midnights(case_id, checks, flows):
+    """Name each side of ``checks`` whose compared day is a midnight the original writes out, for screens and the
+    report to state it so. The day alone was compared: precision and order stay as they are."""
+    rows, sides = {str(row["id"]): row for row in flows}, []
+    for check in checks:
+        for side in ("credit", "debit"):
+            if check[side + "_time_precision"] == "date":
+                row = rows[str(check[side + "_id"])]
+                entries = row.get("_ledger_entries")
+                # The records _ledger_clock read: the fact itself, the account's own entry, or all that agree.
+                sides.append((check, side, [row] if entries is None else
+                              [entries[check["account"]]] if entries.get(check["account"]) is not None else row["_entries"]))
+    shown = time_precision.written_midnights(case_id, {
+        int(record["id"]): record["trade_time"] for *_, records in sides for record in records}) if sides else set()
+    for check, side, records in sides:
+        if all(int(record["id"]) in shown for record in records):
+            check[side + "_written_midnight"] = True
+
+
+def _show_midnights(case_id, stated, sequences):
+    """Name on each payment a finding states, and on a finding for its first and last, the day whose midnight the
+    record its time is read from writes out (time_precision.written_midnights). Shown alone: nothing here was
+    compared by it."""
+    bare = {int(record["id"]): record["trade_time"] for _value, record in stated
+            if record.get("_day_only") and record.get("trade_time")}
+    shown = time_precision.written_midnights(case_id, bare)
+    if not shown:
+        return
+    unread = set()
+    for value, record in stated:
+        if int(record["id"]) in shown:
+            value["written_midnights"] = [transaction_time.text(record["trade_time"])[:10]]
+        elif record.get("_day_only") and record.get("trade_time"):
+            unread.add((id(value), transaction_time.text(record["trade_time"])[:10]))
+    for item, legs in sequences:
+        days = {day for leg in legs for day in leg.get("written_midnights", ())}
+        if days := sorted(days - {day for leg in legs for key, day in unread if key == id(leg)}):
+            item["written_midnights"] = days
 
 
 def _undecided(selections):

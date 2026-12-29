@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import duckdb
 
-from app import analysis_snapshot, assumed_currency, db, foreground, transaction_time
+from app import analysis_snapshot, assumed_currency, db, foreground, time_precision, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -205,7 +205,8 @@ TEXT_FIELDS = ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_n
 
 def preview_flow(row):
     return {**{field: row.get(field) or "" for field in TEXT_FIELDS},
-            **transaction_time.public(row), "amount": amount(row["amount"]) if row["amount"] is not None else None,
+            **transaction_time.public(row), "written_midnights": row.get("written_midnights") or [],
+            "amount": amount(row["amount"]) if row["amount"] is not None else None,
             "balance": amount(row["balance"]) if row.get("balance") is not None else None}
 
 
@@ -300,6 +301,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         certainty = (confirmed_totals.whole_case(certain, selected) if len(conditions) == 1
                      else confirmed_totals.selected(certain, financial.selection, chosen_params, selected))
         waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
+        time_precision.show_midnights(cid, rows)
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], "certainty": certainty,
             "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "id": str(row["id"]), "case_id": str(row["case_id"]),
@@ -327,14 +329,14 @@ def first_page(case_id):
 
 def _reading_notes(row):
     """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
-    and another own number the row writes (identity_complement)."""
+    a 同上 that names nobody, and another own number the row writes (identity_complement)."""
     from app import identity_complement
 
     details = json.loads(row["details_json"] or "{}")
     place = f"原第 {row['member_row']} 行：" if row["member_row"] is not None else ""
     notes = []
-    if clock := json.loads(details.get("table_structure_basis") or "{}").get("clock"):
-        notes.append(clock)
+    read = json.loads(details.get("table_structure_basis") or "{}")
+    notes += [read[kind] for kind in ("clock", "ditto") if read.get(kind)]
     marks = json.loads(details.get(identity_complement.CONFLICT_FIELD) or "[]")
     others = dict.fromkeys(mark["heading"] for mark in marks if mark.get("kind") == "differs" and mark.get("heading")
                            and not re.search("对方|对手|对端|付款|收款|转出|转入", mark["heading"]))

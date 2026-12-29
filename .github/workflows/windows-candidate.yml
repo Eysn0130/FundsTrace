@@ -33,7 +33,11 @@ on:
         options: ['0.1.17']
         default: '0.1.17'
       in_app_update:
-        description: Test in-app update (official feed for published EXE mode; private HTTPS for builds)
+        description: Published EXE mode only - test the in-app update from the official feed (installer builds always test it)
+        type: boolean
+        default: false
+      skip_in_app_update:
+        description: Leave the in-app update check out of an installer build (saves about 30 minutes; the build cannot be released)
         type: boolean
         default: false
       update_fixture_probe:
@@ -74,6 +78,7 @@ jobs:
         env:
           BUILD_INSTALLER: ${{ inputs.installer }}
           IN_APP_UPDATE: ${{ inputs.in_app_update }}
+          SKIP_IN_APP_UPDATE: ${{ inputs.skip_in_app_update }}
           UPDATE_FIXTURE_PROBE: ${{ inputs.update_fixture_probe }}
           TRANSFER_RUN_ID: ${{ inputs.transfer_run_id }}
           TRANSFER_SHA256: ${{ inputs.transfer_sha256 }}
@@ -98,6 +103,7 @@ jobs:
           if transfer or probe or recheck:
               assert value['IN_APP_UPDATE'] != 'true', 'Selected mode cannot run an update journey'
           assert value['IN_APP_UPDATE'] != 'true' or published or value['BUILD_INSTALLER'] == 'true', 'In-app update requires installer lifecycle verification'
+          assert value.get('SKIP_IN_APP_UPDATE') != 'true' or (value['BUILD_INSTALLER'] == 'true' and value['IN_APP_UPDATE'] != 'true'), 'Only an installer build can leave its in-app update check out'
           if published:
               assert re.fullmatch(r'[0-9a-f]{64}', value['TARGET_SHA256']), 'Require a frozen published SHA-256'
               assert re.fullmatch(r'[1-9][0-9]{0,15}', value['TARGET_BYTES']) and int(value['TARGET_BYTES']) <= 2**53 - 1, 'Require a frozen published byte count'
@@ -230,7 +236,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "uv installation failed." }
       - name: Run focused source process and recovery regressions
         run: |
-          foreach ($file in @('scripts/build-windows.ps1', 'scripts/test-windows-installer.ps1', 'scripts/test-windows-brand-icon.ps1', 'scripts/test-windows-startup-window.ps1', 'scripts/test-windows-standard-user.ps1', 'scripts/test-windows-updater.ps1', 'scripts/windows-update-certificate.ps1', 'scripts/click-windows-update-dialog.ps1', 'scripts/harvest-vc-runtime.ps1', 'desktop/installer-processes.ps1')) {
+          foreach ($file in @('scripts/build-windows.ps1', 'scripts/test-windows-installer.ps1', 'scripts/test-windows-brand-icon.ps1', 'scripts/test-windows-startup-window.ps1', 'scripts/test-windows-standard-user.ps1', 'scripts/test-windows-updater.ps1', 'scripts/windows-update-certificate.ps1', 'scripts/click-windows-update-dialog.ps1', 'scripts/harvest-vc-runtime.ps1', 'desktop/installer-processes.ps1', 'desktop/tests/installed-update-relaunch.ps1')) {
             $tokens = $null; $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $file), [ref]$tokens, [ref]$errors)
             if ($errors.Count -gt 0) { throw "PowerShell parse failed: $file" }
@@ -256,7 +262,7 @@ jobs:
       contents: read
       actions: read
     runs-on: windows-2022
-    timeout-minutes: 90  # until the runtime ships archived (plan A), then back
+    timeout-minutes: 130  # 63 to 77 without the in-app update account, which adds about 30
     defaults:
       run:
         shell: pwsh
@@ -331,11 +337,27 @@ jobs:
           ENGINE_SHA256: ${{ needs.knowledge-engine.outputs.sha256 }}
           BUILD_INSTALLER: ${{ inputs.installer }}
           PRIOR_VERSION: ${{ inputs.prior_version }}
-          IN_APP_UPDATE: ${{ inputs.in_app_update }}
+          SKIP_IN_APP_UPDATE: ${{ inputs.skip_in_app_update }}
         run: |
           $engine = @{ KnowledgeEngine = (Join-Path $env:RUNNER_TEMP 'knowledge-engine'); KnowledgeEngineSha256 = $env:ENGINE_SHA256 }
-          if ($env:BUILD_INSTALLER -eq 'true') { ./scripts/build-windows.ps1 -Installer -VerifyInstallerLifecycle -PriorVersion $env:PRIOR_VERSION -VerifyInAppUpdate:($env:IN_APP_UPDATE -eq 'true') @engine }
+          if ($env:BUILD_INSTALLER -eq 'true') { ./scripts/build-windows.ps1 -Installer -VerifyInstallerLifecycle -PriorVersion $env:PRIOR_VERSION -VerifyInAppUpdate:($env:SKIP_IN_APP_UPDATE -ne 'true') @engine }
           else { ./scripts/build-windows.ps1 @engine }
+      - name: Read the in-app update evidence as the release will
+        if: ${{ inputs.installer && !inputs.skip_in_app_update }}
+        run: |
+          .venv/Scripts/python.exe scripts/check_update_evidence.py build/desktop
+          if ($LASTEXITCODE -ne 0) { throw 'The in-app update evidence would be refused at a release.' }
+      - name: Say whether the in-app update was tested
+        if: ${{ always() && inputs.installer }}
+        env:
+          SKIPPED: ${{ inputs.skip_in_app_update }}
+        run: |
+          $report = 'build/desktop/update-user/compatibility.json'
+          $state = if ($env:SKIPPED -eq 'true') { 'NOT TESTED (switched off): this build cannot be released' }
+            elseif (-not (Test-Path -LiteralPath $report)) { 'NOT REACHED: the build stopped before it' }
+            else { (Get-Content -Raw -LiteralPath $report | ConvertFrom-Json).status }
+          "In-app update 0.1.17 to this build to the next one: **$state**" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          if ($state -ne 'passed') { Write-Host "::warning title=In-app update::$state" }
       - name: Retain explicit candidate and safe evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -360,6 +382,7 @@ jobs:
             源码 FundsTrace/build/desktop/native-import-recovery-smoke.json
             源码 FundsTrace/build/desktop/standard-user/
             源码 FundsTrace/build/desktop/fresh-standard-user/
+            源码 FundsTrace/build/desktop/update-user/
             源码 FundsTrace/build/desktop/windows-candidate.json
             源码 FundsTrace/build/desktop/windows-candidate.sha256
       - name: Retain reviewable native evidence without the installer
@@ -379,6 +402,7 @@ jobs:
             源码 FundsTrace/build/desktop/windows-candidate.sha256
             源码 FundsTrace/build/desktop/standard-user/
             源码 FundsTrace/build/desktop/fresh-standard-user/
+            源码 FundsTrace/build/desktop/update-user/
       - name: Retain safe failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -393,6 +417,7 @@ jobs:
             源码 FundsTrace/build/desktop/native-import-recovery-smoke.json
             源码 FundsTrace/build/desktop/standard-user/
             源码 FundsTrace/build/desktop/fresh-standard-user/
+            源码 FundsTrace/build/desktop/update-user/
 
   transfer-verified-candidate:
     needs: validate-inputs
@@ -442,6 +467,7 @@ jobs:
         env:
           BUILD_INSTALLER: ${{ inputs.installer }}
           IN_APP_UPDATE: ${{ inputs.in_app_update }}
+          SKIP_IN_APP_UPDATE: ${{ inputs.skip_in_app_update }}
           UPDATE_FIXTURE_PROBE: ${{ inputs.update_fixture_probe }}
           TRANSFER_RUN_ID: ${{ inputs.transfer_run_id }}
           DRAFT_TAG: ${{ inputs.draft_tag }}

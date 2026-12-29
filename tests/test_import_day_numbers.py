@@ -41,11 +41,16 @@ def test_one_row_that_writes_its_own_day_has_no_clock_and_changes_no_other():
     assert found == [f"{day} {clock}" for day, clock in zip(DAYS, ["00:00:00", "00:00:00", "08:15:10", "23:59:01", "10:20:30"])]
 
 
-@pytest.mark.parametrize("figures", [["101010"] * 5, ["23060509"] * 5, ["100001", "100002", "100003", "100004"], ["100004", "100003", "100002"],
+@pytest.mark.parametrize("figures", [["236010"] * 5, ["23060509"] * 5, ["100001", "100002", "100003", "100004"], ["100004", "100003", "100002"],
                                      ["100001", "100002", "100003", "100005", "100006"]])
 def test_figures_that_count_the_rows_or_repeat_are_no_clock(figures):
     found, _reasons = times(figures)
     assert found == [f"{day} 00:00:00" for day in DAYS[:len(figures)]]
+
+
+def test_one_figure_in_every_row_that_can_be_a_clock_stays_the_time():
+    """A payment that always runs at one hour: the heading names the time, and the figure is one."""
+    assert times(["101010"] * 5)[0] == [f"{day} 10:10:10" for day in DAYS]
 
 
 def test_the_card_names_the_figures_that_were_no_clock(client, make_case):

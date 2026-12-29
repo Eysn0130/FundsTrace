@@ -234,7 +234,7 @@ DESCRIPTIONS = {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
         "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔；同笔金额不同是一笔付款对几条收款（或含手续费、换汇），"
                 "两边 fact_key 不同，合计时收款照计，付款行只计收款没有覆盖的部分",
-        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、same_side_number 同侧号码相连等）"
+        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、named 一本账写明另一本账而后者完整且只有这一笔、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
         "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）",
         "group_key": "两侧账本同组的组号，其他为空。同组是几笔付款对几笔收款、笔数相等：只知道共几笔，不知道哪笔对哪笔，"
@@ -848,6 +848,56 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+def bare_days(snap):
+    """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
+    whose original proves no instant (`utc_time`)."""
+    if "bare days" not in snap.kept:
+        snap.kept["bare days"] = frozenset(row[0] for row in snap.connection.execute(
+            """select distinct "time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+    return snap.kept["bare days"]
+
+
+_BUCKETS = frozenset({"date_trunc", "datetrunc", "time_bucket"})
+
+
+def _bucket_columns(tree, columns):
+    """The places of result columns that hold the start of an hour, a day or a month a statement grouped by, under
+    whatever name it passed them on: such a midnight is the bucket's, and stays as it is. A name is followed through the
+    whole statement, so a time elsewhere in it under a bucket's name is taken for one. What a value is only divided,
+    ordered or tested by makes it no bucket."""
+    def parts(node):
+        if isinstance(node, dict):
+            yield node
+            node = [part for key, part in node.items() if key not in ("partitions", "orders", "order_bys", "filter", "filter_expr", "when_expr")]
+        if isinstance(node, list):
+            for part in node:
+                yield from parts(part)
+
+    items = [item for node in parts(json.loads(tree)) if isinstance(node.get("select_list"), list) for item in node["select_list"]]
+    names, before = set(), -1
+    while len(names) != before:
+        before = len(names)
+        for item in items:
+            name = item.get("alias") or (item.get("column_names") or [""])[-1]
+            if name and any(str(part.get("function_name")).lower() in _BUCKETS
+                            or str((part.get("column_names") or [None])[-1]).lower() in names for part in parts(item)):
+                names.add(name.lower())
+    return {place for place, column in enumerate(columns)
+            if column.lower() in names or any(f"{function}(" in column.lower() for function in _BUCKETS)}
+
+
+def _day_alone(columns, row, days, buckets=()):
+    """The row with an unknown clock left out: the day alone, never 00:00:00. A row that shows its proved instant under
+    `utc_time` keeps its midnights, and a bucket's start (`_bucket_columns`) stays.
+
+    By the day, not by the record: a proved midnight on a day another record leaves open is written as that day, unless
+    `utc_time` stands beside it, which speaks for every time of its row. A time the statement itself wrote as text or put in a list is not looked at."""
+    if "utc_time" in columns and row[columns.index("utc_time")] is not None:
+        return row
+    return tuple(value.date() if isinstance(value, dt.datetime) and value in days and place not in buckets else value
+                 for place, value in enumerate(row))
+
+
 _FIGURES = (bool, int, float, decimal.Decimal, dt.date, dt.time, dt.timedelta)
 
 
@@ -962,11 +1012,12 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
 
 
 def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None):
+          timeout=TIMEOUT_SECONDS, leads_only=False, guard_totals=False, tables=TABLES, shown=None, days_alone=False):
     """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result.
     With `guard_totals`, a total mixing currencies or counting a payment twice is refused. `shown(column,
     text)` turns each text value into what the reader may see of it (a background review:
-    `case_database_review._seen`)."""
+    `case_database_review._seen`). With `days_alone`, for a text that goes to a person, an unknown time of day is
+    left out (`bare_days`); `rows` keeps the registered values."""
     with checked_read(snap, sql, timeout, tables) as checked:
         if guard_totals:
             currencies, folded = snap.connection.execute(
@@ -988,8 +1039,13 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         more = total > COUNT_LIMIT
         # Only the case's own tables hold registered records a row can name.
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
+        days = bare_days(snap) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
     clue = leads_only or known is None
-    text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
+    written = kept
+    if days:
+        buckets = _bucket_columns(checked.tree, columns)
+        written = [_day_alone(columns, row, days, buckets) for row in kept]
+    text, listed, truncated = _render(columns, written, min(total, COUNT_LIMIT), more, char_limit=char_limit,
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))

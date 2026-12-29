@@ -53,7 +53,7 @@ def _state(client, cid):
 
 
 SEVERAL = _holders((B, CB, "合成乙"), (D, CB, "合成乙"))
-OTHERS = _holders((D, CB, "合成戊"))
+OTHERS = _holders((D, CB, "合成戊己"), (B, "", "合成乙"))  # The card is another person's than the book that prints it.
 
 
 @pytest.mark.parametrize("members", [
@@ -119,6 +119,98 @@ def test_what_is_not_certain_waits_and_is_counted_as_written(client, make_case, 
     assert _state(client, cid) == ([], count, 1)
 
 
+ELSEWHERE = "7000000000000808"  # An account that has no book here.
+
+
+@pytest.mark.parametrize("members,after", [
+    # The table gives the card to one account without a book and names nobody, or the very holder of the book that prints it.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], (["card"], 1, 0)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (B, "", "合成乙"))], (["card"], 1, 0)),
+    # It names another person than the book's.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成戊己"), (B, "", "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"), (B, "", "张三"))], ([], 2, 1)),
+    # Nobody knows the holder of the book that prints the card: missing, and no contradiction (v73). The row names nobody, or the table's holder.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    ([_book(A, CA, (*PAID, {"对手户名": "-"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 1, 0)),
+    # The row names another person than the table, a longer name, or one of no person; or the table names nobody it could agree with.
+    ([_book(A, CA, (*PAID, {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "张三"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三丰"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "支付宝"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "ZHANG SAN"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "张三"))], ([], 2, 1)),
+    # Other rows of the case call the book's holder otherwise than the table does the card's: by the account or by the card, in
+    # another book or in another payment of the same payer. Or the table gives another card of the book to somebody else.
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", CB, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, (*PAID, {"对手户名": "合成乙"}), ("12:00:00", "出", B, "42.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], ([], 3, 1)),
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(B, CB2, ("13:00:00", "进", SHOP, "5.00")), _holders((ELSEWHERE, CB, "合成乙"), ("7000000000000909", CB2, "合成戊己"))], ([], 3, 1)),
+    # They call him as the table does; or he names himself, and what others write is no more than theirs.
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成乙"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"))], (["card"], 2, 0)),
+    ([_book(A, CA, PAID), _book(D, "", ("11:00:00", "出", B, "41.00", {"对手户名": "合成戊己"})), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (B, "", "合成乙"))], (["card"], 2, 0)),
+    # The table names two people for the card.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙"), (ELSEWHERE, CB, "欧阳庚辛"))], ([], 2, 1)),
+    # It gives the card to two others.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""), (SHOP, CB, ""))], ([], 2, 1)),
+    # The account it names has a book here, without this receipt.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(ELSEWHERE, ""), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # Another book prints the card as well.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(D, CB), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # The receipt's own row prints no card, only another row of its book does.
+    ([_book(A, CA, PAID), _book(B, CB, (*GOT, {"交易卡号": ""})), _holders((ELSEWHERE, CB, ""))], ([], 2, 1)),
+    # Two payments may be the one receipt's.
+    ([_book(A, CA, PAID, ("10:00:30", *PAID[1:])), _book(B, CB, GOT), _holders((ELSEWHERE, CB, ""))], ([], 3, 1)),
+], ids=["no-name", "same-holder", "two-names", "longer-name", "holder-unknown", "a-dash", "the-tables-name", "another-name-written",
+        "shorter-name-written", "no-persons-name", "a-name-and-no-holder", "latin-letters", "called-otherwise",
+        "card-called-otherwise", "called-otherwise-by-the-payer", "other-card-of-another", "called-alike", "names-himself", "two-holders", "two-accounts", "a-book-of-its-own", "two-print", "row-without-card", "two-payments"])
+def test_a_card_the_table_gives_to_an_account_without_a_book_is_the_only_book_that_prints_it(client, make_case, members, after):
+    assert _state(client, cid := _case(client, make_case, *members)) == after
+    # The table read first or last says the same.
+    assert _state(client, _case(client, lambda name: make_case(name + " again"), *members[::-1])) == after
+
+
+NOBODYS = _holders((ELSEWHERE, CB, ""))  # The table gives B's card to an account that has no book.
+
+
+@pytest.mark.parametrize("members,after", [
+    # The card went over to the other account in the middle of the period: the receipt of that minute is another transfer's.
+    ([_book(A, CA, PAID), _book(B, CB, ("2041-03-01 09:00:00", "进", SHOP, "9.00"), (*GOT, {"交易卡号": CB2})), NOBODYS], ([], 3, 1)),
+    # A's book prints the card it paid beside its own account, and the holder of that card paid B at the same time.
+    ([_book(A, CB, PAID), _book(B, "", ("10:00:02", "进", CB, "300.00")), NOBODYS], ([], 2, None)),
+    # The table writes the account otherwise, and that account has a book.
+    ([_book(A, CA, PAID), _book(B, CB, GOT), _book(ELSEWHERE, ""), _holders(("7000 0000 0000 0808", CB, ""))], ([], 2, 1)),
+    # Of two receipts of the minute one prints the card, the other prints none.
+    ([_book(A, CA, PAID), _book(B, CB, GOT, ("10:00:20", *GOT[1:], {"交易卡号": ""})), NOBODYS], ([], 3, 1)),
+    # Two transfers close together, the receipts booked a little before their payments: each finds its own.
+    ([_book(A, CA, PAID, ("10:03:24", *PAID[1:])), _book(B, CB, ("09:59:34", *GOT[1:]), ("10:02:58", *GOT[1:])), NOBODYS], None),
+], ids=["moved", "the-payers-column", "written-otherwise", "one-prints-none", "close-together"])
+@pytest.mark.parametrize("holder", ["", "合成乙"], ids=["names-nobody", "names-a-holder"])
+def test_where_the_card_on_the_row_does_not_settle_it(client, make_case, members, after, holder):
+    cid = _case(client, make_case, *(_holders((ELSEWHERE, CB, holder)) if member is NOBODYS else member for member in members))
+    if after is None:
+        met = db.q_raw("""select abs(date_diff('second',a.trade_time,b.trade_time)) apart from mirror_pairs m join flows a on a.id=m.flow_id
+            join flows b on b.id=m.peer_id where m.case_id=? and m.flow_id<>m.kept_id""", [cid])
+        assert {row["apart"] for row in met} <= {26}
+        assert met or _state(client, cid)[2]
+    else:
+        rules, count, waiting = _state(client, cid)
+        assert (rules, count) == after[:2] and after[2] in (waiting, None)
+
+
+def test_the_card_is_read_from_any_print_of_the_record(client, make_case):
+    """The table prints the receipt twice, once with each number of its account; the two are one record, kept by the other number."""
+    from app import mirror_pairs
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, (*GOT, {"交易卡号": CB2}), GOT), NOBODYS)
+    prints = {row["own_card"]: row["id"] for row in db.q_raw("""select f.id,c.own_card from flows f join flow_source_cards c on c.flow_id=f.id and c.case_id=f.case_id
+        where f.case_id=? and f.amount=300 and f.self_account=f.payee_account""", [cid])}
+    assert mirror_pairs._Classes(cid).kept == {}
+    db.x("insert into same_side_folds select ?,unnest(?::bigint[]),?", [cid, [prints[CB2], prints[CB]], prints[CB2]])
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    [met] = db.q_raw("select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])
+    assert met["rule"] == "card" and prints[CB2] in (met["flow_id"], met["kept_id"], met["peer_id"])
+
+
 def test_only_this_payment_is_read_as_the_account(client, make_case):
     """Another payment to a card of two accounts, with no receipt, stays with the card."""
     cid = _case(client, make_case, _book(A, CA, PAID, ("2041-03-25 10:00:00", "出", CB, "70.00")), _book(B, "", GOT), SEVERAL)
@@ -126,6 +218,14 @@ def test_only_this_payment_is_read_as_the_account(client, make_case):
     ends = {row["amount"]: row["payee_account"] for row in db.q_raw(
         "select cast(amount as int) amount,payee_account from effective_flows where case_id=? and self_account=payer_account", [cid])}
     assert ends[300] != ends[70]
+
+
+def test_a_later_book_of_the_tables_account_takes_back_what_the_card_alone_settled(client, make_case):
+    """Nobody is asked while the table's account has no book. Then its book comes with the same receipt: either may be meant."""
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙")))
+    assert _state(client, cid) == (["card"], 1, 0)
+    accepted(client, cid, [_book(ELSEWHERE, "", GOT)], scope_bank=None)
+    assert _state(client, cid) == ([], 3, 1)
 
 
 def _answer(client, cid, verdict):
@@ -575,8 +675,9 @@ def _plain(cid, client, name, rows):
     """(account, card printed, clock, flag, counterparty, its name, amount, own name) a row, with business of its own before."""
     lines = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号"]
     for at, (own, card, clock, flag, peer, peer_name, amount, own_name) in enumerate(rows):
-        lines += [f"2041-02-15 10:00:00,{own},{card},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
-                  f"2041-03-15 {clock},{own},{card},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
+        always, here = card if isinstance(card, tuple) else (card, card)  # What the book prints, and what this very row does.
+        lines += [f"2041-02-15 10:00:00,{own},{always},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
+                  f"2041-03-15 {clock},{own},{here},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
     register(client, cid, (f"{name}.csv", "\n".join([*lines, ""]).encode()), timeout=200)
 
 
@@ -606,7 +707,8 @@ def _judge(cid, amount, verdict, scope, two=(1, 2)):
 
 
 def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(client, make_case):
-    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt."""
+    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt. The receipt's own row
+    prints no card: else the card alone settles it before anybody is asked (v73)."""
     own = lambda at, which: f"70000003{at:04d}000{which}"
     card = lambda at, which: f"62220003{at:04d}000{which}"
     first, late, holders, wanted = [], [], [], {}
@@ -616,7 +718,7 @@ def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(cl
         fill = lambda value: value(at) if callable(value) else value
         holders.extend((own(at, account), card(at, number), holder) for account, number, holder in tied)
         first.extend([(own(at, 1), card(at, 1), "10:00:00", "出", fill(peer), name, amount, ""),
-                      (own(at, 2), card(at, 2), "10:00:05", "进", own(at, 1), "", amount, name)])
+                      (own(at, 2), (card(at, 2), ""), "10:00:05", "进", own(at, 1), "", amount, name)])
         late.append((own(at, 3), "", clock, "进", fill(late_peer) if late_peer else own(at, 1), "", amount, late_name))
         late.extend((own(at, 1), card(at, 1), "10:00:18", "出", fill(peer) if peer else own(at, 3), "", amount, "") for peer in more)
         wanted[amount] = says, reopens
@@ -882,7 +984,7 @@ def test_the_card_a_book_prints_settles_whose_the_number_is_beside_one_bank_numb
                                     "listed for another book", "a third row bears the number", "the minute alone"])
 def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client, make_case, change):
     clock, more, accounts = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
-    batch = []
+    batch, got = [], {}  # ``got``: where the receipt's own row prints the card, that alone settles it, whatever the number (v73, below).
     if change == "printed for two books":
         more = [_book(D, CB)]
     elif change == "registered to another book":
@@ -891,17 +993,28 @@ def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client
         accounts[0] = (MAIN, CB, "合成戊己")
     elif change.startswith("numbers whole batches"):
         batch = [("2041-03-18 10:00:00", "出", B if "account" in change else CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
+        got = {"交易卡号": ""}
     elif change == "a third row bears the number":
+        got = {"交易卡号": ""}
         more = [_book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"}))]
     elif change == "the minute alone":
-        clock = "2041-03-15 10:00"
-    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch), _numbered(B, CB, "进", CA, "", clock),
-                *more, _holders(*accounts))
+        clock, got = "2041-03-15 10:00", {"交易卡号": ""}
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch),
+                _book(B, CB, (clock, "进", CA, "300.00", {"交易流水号": "SYNSAME1", **got})), *more, _holders(*accounts))
     if change == "listed for another book":
         assert _state(client, cid) == (["card"], 1, 0)
         register(client, cid, _sheet(D, CB))
     rules, _, waiting = _state(client, cid)
     assert (rules, waiting) == ([], 1)
+
+
+def test_where_the_number_proves_nothing_two_rows_that_print_each_others_cards_are_one(client, make_case):
+    """A third book writes the bank number too, days later. The two rows need it not: each writes the card the other's very row
+    prints, and that nobody knows the payer's holder is no contradiction (v73)."""
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB), _numbered(B, CB, "进", CA),
+                _book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"})),
+                _holders((MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")))
+    assert _state(client, cid) == (["card"], 2, 0)
 
 
 @pytest.mark.parametrize("change", ["a fee bears the number", "sent back by the balances", "the receipt names its own account",

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from app import import_preview_cache, table_import, table_tiered_headers as tier
+from app import import_preview_cache, table_import, table_structure_reading, table_tiered_headers as tier
 from app.main import app
 from test_automatic_table_import import preview
 from test_direction_recheck import DECLARED, OPPOSITE, DETAIL
@@ -402,16 +402,19 @@ def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database
 def test_old_ready_and_historical_support_survive_new_orphan_assessment(client, make_case, monkeypatch):
     case = make_case()
     raw = workbook(ORPHAN_ROWS)
-    with monkeypatch.context() as predecessor:
-        predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
-        old = preview(client, case, raw, "old.xlsx")
-    assert old["table_summary"]["profile"] == "funds-trace-table-v69"
-    import_preview_cache.discard()
-    route = import_url(case, old)
-    cold_old = ok(client.post(route + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}))
-    assert cold_old["table_summary"] == old["table_summary"] and cold_old["table_summary"]["accepted"] == 3
-    import_preview_cache.discard()
-    old_job = complete(client, case, cold_old)
+    # The program of the old session knew neither the tiers nor the lines that may head a second table (reading 25).
+    with monkeypatch.context() as reading:
+        reading.setattr(table_structure_reading, "clocks_and_parties", lambda: False)
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            old = preview(client, case, raw, "old.xlsx")
+        assert old["table_summary"]["profile"] == "funds-trace-table-v69"
+        import_preview_cache.discard()
+        route = import_url(case, old)
+        cold_old = ok(client.post(route + "/preview", json={"mode": old["mode"], "mapping": old["mapping"]}))
+        assert cold_old["table_summary"] == old["table_summary"] and cold_old["table_summary"]["accepted"] == 3
+        import_preview_cache.discard()
+        old_job = complete(client, case, cold_old)
     assert old_job["stage"] == "done" and old_job["result"]["ok"] == 3
 
     new = preview(client, case, raw, "new.xlsx")

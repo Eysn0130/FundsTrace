@@ -119,9 +119,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
 # stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
 # 28: so does a return whose payment is made again after it, though the like round could be one printed twice.
+# 29: a closed bank layout, a layout the user confirmed and the strict pairing read a day apart from the clock right behind
+# it, as an ordinary table does since table-structure-reading-v15 (table_structure_reading.day_before_clock):
+# 2026年3月2日10:00:00 was booked on the 21st at midnight; 2026-3-112:05, the 1st or the 11th, has no time and waits.
 # 30: where the balance is a debt or a ledger between two companies, no balance step and no sign turns a row in silence:
 # a card its document names and its rows prove is read as one, and any other such table waits with one question
-# (owed_tables). (29 belongs to PR 882.)
+# (owed_tables).
 VERSION = 30
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -280,6 +283,12 @@ CURRENCY_FIELD = "canonical_currency"
 # an upload of several tables keeps the headings of one, and the case-wide pairing asks each table's own.
 BALANCE_ASIDE_FIELD = "source_balance_aside"
 _ASIDE_SINCE = 17
+
+
+def reads_days(readings):
+    """Whether a source with these recorded readings read a day apart from the clock right behind it, in any layout."""
+    found = re.fullmatch(r"amount-sign-reading-v([0-9]+)", str((readings or {}).get(RECEIPT_KEY) or ""))
+    return bool(found) and int(found[1]) >= 29
 
 
 def tells_balances_aside(readings_json):
@@ -5469,7 +5478,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 elif any(now[3:]):
                     outcomes[key] = now[:3]
             continue
-        for fact in rows:
+        # A row printed again, under a header of its own too, waits and is told with its first print.
+        there = {(fact["path"], fact["row"]) for fact in rows}
+        copies = [by_key[key] for key, row in folded.items() if (key[0], row) in there and key not in there | paired.keys()
+                  and by_key[key].get("own") == by_key[key[0], row].get("own")]
+        ways.update({fact["row"]: ways[row] for fact in copies if (row := folded[fact["path"], fact["row"]]) in ways})
+        for fact in [*rows, *copies]:
             key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
             way = ways.get(fact["row"]) if key not in (answers or {}) else None
             outcomes[key] = ("direction", way, FOLLOWED_BASIS) if way else ("question", reason)

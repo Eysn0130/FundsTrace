@@ -288,7 +288,7 @@ def test_first_carrier_withdrawn_after_preview_fails_without_partial_write(clien
     if response.status_code == 200:
         deadline = time.monotonic() + 30
         while (job := client.get(url).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-            time.sleep(.01)
+            time.sleep(.05)
     observations = funds(client, cid)[0]
     # Either the stale link is refused as a whole, or the confirmation re-binds
     # to the current state and imports each row once. Never a link to a

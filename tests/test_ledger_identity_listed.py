@@ -109,23 +109,52 @@ def test_four_numbers_are_one_book_together(client, make_case, order):
 
 @pytest.mark.parametrize("numbers", [2, 3])
 @pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
-def test_a_book_whose_balance_never_moves_is_one_only_row_for_row(client, make_case, numbers, still):
-    """And only where the holder pays many parties: what a batch may do to two accounts proves nothing (2026-12-29)."""
-    few, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
-    rows = [(stamp, COUNTERS[(at + at // 6) % 6], *rest) for at, (stamp, _, *rest) in enumerate(few)]
-    _apart(client, make_case("three parties paid"), [(own, listed(few)) for own in NUMBERS[:numbers]], few * numbers)
-    cells = listed(rows)
-    _once(client, make_case("alike"), [(own, cells) for own in NUMBERS[:numbers]], rows)
-    # One row written otherwise, or left out, and nothing shows it.
-    for number, other in enumerate((_change(cells, (7,), 摘要="往来"), cells[:-1])):
-        assert len(cells) + len(other) == 80 - number
-        _apart(client, make_case(f"other {number}"), [(ACCOUNT, cells), (THIRD, other)], rows + rows[:len(other)])
+def test_a_book_whose_balance_never_moves_is_shown_by_the_banks_own_numbers_alone(client, make_case, numbers, still):
+    """However many parties the holder pays: a payroll in halves leaves two accounts the same rows, and only balances that
+    move tell them from one book, or the numbers the bank gave each payment, where four parties are paid (2026-12-29)."""
+    rows, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    few = [(stamp, COUNTERS[at % 6], *rest) for at, (stamp, _, *rest) in enumerate(rows)]
+    for name, book, cells in (("three parties paid", few, listed(few)), ("no number", rows, _change(listed(rows), range(40), 交易流水号=""))):
+        cid = make_case(name)
+        _apart(client, cid, [(own, cells) for own in NUMBERS[:numbers]], book * numbers)
+        assert undecided_count(cid) == 40, name
+    _once(client, make_case("six, and the bank's numbers"), [(own, listed(rows)) for own in NUMBERS[:numbers]], rows)
 
 
-@pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y-%m-%d %H:%M"])
-def test_a_clock_without_seconds_is_no_reason_to_hold_a_listing(client, make_case, form):
-    rows = _busy(60)
+@pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
+@pytest.mark.parametrize("other", ["a row written otherwise", "its last row left out"])
+def test_the_banks_own_numbers_show_a_still_book_row_for_row_only(client, make_case, still, other):
+    """One row written otherwise, or left out, and nothing shows one book: every row counts, those both lists hold are asked."""
+    cid, rows = make_case(), _busy(40)
+    cells = _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    theirs = cells[:-1] if "last" in other else _change(cells, (7,), 摘要="往来")
+    _apart(client, cid, [(ACCOUNT, cells), (THIRD, theirs)], rows + rows[:len(theirs)])
+    assert undecided_count(cid) == len(theirs)
+
+
+@pytest.mark.parametrize("numbered", [True, False], ids=["the bank's numbers", "no number"])
+def test_a_book_paid_at_one_hour_a_day_counts_once_by_the_banks_own_numbers_alone(client, make_case, numbered):
+    """A company may pay its people at one hour a day from two accounts funded alike; one number the bank gave both rows
+    shows one payment (2026-12-29)."""
+    rows = [(START + timedelta(days=day), *rest) for day, (_stamp, *rest) in enumerate(_busy(40))]
+    cid, cells = make_case(), _rows(rows)
+    if numbered:
+        return _once(client, cid, [(own, cells) for own in NUMBERS[:2]], rows)
+    _apart(client, cid, [(own, _change(cells, range(40), 交易流水号="")) for own in NUMBERS[:2]], rows * 2)
+    assert undecided_count(cid) == 40
+
+
+def test_a_clock_to_the_minute_is_no_reason_to_hold_a_listing(client, make_case):
+    rows, form = _busy(60), "%Y-%m-%d %H:%M"
     _once(client, make_case(), [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows)
+
+
+def test_a_date_alone_shows_no_hour_and_so_no_one_book(client, make_case):
+    """A company may pay a few people from two accounts funded alike, and a date does not tell that from a holder who pays
+    at every hour (2026-12-29): the rows both list count under each number and are asked about."""
+    cid, rows, form = make_case(), _busy(60), "%Y-%m-%d"
+    _apart(client, cid, [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows + rows[10:40])
+    assert undecided_count(cid) == 30
 
 
 def test_several_currencies_are_compared_in_one(client, make_case):
