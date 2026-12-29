@@ -1,4 +1,5 @@
 """Source publication reads one private snapshot of the uncommitted journal."""
+from contextlib import nullcontext
 from decimal import Decimal
 import json
 import os
@@ -7,7 +8,7 @@ import weakref
 
 import pytest
 
-from app import import_staging, import_validation, source_ledger, table_archive, table_import
+from app import import_staging, import_validation, native, source_ledger, table_archive, table_import
 
 
 SOURCE = "synthetic-ledger-snapshot"
@@ -162,6 +163,87 @@ def test_invalid_tail_rolls_back_journal_and_all_valid_prefix_writes(database, m
     # The valid four-row prefix still consumes the same sequence before the
     # outer transaction rolls back, including its pending one-row tail.
     assert database.q_raw("select last_value from duckdb_sequences() where sequence_name='flow_seq'") == [{"last_value": 4}]
+
+
+@pytest.mark.skipif(native.core is None, reason="build the native source reader")
+@pytest.mark.parametrize("damaged", [False, True])
+def test_ordered_snapshot_across_sparse_payloads_and_a_repeated_position(database, make_case, monkeypatch, damaged):
+    cid = make_case("SYN sparse publication")
+    calls, pages = [], []
+    encode, cursors = native.core.statement_json, source_ledger._publication_cursors
+
+    def encoded(row, sort_keys, as_bytes):
+        result = encode(row, sort_keys, as_bytes)
+        if isinstance(row, dict) and "ledger_evidence" in row:
+            assert result == json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+            calls.append(row["record_no"])
+        return result
+
+    def observed(*args):
+        for cursor in cursors(*args):
+            pages.append(len(calls))
+            yield cursor
+
+    def damage(value):
+        value["row"]["trade_time"] = "not-a-time"
+
+    highest = (1 << 63) - 1
+    numbers = [-7, 0, highest - 1, highest]
+    outcome = pytest.raises(ValueError) if damaged else nullcontext()
+    with outcome, database.import_transaction() as con:
+        batch = seed(database, cid, [2, 3, 2, 4], damage=damage if damaged else None)
+        con.execute("""update import_records set record_no=case record_no when 1 then -7 when 2 then 0
+            when 3 then ? else ? end where case_id=? and source_id=?""", [highest - 1, highest, cid, SOURCE])
+        # The physical order, source position and signed 64-bit journal keys differ.
+        con.execute("""insert into import_records
+            select ?,?,i*2,?,i+20,'SYN-key','unresolved','SYN-gap','{}' from range(1,16383) t(i)""",
+                    [cid, SOURCE, MEMBER])
+        with monkeypatch.context() as reference:
+            reference.setattr(native, "core", None)
+            with source_ledger._commit_snapshot(cid, SOURCE) as records:
+                expected = list(records)
+        assert [r["record_no"] for r in expected] == numbers
+        monkeypatch.setattr(native.core, "statement_json", encoded)
+        monkeypatch.setattr(source_ledger, "_publication_cursors", observed)
+        with source_ledger._commit_snapshot(cid, SOURCE) as records:
+            assert list(records) == expected
+        assert calls == numbers and pages == [0, 2]
+        calls.clear()
+        pages.clear()
+        publish = source_ledger._commit_records
+
+        def checked(*args):
+            assert calls == numbers and pages == [0, 2]
+            return publish(*args)
+
+        monkeypatch.setattr(source_ledger, "_commit_records", checked)
+        assert source_ledger.commit(cid, SOURCE, batch) == {"added": 3, "duplicates": 1}
+    assert calls == numbers and pages == [0, 2]
+    if damaged:
+        for table in ("flows", "flow_sources", "import_records", "source_ledger_index", "flow_source_cards"):
+            assert not database.q_raw(f"select 1 from {table} where case_id=?", [cid])
+        assert database.q_raw("select last_value from duckdb_sequences() where sequence_name='flow_seq'") == [{"last_value": 2}]
+    else:
+        supports = database.q_raw("select source_row,flow_id from flow_sources where case_id=? order by source_row", [cid])
+        assert [r["source_row"] for r in supports] == numbers
+        assert [r["flow_id"] for r in supports] == [1, 2, 1, 3]
+
+
+@pytest.mark.skipif(native.core is None, reason="build the native source reader")
+def test_large_snapshot_rechecks_active_scope_member_and_version_for_each_file(database, make_case):
+    from test_source_ledger_scope_plan import card_sources
+    cid, foreign = card_sources(database, make_case)
+    with database.import_transaction() as con:
+        con.execute("""insert into import_records
+            select case_id,source_id,i,'SYN.csv',i,'SYN-gap','unresolved','SYN-gap','{}'
+            from import_sources cross join range(100,8292) t(i) where case_id in (?,?)""", [cid, foreign])
+        # Legacy direct, retired, unknown reader, two unsupported policies,
+        # active operation, foreign source, and member in another case.
+        for i, count in enumerate([13, 0, 0, 0, 1, 0, 0], 1):
+            with source_ledger._commit_snapshot(cid, f"{i:032x}") as records:
+                assert [r["record_no"] for r in records] == list(range(1, count + 1))
+        with source_ledger._commit_snapshot(foreign, f"{6:032x}") as records:
+            assert [r["record_no"] for r in records] == [1]
 
 
 def test_empty_snapshot_has_a_complete_zero_row_digest(database, make_case):

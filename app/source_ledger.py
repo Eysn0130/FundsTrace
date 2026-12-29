@@ -181,23 +181,40 @@ def _profiles(*, unoriented=False, extended=False):
     return ",".join("'" + item + "'" for item in sorted(profiles))
 
 
-def install_source_views(connection):
+def _ledger_records_sql(*, page=False):
+    """Use the same active sources, members and parser permissions for both readers."""
     from .table_cancellation_links import active_support_sql
-    connection.execute(f"""create or replace view source_ledger_records as
-        with _ledger_active_sources as materialized (
+    eligible = f"""_ledger_active_sources as materialized (
             select p.case_id,p.source_id,p.parser_version from import_sources p
-            where p.parser_version in ({_profiles()}) and {active_support_sql('p')}
-        )
-        select r.*,json_extract_string(r.details_json,'$.{FIELD}') ledger_evidence,
-            m.sha256 member_sha256
-        from import_records r join _ledger_active_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where {"p.case_id=? and p.source_id=? and" if page else ""}
+                p.parser_version in ({_profiles()}) and {active_support_sql('p')}
+        )"""
+    inputs = f"""from import_records r join _ledger_active_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        where contains(r.details_json,'\"{FIELD}\"')
-          and json_extract_string(r.details_json,'$.{FIELD}') is not null
-          and (json_extract_string(json_extract_string(r.details_json,'$.{FIELD}'),'$.policy')<>'{UNORIENTED_POLICY}'
-               or p.parser_version in ({_profiles(unoriented=True)}))
-          and (json_extract_string(json_extract_string(r.details_json,'$.{FIELD}'),'$.policy')<>'{SOURCE_OBSERVATION_POLICY}'
-               or p.parser_version in ({_profiles(extended=True)}))""")
+        where contains(r.details_json,'"{FIELD}"')"""
+    evidence, profile = f"json_extract_string(r.details_json,'$.{FIELD}')", "p.parser_version"
+    if page:
+        # Extract the inner evidence once. Keep the rest of the original
+        # journal out of both the policy checks and the ordered payload.
+        query = f"""with {eligible}, _current_page as materialized (
+            select r.record_no,r.member_path,m.sha256 member_sha256,r.source_row,r.disposition,
+                   p.parser_version,{evidence} ledger_evidence
+            {inputs} and r.case_id=? and r.source_id=? and r.record_no between ? and ?)
+            select record_no,member_path,member_sha256,source_row,disposition,ledger_evidence
+            from _current_page where"""
+        evidence, profile = "ledger_evidence", "parser_version"
+    else:
+        query = f"""with {eligible}
+        select r.*,{evidence} ledger_evidence,m.sha256 member_sha256 {inputs} and"""
+    return query + f""" {evidence} is not null
+          and (json_extract_string({evidence},'$.policy')<>'{UNORIENTED_POLICY}'
+               or {profile} in ({_profiles(unoriented=True)}))
+          and (json_extract_string({evidence},'$.policy')<>'{SOURCE_OBSERVATION_POLICY}'
+               or {profile} in ({_profiles(extended=True)}))"""
+
+
+def install_source_views(connection):
+    connection.execute("create or replace view source_ledger_records as " + _ledger_records_sql())
     connection.execute("""create table if not exists source_ledger_index (
         case_id bigint not null,flow_id bigint not null,primary key(case_id,flow_id))""")
     # Which way the own ledger booked a move inside one account (own_transfers.py).
@@ -653,6 +670,38 @@ def _commit_records(case_id, source_id, batch_id, records):
     return len(new), len(matched)
 
 
+def _snapshot_line(columns, values):
+    record = dict(zip(columns, values))
+    if native.core is not None:
+        try:
+            return native.core.statement_json(record, False, True) + b"\n"
+        except native.core.Declined:
+            pass
+    return (json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def _publication_cursors(connection, case_id, source_id):
+    """Order only the narrow primary keys globally for a large uncommitted source.
+
+    Each payload sort covers at most four 4096-key ranges. The source is
+    frozen in the same transaction until *all* ranges reach the private
+    spool. Never publish a prefix while reading a later range.
+    """
+    from . import journal_index
+    params = [case_id, source_id]
+    if (native.core is not None and getattr(db._transaction_state, "depth", 0) and db._lock._is_owned()
+            and connection.execute("select count(*) from import_records where case_id=? and source_id=?",
+                                   params).fetchone()[0] >= 8192):
+        pages = list(journal_index.ranges(connection, case_id, source_id))
+        query = _ledger_records_sql(page=True) + " order by record_no"
+        for offset in range(0, len(pages), 4):
+            first, last = pages[offset][0], pages[min(offset + 3, len(pages) - 1)][1]
+            yield connection.execute(query, [*params, *params, first, last])
+        return
+    yield connection.execute("""select record_no,member_path,member_sha256,source_row,disposition,ledger_evidence
+        from source_ledger_records where case_id=? and source_id=? order by record_no""", params)
+
+
 @contextmanager
 def _commit_snapshot(case_id, source_id):
     """Drain the transaction's shared cursor before source publication writes."""
@@ -662,22 +711,19 @@ def _commit_snapshot(case_id, source_id):
     with tempfile.TemporaryFile(mode="w+b", prefix="funds-trace-ledger-", dir=db.DATA_DIR) as stream:
         if hasattr(os, "fchmod"):
             os.fchmod(stream.fileno(), 0o600)
-        cursor = db.con().execute("""select record_no,member_path,member_sha256,source_row,disposition,ledger_evidence
-            from source_ledger_records where case_id=? and source_id=? order by record_no""",
-                                  [case_id, source_id])
-        columns = [column[0] for column in cursor.description]
         digest, count, size = hashlib.sha256(), 0, 0
-        while batch := cursor.fetchmany(_COMMIT_CHUNK):
-            for values in batch:
-                encoded = (json.dumps(dict(zip(columns, values)), ensure_ascii=False,
-                                      separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
-                size += len(encoded)
-                if size > MAX_SPOOL_BYTES:
-                    raise IntegrityError("source ledger snapshot exceeds temporary storage limit")
-                if stream.write(encoded) != len(encoded):
-                    raise IntegrityError("incomplete source ledger snapshot write")
-                digest.update(encoded)
-                count += 1
+        for cursor in _publication_cursors(db.con(), case_id, source_id):
+            columns = [column[0] for column in cursor.description]
+            while batch := cursor.fetchmany(_COMMIT_CHUNK):
+                for values in batch:
+                    encoded = _snapshot_line(columns, values)
+                    size += len(encoded)
+                    if size > MAX_SPOOL_BYTES:
+                        raise IntegrityError("source ledger snapshot exceeds temporary storage limit")
+                    if stream.write(encoded) != len(encoded):
+                        raise IntegrityError("incomplete source ledger snapshot write")
+                    digest.update(encoded)
+                    count += 1
         # No raw ledger value or fetched batch overlaps the decoded write batch.
         values = encoded = None
         stream.flush()
