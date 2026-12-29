@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only /workspace/FundsTrace on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `4df247c6421233cd142fbca80d815b089dc90386`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `b5a72c5d4dcc663d1bfe9e40dc836122f4817651`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld is not a confirmed negative. t08 and t15 were untested through CSV. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -21,6 +21,6 @@ Goal: settle all 33 prior supported gaps through real product writes with cold, 
 
 **First failures** routes-all1 case 13 aborted after 240s while running model work. Keep isolated-mb_b5pee unchanged. product-dev1 issuer full 3348 bytes reached the 180s first limit. Window blind native_http_timeout. Program refused damaged direction despite strong agreement. renew-before1 obsolete scope.
 
-**Active jobs** 60966 issuer-all1 isolated-_fzdcv2k now applying remaining 16 withheld, 21700 columns-all3 isolated-r3q32yep. Read .local/phase2/logs/*.log.
+**Active jobs** 60966 issuer-all1 isolated-_fzdcv2k remaining withheld, 21700 columns-all3 isolated-r3q32yep now cold, 68603 ordinary1 isolated-sk547ss6. Read .local/phase2/logs/*.log.
 
-**Next** Test the actual column-matrix pilot with observe --development window issuer direction after heavy CPU jobs. Confirm native measurement and commit scorer before blind trials. Add direct opt-in readback of ordinary rule results and validate remaining baseline paths.
+**Next** Finish ordinary1 native readbacks. Run observe --development window issuer direction without import contention. Validate delivered headers and role grants, bind application observations to the corresponding read-only measurements, then commit and seal fresh workflow before any blind scoring.
