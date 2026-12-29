@@ -313,6 +313,20 @@ def test_rows_that_follow_the_question_of_another_row_are_open_in_an_accounts_su
     assert answered(sign_convention=table_amount_sign.TURNED_ANSWER_CONVENTION) == {"CNY": (2, Decimal(500))}
 
 
+def test_what_may_be_one_with_a_payment_taken_back_is_open(client, make_case):
+    """One table prints a payment under two own numbers, a second file its reversal: the print that is left may be gone as well."""
+    case, twin = make_case("one print left"), account(77)
+    head = HEAD.rstrip("\n") + ",摘要,交易流水号,余额\n"
+
+    def told(*rows):
+        return head + "".join(f"{DAY + timedelta(days=day)},{own},合成丁,{SHOP},虚构商店,{side},{amount}.00,{word},{number},{balance}.00\n"
+                              for day, own, side, amount, word, number, balance in rows)
+    paid = "借", 300, "转账", "7743901826450137", 18200
+    brought(client, case, {HOLDER: told((1, HOLDER, "借", 500, "转账", "5920417736250918", 18500), (3, HOLDER, *paid), (3, twin, *paid))},
+            {HOLDER: told((4, HOLDER, "贷", 300, "冲正", "3168825094471206", 18500), (6, HOLDER, "贷", 33, "转账", "9402651738820453", 18533))})
+    assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (2, "533.00", 1, "300.00")
+
+
 def test_an_answer_looks_the_questions_up_once(client, asked, monkeypatch):
     """However many rows and accounts a page or the workbook states (review of #909)."""
     looked = Counter()
