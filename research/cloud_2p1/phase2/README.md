@@ -12,6 +12,8 @@ One unit is one whole column, one payment group with every rival, or one entire 
 
 [clearance_spec.py](clearance_spec.py) tests a separate single-debit boundary. An incoming 7.23 and an opening 3.55 can fund a 10.78 debit with a unique deposit share of 7.23. A 10.77 debit leaves one cent and a 7.22–7.23 share. The rule requires the original rows and the independent principal calculations, including the native clearing basis, and preserves the gross debit. A model option saying the entire larger debit came from this deposit would misstate the share. That question is unavailable for diagnostics.
 
+[rival_spec.py](rival_spec.py) registers two complete books, then adds a third with a distinct clock and local serial but a reused issuer reference. It exercises the conflict both after authorization and after actual settlement, reopens with every observation visible and checks the original pairing after withdrawing the conflicting source. It also verifies that stale grants from before the change are rejected.
+
 ## Operating boundary
 
 Use `candidate.session(composition.create())` in a fresh Python process. Save the folder returned by `composition.create()` for a cold open in another process. Only private directories created under `research/cloud_2p1/.local/phase2/runs` are admitted. The process must start before any other import of `app.db`. Use closing context managers, one client and dedicated cases for one question each. There is no listener for application requests. FastAPI's in-process client runs real application startup, routes and services on the new DuckDB store.
@@ -69,6 +71,7 @@ python -B -m research.cloud_2p1.phase2.combined_spec
 python -B -m research.cloud_2p1.phase2.ordinary_spec
 python -B -m research.cloud_2p1.phase2.clearance_spec
 python -B -m research.cloud_2p1.phase2.owner_spec
+python -B -m research.cloud_2p1.phase2.rival_spec
 python -B -m research.cloud_2p1.phase2.manifest_spec
 python -B -m research.cloud_2p1.phase2.renewal_spec issuer
 python -B -m research.cloud_2p1.phase2.renewal_spec routes
@@ -136,6 +139,8 @@ After publication, the following checks use only repository data and the Python 
 ```bash
 python -B -m research.cloud_2p1.phase2.pilots
 python -B -m research.cloud_2p1.phase2.wire_spec
+python -B -m research.cloud_2p1.phase2.transport
+python -B -m research.cloud_2p1.phase2.boundaries
 python -B -m research.cloud_2p1.phase2.scoring
 ```
 
