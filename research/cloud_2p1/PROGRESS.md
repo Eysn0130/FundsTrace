@@ -732,3 +732,9 @@ Ran transfer_receipts --record and transfer_receipts on open validation. Both pa
 ### Transfer lock · 18:42 UTC
 
 Verified 60ba17d54f3820b13f8ece9dd30c51761752907c. Ran lock --prepare-commitments. Rebuilt all 35 implementation and proof digests with lock.build. Checked source, experiment, policy, 18 prior controls and the 24-position input and truth commitments against the independent publication without opening inputs or answers. Plan be7bfc9f0a72babe129dba4a0743006b748d0540ce6e4db61a4642cf090bd690. No model, manual confirmation, production authority or promotion. Preserve this edition. Next verify the exact remote plan, then start lock --experiment isolated-synthetic-only once. Original jobs continue unchanged.
+
+### Public peer recheck · 18:45 UTC
+
+Verified 1f3567adcedbe3bc7e72b5981d1c2a930252b951. Enrolled the 24-position transfer once after exact remote plan verification. It is active alongside the three older jobs. Leave answers closed.
+
+Read only the published runtime handoff and alias receipt at 593ed2b1009d2ccc1ba02519c80175523cc5c8f3. Verified Git blob 3d2b1ee112819daf3bd0ebd3fc0de69b3589d37b and SHA-256 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83. Ran alias_readback three times per DSH_REPLAY.md including one --record. All fields matched across the four observations and the bounded distinct partial reply. Eight opaque aliases, 26 ordered tool deliveries, four unknown runtime verifications and four negative business verification flags. Only the BA window has a failed proof. No measured financial writes or adoption credit. All 212 extra adverse controls passed. Receipt bbc530538ddf3e2a67caee2ec7983cee29cbf25418531ae4edc49c73aac43f24. No new model call or runtime selection. Next validate native observation and assessment using only existing public evidence before a fresh preregistration.

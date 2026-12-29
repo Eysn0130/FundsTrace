@@ -283,3 +283,17 @@ python -B -m research.cloud_2p1.phase2.know_v1.raw_summary --application "$RUN"
 python -B -m research.cloud_2p1.phase2.know_v1.raw_assess --record "$RUN"
 python -B -m research.cloud_2p1.phase2.know_v1.raw_integrity
 ```
+
+## Independent check of the runtime alias receipt
+
+At public runtime revision `593ed2b1009d2ccc1ba02519c80175523cc5c8f3`, set `ALIAS` to the published `research/cloud_ai_runtime/evidence/ft25_interop_alias.json`. Keep the six other public files from the two commands above. Read the [canonical compatibility rules](COMPATIBILITY.md) before joining attempts.
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.alias_readback "$ALIAS" "$SIDE" "$REF_AB" "$REF_BA" "$AB" "$BA" "$CUT"
+```
+
+[Independent comparison](alias_readback.json) re-derived every field from the fixed producer and control files, including the business result at `5e340615b0d8a7862d142f1cab2000f64ae70d12`. All four ordered references, 26 deliveries and eight opaque producer IDs agree. All four runtime verification values remain unknown. All four business values remain unverified. Only the BA window has an explicit failed proof. The other three preserve the reasons in the original receipts. There are zero recorded adoptions. No financial write was measured. The pinned AB window shares its input with both reference windows. Even with the same order as reference AB, its distinct archive and incomplete stream leave it unmatched. The additional 212 mutation denials include reversed and repeated observations and false certainty on the partial reply.
+
+This comparison required no inference. Keep build identity, launcher placement and actual model invocation separate. An embedding or child placement probe has no business authority. Selection remains open for a different fully measured runtime. The original 1800-second budget and negative decision on the published pinned results stand.
+
+The [knowledge transfer publication profile](TRANSFER.md) binds the independent application exercise separately. Its catalog checks and any subsequent product writes confer no DSH credit.
