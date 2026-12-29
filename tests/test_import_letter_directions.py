@@ -150,7 +150,7 @@ def test_two_batches_of_one_archive_tell_each_other_the_letters(client, make_cas
     assert _sides(both) == ("0.00", "0.00", 3)
     beside = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[table_archive.LETTER_NOTES["pair"]], **told)
     assert alone[table_archive.UPLOAD_NOTES_KEY]["lone"] == ["b.csv"]
-    assert (_sides(alone), _sides(beside)) == (("0.00", "60.00", 0), ("60.00", "0.00", 0))
+    assert (_sides(alone), _sides(beside)) == (("0.00", "0.00", 3), ("60.00", "0.00", 0))
 
 
 @pytest.mark.parametrize("beside", ["现转标志", "冲正标志"])
@@ -160,7 +160,8 @@ def test_another_flag_column_with_d_and_j_turns_no_direction(beside, balances):
              for n, line in enumerate(flagged(["D", "D", "D", "D"], balances=balances))]
     if balances:  # The balances say paid as well.
         lines = lines[:1] + [line.rsplit(",", 1)[0] + f",{left}.00" for line, left in zip(lines[1:], (990, 970, 940, 900))]
-    assert sides(lines) == ("0.00", "100.00", 0)
+    # A file that writes only D and no balance does not say which side D is.
+    assert sides(lines) == (("0.00", "100.00", 0) if balances else ("0.00", "0.00", 4))
 
 
 def test_a_table_with_d_alone_waits_in_a_file_that_uses_d_both_ways(client, make_case):
