@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 import csv
 from decimal import Decimal
 from hashlib import sha256
-import json
 import re
 import unicodedata
 
@@ -40,7 +39,7 @@ def binding(payment, member_sha, source_row, flow, ledger, contract):
     """
     declaration = {key: value for key, value in payment.items() if key != "binding"}
     links = [VERSION, member_sha, source_row, flow, ledger, contract, declaration]
-    return sha256(json.dumps(links, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return sha256(native.statement_json(links, sort_keys=True, as_bytes=True)).hexdigest()
 
 
 def label(value):

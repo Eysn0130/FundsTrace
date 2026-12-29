@@ -88,6 +88,8 @@ import json
 import re
 import unicodedata
 
+from . import native
+
 
 VERSION = 14
 POLICY = "table-structure-reading-v14"
@@ -324,8 +326,15 @@ def detail(notes):
     """The record detail naming what this reading did to the row."""
     version = active()
     policy = POLICIES[version - 1] if version in _REPLAYED else POLICY
-    return json.dumps(_keyed({"policy": policy, **notes}), ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":"), default=str)
+    values = {"policy": policy, **notes}
+    if native.core is not None:
+        # Exact string keys and JSON primitives do not need the recursive
+        # copy. Retain conversion of integer keys and default=str for others.
+        try:
+            return native.core.statement_json(values, True, False)
+        except native.core.Declined:
+            pass
+    return json.dumps(_keyed(values), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def plain(text):

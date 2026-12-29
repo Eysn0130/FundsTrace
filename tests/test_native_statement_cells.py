@@ -306,3 +306,97 @@ def test_the_total_prefilter_cannot_hide_a_normalized_total():
                 assert not {"计", "計"}.intersection(unicodedata.normalize("NFKC", value))
     for word in ("合计", "总计", "累計", "本頁小計", "共 计", "合\u3000計"):
         assert native.core.statement_row(["SYN", word])[2]
+
+
+@pytest.mark.parametrize("sorted_keys", [True, False])
+@pytest.mark.parametrize("as_bytes", [True, False])
+def test_native_evidence_has_exact_python_byte_order_and_escaping(sorted_keys, as_bytes):
+    import json
+
+    raw_text = "".join(map(chr, range(128))) + "𠮷\u2028\u2029\u00a0语句＼⌘"
+    values = [
+        "", None, True, False, -2**63, 2**63 - 1, {}, [], (), raw_text,
+        {"𠮷": [0, "1.20", "¥", None], "\ue000": ("2", False, {"合成": raw_text}), "": ""},
+        {raw_text: "0.00", "é": "000002", "e\u0301": "000002", "\n": True, '"': "\\", "\0": "\t"},
+        [{str(i): v} for i, v in enumerate((1, -2, 3, "004", None, False, "SYN"))],
+    ]
+    for value in values:
+        expected = json.dumps(value, ensure_ascii=False, sort_keys=sorted_keys, separators=(",", ":"))
+        if as_bytes:
+            expected = expected.encode()
+        assert native.core.statement_json(value, sorted_keys, as_bytes) == expected
+        assert native.statement_json(value, sort_keys=sorted_keys, as_bytes=as_bytes) == expected
+
+
+def test_evidence_preserves_reference_defaults_and_errors(monkeypatch):
+    from app import table_structure_reading
+
+    cycle = []
+    cycle.append(cycle)
+    deep = []
+    for _ in range(40):
+        deep = [deep]
+    values = [Decimal("0.01"), 1.5, 2**65, -2**65, {"\ud800": 1}, "\ud800", {1: "a", "1": "b"},
+              table_import._XlsxError("SYN"), {"v": dt.date(2042, 4, 5)}, cycle, deep]
+
+    def run(call):
+        try:
+            return call()
+        except (TypeError, UnicodeEncodeError, ValueError) as error:
+            return type(error), str(error)
+
+    def readings(value):
+        return [run(lambda: native.statement_json(value, sort_keys=sorted_keys, as_bytes=as_bytes))
+                for sorted_keys, as_bytes in product((True, False), repeat=2)]
+
+    for value in values:
+        with pytest.raises(native.core.Declined):
+            native.core.statement_json(value, True, False)
+        with monkeypatch.context() as ref:
+            ref.setattr(native, "core", None)
+            expected = readings(value)
+        assert readings(value) == expected
+
+    notes = {"positions": {1: Decimal("0.90"), "1": dt.date(2042, 3, 9), 3: (True, False)}}
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        expected = table_structure_reading.detail(notes)
+    assert table_structure_reading.detail(notes) == expected
+
+
+def test_wallet_evidence_and_digest_inputs_use_the_native_writer(monkeypatch):
+    written = set()
+    encode = native.core.statement_json
+
+    def record(value, sorted_keys, as_bytes):
+        output = encode(value, sorted_keys, as_bytes)
+        written.add((sorted_keys, as_bytes))
+        return output
+
+    monkeypatch.setattr(native.core, "statement_json", record)
+    for header, posting in ((WX, WX_OUT), (ALI, ALI_OUT)):
+        with monkeypatch.context() as ref:
+            ref.setattr(native, "core", None)
+            expected = raw(header, posting)
+        written.clear()
+        actual = raw(header, posting)
+        assert written == set(product((True, False), repeat=2))
+        for section in ("rows", "records"):
+            assert actual[section] == expected[section]
+
+
+def test_limited_excerpts_keep_the_last_accepted_column_and_its_bytes(monkeypatch):
+    import json
+
+    def evidence(length):
+        return table_import._row_field_evidence(
+            ["单号", "第二单号", "第三单号"], ["SYN", "甲" * 412 + "x" * length, '"尾\n'],
+            {"trade_no": [{"index": i} for i in range(3)]}, "accepted")
+
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        original = [evidence(n) for n in range(0, 900)]
+    assert [evidence(n) for n in range(0, 900)] == original
+    assert any(len(item["source_field_evidence"].encode()) == 2048 for item in original)
+    assert all(len(item["source_field_evidence"].encode()) <= 2048 for item in original)
+    assert [entry["raw"] for entry in json.loads(original[-1]["source_field_evidence"])] == ["SYN", '"尾\n']

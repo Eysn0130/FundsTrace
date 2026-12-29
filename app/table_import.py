@@ -1640,7 +1640,7 @@ def flow_digest(row):
     values = list(_row_key(row))
     values[8] = format(values[8], ".2f")
     values[9] = None if values[9] is None else format(values[9], ".2f")
-    return hashlib.sha256(json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(native.statement_json(values, as_bytes=True)).hexdigest()
 
 
 def verified_voucher_binding(member_digest, canonical_digest, column, size, voucher_sha256):
@@ -10474,6 +10474,7 @@ def _row_field_evidence(headers, row, candidates, disposition, direction_excerpt
     """Bounded source excerpts for role checking; the retained original is complete."""
     evidence = [{"field": "direction", "role": "direction", **entry} for entry in direction_excerpts
                 if entry["column"] is not None and entry["raw"] is not None]
+    encoded = None
     limited = len(evidence) != len(direction_excerpts)
     for index in endpoint_notes:
         raw = _raw(_value(row, {"index": index}))
@@ -10511,12 +10512,13 @@ def _row_field_evidence(headers, row, candidates, disposition, direction_excerpt
             raw = value if isinstance(value, str) else _text(value)
             entry = {"field": item.get("source_text_role", field), "role": item.get("reference_role", item.get("source_text_role", item.get("identity_kind", field))),
                      "column": _text(headers[index]), "column_index": index + 1, "raw": raw}
-            proposed = json.dumps([*evidence, entry], ensure_ascii=False, separators=(",", ":"))
+            proposed = native.statement_json([*evidence, entry])
             if len(proposed.encode("utf-8")) > 2048:
                 limited = True
                 continue
             evidence.append(entry)
-    return {**({"source_field_evidence": json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))} if evidence else {}),
+            encoded = proposed
+    return {**({"source_field_evidence": encoded or native.statement_json(evidence)} if evidence else {}),
             **({"source_field_evidence_limited": "true"} if limited else {})}
 
 
@@ -12540,8 +12542,8 @@ def _with_identity_cells(row, candidates, outcome):
     if not sides:
         return outcome
     # Carried to the import journal's narrow table (identity_cell_rows), never into the row details.
-    details = {**details, IDENTITY_CELLS_FIELD: json.dumps({"policy": IDENTITY_CELLS_POLICY, **sides},
-                                                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))}
+    details = {**details, IDENTITY_CELLS_FIELD: native.statement_json(
+        {"policy": IDENTITY_CELLS_POLICY, **sides}, sort_keys=True)}
     return result, disposition, reason, details
 
 
@@ -14042,7 +14044,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
                             value = result.get(field)
                             observation["row"][field] = value.isoformat(sep=" ") if isinstance(value, dt.datetime) else value
-                    parsed_details["source_ledger_evidence"] = json.dumps(observation, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    parsed_details["source_ledger_evidence"] = native.statement_json(observation, sort_keys=True)
                 details.update(parsed_details)
                 if profile in TIME_ROLE_PROFILES:
                     values, limited, shown = [], False, False
@@ -14062,10 +14064,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 shown = shown or value != _text(cell)
                     # Only a record whose date cell is written as the sheet shows it needs
                     # v2; any other record stays v1, which older versions restore.
-                    details["source_time_evidence"] = json.dumps({
+                    details["source_time_evidence"] = native.statement_json({
                         "policy": table_time_formats.SOURCE_TIME_POLICY if shown else table_time_formats.LEGACY_SOURCE_TIME_POLICY,
-                        "ordinary_time_role": ("transaction" if any(value["role"] == "transaction" for value in values) else "unspecified") if result is not None else None, "values": values},
-                        ensure_ascii=False, separators=(",", ":"))
+                        "ordinary_time_role": ("transaction" if any(value["role"] == "transaction" for value in values) else "unspecified") if result is not None else None,
+                        "values": values})
                     if limited:
                         details["source_time_evidence_limited"] = "true"
                     if reason == "invalid_time" and any(value["role"] != "posting" and value["basis"] == "explicit_offset" for value in values):

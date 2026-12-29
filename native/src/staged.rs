@@ -1,5 +1,7 @@
 //! The staged import codec of `app/import_staging.py`: tagged JSON text and its DEFLATE wrapper.
 
+mod statement;
+
 use std::borrow::Cow;
 use std::io::Write;
 
@@ -525,6 +527,7 @@ fn decompress<'py>(py: Python<'py>, payload: &[u8], offset: usize, size: usize) 
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    statement::register(m)?;
     m.add_function(wrap_pyfunction!(configure_staged, m)?)?;
     m.add_function(wrap_pyfunction!(encode_value, m)?)?;
     m.add_function(wrap_pyfunction!(decode_value, m)?)?;

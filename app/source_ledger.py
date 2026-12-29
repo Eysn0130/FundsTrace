@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from . import code_identity, db, table_direction_recheck
+from . import code_identity, db, native, table_direction_recheck
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -73,7 +73,7 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
     if source_observation:
         result["source_direction"] = original_direction
         result["counterparty"] = {key: fields.get("counter_" + key) or "" for key in ("account", "name", "bank")}
-    encoded = _json(result)
+    encoded = native.statement_json(result, sort_keys=True)
     if len(encoded.encode("utf-8")) > MAX_BYTES:
         raise ValueError("来源记账语义超出单条处理范围")
     return encoded
@@ -926,7 +926,6 @@ class PostingOrder:
                 * 1_000_000 + stamp.microsecond)
 
     def _index(self, group):
-        from . import native
         first = {}
         times, bases = [], set()
         for i, item in enumerate(group):

@@ -6,6 +6,7 @@ legacy codec switch FUNDS_TRACE_NATIVE=0 is set. In a source checkout
 and an unset switch loads it when present. A binary built from different
 sources never qualifies in a checkout.
 """
+import json
 import os
 import sys
 
@@ -38,3 +39,14 @@ module = _load(os.environ.get(SETTING))
 # switches the older staging and worksheet codecs there. Source checkouts can
 # still run the independent reference implementation for differential tests.
 core = _load("1") if getattr(sys, "frozen", False) and module is None else module
+
+
+def statement_json(value, *, sort_keys=False, as_bytes=False):
+    """The compact UTF-8 contract of table evidence and its digest inputs."""
+    if core is not None:
+        try:
+            return core.statement_json(value, sort_keys, as_bytes)
+        except core.Declined:
+            pass
+    text = json.dumps(value, ensure_ascii=False, sort_keys=sort_keys, separators=(",", ":"))
+    return text.encode() if as_bytes else text
