@@ -230,3 +230,13 @@ python -B -m research.cloud_2p1.phase2.know_v1.peer_reference "$REF_AB" "$REF_BA
 Run `python -B -m research.cloud_2p1.phase2.know_v1.physical_tools` for the public [column probe](physical_tools.json). The initial sample covers three of sixteen data rows. The two candidate columns agree until physical row 17. One case reverses their positions, then a third makes every cell identical. Both complete currency histories are recomputed independently with exact decimal balances. The proof selects only the column consistent with all movements in the first two cases and retains both candidates in the third.
 
 The actual application preview, queue, scoped review wrappers and evidence readers return distinct findings for each requested column, including the identical control. The comparison reports the right difference count and row. The tail read cites the requested header and original cell. A retired read fails. Distinct hashes establish neither financial correctness nor that a model consumed a result. This is a direct tool exercise with zero model calls, imports or adoptions.
+
+## Four public attempt joins
+
+[Golden expectations](attempt_vectors.json) fixed at `3fb191d582963db176d321632a72c52b96eb6954` · [readback](attempt_checks.json) · [compatibility rules](COMPATIBILITY.md). Keep the two original readers. Obtain the [runtime side record](https://github.com/Eysn0130/FundsTrace/blob/bf671882bfe05ed536364ad8b1a8793dc293a8b9/research/cloud_ai_runtime/evidence/ft25_delivery_reference.json) as `SIDE`. Use the public reference and registered files above with their original digests. No execution of peer code or model required.
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.attempt_spec "$SIDE" "$REF_AB" "$REF_BA" "$AB" "$BA"
+```
+
+The four observation pairs have eight separate synthetic aliases and 26 ordered deliveries. Each matched the exact input, archive, revision, arm, order and tool chain. The compatibility reader preserves business verification false, runtime verification null and measured financial write null. Both issuer streams were rejected. The two matched window terminals ended at an unmeasured vote and a failed proof respectively. No adoption in any archive and no financial inference. Test coverage includes all 24 fixed join examples, 11 negotiation cases per domain, 288 additional denials per producer and six changes during use.
