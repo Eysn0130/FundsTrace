@@ -299,3 +299,14 @@ def test_an_answer_that_two_rows_are_one_payment_is_such_a_proof(client, make_ca
         same_side_pairs.decide(case, pair["group_key"], [pair["left_id"], pair["right_id"]], verdict, analysis_snapshot.revision(case))
         settle()
         assert len(source_ledger.open_questions(case)) == questions
+
+
+def test_a_file_asks_for_its_rows_that_another_silent_book_lists_too(client, make_case):
+    """The two books are one payment each way; neither states a currency, so the refuted file still asks."""
+    case, says = int(make_case("two silent books")), ("number", "balance")
+    payer, payee, found = account(0), account(1), rows(7)
+    paid = [{**row, "peer": payee} for row in found]
+    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
+            {payee: mirrored(payee, payer, found[1:], NONE, says)})
+    assert two_books(case)[0] == {"USD": 1, "CNY": 6}
+    assert len(source_ledger.open_questions(case)) == 6

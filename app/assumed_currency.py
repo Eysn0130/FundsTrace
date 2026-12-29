@@ -365,6 +365,7 @@ def keep(case_id, lent, joined, asked):
 def doubt(case_id):
     """Note the rows of every file that is refuted: the others it lists of that account without a currency. What another
     question holds, or a row that states CNY is one payment with, is left out."""
+    from .source_ledger import BLANK_CURRENCY
     db.x("delete from assumed_currencies where case_id=? and not compared and not settled", [case_id])
     db.x("update assumed_currencies set file=null where case_id=? and file is not null", [case_id])
     proven = {row["flow_id"]: row["currency"] for row in db.q_raw("""select flow_id,currency from assumed_currencies where case_id=$1 and settled
@@ -372,13 +373,14 @@ def doubt(case_id):
     if not proven:
         return
     books = _silent_books(case_id, proven)
-    unstated = set().union(*books.values())
     held = {row["flow_id"] for row in db.q_raw("""select flow_id from lent_currencies where case_id=$1
         union select unnest([left_id,right_id]) from same_side_group_pairs where case_id=$1 and judged is null
         union select m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key
             where m.case_id=$1 and g.verdict is null""", [case_id])}
-    held |= {row["flow_id"] for row in db.q_raw("""select flow_id,case when flow_id=kept_id then peer_id else kept_id end other
-        from mirror_pairs where case_id=?""", [case_id]) if row["other"] not in unstated}
+    # One payment with a row of another silent book proves nothing of the currency.
+    held |= {row["flow_id"] for row in db.q_raw(f"""with unstated as materialized ({_UNSTATED})
+        select flow_id from (select flow_id,case when flow_id=kept_id then peer_id else kept_id end other from mirror_pairs where case_id=$1)
+        where other not in (select flow_id from unstated)""", [case_id, sorted(BLANK_CURRENCY)])}
     found = {}
     for (file, _), flows in books.items():
         currencies = "、".join(sorted({proven[flow_id] for flow_id in flows if flow_id in proven}))
