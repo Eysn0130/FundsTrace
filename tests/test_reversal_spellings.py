@@ -369,8 +369,9 @@ def test_a_label_of_two_kinds_asks_by_the_serial_and_the_balance(told, label, he
     # Two serials and no balance back: another payment. No serial on one of the two: it asks.
     assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(3), True)) == ["counts"] * 3
     assert read(PAID, OTHER, (4, "进", "10.00", "", True)) == ["counts", "counts", "asks"]
-    # Two payments fit, by serial and amount: nothing settles which, though the balance is back past the later one.
-    assert read(PAID, PAID, (4, "进", "10.00", SERIAL(1), True))[-1] == "asks"
+    # Of several of that serial and amount, the one directly before it with the balance back is proved; else it asks.
+    assert read(PAID, PAID, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "pair", "pair"]
+    assert read(PAID, PAID, OTHER, (4, "进", "10.00", SERIAL(1), True)) == ["counts"] * 3 + ["asks"]
     # The payments under the label itself ask nothing.
     assert read((3, "出", "10.00", SERIAL(1), True), OTHER) == ["counts", "counts"]
 
@@ -388,5 +389,89 @@ def test_each_payment_is_named_once_and_many_rows_ask_one_question(client, make_
     # Three labelled rows and two payments: the nearest first, each once, and the third row asks nothing.
     assert reasons(2, 3) == {first + 3: sign.UNDOES_BESIDE.format(f"原第 {first + 1} 行", "那一笔"), first + 4: sign.UNDOES_BESIDE.format(f"原第 {first} 行", "那一笔")}
     assert len(reasons(20, 20)) == 20
-    [(row, reason)] = reasons(25, 25).items()
+    # Beyond 20 the first asks for all, and each of the others names its payment and that question.
+    (row, reason), *others = reasons(25, 25).items()
     assert row == first + 26 and "25 行" in reason and "合计 250.00" in reason and "平台发起冲正/联机批交易" in reason
+    assert others == [(row + at, sign.LABEL_FOLLOWS.format(label="平台发起冲正/联机批交易", other=first + 24 - at, first=row)) for at in range(1, 25)]
+
+
+# A pair takes out the very payment that was proved (review of cc2c2133) ---------------------------------------------
+
+LABEL = "平台发起冲正/联机批交易"
+
+
+def _day(*rows, heading="交易类型"):
+    """[(day, clock, way, amount, serial, text, party)], the balance running on."""
+    left, lines = 5000.0, []
+    for day, clock, way, amount, serial, text, party in rows:
+        left += float(amount) if way == "进" else -float(amount)
+        lines.append([OWN, f"2025-03-{day:02d} {clock}:00", amount, way, f"60009900000000000{ord(party) % 80 + 10}" if party else "",
+                      f"虚构{party}公司" if party else "", f"{left:.2f}", serial, text])
+    return workbook(*ABOVE, ["账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", "交易流水号", heading], *lines)
+
+
+def test_a_proved_serial_takes_no_other_payment(told):
+    paid, other = (3, "09:00", "出", "10.00", SERIAL(1), "转账", "甲"), (3, "09:20", "出", "10.00", SERIAL(2), "转账", "乙")
+    label = (3, "09:30", "进", "10.00", SERIAL(1), LABEL, "")
+    # The payment of that serial came back already: the other one stays, and the row asks.
+    assert told(_day(paid, (3, "09:10", "进", "10.00", SERIAL(1), "冲正", "甲"), other, label)) == ["pair", "pair", "counts", "asks"]
+    assert told(_day(paid, (3, "09:10", "进", "10.00", SERIAL(1), LABEL, "甲"), other, label)) == ["pair", "pair", "counts", "asks"]
+    # Two rows of the label after one payment: one pair.
+    assert told(_day(paid, (3, "09:10", "进", "10.00", SERIAL(1), LABEL, ""), label)) == ["pair", "pair", "counts"]
+    # The payment of its serial stands further up, another one next to it with the balance back.
+    assert told(_day(paid, other, (3, "09:25", "进", "10.00", SERIAL(7), "转账", "丙"), label)) == ["pair", "counts", "counts", "pair"]
+
+
+@pytest.mark.parametrize("number", ["1", "0001", "12"])
+@pytest.mark.parametrize("party", ["甲", ""])
+def test_a_short_counter_is_no_serial_across_days(told, number, party):
+    paid = (3, "09:00", "出", "10.00", number, "转账", "甲")
+    for day in (4, 9):
+        assert told(_day(paid, (day, "10:00", "进", "10.00", number, LABEL, party))) == ["counts", "asks"], day
+    assert told(_day(paid, (3, "10:00", "进", "10.00", number, LABEL, party))) == ["pair", "pair"]
+
+
+@pytest.mark.parametrize("heading", ["柜员备注", "订单备注", "商户备注", "核对说明"])
+def test_a_remark_that_only_mentions_a_number_is_no_reversal(told, heading):
+    def read(text):
+        return told(_day((3, "09:00", "出", "10.00", SERIAL(1), "货款", "甲"), (3, "09:30", "出", "3.00", SERIAL(4), "餐费", "丙"),
+                         (3, "10:00", "进", "10.00", SERIAL(2), text, "甲"), heading=heading))
+    for text in ("原流水号{}已冲正，本笔为新付款", "原流水号{}冲正后重新付款", "请核对原流水号{}是否冲正", "原流水号{}冲正申请已拒绝"):
+        assert read(text.format(SERIAL(1))) == ["asks", "counts", "asks"], text
+    for text in ("冲正 原流水号{}", "原流水号{}已冲正", "冲正（原交易流水号：{}）"):
+        assert read(text.format(SERIAL(1))) == ["pair", "counts", "pair"], text
+
+
+def test_a_long_table_under_one_label_marks_every_open_row(client):
+    """The shape of a real table: 2,299 rows, all under the label, one serial and amount on many of them. 19 rows stand
+    directly after their payment with the balance back; 390 more have a payment of their serial and amount further up."""
+    import io
+    import time
+    from app import table_import
+    rows, proved, open_rows = [], [], []
+
+    def add(way, amount, serial):
+        at = len(rows)
+        rows.append((3 + at // 300, f"{9 + at % 300 // 60:02d}:{at % 60:02d}", way, amount, SERIAL(serial), LABEL, ""))
+        return len(rows) - 1
+    for batch in range(19):
+        add("出", "88.00", 100 + batch), add("出", "5.10", 900 + batch), add("出", "88.00", 100 + batch)
+        proved.append(add("进", "88.00", 100 + batch))
+    for batch in range(130):
+        for _ in range(3):
+            add("出", f"{20 + batch}.00", 200 + batch)
+        add("出", "3.33", 700 + batch)
+        for _ in range(3):
+            open_rows.append(add("进", f"{20 + batch}.00", 200 + batch))
+    while len(rows) < 2299:
+        add("进", f"{len(rows)}.77", 5000 + len(rows))
+    started = time.monotonic()
+    plan = table_import.parse(io.BytesIO(_day(*rows)), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+    assert time.monotonic() - started < 120
+    first = len(ABOVE) + 2
+    records = {record["source_row"] - first: record for record in plan["records"] if record["source_row"] >= first}
+    gone = {at for at, record in records.items() if record["disposition"] != "accepted"}
+    assert gone == {*proved, *(at - 1 for at in proved)}
+    asked = {at: record["details"][sign.SUSPECT_REASON_FIELD] for at, record in records.items() if sign.SUSPECT_REASON_FIELD in record["details"]}
+    assert sorted(asked) == open_rows
+    assert f"{len(open_rows)} 行" in asked[open_rows[0]] and all(f"原第 {first + open_rows[0]} 行所提" in asked[at] for at in open_rows[1:])
