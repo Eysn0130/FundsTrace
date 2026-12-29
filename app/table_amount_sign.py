@@ -5241,8 +5241,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
             kind, plus, ask = fact.get("kind_way"), meant.get(fact["row"]), RAISED_KIND_REASON if fact["row"] in doubted else doubt
             if kind and fact.get("reversal"):
                 kind = _turned(kind)  # A reversal moves against the posting its class names.
-            # Without signs a class speaks for its own row alone, and never before a balance that may be read.
-            typed = (kind if fact.get("kind_states_way", True) and not both and not direction and fact["row"] not in denied
+            # Without signs a class speaks for its own row alone, and never before a balance that may be read. A purchase
+            # names no direction by itself; on a card whose bill writes balances it does, and they are held against it.
+            typed = (kind if (fact.get("kind_states_way", True) or fact.get("by_card") and balanced) and not both and not direction and fact["row"] not in denied
                      and (fact.get("by_card") or not balanced or plus == kind == "out") else None)
             written = "in" if fact["sign"] == "+" else "out"
             # Beside a row the table could not place, no balance is read; what they show still raises a question.
