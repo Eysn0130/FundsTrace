@@ -645,14 +645,24 @@ def _proven(case_id, account, anchor, direction):
     mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
     own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
+    # The printed order is no evidence where the balances printed beside it contradict it. The balances of the closed
+    # ledger then place the records, as they do those no source orders.
+    beside = [row for row in today if _overlap(anchor_span, _clock_span(row, dated, minutes))]
+    misprinted = bool(own) and _misprinted(case_id, account, ledger, own, anchor_span)
+
+    @lru_cache(maxsize=None)
+    def book():
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in beside)]
+        return None if before else _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *beside])
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
         if _overlap(anchor_span, _clock_span(row, dated, minutes)):
-            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
-            if pair is None:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own and not misprinted else None
+            side = ("before" if pair[0]["id"] == str(row["id"]) else "after") if pair else book() and book().order(int(row["id"]), int(anchor["id"]))
+            if side not in ("before", "after"):
                 unplaced.append(row)
-            elif (pair[0]["id"] == str(row["id"])) == before:
+            elif (side == "before") == before:
                 placed.append(row)
         elif (clock < at) if before else (clock > at):
             placed.append(row)
@@ -746,6 +756,36 @@ def _proven(case_id, account, anchor, direction):
     return next((item for item in decisions if item.get("_currency_break")), decisions[0])
 
 
+def _misprinted(case_id, account, ledger, own, span):
+    """Whether the records that may share the anchor's time run on from the balance before them, but not in the order
+    their source prints them: a payment listed above the receipt it was paid from, where only days are written.
+
+    A printed run is taken for posting order because its balances run on inside it. Upside down it may do so too (out
+    to 0, in 100 to 100), and only the balance before it says that nothing was there to pay from."""
+    from . import balance_chain
+    low, high = datetime.combine(span[0].date(), time.min), datetime.combine(span[1].date(), time.max)
+    rows = {int(row["id"]): row for row in [*ledger.records("any", ">=", low, until=high, full=True), own]}
+    dated, minutes = _dated(case_id, list(rows.values())), _minutes(case_id, list(rows.values()))
+    beside = [key for key, row in rows.items() if _overlap(span, _clock_span(row, dated, minutes))]
+    clocks, known = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
+    if not (place := bisect_left(clocks, low)):
+        return False
+    held = {row["balance"] for row in known[bisect_left(clocks, clocks[place - 1]):place]}
+    moves = {row["id"]: row for row in db.q_raw("select id,payee_account,amount,balance from effective_flows_among(?,?)", [case_id, beside])}
+    if None in held or len(moves) != len(beside) or any(row["balance"] is None for row in moves.values()):
+        return False
+    steps = [(row["id"], row["balance"] - (row["amount"] if row["payee_account"] == account else -row["amount"]), row["balance"])
+             for row in moves.values()]
+    printed = principal_ledger.source_order([{"id": str(key)} for key in beside], event_resolution.ledger_metadata(case_id, beside))
+    if printed is None or dict((str(key), found) for key, found, _ in steps)[printed[0]["id"]] in held:
+        return False
+
+    def runs_on(balance, left):
+        return not left or any(found == balance and runs_on(after, left - {item}) for item in left for _, found, after in [steps[item]])
+    # Past a handful of records no order is looked for: the print does not join, and nothing is taken from it.
+    return len(steps) > 8 or any(runs_on(balance, frozenset(range(len(steps)))) for balance in held)
+
+
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
 # [L - 14 h, L + 12 h].
 _AHEAD, _BEHIND = timedelta(hours=14), timedelta(hours=12)
@@ -776,7 +816,8 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     None: no bound, the own ledger gives none there). Each record is read at what it states: its second
     (two ledgers' clocks may differ by _SKEW), its whole day when it states only its date, any zone when its
     clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount.
-    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back."""
+    A move inside the account whose way nothing states counts as one: it may have taken money out or put it back.
+    One the account's own ledger has a record of its own for is none (``_without_own_twin``)."""
     zoned = anchor.get("trade_time_utc") is not None
     if others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
@@ -786,12 +827,55 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
         rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
-    rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
+    rows = [*_without_own_twin(case_id, account, rows, zoned), *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
                      if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     return any((high is None or first <= high) and (low is None or last >= low)
                for _, first, last in _opposing_spans(case_id, rows, zoned))
+
+
+def _without_own_twin(case_id, account, rows, zoned):
+    """Of the other ledgers' records of the account, those its own ledger has no record for.
+
+    Whether the two records are one payment may be open, and stays so: nothing here joins them. But the own ledger
+    already shows a movement of the same two accounts, amount and currency at a time the other record may mean. Read as
+    one, there is nothing more to it. Read as two, the own ledger lacks a payment, which balances that run on from row to
+    row do not leave room for. Either way the own balances say the same, and the steps ask them. Each own record
+    answers for one record only, and none that is already joined with another ledger's."""
+    timed = [row for row in rows if row["stamp"] is not None]
+    if not timed:
+        return rows
+    others = {row["id"]: row for row in db.q_raw(
+        "select id,payer_account,payee_account,amount,currency from effective_flows_among(?,?)", [case_id, sorted(row["id"] for row in timed)])}
+
+    def read():
+        own = db.q_raw(f"""select f.id,f.payer_account,f.payee_account,f.amount,f.currency,f.trade_time,f.trade_time_utc
+            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and f.trade_time is not null and f.balance is not null
+              and f.payer_account is distinct from f.payee_account and not {counterparty.SQL_REPEATED_IN_LEDGER.format("f")}
+              and not exists(select 1 from (select m.flow_id mine,o.flow_id theirs from fact_fold_members m join fact_fold_members o
+                    on o.case_id=m.case_id and o.kept_id=m.kept_id where m.case_id=?
+                union all select m.flow_id,o.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
+                    where m.case_id=? and m.status='confirmed' and o.status='confirmed') j join flows t on t.case_id=? and t.id=j.theirs
+                where j.mine=f.id and coalesce(t.self_account,'')<>f.self_account)""", [case_id, account, case_id, case_id, case_id])
+        dated, minutes = _dated(case_id, own), _minutes(case_id, own)
+        found = {}
+        for row in own:
+            key = row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["trade_time_utc"] is not None
+            found.setdefault(key, []).append((*_clock_span(row, dated, minutes), row["id"]))
+        return {key: sorted(spans) for key, spans in found.items()}
+    own, taken, twins = _once(("own twins", case_id, account), read), set(), set()
+    spans = {int(key): (first, last) for key, first, last in _opposing_spans(case_id, timed, zoned)}
+    for row in sorted(timed, key=lambda row: (spans[int(row["id"])][1], int(row["id"]))):
+        first, last = spans[int(row["id"])]
+        other = others.get(row["id"])
+        if other is None or not other["payer_account"] or not other["payee_account"]:
+            continue
+        key = other["payer_account"], other["payee_account"], other["amount"], other["currency"], zoned
+        if mine := next((key for low, high, key in own.get(key, ()) if key not in taken and low <= last and high >= first), None):
+            taken.add(mine)
+            twins.add(row["id"])
+    return [row for row in rows if row["id"] not in twins]
 
 
 def _unsettled_moves(case_id, account, currency):
@@ -829,7 +913,8 @@ def group_competition(case_id, account, observations):
     dated, minutes = _dated(case_id, observations), _minutes(case_id, observations)
     spans = {str(row["id"]): _clock_span(row, dated, minutes) for row in observations}
     low, high = min(x for x, _ in spans.values()), max(y for _, y in spans.values())
-    rows = [*_other_ledger_rows(case_id, account, anchor, low, high, [], None),
+    rows = [*_without_own_twin(case_id, account, _other_ledger_rows(case_id, account, anchor, low, high, [], None),
+                               anchor.get("trade_time_utc") is not None),
             *_unsettled_moves(case_id, account, anchor.get("currency") or "")]
     unknown = any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor["currency"])
     timed = [row for row in rows if row["stamp"] is not None]
