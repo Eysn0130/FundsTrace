@@ -64,9 +64,12 @@ export function zipOf(files) {
   return Buffer.concat([...parts, directory, Buffer.from('PK\x05\x06'), end]);
 }
 
+// From this many rows on the application takes its way for large cases (upgrade_reread.large_write: 5 KiB for each row
+// against 2 GiB), in which a page's reads could wait for the derivation. A smaller case proves nothing about it.
+const LEAST = Math.ceil(2 * 2 ** 30 / 5120);
 export function oldRowsAsked(value = '0') {
-  if (!/^(0|[1-9]\d*)$/.test(value) || Number(value) && (Number(value) < 100000 || Number(value) > 2000000))
-    throw Error('The number of rows of the old case must be 0, or from 100000 to 2000000');
+  if (!/^(0|[1-9]\d*)$/.test(value) || Number(value) && (Number(value) < LEAST || Number(value) > 2000000))
+    throw Error('The number of rows of the old case must be 0, or from ' + LEAST + ' to 2000000');
   return Number(value);
 }
 
@@ -99,11 +102,41 @@ export function idle(samples, seconds, now) {
   return seen.length > 1 && samples[0].at < now - seconds * 1000 && seen.at(-1).processor - seen[0].processor <= seconds / 20;
 }
 
+// Runs in the page. What a user opens while the case is derived, each asked again a minute after its answer. At most
+// five wait at once, as the browser has six connections to the application and its own page needs one.
+export function askReads(target, urls, pause) {
+  const said = target.ftReads = { over: false, reads: Object.fromEntries(Object.keys(urls).map(name => [name, { answers: [], since: null }])) };
+  const names = Object.keys(urls), last = names.slice(4), ask = async name => {
+    const read = said.reads[name], from = read.since = Date.now();
+    const reply = await fetch(urls[name]);
+    await reply.text();
+    read.answers.push([Date.now() - from, reply.status]);
+    read.since = null;
+  };
+  const again = async group => {
+    while (!said.over) {
+      for (const name of group) if (!said.over) await ask(name).catch(error => { said.reads[name].answers.push([Date.now() - said.reads[name].since, String(error).slice(0, 80)]); said.reads[name].since = null; });
+      await new Promise(resolve => setTimeout(resolve, pause));
+    }
+  };
+  for (const name of names.slice(0, 4)) again([name]);
+  if (last.length) again(last);
+}
+
+// {name: seconds of the first and the longest answer, how many, how many were no answer, and how long one still waits}.
+export function readsOf(reads, now) {
+  const seconds = value => Math.round(value / 100) / 10;
+  return Object.fromEntries(Object.entries(reads).map(([name, { answers, since }]) => [name, {
+    answers: answers.length, first: answers.length ? seconds(answers[0][0]) : null,
+    longest: answers.length ? seconds(Math.max(...answers.map(([time]) => time))) : null,
+    failed: answers.filter(([, status]) => status !== 200).length, waiting: since === null ? null : seconds(now - since) }]));
+}
+
 export const differing = (one, other) => [...new Set([...Object.keys(one), ...Object.keys(other)])].sort()
   .filter(table => JSON.stringify(one[table]) !== JSON.stringify(other[table]));
 
 // What is wrong, as codes; empty when the case came through the update as it has to.
-export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand }) {
+export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason }) {
   const wrong = [];
   if (job.stage !== 'done' || job.ok !== rows) wrong.push('import');
   if (!waited) wrong.push('the_case_did_not_wait');
@@ -115,11 +148,18 @@ export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, 
   if (JSON.stringify(before) !== JSON.stringify(figures)) wrong.push('figures_differ');
   if (!line.samples) wrong.push('not_measured');
   if (line.samplesWithServers) wrong.push('models_during_derivation');
+  if (reason) wrong.push('derivation_' + reason);
+  const names = test => Object.entries(reads).filter(([, read]) => test(read)).map(([name]) => name).join('+');
+  const late = names(read => Math.max(read.longest ?? 0, read.waiting ?? 0) > READ_LIMIT), bad = names(read => read.failed || !read.answers && read.waiting === null);
+  if (late) wrong.push('reads_waited:' + late);
+  if (bad) wrong.push('reads_without_answer:' + bad);
   if (!demand) wrong.push('no_question_asked_for_the_models');
   return wrong;
 }
 
 const CASE = '/api/v1/cases/1', CUT = 300000;
+// Seconds a page may wait for one of its reads while the case is derived.
+const READ_LIMIT = 120;
 export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase }) {
   let text = '';
   const samples = () => samplesOf(text), lines = [];
@@ -132,21 +172,24 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
   const inPage = async (code, limit) => {
     await evaluate(`window.ftOld=null;(async()=>{try{window.ftOld={value:await (async()=>{${code}})()}}catch(e){window.ftOld={error:String(e).slice(0,200)}}})();true`);
     const found = await until(() => evaluate('window.ftOld'), limit);
-    if (found.error) throw Error('page');
+    if (found.error) { say('page', found.error); throw Error('page'); }
     return found.value;
   };
   const figures = () => inPage(`const j=await (await fetch('${CASE}/stats')).json();
-    return {flows:j.flows,batches:j.batches,amount_total:j.amount_total,funds:j.funds,ledgers_pending:!!j.ledgers_pending}`, 600000);
+    return {flows:j.flows,batches:j.batches,amount_total:j.amount_total,funds:j.funds}`, 1800000);
+  // Asked alone, so that no figure has to be read for it: "pending" while the case waits, null once it is derived.
+  const waiting = () => evaluate(`(async()=>(await (await fetch('/api/graph/ledgers-unread?case_id=1')).json()).ledgers_unread)()`);
   const settled = async limit => {
-    let seen;
-    await until(async () => { await delay(2000); seen = await figures(); return !seen.ledgers_pending; }, limit);
-    return seen;
+    let reason;
+    await until(async () => { await delay(2000); reason = await waiting(); return reason !== 'pending'; }, limit);
+    return reason;
   };
+  const readsNow = async over => readsOf(await evaluate(`(()=>{if(${over})window.ftReads.over=true;return window.ftReads.reads})()`), Date.now());
   const resting = limit => until(() => idle(samples(), 60, Date.now()), limit);
   const open = async name => {
-    const from = Date.now(), { answered } = await start(), first = await figures();
-    say('opened', { name, window: Math.round((answered - from) / 1000), figures: Math.round((Date.now() - from) / 1000), waits: first.ledgers_pending });
-    return { from, answering: Date.now(), waits: first.ledgers_pending };
+    const from = Date.now(), { answered } = await start(), reason = await waiting();
+    say('opened', { name, windowAfterSeconds: Math.round((answered - from) / 1000), answeredAfterSeconds: Math.round((Date.now() - from) / 1000), reason });
+    return { from, answering: Date.now(), waits: reason === 'pending' };
   };
   const close = async name => { const from = Date.now(); await stop(); say('closed', { name, seconds: Math.round((Date.now() - from) / 1000) }); };
   const watch = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', WATCH], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -183,8 +226,16 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
 
     phase('old case: the look for number cells at the first start');
     await open('present version');
-    const before = await settled(3600000);
+    await settled(3600000);
     await resting(3600000);
+    const before = await figures();
+    const flow = await inPage(`return (await (await fetch('${CASE}/flows?page_size=1')).json()).items[0].id`, 1800000);
+    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases',
+      account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
+    const asking = pause => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause});true`);
+    await asking(600000);
+    await until(async () => Object.values(await readsNow(false)).every(read => read.answers), 3600000);
+    say('reads at rest', await readsNow(true));
     say('figures', before);
     await close('present version');
     const marks = await tool('marks'), tables = await tool('digest');
@@ -204,19 +255,24 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     say('questions beside', demand);
     measured('until the table beside was read', opened.answering);
     await delay(Math.max(0, opened.answering + CUT - Date.now()));
-    const cutWaiting = (await figures()).ledgers_pending;
+    const cutWaiting = await waiting() === 'pending';
     measured('old, until closed', opened.answering);
     await close('in the middle');
     const cutMarks = await tool('marks'), cutTables = differing(aged, await tool('digest'));
 
     phase('old case: open it again and let it be derived');
     opened = await open('old, to the end');
-    const again = opened.waits, after = await settled(10800000), line = measured('derivation', opened.answering);
+    const again = opened.waits;
+    await delay(60000);
+    await asking(60000);
+    const reason = await settled(10800000), line = measured('derivation', opened.answering), reads = await readsNow(true);
+    say('reads during the derivation', reads);
     await resting(3600000);
+    const after = await figures();
     say('figures', after);
     await close('at the end');
     const wrong = verdictOf({ job, rows: made.rows, waited: waited && again, cutWaiting, cutMarks, cutTables,
-      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand });
+      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason });
     console.log('FTQA old case verdict', wrong.length ? wrong.join(',') : 'passed');
     if (wrong.length) throw Error('old case');
   } finally {
