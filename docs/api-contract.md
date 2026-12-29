@@ -8,7 +8,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 | 方法与路径 | 请求 | 响应 |
 | --- | --- | --- |
-| `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`，大案首次读取需数秒，界面应先出列表再补数 |
+| `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`、`certainty`，大案首次读取需数秒，界面应先出列表再补数 |
 | `POST /cases` | `CaseCreate`，`name` | 201 `Case`；名称唯一冲突 409 |
 | `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计，`currency_counts`、`tmin/tmax/time_basis`、`undecided_groups`、`undecided_rows`（收付方向未定的原行，按币种给条数和金额，同一张表重复打印的只计首次打印的一行）、`answered_rows`（用户已指定方向的条数），后两项没有时不出现 |
 | `GET /cases/{case_id}/row-directions` | `page=1`，每页 50 | `RowDirectionPage`，收付方向未定或由用户指定的原行，未定的在前。照标志或按余额计入、同时出题的行已计入，不在此列，回答后才列出 |
@@ -42,6 +42,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 **筛选、排序与缺值。** `sort` 取 `time_desc`（默认）、`time_asc`、`amount_desc`、`amount_asc`。各种排序都以流水 ID 收尾，修订不变时翻页不漏不重；翻页途中 `analysis_revision` 变化须从第一页重读。带时区的记录先于无时区记录，两种时钟不互相比较。缺时间或缺金额的记录在相应排序中升降序都排最后；设了时间条件就不含缺时间的记录，设了金额条件就不含缺金额的记录。上下限都含等号，只写日期的 `time_to` 含当天全天，只能证明到日期的记录按该日期选入。时间条件与旧 `/api/flows` 同一规则：不带偏移比来源壁钟，带偏移只比 UTC，范围内没有带时区记录时返回 422 `time_basis_incomparable`。`currency` 按登记值精确匹配，`__none__` 表示未标注币种，省略或传空即不筛。按金额排序而所选范围有多个币种时须指定币种，否则 422 `currency_required`，不跨币种比较。金额格式或区间有误为 422 `invalid_amount_range`，时间有误为 `invalid_time_range`。
 
 `cnt` 与 `amount_totals` 是筛选范围内按当前认定计的笔数和分币种金额，口径同案件统计。`total` 是列出的行数，可以大于 `cnt`：已认定同笔的两行都列出但只计一次；资金影响未确定的来源记账行也列出，但不计入 `cnt` 和金额。这类来源记账行同样参与筛选、排序和多币种判断，因此案件统计只有一个币种时，按金额排序仍可能要求指定币种。筛选先于折计，只选中同笔一侧时按一笔计。某币种有金额未知的记录时该币种合计为 `null`，不补零。
+
+`certainty`（案件、统计、流水列表；账户另有 `in_certainty`、`out_certainty`、`questions_elsewhere`）把已计的合计分成 `confirmed` 和 `open` 两部分，各给 `cnt` 和分币种的 `amount_totals`，相加等于已计合计，算法见 [money-contract](money-contract.md) 的“已确认与待认定”。`state` 为 `pending`（流水还在比对）或 `failed`（没有比对完成）时两部分都是 `null`，不得把已计合计当作已确认。比对完成而没有发现时 `analysis_revision` 不变，等待中的界面须看 `state`，不能只看修订。
 
 `tmin`、`tmax` 只取有时间的记录，缺时间的记录仍计笔数。`time_basis=mixed` 表示带时区与不带时区的记录并存，两种时钟不可比，首尾均为 `null`；没有任何记录带时间时首尾为 `null`，`time_basis` 为 `unqualified`。`undecided_groups` 为全案待认定组数，按币种列出，只列不为 0 的币种，未标注币种写作 `""`；与画布导出工作簿的“待认定组数”同一算法，范围由画布换成全案。其中同笔组仍按原始记录分别计，还没有扣除可能重复的部分；登记了疑问而未定的原行每条计一组，照常计入的可能不该计，未计入的可能该计（见[金额契约](money-contract.md)“登记了疑问的原行”）。
 

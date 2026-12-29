@@ -461,6 +461,16 @@
             ],
             "title": "Account Count"
           },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -565,6 +575,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency": {
             "anyOf": [
@@ -753,6 +773,108 @@
           "amount_totals"
         ],
         "title": "CaseStats",
+        "type": "object"
+      },
+      "CertainAmount": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "CertainAmount",
+        "type": "object"
+      },
+      "CertainPart": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_totals": {
+            "items": {
+              "$ref": "#/components/schemas/CertainAmount"
+            },
+            "title": "Amount Totals",
+            "type": "array"
+          },
+          "cnt": {
+            "title": "Cnt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cnt",
+          "amount_totals"
+        ],
+        "title": "CertainPart",
+        "type": "object"
+      },
+      "Certainty": {
+        "additionalProperties": false,
+        "description": "What of a counted sum holds whichever way the open questions are answered, and what may still fall away.\nBoth parts add up to it. Neither is stated while the books are being compared, or could not be.",
+        "properties": {
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "pending",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "confirmed",
+          "open"
+        ],
+        "title": "Certainty",
         "type": "object"
       },
       "CleanupRequest": {
@@ -2775,6 +2897,11 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "undecided": {
+            "default": false,
+            "title": "Undecided",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2832,6 +2959,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cnt": {
             "anyOf": [
@@ -6722,6 +6859,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6756,6 +6903,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7559,6 +7716,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7586,6 +7753,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -10539,7 +10716,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",

@@ -1628,6 +1628,37 @@ def open_questions(case_id, flow_ids=None):
     return found
 
 
+def directions_asked_elsewhere(case_id, questions):
+    """The counted records whose direction an open question put at another row of their table decides as well: a table asks
+    once, at one row, and each row that follows its answer names it (``table_amount_sign.DIRECTION_ASKED_BY``). An answer that
+    turns the asking row leaves the rows that still name it open: they were read the way it denies. A record is
+    settled where the counterparty's own ledger states the payment. ``questions``: ``open_questions`` of the case."""
+    from .table_amount_sign import DIRECTION_ASKED_BY, TURNED_ANSWER_CONVENTION
+    from .table_cancellation_links import active_support_sql
+    asked = [item for item in questions if item["state"] in ("counted", "pending") and item["field"] in ("direction", "orientation")]
+    if told := _row_directions(case_id)[1]:
+        asked += [{**row, "flow_id": None} for row in db.q_raw("""select source_id,record_no from import_records where case_id=?
+            and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
+            and json_extract_string(details_json,'$.sign_convention')=?""",
+            [case_id, [row["source_id"] for row in told], [row["record_no"] for row in told], TURNED_ANSWER_CONVENTION])]
+    if not asked:
+        return set()
+    found = {row["flow_id"] for row in db.q_raw(f"""with asked as materialized (
+            select distinct r.source_id,r.member_path,r.source_row from import_records r where r.case_id=?
+                and (r.source_id,r.record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
+        ), following as materialized (
+            select r.source_id,r.record_no from import_records r join asked a on a.source_id=r.source_id and a.member_path=r.member_path
+                and a.source_row=try_cast(json_extract_string(r.details_json,'$.{DIRECTION_ASKED_BY}') as bigint) and a.source_row<>r.source_row
+            where r.case_id=? and r.source_id in (select source_id from asked) and contains(r.details_json,'"{DIRECTION_ASKED_BY}"')
+                and r.disposition in ('imported','duplicate')
+        ) select distinct l.flow_id from following f join import_sources p on p.case_id=? and p.source_id=f.source_id
+            join flow_sources l on l.case_id=p.case_id and l.source_id=f.source_id and l.source_row=f.record_no
+            where {active_support_sql('p')} and l.flow_id in (select id from case_source_effective_flows(?))""",
+        [case_id, [item["source_id"] for item in asked], [item["record_no"] for item in asked], *[case_id] * 3])}
+    asking = {int(item["flow_id"]) for item in asked if item["flow_id"] is not None} | found
+    return {flow for flow, (_, others) in _payments_of(case_id, found).items() if not others - asking}
+
+
 _ROW_DIRECTIONS = {}   # Last rows read for each case, by database, case and committed revision.
 
 

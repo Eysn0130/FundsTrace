@@ -87,6 +87,8 @@
 .account-workspace .aw-account-table td.aw-number { color: var(--text-primary); }
 .account-workspace .aw-account-table td.aw-number > span + span { margin-left: var(--space-8); }
 .account-workspace .aw-account-table td.aw-number small { display: inline; color: var(--muted); }
+.account-workspace small.aw-open { display: block; font-family: var(--font-family-ui); font-size: var(--font-size-meta); font-weight: 400; color: var(--state-warning); white-space: nowrap; }
+.account-workspace .aw-account-table td.aw-number small.aw-open { display: block; color: var(--state-warning); }
 .account-workspace .aw-main-label { white-space: nowrap; font-size: var(--font-size-meta); color: var(--state-success); }
 .account-workspace .aw-missing { font-size: var(--font-size-meta); color: var(--muted); }
 .account-workspace .aw-empty {

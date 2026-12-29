@@ -334,8 +334,9 @@ def _read_facts(case_id):
     source, decided = "select * from effective_flows where case_id=?", {}
     with db.raw_rows(funds_projection.totals_cte(source) + """
             select id,_funds_rank,fact_status,fact_event_id,observation_count,fact_time_pending,fact_pair_pending,
-                fact_rep_id,fact_amount,fact_currency from _funds_ranked
-            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending""",
+                coalesce(fact_rep_id,case when fact_status='unresolved' then id end) fact_rep_id,fact_amount,fact_currency,fact_joined,fact_rest from _funds_ranked
+            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending
+                or fact_joined or fact_amount is distinct from amount""",
             [case_id]) as facts:
         for fact in facts:
             decided[fact.pop("id")] = fact if fact["_funds_rank"] == 1 else None
@@ -372,9 +373,13 @@ def _fact_row(record, fact, entities, texts):
            "observation_count": fact["observation_count"] if fact else 1}
     if fact:
         row["observation_amount"] = record["amount"]
-        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending"):
+        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending", "fact_joined", "fact_rest"):
             if fact[field]:
                 row[field] = fact[field]
+        if fact["fact_rest"]:
+            # What a payment's receipts leave uncovered did not reach the account its row names.
+            record = {**record, "payee_account": None, "payee_name": None, "raw_payee_account": None, "payee_display_account": None}
+            row["payee_account"] = row["payee_name"] = None
         if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
             row["fact_rep_id"] = fact["fact_rep_id"]
     for field in (*transaction_time.FIELDS, "own_transfer"):
@@ -488,6 +493,14 @@ def _project_results(rows, result_key, group):
                 item["value"] = None
     for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
         item["undecided_groups"] = undecided
+    # A finding may stand on a payment whose possible twin is not part of it: it says so too.
+    if counted and rows:
+        from . import confirmed_totals
+        for (item, _), waiting in zip(counted, confirmed_totals.waiting(rows[0]["case_id"], [
+                [flow_id for row in selected for flow_id in (row["id"], *(entry["id"] for entry in row.get("_entries", ())))]
+                for _, selected in counted])):
+            if waiting:
+                item["undecided_payments"] = waiting
 
 
 def _undecided(selections):
@@ -1109,8 +1122,10 @@ def _account_outliers(flows, sigma, top, subjects):
             if not acct:
                 continue
             x = feats[acct]
-            x["cnt"] += 1
             x["total"] += a
+            if f.get("fact_joined") and f.get("fact_rest"):
+                continue  # A fee inside a payment is money of the account, no payment more.
+            x["cnt"] += 1
             x["amts"].append(a)
             hour = str(f.get("trade_time_wall", f.get("trade_time")) or "")[11:13]
             # A date-only record has no hour; its stored midnight is not a night trade.
@@ -1186,19 +1201,21 @@ def run_all(case_id, params=None):
     # report overview counts. The pure helpers only read these row dictionaries.
     from . import db
     from .import_coverage import import_coverage
+    from . import confirmed_totals
     from .services.cases import undecided_groups
     with db._lock:
         flows = load_flows(case_id)
         coverage = import_coverage(case_id)
         undecided = undecided_groups(case_id)
+        # The case page's own count and money; what confirmed events establish stays in ``funds``.
+        fields = funds_projection.transaction_fields(flows)
+        certainty = confirmed_totals.whole_case(case_id, fields)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     funds = funds_projection.summarize_rows(flows)
-    # The case page's own count and money; what confirmed events establish stays in ``funds``.
-    fields = funds_projection.transaction_fields(flows)
     out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.SELECTION_POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
            "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
-               "undecided_groups": undecided, "statistics_policy": funds_projection.SELECTION_POLICY}}
+               "undecided_groups": undecided, "certainty": certainty, "statistics_policy": funds_projection.SELECTION_POLICY}}
     if "cycles" in algorithms:
         out["cycles"] = find_cycles(case_id, max_len=p.get("cycle_max_len", 4), max_cycles=p.get("cycle_max", 30),
                                     window_days=p.get("cycle_window_days", 7), min_total=p.get("cycle_min_total", 0),

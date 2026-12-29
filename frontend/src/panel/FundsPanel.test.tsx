@@ -144,6 +144,36 @@ describe('FundsPanel host isolation', () => {
     expect(await facts('none', { unresolved_records: 0 })).toBeUndefined();
   });
 
+  it('leads with what is certain, sets what is open beside it by number and amount, and confirms nothing while the books are compared', async () => {
+    const part = (cnt: number, amount: string, usd: string | null) => ({ cnt, amount_totals: [{ currency: 'CNY', amount, count: cnt - 1 }, { currency: 'USD', amount: usd, count: 1 }] });
+    const split = { state: 'settled', confirmed: part(8, '36600.00', '5.00'), open: { cnt: 6, amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99', count: 6 }] } };
+    const counted = { ...stats('1'), flows: 14, amount_totals: [{ currency: 'CNY', amount: '57200.00' }, { currency: 'USD', amount: '5.00' }], currency_counts: [{ currency: 'CNY', count: 13 }, { currency: 'USD', count: 1 }] };
+    const open = async (id: string, certainty: unknown) => {
+      const items = [{ ...flow('1'), undecided: true }, { ...flow('1', 'HOST-SURE'), id: '7' }];
+      const view = render(<FundsPanel host={host(session('1', id, 0, { stats: async () => ({ ...counted, certainty }) as CaseStats,
+        flows: async () => ({ ...page('1'), items, total: 2, cnt: 14, amount_totals: counted.amount_totals, certainty }) as FlowPage }).value)}
+        workspace={{ initialDraft: { account: 'A', keyword: '', filters: { account: 'A', kw: '', page: 1 } } }} />);
+      await screen.findByRole('button', { name: '核对流水 HOST-1' });
+      const text = (selector: string) => view.container.querySelector(selector)!.textContent!.replace(/\s+/g, ' ');
+      return { view, count: text('.case-facts > div'), money: text('.money-fact'), listed: text('.scope-facts') };
+    };
+    const settled = await open('split', split);
+    expect(settled.count).toBe('有效交易笔数8 笔待认定 6 笔');
+    expect(settled.money).toBe('交易金额合计36,600.00 CNY7 笔5.00 USD1 笔待认定 6 笔 9,999,999,999,999,999.99 CNY');
+    expect(settled.listed).toBe('8 笔36,600.00 CNY5.00 USD待认定 6 笔 9,999,999,999,999,999.99 CNY');
+    // The row in question is marked, the other is not.
+    expect(screen.getByRole('img', { name: '待认定' }).closest('tr')!.querySelector('button')!.getAttribute('aria-label')).toBe('核对流水 HOST-1');
+    settled.view.unmount();
+    for (const state of ['pending', 'failed']) {
+      const running = await open(state, { state, confirmed: null, open: null });
+      expect([running.count, running.money, running.listed]).toEqual(['有效交易笔数14 笔待重新核对', '交易金额合计57,200.00 CNY13 笔5.00 USD1 笔待重新核对', '14 笔57,200.00 CNY5.00 USD待重新核对']);
+      running.view.unmount();
+    }
+    // Without a question the figures stand alone, as before.
+    const none = await open('none', { state: 'settled', confirmed: { cnt: 14, amount_totals: counted.amount_totals }, open: { cnt: 0, amount_totals: [] } });
+    expect([none.count, none.money]).toEqual(['有效交易笔数14 笔', '交易金额合计57,200.00 CNY13 笔5.00 USD1 笔']);
+  });
+
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
     const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };
@@ -186,6 +216,24 @@ describe('FundsPanel host isolation', () => {
       await vi.advanceTimersByTimeAsync(4200);
       await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
       await screen.findByText('60 笔');
+      const calls = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('settles by itself where the comparison finds nothing and no figure changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const counted = { ...stats('1'), flows: 60, unjudged_files: 0 } as CaseStats;
+      const waiting = { ...counted, certainty: { state: 'pending', confirmed: null, open: null } } as CaseStats;
+      const done = { ...counted, certainty: { state: 'settled', confirmed: { cnt: 60, amount_totals: counted.amount_totals }, open: { cnt: 0, amount_totals: [] } } } as CaseStats;
+      const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValue(done);
+      const view = render(<FundsPanel host={host(session('1', 'nothing-found', 0, { stats: read }).value)} />);
+      expect((await screen.findAllByText('待重新核对')).length).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
       const calls = read.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60000);
       expect(read).toHaveBeenCalledTimes(calls);

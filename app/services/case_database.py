@@ -171,6 +171,10 @@ select flow_id::varchar,kept_id::varchar,case when group_key is null then '两�
     case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
     case when rule='decided_same' then coalesce(actor,'user') else 'rule' end,group_key from mirror
 union all
+-- One payment written in unlike amounts: its row beside its first receipt. Each keeps a key of its own.
+select c.flow_id::varchar,(select min(r.flow_id) from covered_payments r where r.case_id=c.case_id and r.unit=c.unit and r.side='payee')::varchar,
+    '同笔金额不同','decided_same','user',c.unit from covered_payments c where c.case_id=$1 and c.side='payer'
+union all
 select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded',null from settled
 where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)
 ) order by flow_no::bigint"""
@@ -228,7 +232,8 @@ DESCRIPTIONS = {
         "first_time": "最早交易时间", "last_time": "最晚交易时间"}),
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
-        "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔",
+        "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔；同笔金额不同是一笔付款对几条收款（或含手续费、换汇），"
+                "两边 fact_key 不同，合计时收款照计，付款行只计收款没有覆盖的部分",
         "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
         "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）",

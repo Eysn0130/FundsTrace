@@ -298,8 +298,9 @@ def test_the_workbook_lists_a_currency_that_holds_only_rows_that_wait(client, ma
     _graph(client, case_id)
     book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case_id}).content))
     head, *rows = book["资金统计"].iter_rows(values_only=True)
-    assert [dict(zip(head[:5], row)) for row in rows] == [
-        *([dict(zip(head[:5], ("CNY", 1, "9.00", 1, 0)))] if beside else []), dict(zip(head[:5], ("USD", 0, "0.00", 0, 1)))]
+    keys = "币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数"
+    assert [tuple(dict(zip(head, row))[key] for key in keys) for row in rows] == [
+        *([("CNY", 1, "9.00", 1, 0)] if beside else []), ("USD", 0, "0.00", 0, 1)]
 
 
 def test_a_restored_package_keeps_the_same_questions(client, make_case):

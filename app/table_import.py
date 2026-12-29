@@ -44,6 +44,7 @@ from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
+from . import printed_figures
 from .account_keys import spelling_key as _spelling_key
 from . import same_ledger_repeat
 
@@ -2093,7 +2094,9 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             "shared_number_question",
                             # Rows of one table alike in every cell, with no balance and no number.
                             "alike_rows",
-                            "own_account_direction", "own_card_beside"})
+                            "own_account_direction", "own_card_beside",
+                            # A fee or a rate printed beside the payment.
+                            printed_figures.FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -16511,6 +16514,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
+    figure_headers, figure_columns = None, []  # the header a table is read by, and its columns of fees and rates
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs = [], set(), set(), {}, {}, {}, {}, {}
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, first_headers = {}, {}
@@ -17887,6 +17891,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         balances_aside[region] = not _chain_columns(candidates, headers)
                     if balances_aside[region]:
                         parsed_details[table_amount_sign.BALANCE_ASIDE_FIELD] = "true"
+                if result is not None:
+                    if headers is not figure_headers:
+                        figure_headers, figure_columns = headers, printed_figures.columns([_text(heading) for heading in headers])
+                    if figure_columns and (figures := printed_figures.detail(
+                            [(column, kind, heading, _text(row[column])) for column, kind, heading in figure_columns if column < len(row)])):
+                        parsed_details[printed_figures.FIELD] = figures
                 details.update(parsed_details)
                 if profile in TIME_ROLE_PROFILES:
                     values, limited, shown = [], False, False

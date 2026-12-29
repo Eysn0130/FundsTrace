@@ -286,7 +286,7 @@ def lend(case_id):
     """``{flow: currency}``: the rows without a currency read in the foreign one that the other party's book states, until
     ``keep``. A row goes by the opposite row of its amount nearest to it, one that a book in CNY holds first of two as near.
     With them go the other rows of the same file and account, whose balances run through all, unless some stand by CNY."""
-    from . import mirror_pairs
+    from . import mirror_pairs, mirror_unequal
     from .source_ledger import BLANK_CURRENCY
     if not _foreign(case_id):
         return {}
@@ -300,15 +300,22 @@ def lend(case_id):
         ), unstated as materialized (
           select r.* from rows r join ({_UNSTATED}) u on u.flow_id=r.id where r.currency='CNY'
             and r.id not in (select flow_id from assumed_currencies where case_id=$1)
-        ), books as materialized (select distinct own from rows)
-        select u.id,s.currency from unstated u join rows s on s.amount=u.amount and s.paid<>u.paid and s.own<>u.own and s.utc=u.utc
+        ), books as materialized (select distinct own from rows), met as (
+          select u.id,s.currency,s.id other_id,s.moment,u.moment own_moment,u.other=s.own or s.other=u.own named,true alike
+          from unstated u join rows s on s.amount=u.amount and s.paid<>u.paid and s.own<>u.own and s.utc=u.utc
             and s.moment between u.moment-to_days($4) and u.moment+to_days($4)
-        where (s.currency='CNY' or s.currency in (select unnest($3::varchar[])))
-          and (u.other=s.own or u.other not in (select own from books)) and (s.other=u.own or s.other not in (select own from books))
-          and (u.other=s.own or s.other=u.own or s.moment between u.moment-interval 1 day and u.moment+interval 1 day)
-        qualify row_number() over (partition by u.id
-            order by u.other=s.own or s.other=u.own desc,abs(epoch_us(s.moment)-epoch_us(u.moment)),s.currency<>'CNY',s.currency,s.id)=1
-        order by u.id""", [case_id, blank, foreign, mirror_pairs.PENDING_DAYS.days])
+          where (u.other=s.own or u.other not in (select own from books)) and (s.other=u.own or s.other not in (select own from books))
+            and (u.other=s.own or s.other=u.own or s.moment between u.moment-interval 1 day and u.moment+interval 1 day)
+          -- One payment less a fee (mirror_unequal), where the two books name each other.
+          union all select u.id,s.currency,s.id,s.moment,u.moment,true,false from unstated u join rows s on s.own=u.other and s.other=u.own
+            and s.paid<>u.paid and s.utc=u.utc and s.moment between u.moment-to_days($5) and u.moment+to_days($5)
+          where (case when u.paid then u.amount-s.amount else s.amount-u.amount end) between 0.01 and greatest($6,$7*greatest(u.amount,s.amount))
+        )
+        select id,currency from met where currency='CNY' or currency in (select unnest($3::varchar[]))
+        qualify row_number() over (partition by id
+            order by alike desc,named desc,abs(epoch_us(moment)-epoch_us(own_moment)),currency<>'CNY',currency,other_id)=1
+        order by id""", [case_id, blank, foreign, mirror_pairs.PENDING_DAYS.days, mirror_unequal.REACH_DAYS,
+                         mirror_unequal.SHORT_AMOUNT, mirror_unequal.SHORT_SHARE])
     lent, near = {row["id"]: row["currency"] for row in found if row["currency"] != "CNY"}, {row["id"]: row["currency"] for row in found}
     if not lent:
         return {}

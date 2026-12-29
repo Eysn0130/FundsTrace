@@ -125,7 +125,11 @@ from .table_import import _ISO_CURRENCIES
 # v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
 # by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
 # sum (mirror_sums). v65 and v66 belong to other changes.
-POLICY = "ledger-mirror-pairs-v67"
+# v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
+# (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
+# v77: a pair of that kind that waits behind another open question is noted (mirror_waiting), marked and open with it.
+# v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
+POLICY = "ledger-mirror-pairs-v78"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4407,6 +4411,9 @@ def _model_revision(case_id):
     return hashlib.sha256(json.dumps([case_id, POLICY, sources, state], sort_keys=True).encode()).hexdigest()
 
 
+_ONE = frozenset({"same", "part"})  # What an answer "one payment" says of a pair (pair_facts).
+
+
 def _decisions(case_id, absent=False):
     """Every recorded decision with its members' sides, by decision id.
 
@@ -4425,6 +4432,7 @@ def _decisions(case_id, absent=False):
     set aside are listed too, and a member whose record is gone keeps a negative id of its original row."""
     rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side,m.source_id,m.source_row,
             f.id is not null present,
+            case when d.verdict='same' then json_extract(try_cast(d.basis_json as json),'$.facts.lead')::varchar end lead,
             case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision,
             case when d.actor='model' and json_extract_string(try_cast(d.basis_json as json),'$.model_proof.claim')=? then
                 json_extract(try_cast(d.basis_json as json),'$.model_proof')::varchar end proof
@@ -4443,7 +4451,7 @@ def _decisions(case_id, absent=False):
             (row["source_id"], int(row["source_row"])) if row["source_id"] else ("", int(row["flow_id"])))
     for row in rows:
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
-                                                       "sides": {}})
+                                                       "sides": {}, "lead": _unlike_lead(row["lead"])})
         flow_id = int(row["flow_id"]) if row["present"] else found.get((row["source_id"], int(row["source_row"])))
         if flow_id is None and absent:
             # One record of several sources is one member: any source found again names it.
@@ -4458,6 +4466,12 @@ def _decisions(case_id, absent=False):
     proofs = {row["decision_id"]: json.loads(row["proof"]) for row in rows if row["proof"]}
     gone = {proof["scope_digest"] for key, proof in proofs.items() if _overturned(grouped[key], proof.get("ground") or (), grouped)}
     return {key: item for key, item in grouped.items() if key not in proofs or proofs[key]["scope_digest"] not in gone}
+
+
+def _unlike_lead(lead):
+    """What an answer says of one payment two books write in unlike amounts (mirror_unequal), None for any other."""
+    lead = json.loads(lead) if lead else None
+    return lead if lead and lead.get("payer") else None
 
 
 def _overturned(item, ground, decisions):
@@ -4522,7 +4536,8 @@ def pair_facts(case_id, decisions, rows):
 
     Facts are replayed in the order they were given. A later fact about a pair
     replaces the earlier one, and a new "same" pair replaces any "same" pair
-    that shared one of its records. A replaced fact is gone for good: this is
+    that shared one of its records. "part" is a "same" of unlike amounts: the payment is one with this and
+    every other receipt its decision names, and replaces and is replaced as "same" is. A replaced fact is gone for good: this is
     history, independent of which records are present now, so withdrawing
     something later never brings an older answer back. Which facts apply now is
     the caller's question (both records must still be present)."""
@@ -4530,7 +4545,7 @@ def pair_facts(case_id, decisions, rows):
     for key, item in sorted(decisions.items(), key=lambda entry: entry[1]["seq"]):
         payers = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payer")
         payees = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payee")
-        if item["verdict"] in {"separate", "open"}:
+        if item["verdict"] in {"separate", "open"} or item.get("lead"):
             named = [(left, right) for left in payers for right in payees]
         elif len(payers) == 1 and len(payees) == 1:
             named = [(payers[0], payees[0])]
@@ -4539,22 +4554,32 @@ def pair_facts(case_id, decisions, rows):
             if not payers or not payees or any(row is None or not row["shaped"] for row in members):
                 continue
             named = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
-        for pair in map(frozenset, named):
-            if item["verdict"] == "same":
-                for flow_id in pair:
-                    previous = locked.pop(flow_id, None)
-                    if previous is not None and previous != pair:
-                        facts.pop(previous, None)
-                        locked = {other: held for other, held in locked.items() if held != previous}
-                for flow_id in pair:
-                    locked[flow_id] = pair
-            elif facts.get(pair, ("", ""))[0] == "same":
-                locked = {other: held for other, held in locked.items() if held != pair}
-            if item["verdict"] == "open":
-                facts.pop(pair, None)
-            else:
+        named = set(map(frozenset, named))
+        if item["verdict"] == "same":
+            _join(facts, locked, named, ("part" if item.get("lead") else "same", key))
+            continue
+        for pair in named:
+            _part(facts, locked, pair)
+            if item["verdict"] != "open":
                 facts[pair] = (item["verdict"], key)
     return facts
+
+
+def _part(facts, locked, pair):
+    """Forget what is said about a pair. ``locked``: the pairs answered one payment, by record."""
+    facts.pop(pair, None)
+    for flow_id in pair:
+        locked.get(flow_id, set()).discard(pair)
+
+
+def _join(facts, locked, pairs, fact):
+    """State that the pairs of one answer are one payment, in place of all that was said to be one with their records."""
+    for pair in {held for own in pairs for flow_id in own for held in locked.get(flow_id, ())} - pairs:
+        _part(facts, locked, pair)
+    for pair in pairs:
+        facts[pair] = fact
+        for flow_id in pair:
+            locked.setdefault(flow_id, set()).add(pair)
 
 
 def reopened(case_id, pairs, classes=None):
@@ -4592,7 +4617,7 @@ def _taken_back(case_id, stated, members):
     taken = {pair for pair in facts if {sides.get(flow_id) for flow_id in pair} == {"payer", "payee"}}
     order = {pair: decisions[fact[1]]["seq"] for pair, fact in facts.items()}
     opens = [(sides, key) for key in {facts[pair][1] for pair in taken}]
-    if any(facts[pair][0] == "same" for pair in taken):
+    if any(facts[pair][0] in _ONE for pair in taken):
         shown = _onto_representatives(case_id, facts, rows, decisions, classes)[0]
         ends = {classes.rep(flow_id) for pair in taken for flow_id in pair}
         hidden = defaultdict(set)
@@ -4629,9 +4654,14 @@ def _taken_back(case_id, stated, members):
     opens = [(prints if number == 0 or prints is not sides else
               {flow_id: side for flow_id, side in prints.items() if flow_id in decisions[key]["sides"]}, key)
              for number, (prints, key) in enumerate(opens)]
+    # An answer about unlike amounts is one statement about all its records.
+    parts = defaultdict(frozenset)
+    for pair in kept:
+        parts[facts[pair] if facts[pair][0] == "part" else pair] |= pair
+    said = {parts[facts[pair] if facts[pair][0] == "part" else pair]: facts[pair] for pair in kept}
     return sorted(opens, key=lambda item: (decisions[item[1]]["seq"], sorted(item[0]))), [
-        (pair, facts[pair], decisions[facts[pair][1]]["sides"])
-        for pair in sorted(kept, key=lambda pair: (order[pair], sorted(pair)))]
+        (ids, fact, decisions[fact[1]]["sides"])
+        for ids, fact in sorted(said.items(), key=lambda item: (decisions[item[1][1]]["seq"], sorted(item[0])))]
 
 
 def _present(case_id, flow_ids):
@@ -4998,22 +5028,19 @@ def _onto_representatives(case_id, facts, rows, decisions, classes=None):
                         for key, item in decisions.items()}
     rows = {**rows, **_present(case_id, {member for pair in facts for flow_id in pair
                                          for member in classes.of(flow_id)} - rows.keys())}
-    mapped, locked = {}, {}
+    mapped, locked, parts = {}, {}, defaultdict(set)
+    for pair, fact in facts.items():
+        if fact[0] == "part":
+            parts[fact].add(pair)
     for pair, fact in sorted(facts.items(), key=lambda item: decisions.get(item[1][1], {}).get("seq", 0)):
-        target = frozenset(kept.get(flow_id, flow_id) for flow_id in pair)
-        if len(target) < 2 or not all(flow_id in rows for flow_id in target):
+        targets = {frozenset(kept.get(flow_id, flow_id) for flow_id in one) for one in (parts.pop(fact, ()) if fact[0] == "part" else (pair,))}
+        targets = {target for target in targets if len(target) == 2 and all(flow_id in rows for flow_id in target)}
+        if fact[0] in _ONE:
+            _join(mapped, locked, targets, fact)
             continue
-        if fact[0] == "same":
-            for flow_id in target:
-                previous = locked.pop(flow_id, None)
-                if previous is not None and previous != target:
-                    mapped.pop(previous, None)
-                    locked = {other: held for other, held in locked.items() if held != previous}
-            for flow_id in target:
-                locked[flow_id] = target
-        elif mapped.get(target, ("",))[0] == "same":
-            locked = {other: held for other, held in locked.items() if held != target}
-        mapped[target] = fact
+        for target in targets:
+            _part(mapped, locked, target)
+            mapped[target] = fact
     return mapped, rows, mapped_decisions
 
 
@@ -5048,7 +5075,7 @@ def _applies(pair, fact, rows, decisions, classes=None):
     reps = sorted(pair)
     if any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in reps):
         return None
-    if fact[0] != "same":
+    if fact[0] not in _ONE:
         return [rows[flow_id] for flow_id in reps]
     judged = decisions.get(fact[1], {}).get("sides", {})
     sides = [judged.get(flow_id) for flow_id in reps]
@@ -5061,9 +5088,10 @@ def _applies(pair, fact, rows, decisions, classes=None):
             if any(row is None or row["confirmed"] or not row["shaped"] for row in members):
                 continue
             left, right = members
-            if left["amount"] != right["amount"] or left["currency"] != right["currency"]:
+            # What the two books write of one payment in unlike amounts agrees in neither amount nor every party.
+            if fact[0] != "part" and (left["amount"] != right["amount"] or left["currency"] != right["currency"]):
                 continue
-            if not _one_relation(left, right):
+            if fact[0] != "part" and not _one_relation(left, right):
                 written = left["raw_payer_account"], left["raw_payee_account"]
                 if (classes is None or written != (right["raw_payer_account"], right["raw_payee_account"])
                         or written not in classes.books):
@@ -5338,7 +5366,7 @@ def rebuild(case_id):
     # Pairs without a fact follow the rules, or are registered for judgment.
     classes = _Classes(case_id)
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
-    locked, judged, held, apart, same = [], [], set(), set(), []
+    locked, judged, held, apart, same, parts = [], [], set(), set(), [], {}
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         relation = fact[0]
         if relation == "same" and pair in contradicted:
@@ -5349,6 +5377,10 @@ def rebuild(case_id):
             continue  # the fact waits (see _applies)
         if relation == "separate":
             apart.add(pair)
+            continue
+        if relation == "part":
+            parts[pair] = decisions[fact[1]]["lead"]
+            held.update(pair)
             continue
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
@@ -5368,6 +5400,9 @@ def rebuild(case_id):
         order = {row["id"]: (_unnamed(row), row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
+    from . import mirror_unequal
+    answered_parts, covered = mirror_unequal.answered(case_id, classes, parts)
+    locked += answered_parts
     withheld = set()
     short_order, long_order = defaultdict(list), defaultdict(list)
     balance_conflicts = set()
@@ -5427,6 +5462,8 @@ def rebuild(case_id):
     # Last, records that no account ties together are asked about: no rule reads these questions.
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held | classes.retired
     groups = _with_meetings(case_id, classes, settled, frozenset(apart), groups)
+    # Of what is still open, one payment the two books write in unlike amounts, or with neither naming the other.
+    groups, behind = mirror_unequal.with_leads(case_id, classes, settled, frozenset(apart), groups)
     _note_serials(case_id, groups, serials)
     _note_unnamed(case_id, groups, classes)
     for group in groups:
@@ -5482,11 +5519,27 @@ def rebuild(case_id):
         if joined:
             db.x("""insert into mirror_fold_groups(case_id,flow_id,group_key)
                     select ?,unnest(?::bigint[]),unnest(?::varchar[])""", [case_id, *map(list, zip(*sorted(joined)))])
+    before_covered = {tuple(row.values()) for row in db.q_raw(
+        "select flow_id,unit,side,single,named from covered_payments where case_id=?", [case_id])}
+    if covered != before_covered:
+        db.x("delete from covered_payments where case_id=?", [case_id])
+        if covered:
+            db.x("""insert into covered_payments(case_id,flow_id,unit,side,single,named)
+                    select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[])""",
+                 [case_id, *map(list, zip(*sorted(covered)))])
+    before_behind = {tuple(row.values()) for row in db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case_id])}
+    if behind != before_behind:
+        db.x("delete from mirror_waiting where case_id=?", [case_id])
+        if behind:
+            db.x("insert into mirror_waiting(case_id,payer_id,payee_id) select ?,unnest(?::bigint[]),unnest(?::bigint[])",
+                 [case_id, *map(list, zip(*sorted(behind)))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    assumed_currency.keep(case_id, lent, [pair[:2] for pair in found], [group["members"] for group in groups if group["verdict"] is None])
+    assumed_currency.keep(case_id, lent, [pair[:2] for pair in found],
+                          [*(group["members"] for group in groups if group["verdict"] is None), *behind])
     assumed_currency.doubt(case_id)
-    return before != after or changed_groups or aliased or joined != stored or assumed_currency.state(case_id) != unstated
+    return (before != after or changed_groups or aliased or joined != stored or covered != before_covered or behind != before_behind
+            or assumed_currency.state(case_id) != unstated)
 
 
 def stale(case_id=None):
@@ -5869,6 +5922,10 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     facts = json.loads(rows[0]["facts_json"])
     standing, _ = _standing_facts(case_id)
     opens, kept = [], []
+    unlike = facts["lead"] if (facts.get("lead") or {}).get("payer") else None
+    if unlike:
+        _check_unlike(unlike, members, verdict, actor, scope, any(
+            relation == "part" and pair <= members.keys() for pair, (relation, _) in standing.items()))
     if verdict == "open":
         opens, kept = _taken_back(case_id, named, members)
         if not opens:
@@ -5879,9 +5936,14 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
         found = _group_pairs(case_id, group)
         pair = found and found.find(payer, payee)
+        if unlike and pair is None:
+            pair = {"reference_conflict": False, "order_conflict": False, "gap_seconds": None, **{
+                side: row for side, flow_id in (("payer", payer), ("payee", payee)) for row in _present(case_id, {flow_id}).values()}}
+        if unlike and verdict == "same":
+            unlike = facts["lead"] = _pair_lead(unlike, pair["payer"], pair["payee"])
         if pair is None:
             raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
-        if standing.get(frozenset(named), ("", ""))[0] == verdict and not facts.get("answer_contradicted"):
+        if {"part": "same"}.get(said := standing.get(frozenset(named), ("", ""))[0], said) == verdict and not facts.get("answer_contradicted"):
             raise ServiceError(409, "mirror_pair_already_judged",
                                "这一对已有相同认定" if verdict == "separate" else "这一对已认定为同一笔")
         stated = [[payer, payee]]
@@ -5901,7 +5963,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         # two records. It is accepted only when those pairs pair every
         # member: otherwise the suggestion, not the user, would choose
         # which record is the counterpart (open PR review 7).
-        stated = ([sorted(members)] if verdict != "same" else
+        stated = ([sorted(members)] if verdict != "same" or unlike else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
         if any(flow_id not in members for pair in stated for flow_id in pair):
             raise changed
@@ -5912,7 +5974,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
                                f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
                                if facts.get("reference_conflict") else
                                f"这些记录此前已逐对认定为不是同一笔，没有可按同一批合并的配对；如需改答，{pair_hint}")
-        if verdict == "same" and {flow_id for pair in stated for flow_id in pair} != set(members):
+        if verdict == "same" and not unlike and {flow_id for pair in stated for flow_id in pair} != set(members):
             raise ServiceError(409, "mirror_pair_scope_required",
                                f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
         # Record IDs are renumbered across case packages; keep only facts.
@@ -5921,7 +5983,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         # One row for each answer taken back: ``supersedes`` names one.
         stated = [sorted(sides) for sides, _ in opens]
         members = {flow_id: side for sides, _ in opens for flow_id, side in sides.items()}
-    if verdict == "same":
+    if verdict == "same" and not unlike:
         # A number the tables tie to another account, or to several, is a binding (F48): the
         # answer cannot make it this account's.
         oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
@@ -5941,7 +6003,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
             raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
     sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
     basis = {"facts": facts, "score_same": rows[0]["score_same"]}
-    if verdict == "same":
+    if verdict == "same" and not unlike:
         basis["seen"] = _seen(case_id, oriented_all)
     if actor == "model":
         if (not model_proof or scope != "pair" or verdict != "same"
@@ -5966,6 +6028,36 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     return {"verdict": verdict, "actor": actor, "score_same": rows[0]["score_same"], "basis": json.dumps(basis, ensure_ascii=False),
             "stated": [(ids, {flow_id: members[flow_id] for flow_id in ids}, old) for ids, old in zip(stated, supersedes)],
             "sources": sources, "kept": kept}
+
+
+def _check_unlike(lead, members, verdict, actor, scope, answered):
+    """Refuse an answer on one payment written in unlike amounts whose sums would not say what counts."""
+    from . import mirror_unequal
+    from .services.cases import ServiceError
+    if actor == "model":
+        raise ServiceError(409, "mirror_unequal_amounts", "两侧金额不同，只能由用户认定")
+    one_to_one = lead["kind"] in mirror_unequal.ONE_TO_ONE
+    if scope == "pair" and len(members) > 2 and (answered or verdict == "same" and not one_to_one):
+        raise ServiceError(409, "mirror_unequal_whole", "这一组是一笔付款对多条收款，请整组认定")
+    if verdict != "same" or scope == "pair":
+        return
+    if one_to_one and len(members) > 2:
+        raise ServiceError(409, "mirror_pair_scope_required", '这一组有几种可能的对应，不能整组认定为同一笔；请逐对认定（scope: "pair"）')
+    counts = [sum(side == way for side in members.values()) for way in ("payer", "payee")]
+    paid, received = ({item["currency"]: Decimal(item["amount"]) for item in lead[way]} for way in ("payer", "payee"))
+    if min(counts) != 1 or paid.keys() == received.keys() and (
+            counts[0] == 1 and any(received[key] > paid[key] for key in paid) or counts[1] == 1 < counts[0] and any(paid[key] > received[key] for key in paid)):
+        raise ServiceError(409, "mirror_unequal_amounts", "几条记录的金额合不成一笔，不能整组认定为同一笔；如核实为各自独立，可答“两笔”")
+
+
+def _pair_lead(lead, payer, payee):
+    """What the answer on one pair of such a group says of these two records alone."""
+    from .services.cases import ServiceError
+    if payer["currency"] == payee["currency"] and payer["amount"] < payee["amount"] or (
+            (payer["currency"] != payee["currency"]) != (lead["kind"] == "exchange")):
+        raise ServiceError(409, "mirror_unequal_amounts", "这两条记录的金额合不成一笔，不能认定为同一笔")
+    return {**lead, **{side: [{"currency": row["currency"], "amount": format(row["amount"], ".2f")}]
+                       for side, row in (("payer", payer), ("payee", payee))}}
 
 
 def _store(case_id, answer):
@@ -6027,7 +6119,7 @@ def _user_paired(case_id, named):
     user's, and a model never takes its record for another pair."""
     decisions = {key: item for key, item in _decisions(case_id, absent=True).items() if item["actor"] == "user"}
     rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"] if flow_id > 0})
-    if any(relation == "same" and pair & named for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()):
+    if any(relation in _ONE and pair & named for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()):
         return True
     # An old answer over several records names its pairs only while all are there: without them, all count.
     return any(item["verdict"] == "same" and len(item["sides"]) > 2 and named & item["sides"].keys()
@@ -6110,7 +6202,8 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,g.oversize,m.flow_id,m.side,
             t.flow_id is not null and f.id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown,
             f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.trade_time,f.trade_time_utc,
-            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+            exists(select 1 from mirror_waiting w where w.case_id=g.case_id) waits
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
         left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
         left join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
@@ -6128,7 +6221,7 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
             item[row["side"]].append(row)
     groups = [item for item in groups.values() if item["payer"] and item["payee"]]
     if not groups:
-        return []
+        return _with_behind(case_id, canvas_id, shown, [])
     standing, _ = _standing_facts(case_id)
     apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
     dated = _precision(case_id, [row for item in groups for side in ("payer", "payee") for row in item[side]])
@@ -6142,15 +6235,64 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
                            "payer_ids": item["payer_ids"], "payee_ids": item["payee_ids"],
                            "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int),
                            "open_pairs": None if len(found) > OPEN_PAIR_LIMIT else [[str(payer), str(payee)] for payer, payee in found]})
+    return _with_behind(case_id, canvas_id, shown, result) if rows[0]["waits"] else result
+
+
+def _with_behind(case_id, canvas_id, shown, result):
+    """``result`` of ``pending_on_canvas`` with the pairs that wait behind one of these questions (``mirror_waiting``): the
+    canvas marks them, and the mark opens the question to be answered first."""
+    beside = _behind(case_id)
+    if not beside:
+        return result
+    here = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+    here &= here if shown is None else set(shown)
+    pairs = sorted({(min(one, other), max(one, other)) for one, others in beside.items() for other in others if {one, other} <= here})
+    if not pairs:
+        return result
+    listed, first = {group["group_key"]: group for group in result}, {}
+    for group in groups_for_rows(case_id, {flow_id for pair in pairs for flow_id in pair}):
+        if group["verdict"] is None:
+            for flow_id in group["member_ids"]:
+                first.setdefault(int(flow_id), group)
+    for pair in pairs:
+        found = next((first[flow_id] for flow_id in pair if flow_id in first), None)
+        if found is None:
+            continue
+        group = listed.get(found["group_key"])
+        if group is None:
+            group = listed[found["group_key"]] = {**{key: found[key] for key in (
+                "group_key", "score_same", "facts", "payer_ids", "payee_ids", "member_ids")}, "oversize": bool(found["oversize"]), "open_pairs": []}
+            result.append(group)
+        if group["open_pairs"] is not None:
+            group["open_pairs"].append([str(flow_id) for flow_id in pair])
     return result
 
 
 def waiting_members(case_id, canvas_id):
-    """The records on this canvas that stand in an undecided group."""
+    """The records on this canvas that stand in an undecided group, or may be one with a record of one."""
     return {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m
         join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key and g.verdict is null
         join tracked_flows t on t.case_id=m.case_id and t.flow_id=m.flow_id and t.canvas_id=?
-        where m.case_id=?""", [canvas_id, case_id])}
+        where m.case_id=?
+        union select t.flow_id from mirror_waiting w join tracked_flows t on t.case_id=w.case_id
+          and t.flow_id in (w.payer_id,w.payee_id) and t.canvas_id=? where w.case_id=?""", [canvas_id, case_id] * 2)}
+
+
+def _behind(case_id, flow_ids=None):
+    """``{record: records}``: what may be one payment with it while one of the two stands in another open question."""
+    found, ids = defaultdict(set), None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    for row in db.q_raw("""select payer_id,payee_id from mirror_waiting where case_id=? and (?::bigint[] is null
+            or list_contains(?::bigint[],payer_id) or list_contains(?::bigint[],payee_id))""", [case_id, ids, ids, ids]):
+        found[row["payer_id"]].add(row["payee_id"])
+        found[row["payee_id"]].add(row["payer_id"])
+    return found
+
+
+def questions_before(case_id, flow_ids):
+    """The undecided groups to be answered before it is asked whether these records are one with a member (context modal)."""
+    beside = _behind(case_id, flow_ids)
+    others = set().union(*(beside.get(int(flow_id), ()) for flow_id in flow_ids)) if beside else set()
+    return [group for group in groups_for_rows(case_id, others) if group["verdict"] is None]
 
 
 def groups_for_rows(case_id, flow_ids):
@@ -6340,6 +6482,11 @@ def fact_groups(case_id, flow_ids):
     result = []
     for pair, (relation, decision_id) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = [rows[flow_id] for flow_id in sorted(pair)]
+        if relation == "part":
+            target = frozenset(map(classes.rep, pair))
+            if mapped.get(target, (None,))[0] == "part" and _applies(target, mapped[target], mapped_rows, mapped_decisions, classes):
+                continue  # its own group shows it
+            relation = "same"
         if pair & named and all(row["shaped"] for row in members):
             if (group := _pair_group(case_id, members, relation, {"decided": True})) is not None:
                 # An answer about a same-side payment judged one is read on its
@@ -6353,6 +6500,8 @@ def fact_groups(case_id, flow_ids):
                         len(target) < 2 or mapped.get(target, (None,))[0] != relation
                         or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
                     group["facts"]["dormant"] = SAME_SIDE_DORMANT
+                elif facts[pair][0] == "part":
+                    group["facts"]["dormant"] = "这项认定暂不生效，两条记录分别计数"
                 elif (relation == "same" and not any(row["confirmed"] for row in members)
                       and all(members[0][key] == members[1][key] for key in ("raw_payer_account", "raw_payee_account"))
                       and _applies(pair, facts[pair], rows, decisions, classes) is None):

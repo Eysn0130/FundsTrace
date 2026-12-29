@@ -236,6 +236,14 @@ def test_the_other_partys_book_without_a_currency_is_read_in_the_one_stated(clie
     assert not source_ledger.open_questions(case)
 
 
+@pytest.mark.parametrize("said", ["转账 含手续费5.00元", "转账"], ids=["a fee printed", "none printed"])
+def test_a_payment_less_a_fee_is_asked_beside_a_book_without_a_currency(client, make_case, said):
+    case, payer, payee, [row] = int(make_case("fee")), account(0), account(1), rows(1)
+    brought(client, case, {payer: written(payer, [{**row, "amount": row["amount"] + 5, "peer": payee, "said": said}], "USD")},
+            {payee: mirrored(payee, payer, [row], NONE, (), seconds=2)})
+    assert two_books(case) == ({"USD": 2}, 1)
+
+
 def test_a_payment_between_books_answered_two_counts_in_the_assumed_currency_again(client, make_case):
     case, payer, payee, found = int(make_case("answered")), account(0), account(1), rows(1)
     jobs = brought(client, case, {payer: written(payer, [{**found[0], "peer": payee}], "USD")},

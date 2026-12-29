@@ -1,3 +1,4 @@
+import { certainPart, OpenPart } from '../lib/certainty';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImportReport, ImportReportIntegrity, ImportReportPeer } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsHostActionsV1, FundsReportQueryV1, FundsReportRecordsQueryV1 } from '../panel/host';
@@ -32,10 +33,19 @@ export function reportNarrative(data: ImportReport) {
   return `${lead}${overview ? '' : scope}${directionalNarrative(data.summary, data.currency)}${overview && overview.account_count > 1 && overview.unnamed_account_count ? `所涉账户中有${count(overview.unnamed_account_count)}个未载明户名。` : ''}`;
 }
 
+const reportSide = (row: ImportReport['summary'] | ImportReport['accounts']['items'][number], direction: 'in' | 'out') => {
+  const certainty = row[`${direction}_certainty`], sure = certainPart(certainty), open = certainty?.open?.amount_totals[0];
+  return { count: sure ? sure.cnt : row[`${direction}_count`], amount: sure ? sure.amount_totals[0]?.amount ?? null : row[`${direction}_amount`],
+    waiting: sure && open ? { count: certainty!.open!.cnt, amount: open.amount } : null };
+};
+
 const directionalNarrative = (row: ImportReport['summary'], currency: string | null) => {
-  const side = (direction: 'in' | 'out', label: string) => row[`${direction}_count`] === 0 ? `未见${label}记录`
-    : `${label}${count(row[`${direction}_count`])}笔，${row[`${direction}_amount`] === null ? '金额未明确' : `合计${formatReportMoney(row[`${direction}_amount`], currency)}`}`;
-  return `${side('in','进账')}；${side('out','出账')}，${row.net_amount === null ? '收支差额未明确' : `收支差额${formatReportMoney(row.net_amount, currency)}`}（${currency || '币种未明确'}）。`;
+  const side = (direction: 'in' | 'out', label: string) => {
+    const { count: number, amount, waiting } = reportSide(row, direction);
+    return row[`${direction}_count`] === 0 ? `未见${label}记录`
+      : `${label}${waiting ? '已确认' : ''}${count(number)}笔，${amount === null ? '金额未明确' : `合计${formatReportMoney(amount, currency)}`}${waiting ? `，另待认定${count(waiting.count)}笔、${waiting.amount === null ? '金额未明确' : formatReportMoney(waiting.amount, currency)}` : ''}`;
+  };
+  return `${side('in','进账')}；${side('out','出账')}，${row.net_amount === null ? '收支差额未明确' : `收支差额${formatReportMoney(row.net_amount, currency)}`}（${currency || '币种未明确'}）。${[row.in_certainty, row.out_certainty].some(item => item && item.state !== 'settled') ? '各份流水的比对没有完成，笔数和金额尚未确认。' : ''}`;
 };
 
 export function reportNarrativeDetails(data: ImportReport) {
@@ -45,7 +55,8 @@ export function reportNarrativeDetails(data: ImportReport) {
     const number = row.account_number || row.account_numbers.find(Boolean) || '卡／账号未载明';
     const sides = (['in','out'] as const).map(direction => {
       const label = direction === 'in' ? '进账' : '出账';
-      return row[`${direction}_count`] === 0 ? `未见${label}记录` : `${label}${count(row[`${direction}_count`])}笔${row[`${direction}_amount`] === null ? '，金额未明确' : `计${formatReportMoney(row[`${direction}_amount`], row.currency)}`}`;
+      const { count: number, amount, waiting } = reportSide(row, direction);
+      return row[`${direction}_count`] === 0 ? `未见${label}记录` : `${label}${waiting ? '已确认' : ''}${count(number)}笔${amount === null ? '，金额未明确' : `计${formatReportMoney(amount, row.currency)}`}${waiting ? `（另待认定${count(waiting.count)}笔）` : ''}`;
     });
     return `${name}（${number}）${sides.join('，')}`;
   });
@@ -205,7 +216,7 @@ export function ImportFundsReport({ client, scopeSignal, sourceId, memberPath, h
         </section>
         {actionError && <p className="ft-report-action-error" role="alert">{actionError}</p>}
         <section {...section('accounts')} className="ft-report-section"><h4>二、{data.perspective === 'own_ledger' ? '账户资金收支' : '交易端点收支'}</h4><p className="ft-report-narrative">{reportNarrative(data)}</p>{accountNarrative && <p className="ft-report-narrative ft-report-account-narrative">{accountNarrative}</p>}{data.overview && data.overview.account_count > data.accounts.page_size && !data.account && <p className="ft-report-meta">分项说明随下表分页展示，总述统计完整范围。</p>}<div className="ft-report-caption">表1 {data.perspective === 'own_ledger' ? '本方账户' : '交易端点'}收支（{query.account ? '全文件，' : ''}{moneyUnit}）</div>
-          <ImportTable fillToSlot revealAfterFit={revealTables} textMaxWidth={160} className="ft-report-grid" label="账户资金收支，可上下左右滚动" headings={['户名', '卡 / 账号', `进账金额（${moneyUnit}）`, '笔数', `出账金额（${moneyUnit}）`, '笔数', `收支差额（${moneyUnit}）`]} widths={[190, 220, 175, 65, 175, 65, 160]} moneyColumns={[2, 4, 6]} autoSize><tbody>{data.accounts.items.map(row => <tr key={row.account}><td data-fit-text><ImportCellValue>{row.names.join('、') || '户名未提供'}</ImportCellValue></td><td data-fit-text><button className="ft-report-cell-button" onClick={() => changeQuery({ account: row.account, timelinePage: 1, page: 1, relationsPage: 1 })}><ImportCellValue fullValue={`来源卡/账号：${row.account_numbers.join('、')}\n另列卡号：${row.cards.join('、') || '未单列'}`}>{row.account_number}</ImportCellValue></button></td><td className="ft-money"><button className="ft-report-cell-button" disabled={!client.importReportRecords || !row.in_count} onClick={() => openRecords(`${row.account_number} · 进账来源`, { account: row.account, direction: 'in' })}><ImportCellValue>{formatMoney(row.in_amount)}</ImportCellValue></button></td><td>{row.in_count}</td><td className="ft-money"><button className="ft-report-cell-button" disabled={!client.importReportRecords || !row.out_count} onClick={() => openRecords(`${row.account_number} · 出账来源`, { account: row.account, direction: 'out' })}><ImportCellValue>{formatMoney(row.out_amount)}</ImportCellValue></button></td><td>{row.out_count}</td><td className="ft-money"><ImportCellValue>{formatMoney(row.net_amount)}</ImportCellValue></td></tr>)}{!data.accounts.items.length && <tr><td colSpan={7}>当前页没有账户资金记录</td></tr>}</tbody></ImportTable>{pagination('accounts')}
+          <ImportTable fillToSlot revealAfterFit={revealTables} textMaxWidth={160} className="ft-report-grid" label="账户资金收支，可上下左右滚动" headings={['户名', '卡 / 账号', `进账金额（${moneyUnit}）`, '笔数', `出账金额（${moneyUnit}）`, '笔数', `收支差额（${moneyUnit}）`]} widths={[190, 220, 175, 65, 175, 65, 160]} moneyColumns={[2, 4, 6]} autoSize><tbody>{data.accounts.items.map(row => <tr key={row.account}><td data-fit-text><ImportCellValue>{row.names.join('、') || '户名未提供'}</ImportCellValue></td><td data-fit-text><button className="ft-report-cell-button" onClick={() => changeQuery({ account: row.account, timelinePage: 1, page: 1, relationsPage: 1 })}><ImportCellValue fullValue={`来源卡/账号：${row.account_numbers.join('、')}\n另列卡号：${row.cards.join('、') || '未单列'}`}>{row.account_number}</ImportCellValue></button></td><td className="ft-money"><button className="ft-report-cell-button" disabled={!client.importReportRecords || !row.in_count} onClick={() => openRecords(`${row.account_number} · 进账来源`, { account: row.account, direction: 'in' })}><ImportCellValue>{formatMoney(reportSide(row, 'in').amount)}</ImportCellValue></button><OpenPart certainty={row.in_certainty}/></td><td>{reportSide(row, 'in').count}</td><td className="ft-money"><button className="ft-report-cell-button" disabled={!client.importReportRecords || !row.out_count} onClick={() => openRecords(`${row.account_number} · 出账来源`, { account: row.account, direction: 'out' })}><ImportCellValue>{formatMoney(reportSide(row, 'out').amount)}</ImportCellValue></button><OpenPart certainty={row.out_certainty}/></td><td>{reportSide(row, 'out').count}</td><td className="ft-money"><ImportCellValue>{formatMoney(row.net_amount)}</ImportCellValue></td></tr>)}{!data.accounts.items.length && <tr><td colSpan={7}>当前页没有账户资金记录</td></tr>}</tbody></ImportTable>{pagination('accounts')}
         </section>
         <section {...section('peers')} className="ft-report-section"><h4>三、主要往来<ImportReportAccountFilter data={data} client={client} sourceId={sourceId} scopeSignal={scopeSignal} selected={query.peerAccount} onChange={peerAccount => changeQuery({ peerAccount }, 'peers')}/></h4><div className="ft-report-rankings"><Ranking currency={data.currency} interactive={!!client.importReportRecords} title="进账来源" rows={data.top_in} direction="in" onSelect={row => openRecords(`${row.account_number} · 进账来源`, { account: query.peerAccount, counterparty: row.account, direction: 'in' })} /><Ranking currency={data.currency} interactive={!!client.importReportRecords} title="出账去向" rows={data.top_out} direction="out" onSelect={row => openRecords(`${row.account_number} · 出账去向`, { account: query.peerAccount, counterparty: row.account, direction: 'out' })} /></div></section>
         <section {...section('time')} className="ft-report-section ft-trend-section" aria-busy={timeUpdating}>
