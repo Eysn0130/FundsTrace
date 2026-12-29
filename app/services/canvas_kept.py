@@ -345,7 +345,9 @@ def _clause(facts, clause, first):
             what = [remarks[ord(one) - _REMARK] for one in re.findall(S, items)]
             words = shown(match[0]).strip("，,的")
             # 周二以外的本方账户付了多少 leaves out an account that pays, not every payment with 周二 in it.
-            if left or not (who or what) or re.match(f"的?(?:{_OWN})?的?(?:账户|账号|户头|卡)", text[match.end():]):
+            # So may 不算周二 where 周二 is the case's own side, unless somebody else is named: 吴三付给周二以外的人多少.
+            mine = any(name in facts.own for _, some in who for name in some) and not re.search(N, text[:match.start()] + text[match.end():])
+            if left or mine or not (who or what) or re.match(f"的?(?:{_OWN})?的?(?:账户|账号|户头|卡)", text[match.end():]):
                 ask.unread.append(words)
             else:
                 names = tuple(name for word, some in who for name in some)

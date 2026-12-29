@@ -289,7 +289,7 @@ def _results(facts, cited, held=False):
     elif facts.unread or facts.unfinished - {canvas_flows.PAIR}:
         said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
                      "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")
-    if canvas_flows.PAIR in facts.unfinished:
+    if canvas_flows.PAIR in facts.unfinished and not (whole and exact & {*blocks}):
         said.append("核对问话里的付款方和收款方时没有做完。如果问的是两方之间的合计，这次没有算出来" + (
             "，以上结果不能代替。" if blocks else "。"))
     if facts.nothing and (not (shown and facts.found()) or any(canvas_free.unanswered(facts, one, shown) for one in facts.lost)):
