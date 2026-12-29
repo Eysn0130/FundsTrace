@@ -2995,7 +2995,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 and table_structure_reading.summary_names()):
             fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         remark = (not fields and reading and table_structure_reading.remark_columns()
-                  and table_structure_reading.remark_heading(base))
+                  and table_structure_reading.remark_heading(base) and table_structure_reading.remark_heading(_norm(_text(header))))
         if remark:
             fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):

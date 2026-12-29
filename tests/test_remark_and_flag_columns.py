@@ -14,6 +14,10 @@ BASE = [("2026-05-02 08:01:02", "付", "100.00", "900.00", "A1"), ("2026-05-02 0
         ("2026-05-03 09:00:00", "付", "50.00", "950.00", "A3")]
 
 
+RETURNED_LAST = [("2026-05-02 08:01:02", "收", "300.00", "1300.00", "A1"), ("2026-05-02 08:05:00", "付", "100.00", "1200.00", "A2"),
+                 ("2026-05-03 09:00:00", "收", "100.00", "1300.00", "A3")]
+
+
 def _read(columns, *, currency="CNY", base=BASE):
     """The plan of three payments, the second the return of the first, with ``columns``: {heading: its three cells}."""
     heads = [*HEADS, *columns]
@@ -209,5 +213,5 @@ def test_the_charge_for_a_reversal_counts_and_is_asked_about(heading, words):
 
 
 def _pair(heading, words):
-    plan = _read({heading: ["工资", "货款", words]}, back=True)
+    plan = _read({heading: ["工资", "货款", words]}, base=RETURNED_LAST)
     return _counted(plan), _dots(plan)
