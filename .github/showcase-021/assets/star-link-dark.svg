@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="201" height="50" viewBox="0 0 201 50" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Star History</title>
+  <desc id="desc">FundsTrace on GitHub. Three dated observations.</desc>
+  <defs>
+    <linearGradient id="top" x2="0" y2="1">
+      <stop stop-color="#203757"/>
+      <stop offset="1" stop-color="#101c2e"/>
+    </linearGradient>
+    <linearGradient id="foil" x2=".51" y2="1">
+      <stop stop-color="#fff6c1"/>
+      <stop offset=".49" stop-color="#ffc257"/>
+      <stop offset="1" stop-color="#df7505"/>
+    </linearGradient>
+  </defs>
+  <rect x=".75" y=".75" rx="10" width="199.5" height="48.5" stroke="#6e90b6" stroke-width="1.5" fill="url(#top)"/>
+  <g transform="translate(27 25)" stroke="#9b550d" stroke-linejoin="round">
+    <path fill="url(#foil)" d="M0-14 4-5 14-4 7 2.5 8.6 12 0 7.5-8.6 12-7 2.5-14-4-4-5Z"/>
+    <path fill="#fff" opacity=".34" stroke="none" d="M0-13V1L-12-3.5-3.5-4.4Z"/>
+    <path fill="#ac5100" opacity=".45" stroke="none" d="M0 1 7.9 11 0 7.1-8 11Z"/>
+  </g>
+  <text x="53" y="31.6" font-family="Inter, -apple-system, Arial, sans-serif" font-size="19" letter-spacing="-.4" font-weight="600" fill="#eef5ff">Star History</text>
+  <path d="m173 30 10-10m-10 0h10v10" stroke="#b1c8e3" fill="none" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
