@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 
 const load = () => import('../harness/tests/installed-derivation.mjs');
@@ -53,7 +54,8 @@ test('the samples give the peaks of a phase and tell work from rest', async () =
 test('the verdict names each broken promise', async () => {
   const { verdictOf } = await load();
   const marks = { a: 'v2' }, good = { job: { stage: 'done', ok: 5 }, rows: 5, waited: true, cutWaiting: true, cutMarks: { a: 'earlier' }, cutTables: [],
-    marks, before: { flows: 5 }, after: { a: 'v2' }, tables: [], figures: { flows: 5 }, line: { samples: 9, samplesWithServers: 0 }, demand: 3 };
+    marks, before: { flows: 5 }, after: { a: 'v2' }, tables: [], figures: { flows: 5 }, line: { samples: 9, samplesWithServers: 0 }, demand: 3, reason: null,
+    reads: { figures: { answers: 2, first: 3, longest: 119, failed: 0, waiting: null } } };
   assert.deepEqual(verdictOf(good), []);
   for (const [change, code] of [
     [{ job: { stage: 'done', ok: 4 } }, 'import'],
@@ -66,13 +68,33 @@ test('the verdict names each broken promise', async () => {
     [{ figures: { flows: 4 } }, 'figures_differ'],
     [{ line: { samples: 0, samplesWithServers: 0 } }, 'not_measured'],
     [{ line: { samples: 9, samplesWithServers: 1 } }, 'models_during_derivation'],
+    [{ reason: 'memory' }, 'derivation_memory'],
+    [{ reads: { figures: { answers: 2, longest: 121, failed: 0, waiting: null } } }, 'reads_waited:figures'],
+    [{ reads: { a: { answers: 0, longest: null, failed: 0, waiting: 700 }, b: { answers: 1, longest: 1, failed: 0, waiting: 121 } } }, 'reads_waited:a+b'],
+    [{ reads: { records: { answers: 1, longest: 1, failed: 1, waiting: null } } }, 'reads_without_answer:records'],
+    [{ reads: { records: { answers: 0, longest: null, failed: 0, waiting: null } } }, 'reads_without_answer:records'],
     [{ demand: 0 }, 'no_question_asked_for_the_models'],
   ]) assert.deepEqual(verdictOf({ ...good, ...change }), [code]);
+});
+
+test('the reads of a page go on by themselves, and one that waits holds no other back', async () => {
+  const { askReads, readsOf } = await load();
+  const held = [], target = {}, asked = [], context = vm.createContext({ setTimeout, Date, target,
+    fetch: url => { asked.push(url); return url === '/a' ? new Promise(resolve => held.push(resolve)) : Promise.resolve({ status: url === '/d' ? 500 : 200, text: async () => '' }); } });
+  // Its source is sent into the page: it must run with nothing around it.
+  vm.runInContext(`(${askReads.toString()})(target,{a:'/a',b:'/b',c:'/c',d:'/d',e:'/e',f:'/f'},5)`, context);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const found = readsOf(target.ftReads.reads, Date.now() + 200000);
+  target.ftReads.over = true;
+  assert.equal(asked.filter(url => url === '/a').length, 1);
+  assert.ok(found.a.answers === 0 && found.a.waiting >= 200 && found.a.longest === null);
+  for (const name of ['b', 'c', 'e', 'f']) assert.ok(found[name].answers > 1 && found[name].failed === 0, name);
+  assert.ok(found.d.failed === found.d.answers && found.d.answers > 1);
 });
 
 test('only 0 or a number of rows the test can hold is taken', async () => {
   const { oldRowsAsked } = await load();
   assert.equal(oldRowsAsked(undefined), 0);
   assert.equal(oldRowsAsked('1000000'), 1000000);
-  for (const value of ['', '-1', '1e6', '20000', '3000000']) assert.throws(() => oldRowsAsked(value));
+  for (const value of ['', '-1', '1e6', '400000', '3000000']) assert.throws(() => oldRowsAsked(value));
 });
