@@ -110,7 +110,7 @@ class Case:
             require(self.split == "unseen" and registry is not None, "missing knowledge review")
             from .registry import Catalog
             require(type(registry) is Catalog, "unregistered authority")
-            with registry.hold(self.original()["kind"]) as verified:
+            with registry.case(self.number,self.original()["kind"]) as verified:
                 yield verified
 
 
