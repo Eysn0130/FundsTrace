@@ -99,6 +99,7 @@ def inventory(case, sources):
 def check_flows(case, current, domain):
     """Compare written and effective identities, amounts, clocks and currencies with the original."""
     from datetime import datetime
+    from decimal import Decimal
     items = db.q_raw("select * from effective_flows where case_id=? limit 202", [case])
     ensure(len(items) == len(current.by_id) and {int(row["id"]) for row in items} == current.by_id.keys(),
            "visibility changed")
@@ -121,7 +122,12 @@ def check_flows(case, current, domain):
         ensure(row["raw_self_account"] == row["self_account"] == owner and
                (row["raw_payer_account"], row["raw_payee_account"]) ==
                (row["payer_account"], row["payee_account"]) == ends, "unapproved alias")
-        ensure(row["currency"] == currency and format(row["amount"], ".2f") == amount
+        labels = tuple(names if outgoing else names[::-1])
+        ensure(row["self_name"] == names[0] and (row["payer_name"], row["payee_name"]) == labels,
+               "party names changed")
+        ensure(row["currency"] == currency and row["amount"] == Decimal(amount)
+               and format(row["amount"], ".2f") == amount
+               and row["balance"] == (Decimal(balance) if balance else None)
                and (format(row["balance"], ".2f") if row["balance"] is not None else "") == balance
                and row["trade_time"] == datetime.fromisoformat(stamp) and row["trade_time_utc"] is None,
                "posting differs")

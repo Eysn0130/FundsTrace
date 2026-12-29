@@ -17,6 +17,7 @@ from .inventory import Incomplete, check_flows, digest, ensure, inventory
 
 POLICY = "complete_original_allocation_v1"
 REASON = "amount_match_requires_allocation"
+STALE = "allocation_scope_changed"
 EXACT = ("exact_amount", "exact_sum")
 
 
@@ -92,19 +93,25 @@ def install():
 
     def full_window(case_id, account, anchor, direction):
         answer = standard(case_id, account, anchor, direction)
-        if direction != "target" or not _correspondence(answer):
+        if direction != "target":
             return answer
         active = scopes.get(case_id, POLICY)
         if active is None:
             return answer
+        source, = active.sources
+        # This product records physical row 3 as record 2, after the CSV heading.
+        if not db.q_raw("""select 1 from flow_sources where case_id=? and source_id=?
+                           and source_row=2 and flow_id=?""", [case_id, source.upload, int(anchor["id"])]):
+            return answer
         try:
-            source, = active.sources
             data = _registered(case_id, source, active.ids, active.manifest)
             ensure(int(anchor["id"]) == data[2][0]["id"] and account == data[2][0]["self_account"]
                    and _scope(case_id, source, active.ids, active.manifest, data, answer) == active,
                    "stale subset")
         except Incomplete:
-            return answer
+            # Do not fall through from a stale range to an apparent exact-amount edge.
+            # This reason deliberately cannot trigger an automatic route proof.
+            return {**answer, "status": "pending", "rule": STALE, "rows": []}
         # The amount match proves a correspondence. It does not allocate the remaining funds.
         # Leave the complete question to the original-backed balance proof, never draw a range.
         return {**answer, "status": "pending", "rule": REASON, "rows": []}
