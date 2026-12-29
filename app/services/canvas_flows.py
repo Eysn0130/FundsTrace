@@ -165,6 +165,7 @@ class Facts:
     documents: list = field(default_factory=list)
     absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
     about: set = field(default_factory=set)  # What the one person of the question was searched by (canvas_named).
+    alike: set = field(default_factory=set)  # What may be that person under another name, or a part of what is theirs.
     doubtful: bool = False  # Whether another one searched for may be that person.
     whole: tuple = ()  # (a name no record has, the two pieces it was searched by).
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.

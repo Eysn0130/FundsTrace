@@ -3,7 +3,8 @@
 The cases, `N` the name asked for:
   a piece of N, in any field, with or without a payer      searched as N
   a piece that is N without its 有限公司, or finds the same   left as it is
-  no search for N at all                                   the program makes it
+  a piece that is a name of the books, and N is not        N first, as not found, then that one by its own name
+  no search for N alone, without another condition         the program makes it
   N searched, and others or everybody too                  only what is about N is shown, the direction asked for first
   N may be two names, or another one searched may be N     left as it is
   the question asks for others, or for more than this       left as it is
@@ -97,10 +98,23 @@ def test_a_name_inside_another_is_not_merged(alike, answer, name, amount, other)
         assert [one for one in ("1,100.00", "2,200.00", "3,300.00", "4,400.00") if one in shown] == [amount], (searches, shown)
 
 
-def test_a_longer_name_the_books_do_not_have_is_not_the_shorter_one(alike, answer):  # noqa: F811
-    for name, piece in (("王五金属", "王五金"), ("青山商行二分店", "青山商行")):
-        shown = answer(f"他有没有给{name}转过钱？", {"payee": piece})
-        assert f"没有出现“{name}”" in shown and "| 2026-" not in shown, shown
+@pytest.mark.parametrize("name, piece, amount", [
+    *((name, "王五", "1,100.00") for name in ("王五先生", "王五老师", "老婆王五", "朋友王五", "王五这个人", "王五春节", "王五现金", "王五第一次")),
+    *((name, "青山商行", "3,300.00") for name in ("供应商青山商行", "北京青山商行", "青山商行二分店")), ("王五金属", "王五金", "2,200.00")])
+def test_a_name_with_a_word_beside_it_loses_nothing(alike, answer, name, piece, amount):  # noqa: F811
+    for searches in ([{"payee": piece}], [{}, {"payee": piece}], [{"payee": piece}, {"payee": name}]):
+        shown = answer(f"他有没有给{name}转过钱？", *searches)
+        assert opens(shown, "没有查到") and f"没有出现“{name}”" in shown, shown
+        assert f"收款方：{piece}**" in shown and [one for one in ("1,100.00", "2,200.00", "3,300.00", "4,400.00") if one in shown] == [amount], (searches, shown)
+
+
+@pytest.mark.parametrize("searches", [
+    [{"payee": "王五", "when": "4月"}, {}], [{"payee": "王五", "over": "50000"}, {"by": "对方"}], [{"payer": "王五金", "payee": "王五"}], [{"payer": "王五金", "payee": "王五"}, {}],
+    [{"payee": "王五", "summary": "借款"}], [{"payee": "王五", "clock_from": "20:00"}, {"payee": "王五金"}], [{"payee": "6230000000000101"}]])
+def test_a_narrower_search_is_not_the_answer(alike, answer, searches):  # noqa: F811
+    for order in permutations(searches):
+        shown = answer("他有没有给王五转过钱？", *order)
+        assert "1,100.00" in results(shown)[0] + shown.split("\n\n")[1] and "2,200.00" not in shown and "11,000.00" not in shown, (order, shown)
 
 
 @pytest.mark.parametrize("question, asked", [

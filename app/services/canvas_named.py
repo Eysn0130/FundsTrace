@@ -57,22 +57,30 @@ def whole(db, facts, given, ours):
         facts.doubtful = True
         return given
     pieces = {value for value in people.values() if value != name and value in name}
-    same = {value for value in pieces if (found := _names(db, value)) and (
-        found == known or not known and name.startswith(value) and _LEGAL.fullmatch(name[len(value):]))}
-    if pieces and pieces == {*people.values()} and not same:
+    for value in pieces if len(people) == 1 else ():
+        found = _names(db, value)
+        if found and (found == known or not known and name.startswith(value) and _LEGAL.fullmatch(name[len(value):])):
+            facts.about.add(value)
+            return given
+        if not known and (len(found) == 1 or any(one.strip().lower() == value.lower() for one in found)):
+            # 王五先生 may be 王五, and 王五金属 is not 王五金. The books decide: that one is shown by its own name, after the
+            # sentence that the name as it was written is not there.
+            facts.alike.add(value)
+            return given
+    if pieces and pieces == {*people.values()}:
         facts.about.add(name)
         other = "payee" if side == "payer" else "payer"
         return {**{key: value for key, value in given.items() if key not in (*people, "payer", "payee", "money")},
                 side: name, other: given[other] if given.get(other) in facts.own else "本方"}
     for value in {*people.values()}:
         # 测试远山物流 is what the books call 远山物流. 王五金 is not 王五 where they have both.
-        if value == name or value in same or name in value and name not in known:
+        if value == name or name in value and name not in known:
             facts.about.add(value)
         elif re.fullmatch(r"[\d*]+", value):
             held = {row[0] for row in db.execute("""select distinct n.name from party_numbers a join parties p using(party) join party_names n using(key)
                 where a.number=? and n.name<>''""", [value]).fetchall()}
             if held & known:
-                facts.about.add(value)
+                facts.alike.add(value)  # One account of the person need not be all.
             elif not held:
                 facts.doubtful = True  # The end of a card, say: whose it is is not known here.
         elif not known and value not in pieces and any(len(_names(db, value[at:at + 2])) == 1 for at in range(len(value) - 1) if value[at:at + 2] in name):
@@ -80,27 +88,39 @@ def whole(db, facts, given, ours):
     return given
 
 
-def _about(facts, one):
-    return any(one.given.get(key) in facts.about for key in ("payer", "payee", "party"))
+_PEOPLE = ("payer", "payee", "party")
+
+
+def _others(facts, one, names):
+    """Whether it is about somebody beside `names` and the case's own side, or about nobody."""
+    people = {one.given[key] for key in _PEOPLE if key in one.given}
+    return not people & names or bool(people - names - {"本方"} - facts.own)
+
+
+def _plain(facts, one):
+    """Whether it asked for the name and for nothing more: no day, no amount, not one of several own holders."""
+    holders = [name for name in facts.own if not re.fullmatch(r"[\d*]+", name)]
+    mine = {one.given[key] for key in _PEOPLE if key in one.given} & facts.own
+    return not _others(facts, one, facts.about) and one.days is None and not one.timed and {key for key, _ in one.holds()} <= {*_PEOPLE} and (not mine or mine == {*holders})
 
 
 def lacking(facts):
-    """The conditions of the search that was asked for, where the model made none for the name."""
+    """The conditions of the search that was asked for, where the model made none for the name alone."""
     asked = None if facts.doubtful else read(facts.question, facts.own)
-    if not asked or not facts.searches or any(_about(facts, one) for one in facts.searches):
+    if not asked or not facts.searches or any(_plain(facts, one) for one in facts.searches):
         return None
     side, name = asked
     return {side: name, "payee" if side == "payer" else "payer": "本方"}
 
 
 def aside(facts):
-    """The searches that are about somebody else or everybody, where there is one about the name that was asked for."""
-    if facts.doubtful or not read(facts.question, facts.own) or not any(_about(facts, one) for one in facts.searches):
+    """The searches that are about somebody else or everybody, where there is one for the name that was asked for."""
+    if facts.doubtful or not read(facts.question, facts.own) or not any(_plain(facts, one) for one in facts.searches):
         return []
-    return [one for one in facts.searches if "trade_no" not in one.given and not _about(facts, one)]
+    return [one for one in facts.searches if "trade_no" not in one.given and _others(facts, one, facts.about | facts.alike)]
 
 
 def first(facts):
     """The results that say what was asked: this person, in this direction."""
     asked = None if facts.doubtful else read(facts.question, facts.own)
-    return {one.block for one in facts.searches if one.given.get(asked[0]) in facts.about} if asked else set()
+    return {one.block for one in facts.searches if one.given.get(asked[0]) in facts.about and _plain(facts, one)} if asked else set()
