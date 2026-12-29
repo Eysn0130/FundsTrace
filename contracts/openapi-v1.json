@@ -1151,7 +1151,7 @@
       },
       "ColumnSuggestionValues": {
         "additionalProperties": false,
-        "description": "The first different values the original writes in each column still suggested for this revision.\nRead from the retained original on request; kept in no table, log, receipt, export or case package.",
+        "description": "The first different values the original writes in the columns asked for, on their posting rows.\nRead from the retained original on request; kept in no table, log, receipt, export or case package.\nA column that is not listed was not read this time: ask again. An empty list is final.",
         "properties": {
           "columns": {
             "items": {
@@ -1403,6 +1403,16 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ColumnUseScope"
+          },
+          "shown_rows": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "title": "Shown Rows",
+            "type": "array"
           },
           "status": {
             "default": "suggested",
@@ -16921,6 +16931,21 @@
               "minLength": 1,
               "title": "Revision",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "position",
+            "required": true,
+            "schema": {
+              "items": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Position",
+              "type": "array"
             }
           }
         ],

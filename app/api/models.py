@@ -2368,6 +2368,8 @@ class ColumnUseDecision(ContractModel):
     material_counts: dict[str, Any]
     runtime_revision: str | None
     gate: dict[str, str]
+    # Rows of the original whose values of this column the user is shown before confirming (ColumnSuggestionValues).
+    shown_rows: list[PhysicalPosition] = Field(default_factory=list, max_length=3, exclude_if=lambda rows: not rows)
     # suggested: staged beside this preview; frozen: in the import session
     # (proved, or confirmed by the user); superseded: the user remapped since.
     # The imported preview whose late suggestion this restages (import_column_apply).
@@ -2389,8 +2391,9 @@ class ColumnOriginalValues(ContractModel):
 
 
 class ColumnSuggestionValues(ContractModel):
-    """The first different values the original writes in each column still suggested for this revision.
-    Read from the retained original on request; kept in no table, log, receipt, export or case package."""
+    """The first different values the original writes in the columns asked for, on their posting rows.
+    Read from the retained original on request; kept in no table, log, receipt, export or case package.
+    A column that is not listed was not read this time: ask again. An empty list is final."""
     revision: str
     columns: list[ColumnOriginalValues]
 

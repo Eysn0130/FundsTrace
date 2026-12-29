@@ -137,21 +137,32 @@ export function createImportWorkflow(options) {
       error: sourceIssueMessage(failure?.code) });
   }
   // What the original writes in the suggested columns, for the user to see before confirming.
+  // Only what is not read yet is asked for. A column the answer leaves out (the import is running,
+  // a large file) and a failed read are asked again, at growing distances and not forever.
   async function readColumnValues(item, watch, valid) {
-    const offered = () => item.columnDecisions?.filter(row => row.status === 'suggested').map(row => row.position) ?? [];
-    const unread = () => offered().some(position => !item.columnValues?.[position]);
-    if (!options.client.columnValues || watch.readingValues || !unread()) return;
+    const unread = () => (item.columnDecisions ?? []).filter(row => row.status === 'suggested' && !item.columnValues?.[row.position])
+      .map(row => row.position).slice(0, 16);
+    if (!options.client.columnValues || watch.readingValues || !unread().length) return;
     watch.readingValues = true;
     try {
-      while (valid() && unread()) {
-        const asked = offered(), revision = revisionFor(item);
-        const response = await options.client.columnValues(item.importId, revision, lifetime.signal);
-        if (!valid() || response.revision !== revision) return;
-        const read = new Map(response.columns.map(column => [column.position, column.values]));
-        update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(asked.map(position => [position, read.get(position) ?? []])) } });
+      for (let failed = 0; valid() && unread().length && failed < 10;) {
+        const asked = unread(), revision = revisionFor(item);
+        let read = [];
+        try {
+          const response = await options.client.columnValues(item.importId, revision, asked, lifetime.signal);
+          if (response.revision === revision) read = response.columns.filter(column => asked.includes(column.position));
+        } catch (failure) {
+          // The suggestion stays with its heading. A preview that is gone is the progress read's to say.
+          if (failure.name === 'AbortError' || obsolete(failure)) return;
+        }
+        if (!valid()) return;
+        if (read.length) {
+          failed = 0;
+          update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(read.map(column => [column.position, column.values])) } });
+        } else await pause(lifetime.signal, Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** failed++));
       }
     } catch {
-      // The suggestion stays with its heading; the next read of the progress asks again.
+      // Closed while waiting.
     } finally { watch.readingValues = false; }
   }
   async function watchColumns(item, retry) {
@@ -257,11 +268,11 @@ export function createImportWorkflow(options) {
     }
     publish();
   }
-  async function pause(signal) {
+  async function pause(signal, milliseconds = 300) {
     if (signal.aborted) return;
     await new Promise(resolve => {
       const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
-      const timer = setTimeout(finish, 300);
+      const timer = setTimeout(finish, milliseconds);
       signal.addEventListener('abort', finish, { once: true });
     });
   }

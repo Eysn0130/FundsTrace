@@ -274,7 +274,7 @@
 .funds-trace .ft-column-values { display:grid; gap:2px; margin:4px 0 0; padding:0; list-style:none; font-size:12px; color:var(--ft-muted); }
 .funds-trace .ft-column-values li { display:flex; justify-content:center; gap:8px; min-width:0; }
 .funds-trace .ft-column-values li > span:first-child { flex:none; }
-.funds-trace .ft-column-values .ft-cell-value { color:var(--ft-text); }
+.funds-trace .ft-column-values .ft-cell-value { overflow-wrap:anywhere; white-space:normal; color:var(--ft-text); }
 .funds-trace .ft-mapping-scroll tr:has(.ft-column-values) > td { vertical-align:top; }
 .funds-trace .ft-column-pending::before { content:""; display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; background:var(--ft-warning); }
 .funds-trace .ft-column-thinking { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }

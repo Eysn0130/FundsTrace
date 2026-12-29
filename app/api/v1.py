@@ -717,12 +717,14 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
 @router.get("/cases/{case_id}/imports/{import_id}/column-decisions/values", response_model=ColumnSuggestionValues,
             operation_id="v1_column_suggestion_values")
 def column_suggestion_values(case_id: CaseId, import_id: ImportId, response: Response,
-                             revision: Annotated[str, Query(min_length=1, max_length=64)]):
+                             revision: Annotated[str, Query(min_length=1, max_length=64)],
+                             position: Annotated[list[Annotated[str, Query(max_length=200)]],
+                                                 Query(min_length=1, max_length=16)]):
     """What the original writes in the columns suggested on this preview revision, for the user to see before confirming."""
     from app.services.decisions import import_shown_values
 
     response.headers["Cache-Control"] = "no-store"
-    return import_shown_values.read(case_id, import_id, revision)
+    return import_shown_values.read(case_id, import_id, revision, position)
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,

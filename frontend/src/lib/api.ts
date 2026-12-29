@@ -98,8 +98,8 @@ export const api = {
     if (!value) throw new ApiError('network_error', '字段进度读取中断，请稍后从导入记录查看。');
     return value;
   },
-  columnValues: (id: string, importId: string, revision: string, signal?: AbortSignal) =>
-    request<ColumnSuggestionValues>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions/values?${new URLSearchParams({ revision })}`, { signal }),
+  columnValues: (id: string, importId: string, revision: string, positions: string[], signal?: AbortSignal) =>
+    request<ColumnSuggestionValues>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions/values?${new URLSearchParams([['revision', revision], ...positions.map(position => ['position', position])])}`, { signal }),
   askColumn: (id: string, importId: string, body: ColumnUseAskRequest, signal?: AbortSignal) =>
     request<ColumnUseAsked>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions`, { ...json(body), signal }),
   previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest | ColumnMappingReview, signal?: AbortSignal) =>

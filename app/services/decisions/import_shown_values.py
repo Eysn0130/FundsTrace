@@ -1,12 +1,17 @@
 """The original values the user sees beside a suggested column before confirming it.
 
-Read on request from the retained original of the bound preview and returned to
-the caller only: no table, log, receipt, export or case package holds them.
+A suggestion records the rows on which the column's first different values
+stand, found when the whole region was read for the question: posting rows only,
+never a total, a signature or another table's title. The values themselves are
+read here from the retained original of the bound preview, on request, and
+returned to the caller only: no table, log, receipt, export or case package
+holds them.
 """
 from __future__ import annotations
 
 import csv
 import json
+import time
 import zipfile
 import zlib
 from xml.etree.ElementTree import ParseError
@@ -14,20 +19,20 @@ from xml.etree.ElementTree import ParseError
 from app import db, import_originals
 from ..cases import ServiceError
 
-SHOWN = 3
-# A column whose first rows are blank is looked at this far, never the whole table.
-ROWS = 200
 CHARS = 64
-_READ_ERRORS = (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile, ParseError, zlib.error)
+# After this no further table is opened in one request; the caller asks again for the rest.
+SECONDS = 10
+_READ_ERRORS = (OSError, ValueError, LookupError, TypeError, RuntimeError, StopIteration, csv.Error, zipfile.BadZipFile,
+                ParseError, zlib.error)
 
 
 def _entries(session):
-    """The table regions of the ready preview, or of the committed import once its preview is gone."""
+    """The table regions of the ready preview or of the committed import; none while the import runs."""
     from .. import import_ready_evidence
 
     if session["stage"] == "ready":
         manifest = json.loads(session["request_json"] or "{}").get(import_ready_evidence._KEY) or {}
-        return [*manifest.get("regions", ()), *manifest.get("layout_members", ()),
+        return [*manifest.get("layout_members", ()), *manifest.get("regions", ()),
                 *manifest.get(import_ready_evidence.FURTHER, ())]
     summary = json.loads(session["result_json"] or "{}").get("table_summary") or {}
     encodings = {member["member_path"]: member["encoding"] for member in summary.get("members", ())}
@@ -35,32 +40,13 @@ def _entries(session):
             for document in summary.get("documents", ()) if document["member_path"] in encodings]
 
 
-def _entry(entries, scope):
-    return next((entry for entry in entries if entry["scope"]["member_path"] == scope["member_path"]
-                 and scope["header_row"] in entry["document"]["header_rows"]), None)
+def _text(cells, column):
+    """The cell as the source record's own view shows it: a workbook's date as a date, not its day number."""
+    cell = next((cell for cell in cells if cell["column"] == column), None)
+    return "" if cell is None else str(cell.get("shown") or cell["value"] or "").strip()
 
 
-def _first(source, session, profile, entry, scope, columns):
-    """The first SHOWN different values of each column below the heading, with their physical rows."""
-    found = {column: [] for column in columns}
-    first, last = scope["header_row"] + 1, min(scope["region_last_row"], scope["header_row"] + ROWS)
-    skipped = set(entry["document"].get("tier_parent_rows") or ())
-    source.seek(0)
-    for number, cells in import_originals.iter_region_rows(
-            source, session["suffix"], {"member_path": scope["member_path"], "encoding": entry["encoding"]},
-            entry["document"], profile, first, last):
-        if number in skipped:
-            continue
-        for column, seen in found.items():
-            text = str(cells.get(column, (None, None))[1] or "").strip()
-            if text and len(seen) < SHOWN and text not in (value for _row, value in seen):
-                seen.append((number, text))
-        if all(len(seen) == SHOWN for seen in found.values()):
-            break
-    return found
-
-
-def read(case_id, import_id, revision):
+def read(case_id, import_id, revision, positions):
     from .. import imports
     from . import import_queue
 
@@ -68,29 +54,41 @@ def read(case_id, import_id, revision):
         session = import_queue._require(case_id, import_id, revision, history=True)
         decisions, issue = import_queue._staged_for_display(case_id, import_id, revision, session)
     offers = {} if issue or session["revoked_revision"] == revision else {
-        row["position"]: row for row in decisions if row["status"] == "suggested"}
-    regions = {}
-    for row in offers.values():
+        row["position"]: row for row in decisions if row["status"] == "suggested" and row["position"] in positions}
+    found, tables = {}, {}
+    entries = _entries(session)
+    for position, row in offers.items():
         scope = row["scope"]
-        if type(scope.get("region_last_row")) is int:
-            regions.setdefault((scope["member_path"], scope["header_row"]), (scope, set()))[1].add(row["column"])
-    found = {}
-    if regions:
-        profile, entries = imports._table_profile(session), _entries(session)
+        if not row.get("shown_rows"):
+            found[position] = []
+            continue
+        entry = next((entry for entry in entries if entry["scope"]["member_path"] == scope["member_path"]
+                      and scope["header_row"] in entry["document"]["header_rows"]), None)
+        if entry is not None:
+            tables.setdefault(id(entry), (entry, {}))[1][position] = row
+    if tables:
+        profile, started = imports._table_profile(session), time.monotonic()
         with imports._source(session, snapshot=True) as source:
-            for key, (scope, columns) in regions.items():
-                if (entry := _entry(entries, scope)) is None:
-                    continue
+            for count, (entry, rows) in enumerate(tables.values()):
+                if count and time.monotonic() - started > SECONDS:
+                    break
+                source.seek(0)
                 try:
-                    found[key] = _first(source, session, profile, entry, scope, columns)
+                    cells = import_originals.read_cells(
+                        source, session["suffix"], {"member_path": entry["scope"]["member_path"], "encoding": entry["encoding"]},
+                        entry["document"], [], {number for row in rows.values() for number in row["shown_rows"]}, profile,
+                        physical_presence=True, shown_dates=True)
+                    read_now = {position: [(number, text) for number in row["shown_rows"]
+                                           if (text := _text(cells[number], row["column"]))]
+                                for position, row in rows.items()}
                 except _READ_ERRORS:
-                    # Not readable cell by cell: the suggestion stays, shown by its heading.
-                    continue
+                    # Not readable cell by cell: these suggestions stay, shown by their heading.
+                    read_now = dict.fromkeys(rows, [])
+                found.update(read_now)
         # The preview may have been replaced or the import withdrawn while the file was read.
         if not import_queue._live(case_id, import_id, revision, session["sha256"]):
             raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     return {"revision": revision, "columns": [
         {"position": position, "values": [
-            {"source_row": number, "value": text[:CHARS], "excerpt": len(text) > CHARS}
-            for number, text in found.get((row["scope"]["member_path"], row["scope"]["header_row"]), {}).get(row["column"], ())]}
-        for position, row in sorted(offers.items())]}
+            {"source_row": number, "value": text[:CHARS], "excerpt": len(text) > CHARS} for number, text in values]}
+        for position, values in sorted(found.items())]}

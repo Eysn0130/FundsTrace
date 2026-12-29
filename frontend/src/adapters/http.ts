@@ -140,8 +140,8 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   const { columnDecisions, columnValues, askColumn, previewLateColumns } = transport;
   if (columnDecisions) client.columnDecisions = (importId, revision, signal) =>
     run(signal, combined => columnDecisions(caseId, importId, revision, combined));
-  if (columnValues) client.columnValues = (importId, revision, signal) =>
-    run(signal, combined => columnValues(caseId, importId, revision, combined));
+  if (columnValues) client.columnValues = (importId, revision, positions, signal) =>
+    run(signal, combined => columnValues(caseId, importId, revision, positions, combined));
   if (askColumn) client.askColumn = (importId, body, signal) =>
     write(signal, combined => askColumn(caseId, importId, body, combined));
   if (previewLateColumns) client.previewLateColumns = (importId, body, signal) =>
