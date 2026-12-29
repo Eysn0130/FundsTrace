@@ -151,7 +151,7 @@ def test_same_preview_retries_a_broken_exchange_but_not_invalid_calls_past_the_l
     replies = [blind, calls("compare_columns", bad)]
     if retry:
         replies += [b"data: broken\n\n", blind, calls("compare_columns", {"column": 1, "other": 2}),
-                    gate.says({"answer": "NONE"})]
+                    calls(wire.SUBMIT, {"answer": "NONE", "basis": ["HEADING"]}, "c2")]
     else:
         replies += [calls("compare_columns", bad, "c2"), calls("compare_columns", bad, "c3")]
     def choose(tag, material, question, options):

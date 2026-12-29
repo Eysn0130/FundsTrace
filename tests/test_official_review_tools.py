@@ -45,6 +45,11 @@ def calls(name, target, call_id="call_1"):
                         gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
 
 
+def hands_in(answer, *basis, call_id="call_9"):
+    """The final answer of an import investigation, on the lines it rests on: the heading where none is named."""
+    return calls(wire.SUBMIT, {"answer": answer, "basis": list(basis) or ["HEADING"]}, call_id)
+
+
 def _definition(tool):
     return {"type": "function", "function": {"name": "mcp__fundstrace__" + tool.name, "description": tool.description,
                                              "parameters": tool.input_schema}}

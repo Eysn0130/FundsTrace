@@ -10,7 +10,7 @@ from app.services.decisions import gates, import_queue, review
 from app.services.desktop_model_trial import Choice, ProviderError
 from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, NO_DIRECTION, first_endpoints
-from test_official_review_tools import agent_review, calls, gate as gateway
+from test_official_review_tools import agent_review, calls, gate as gateway, hands_in
 
 
 def first(one, two):
@@ -71,7 +71,7 @@ class Provider:
         if tools:
             assert "declarations" not in offers
             replies = [calls("column_profile", {"column": 3}), calls("direction_balance", {"column": 3}, "call_2"),
-                       gateway.says({"answer": self.reply["choice"]})]
+                       hands_in(self.reply["choice"])]
             return agent_review(self, replies, prompt, offers, read, fresh, binding, tools=tools,
                                 answer_schema=answer_schema, thinking=thinking)
         if isinstance(self.reply, Exception):
@@ -183,7 +183,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
         assert provider.prompts[1][4]["region_last_row"] == 6
         assert 3 in provider.prompts[1][4]["columns"] and 4 not in provider.prompts[1][4]["columns"]
         assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-            "column_profile", "direction_balance"]
+            "column_profile", "direction_balance", "submit_verdict"]
         assert "SYN-A" not in repr(provider.official_review_receipt)
     else:
         assert len(provider.prompts) == 1
@@ -303,10 +303,11 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3]
     assert "SYN-A" not in lookup[0] and "SYN-B" not in lookup[0]
     assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-        "column_profile", "direction_balance"]
+        "column_profile", "direction_balance", "submit_verdict"]
     [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])
     counts = json.loads(receipt["counts_json"])
-    assert counts["review_tool_calls"] == counts["review_tools_executed"] == counts["review_tools_forwarded"] == 2
+    # Two reads and the hand-in of the answer.
+    assert (counts["review_tool_calls"], counts["review_tools_executed"], counts["review_tools_forwarded"]) == (3, 2, 2)
     assert counts["review_terminal_matched"] == 1
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
@@ -445,7 +446,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         monkeypatch.setattr(evidence_import, "column_profile", interrupted)
         replies.append(calls("column_profile", {"column": 3}))
     elif stage == "after_lookup":
-        replies += [calls("column_profile", {"column": 3}), gateway.says({"answer": "direction"})]
+        replies += [calls("column_profile", {"column": 3}), hands_in("direction")]
     with gateway._model(replies) as (port, seen), first_endpoints(firsts.single_choice) as endpoints:
         provider = OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         runtime(provider)
