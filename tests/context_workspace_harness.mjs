@@ -340,6 +340,16 @@ test('a range is shown though a payment of it lies past the loaded rows, and a f
   assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /原第 91 行|合计至少/);
 });
 
+test('a drawn payment names the later ones that hold a part of the receipt, and says when nothing is left', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'proven',rule:'verified_balance_route',row_ids:['13'],used_up:true,
+    proof:{grade:'balance_proven',score:100,sentence:'整笔来自本笔入账。',currency:'CNY'},
+    later:{currency:'CNY',allocations:[{flow_id:'999',lower:'55.00',upper:'60.00',source_row:91}]}}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 91 行/);
+  assert.match(h.element('ctxSuggest').innerHTML, /再往后的支出与本笔无关/);
+});
+
 test('screening out an anchor hides the aggregate judgment while source mode alone keeps it', async () => {
   const h = harness(), data = result();
   data.suggestions.sources[0].anchor_ids = ['12', '14'];

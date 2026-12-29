@@ -62,3 +62,30 @@ def test_another_book_with_a_payment_this_one_lacks_silences_only_what_comes_aft
     rows = [SMALL, FIRST, ("2026-05-25 12:00:00", D, "出", "50.00", "0.00"), END]
     other = statement(E, ("2026-05-25 11:30:00", A, "进", "2.00"))
     assert shown(client, make_case, *BEFORE, CAME, *rows, other=other) == [("50.00", "50.21")]
+
+
+def test_a_drawn_payment_and_a_later_one_with_a_proved_part_are_both_shown(client, make_case):
+    """40 of 100 goes out whole. 50 comes in, then 105 leaves 5: at least 55 of it is the receipt's."""
+    cid = make_case("SYN drawn and later")
+    rows = [*BEFORE, CAME, ("2026-05-25 10:00:00", C, "出", "40.00", "60.00"), ("2026-05-25 11:00:00", E, "进", "50.00", "110.00"),
+            ("2026-05-25 12:00:00", D, "出", "105.00", "5.00"), ("2026-05-25 13:00:00", D, "出", "5.00", "0.00"),
+            ("2026-05-25 14:00:00", E, "进", "9.00", "9.00"), ("2026-05-25 15:00:00", D, "出", "9.00", "0.00"), END]
+    imported(client, cid, _dated_book(*rows), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    assert len(trace(client, cid, anchor)["picked_ids"]) == 1
+    step = _step(client, cid, anchor)
+    assert [(share["lower"], share["upper"]) for share in step["later"]["allocations"]] == [("55.00", "60.00"), ("0.00", "5.00")]
+    assert step["used_up"] is True
+
+
+@pytest.mark.parametrize("paid, balance, used_up", [("100.00", "0.00", True), ("60.00", "40.00", False)])
+def test_it_is_said_when_nothing_is_left_for_later_payments(client, make_case, paid, balance, used_up):
+    cid = make_case("SYN used up")
+    imported(client, cid, _dated_book(*BEFORE, CAME, ("2026-05-25 10:00:00", C, "出", paid, balance),
+                                      END[:4] + (f"{float(balance) + 5:.2f}",)), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    assert step["used_up"] is used_up and "later" not in step

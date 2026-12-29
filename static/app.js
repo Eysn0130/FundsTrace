@@ -8771,9 +8771,12 @@ function renderSuggestions(rows) {
     const grade = proof && Number.isInteger(proof.score) && proof.sentence
       ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : proof.grade === 'balance_range' ? '区间已核实程度' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
       : '';
-    const allocations = proof && reviewedRange && Array.isArray(proof.allocations)
-      ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
-        `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
+    const share = (row, currency) =>
+      `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, currency)} 至 ${moneyHtml(row.upper, currency)}</p>`;
+    const later = proof && step.later ? '<p class="sg-step-proof">之后的支出：</p>' + step.later.allocations.map(row => share(row, step.later.currency)).join('') : '';
+    const allocations = (proof && reviewedRange && Array.isArray(proof.allocations)
+      ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row => share(row, proof.currency)).join('') : '')
+      + later + (proof && step.used_up ? '<p class="sg-step-proof">本笔到此全部付出，再往后的支出与本笔无关。</p>' : '');
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')

@@ -17,6 +17,7 @@ import contextlib
 import json
 import threading
 from datetime import datetime, time, timedelta
+from decimal import Decimal
 
 from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows, time_precision, transaction_time
 
@@ -2013,6 +2014,7 @@ def traced_steps(case_id, canvas_id, anchor_id):
                           **({"party_basis": "judged", "answer": {"open": False, "party": True, "mark": _mark(None, receipt)}}
                              if receipt.get("judged") else
                              {"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
+            _beyond(case_id, account, anchor, found[-1])
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
@@ -2050,12 +2052,28 @@ def traced_steps(case_id, canvas_id, anchor_id):
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
             step["proof"] = ledger_navigation.proof(case_id, account, anchor, decision, direction)
+        _beyond(case_id, account, decision.get("_from") or anchor, step)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"
             if requests[direction]["withdrawn"]:
                 step["withdrawn"] = requests[direction]["withdrawn"]
         found.append(step)
     return found
+
+
+def _beyond(case_id, account, anchor, step):
+    """What the balances prove of the payments after those the step names, and whether anything of the receipt was left
+    for them. All parts proved of one receipt come from one reading, so they never exceed it together."""
+    if step["direction"] != "target" or not (proof := step.get("proof")) or step["status"] == "judged":
+        return
+    if proof.get("certain") and Decimal(proof["certain"]) == Decimal(str(anchor["amount"])):
+        step["used_up"] = True
+        return
+    if "used_up" in step or not (later := ledger_navigation.later_shares(case_id, account, anchor)):
+        return
+    step["used_up"] = later["used_up"]
+    if rest := [share for share in later["proof"]["allocations"] if share["flow_id"] not in step["row_ids"]]:
+        step["later"] = {"currency": later["proof"]["currency"], "allocations": rest}
 
 
 def affirmed(case_id, canvas_id, flow_ids):

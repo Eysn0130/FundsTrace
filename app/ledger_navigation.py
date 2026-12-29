@@ -1138,8 +1138,10 @@ def later_shares(case_id, account, anchor):
     the one that empties the account, the least and most of it that can be the receipt's. A reading for the detail, made
     when it is shown: it draws nothing, decides nothing and is never stored. None where the ledger does not close over
     the whole stretch, a payment in it was sent back, or anything else may have moved money there unseen."""
-    with one_reading():
-        return _later_shares(case_id, account, anchor)
+    from . import balance_chain
+    with one_reading():  # Opened again before the case changes, it is not worked out again.
+        [found] = balance_chain.kept(case_id, ("later shares", account, int(anchor["id"])), lambda: (_later_shares(case_id, account, anchor),))
+    return found and {**found, "proof": dict(found["proof"])}
 
 
 # How many payments after the receipt are listed, and the shorter stretches asked for where the longer does not close:
@@ -1187,7 +1189,7 @@ def _later_shares(case_id, account, anchor):
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
         where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) group by s.flow_id""", [case_id, [row["id"] for row in paid]])}
     money, grade = principal_ledger.money, BALANCE_PARTIAL if least else "balance_range"
-    return {"row_ids": [share["id"] for share in shares["targets"]], "proof": {
+    return {"used_up": least == amount, "row_ids": [share["id"] for share in shares["targets"]], "proof": {
         "grade": grade, "score": GRADE_SCORES.get(grade, 0), "certain": money(least) if least else None, "basis": "balance_range",
         "lower": money(least), "upper": money(min(amount, sum(share["amount"] for share in shares["targets"]))),
         "total": money(sum(share["amount"] for share in shares["targets"])), "currency": currency,
@@ -1857,7 +1859,7 @@ def undone_owners(case_id, account, numbers, owners):
     ledgers of the case write as their own. One written in part, or as no ledger here writes its own, may be."""
     from . import balance_chain
     _numbers_wanted()
-    written = _once(("spellings", case_id), lambda: [
+    written = _of_case("spellings", case_id, lambda: [
         (row["self_account"], account_keys.spelling_key(number) or number, balance_chain.account_key(number)) for row in scoped_flows.found(
             case_id, "select distinct self_account,raw_self_account from {flows}", [], view="effective_flows")
         for number in (row["self_account"], row["raw_self_account"]) if number])
