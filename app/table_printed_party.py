@@ -1,12 +1,14 @@
 """The other party a table prints elsewhere than in a column of its own (v25).
 
-A payment company stands in the party's column and the real party in a further one; the payer has one column and the
-payee another, one of them filled; name and number stand on the line below the payment, or in its text behind their
-labels. Each is read only where the whole table bears it out. Otherwise the column is named as unread: a printed party
-is never lost without a word, and never guessed. No amount, direction or count of rows depends on anything here.
+It is read only from a column whose heading names the other party: 实际收付方 beside a payment company, or one column for the
+payer and another for the payee, one of them filled. What a merchant's column, a bracket, the payment's text or the line below
+it says is a note on the payment, never its party and never an account number (ruling of 2026-12-29). Nobody is read who may be
+the holder. So a printed party is never lost without a word, and never guessed. No amount, direction or count of rows depends on
+anything here.
 """
 from collections import Counter
 from decimal import Decimal
+from functools import lru_cache
 import re
 import unicodedata
 
@@ -22,40 +24,68 @@ _WHO = r"(?:人|方|单位|者)?(?:户名|名称|姓名|单位名称)?"
 _PAYER = re.compile(rf"(?:缴存|缴款|交款|存入|存款|付款|汇款|打款|转出|来款|支付){_WHO}")
 _PAYEE = re.compile(rf"(?:收款受益|受益|收款|支取|取款|领款|提取|转入){_WHO}")
 _SOMEONE = re.compile(r"人|方|单位|者|户名|名称|姓名")
-# Who moves money for others: licensed payment companies by the names they are printed under, and clearing accounts.
-CLEARER = re.compile(
-    r"支付宝|财付通|微信支付|网银在线|云闪付|银联|网联|备付金|待清算|拉卡拉|快钱|汇付天下|易付宝|钱袋宝|随行付|壹钱包|盛付通|国付宝|合利宝|瑞银信|海科融通|"
-    r"联动优势|首信易|宝付网络|连连银通|富友支付|易宝支付|通联支付|杉德支付|平安付|(?:支付|清算)(?:网络|科技|技术|服务|信息|数据|平台|中心|集团|股份|有限|公司|账户|专户|资金|款项?$|户)|"
-    r"(?:京东|美团|抖音|翼|和包|连连|新生|易生|嘉联|先锋|度小满|银盛|合众易宝|开联通)支付|alipay|tenpay|paypal|we(?:chat|ixin)\s*pay|unionpay|nets\s*union", re.I)
-_LABEL = re.compile(r"(?:^|(?<=[\s,;|/。\]】)]))([一-鿿][一-鿿A-Za-z]{0,11}|[A-Za-z][A-Za-z /]{0,15})\s*:")
-_SPEAKS = re.compile(r"(?:对方|对手|收款|付款|payer|payee|counterparty)[^:：]{0,12}[:：]", re.I)
-_PARTY_NAME = re.compile(r"(?:交易)?(?:对方|对手方?)(?:单位|账户|客户)?(?:户名|名称|姓名|名)?|(?:payer|payee|counterparty)(?: ?name)?|(?P<payee>收款(?:人|方|单位)(?:户名|名称|姓名)?)|(?P<payer>付款(?:人|方|单位)(?:户名|名称|姓名)?)", re.I)
-_ITS_NUMBER = re.compile(r"(?:(?:交易)?(?:对方|对手方?)|收款(?:人|方|单位)|付款(?:人|方|单位))?(?:账户|客户)?(?:账号|卡号|账卡号)|a/?c(?: ?no)?|account(?: ?no)?", re.I)
+# Who moves money for others: licensed payment companies by their whole names, less place and legal form, and clearing accounts.
+_CLEARERS = frozenset("""支付宝 支付宝网络技术 支付宝网络科技 财付通 财付通支付科技 微信支付 网银在线 网银在线科技 京东支付 云闪付 银联 银联商务 银联在线 网联 网联清算
+拉卡拉 拉卡拉支付 快钱 快钱支付 快钱支付清算信息 汇付天下 汇付支付 易付宝 易付宝网络科技 苏宁易付宝网络科技 钱袋宝 钱袋宝支付技术 随行付 随行付支付 壹钱包 平安付 平安付科技服务 平安付电子支付
+盛付通 盛付通电子支付服务 国付宝 国付宝信息科技 合利宝 合利宝支付科技 瑞银信 瑞银信支付技术 海科融通 海科融通支付服务 联动优势 联动优势电子商务 首信易 首信易支付 宝付 宝付支付 宝付网络科技
+连连支付 连连银通 连连银通电子支付 富友支付 富友支付服务 易宝支付 通联支付 通联支付网络服务 杉德支付 杉德支付网络服务发展 翼支付 天翼电子商务 和包支付 中移电子商务 新生支付 新生支付服务 易生支付
+嘉联支付 先锋支付 度小满支付 银盛支付 银盛支付服务 合众易宝 合众易宝科技 开联通支付 开联通支付服务 美团支付 抖音支付 联通支付 中付支付 中付支付科技 汇聚支付 智付支付 智付电子支付 易票联支付
+alipay alipay.com tenpay wechatpay weixinpay paypal unionpay netsunionclearing""".split())
+_CLEARING = re.compile(r"(?:客户)?备付金(?:存管|存款)?(?:账户|专户|户)?|待清算(?:商户)?(?:消费|交易)?(?:款项?|资金)?(?:账户|专户|户)?")
+_PLACE = r"(?:中国|(?:北京|上海|天津|重庆|深圳|广州|广东|杭州|浙江|南京|江苏|苏州|成都|四川|福州|福建|厦门|山东|济南|青岛|武汉|湖北|长沙|湖南|西安|陕西|海口|海南|珠海|南昌|江西|昆明|云南|china)(?:市|省)?)"
+_LEGAL = r"(?:股份有限公司|有限责任公司|有限公司|集团|公司|co\.?,?ltd\.?|ltd\.?|limited|inc\.?|corporation|corp\.?)"
+# What no table means as a name: a purpose, a kind of payment, a word of the bank's or of a reversal.
+_NO_NAME = re.compile(
+    r"(?:(?:pos|atm|网上|网银|手机|扫码|快捷|线上|线下|现金|银行|电子|跨行|行内|微信|支付宝|财付通|条码|二维码|代收|代付|已|未|自动|[\s,，、/\-])*"
+    r"(?:(?:消费|支付|转账|转帐|转入|转出|汇款|付款|收款|货款|尾款|余款|工资|薪酬|奖金|房租|租金|运费|往来款?|借款|还款|贷款|报销|定金|订金|押金|保证金|材料费?|费用|退款|退货|退回|冲正|冲账|冲销|抹账|撤销|取现|取款|存款|存现|"
+    r"结算|结息|利息|手续费|服务费|管理费|其他|其它|备用金|报酬|劳务费?|采购|提现|充值|缴费|水电费?|商品|商户|客户|个人|对公|对私|柜面|柜台|柜员|本人|本行|他行|现金|现钞|成功|失败|正常|人民币)[款费户]?)+(?:[\s,，、/\-]|$))+|pos|cash|transfer|payment|refund|other|fee|interest|n/?a", re.I)
+_BANK = re.compile(r"银行|支行|分行|信用社|信用联社|农商行|网点|bank", re.I)
+_NO_PARTY_LINE = re.compile(r"合计|小计|总计|共计|累计|余额|承前|过次|第.{0,6}页|打印|制表|复核|经办|total|balance|page", re.I)
+_LONG_NUMBER = re.compile(r"(?<![0-9])(?:[0-9][ \-]?){11,}")
+_REVERSAL = re.compile(r"冲正|冲账|冲销|抹账|冲回|撤销|退回|revers", re.I)
+# A label of the other party in a text, and what is written behind it.
+_SPEAKS = re.compile(r"(?:(?:对方|对手|收款|付款|商户|商家|payer|payee|counterparty|merchant)[^:：]{0,12}[:：]|(?:对方|对手)(?:单位|账户|客户)?(?:户名|名称|姓名|账号|卡号)\s)\s*(?=\S)", re.I)
 _BANKS_OWN = re.compile(r"结息|利息|计息|手续费|工本费|年费|管理费|短信|服务费|扣税|利息税")
-_REFUND = re.compile(r"退[款货貨费費]|refund|return", re.I)
-_COLLECTS = re.compile(r"收款|收单|收單|结算|結算|到账|入账|提现|二维码|扫码|营业款|销售|collect|settle|payout", re.I)
 _COMPANY_END = re.compile(r"(?:公司|厂|店|中心|集团|商行|合作社|学校|医院|事务所|经营部|超市|ltd\.?|limited|inc\.?|llc)$", re.I)
 _PARTY_FIELDS = ("counter_name", "payer_name", "payee_name")
 _NUMBER_FIELDS = ("counter_account", "counter_card", "payer_account", "payee_account", "payer_card", "payee_card")
 
 
+NOTE = "printed_party_note"  # The record detail that says it: a field of its own, so that it takes no room from another note.
+NOTE_BYTES = 1000  # A package keeps 1,024 bytes of a detail.
+
+
+def shortened(text, limit):
+    """The text in at most ``limit`` bytes, with a mark where it is cut."""
+    raw = text.encode("utf-8")
+    return text if len(raw) <= limit else raw[:limit - 3].decode("utf-8", "ignore") + "…"
+
+
+def read_note(value):
+    """Whether this may stand in a record as ``NOTE``."""
+    return isinstance(value, str) and 0 < len(value.encode("utf-8")) <= NOTE_BYTES
+
+
 class Reading:
-    """What one table prints of its other parties: ``rows`` {line: {"name", "number": (column, text), "company"}},
-    ``parts`` {line below: its payment}, ``unread`` {column: heading}, ``used`` columns, ``aside`` {line: what it prints that was
-    not read as its party}: said on the payment itself, because the list of a table's columns stays with its import."""
+    """What one table prints of its other parties: ``rows`` {line: {"name", "number": (column, text), "company": beside one}}, ``parts`` {line below: its
+    payment}, ``unread`` {column: heading}, ``used`` columns, ``aside`` {line: [what it prints that was not read as its party]}: said
+    on the payment itself, because the list of a table's columns stays with its import."""
 
     def __init__(self):
         self.rows, self.parts, self.unread, self.used, self.aside = {}, {}, {}, set(), {}
 
+    def note(self, line):
+        return shortened("；".join(self.aside[line]), NOTE_BYTES) if self.aside.get(line) else None
+
     def candidates(self, line, candidates):
-        """The candidates of one row with the party printed for it, and what is to be said of the row, or None."""
+        """The candidates of one row with the party printed for it."""
         if not (told := self.rows.get(line)):
-            return candidates, self.aside.get(line)
+            return candidates
         changed = {field: list(candidates.get(field, ())) for field in ("counter_name", "counter_account", "counter_card")}
         changed["counter_name"] = [_item(*told["name"])]
-        if "company" in told or "number" in told:
+        if told.get("company") or "number" in told:  # Never with the number of the company beside it.
             changed["counter_account"], changed["counter_card"] = [_item(*told["number"])] if "number" in told else [], []
-        return {**candidates, **{field: items for field, items in changed.items() if items or field in candidates}}, told.get("company") or self.aside.get(line)
+        return {**candidates, **{field: items for field, items in changed.items() if items or field in candidates}}
 
 
 def _item(column, text):
@@ -63,9 +93,24 @@ def _item(column, text):
             "identity_kind": "account", "basis": BASIS}
 
 
+@lru_cache(maxsize=4096)
 def clearer(text):
-    """Whether a name is plainly a payment company's or a clearing account's."""
-    return bool(CLEARER.search(unicodedata.normalize("NFKC", text)))
+    """Whether a name is a payment company's or a clearing account's, and nothing else: the whole name less place, legal form and
+    brackets around these. A shop, a treasury or a party named behind the company is a party (ruling of 2026-12-29)."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold()
+    text = re.sub(rf"[(\[【]{_PLACE}[)\]】]", "", text)
+    parts = [re.sub(rf"^{_PLACE}+", "", re.sub(_LEGAL, "", part)) for part in re.split(r"[\-_/—]", text)]
+
+    def whole(part):
+        core = re.sub(r"(?:客户)?备付金(?:存管|存款)?(?:账户|专户|户)?$", "", part)
+        return part in _CLEARERS or core in _CLEARERS or bool(_CLEARING.fullmatch(part))
+    return bool(text) and all(map(whole, parts))
+
+
+def _masks(one, other):
+    """Whether two names may be one where a mask hides characters of either."""
+    return any(re.search(r"[*×]", mask) and re.fullmatch(".*".join(map(re.escape, re.split(r"[*×]+", mask))), name)
+               for mask, name in ((one, other), (other, one)))
 
 
 class _Table:
@@ -74,7 +119,7 @@ class _Table:
         self.names = [parser._norm(re.sub(r"[(（\[【].*?[)）\]】]", "", parser._text(cell))) for cell in headers]
         self.placed = {item["index"] for items in candidates.values() for item in items if item.get("index") is not None}
         self.holders, self.numbers = {parser._party_name_key(name) for name in holders if name}, set(numbers)
-        self.payments, self.others, self.headings = [], [], []
+        self.payments, self.others, self.headings, self.constant = [], [], [], set()
 
     def lines(self):
         """The (line, row) of this table, over every page that prints its heading again, but not of another between."""
@@ -117,19 +162,43 @@ class _Table:
                 (self.holders if field == "self_name" else self.numbers).add(
                     parser._party_name_key(value) if field == "self_name" else self.key(value))
 
+    def names_somebody(self, text):
+        """Whether a cell may name a party: words that are no number, no bank and no kind of payment."""
+        return bool(re.search(r"[^\W\d_]{2}|\S\*+\S?|\*+\S", text)) and self.parser._states_someone(text) and not _NO_NAME.fullmatch(text) and not _BANK.search(text)
+
+    def unknown(self, line):
+        """Whether nobody but perhaps a payment company stands in the party's column of a row."""
+        beside = self.any(self.rows[line - 1], _PARTY_FIELDS)
+        return not beside or clearer(beside) or beside in self.constant
+
+    def find_constant(self):
+        """The names that stand in the party's column of three rows or more while another column names a new one beside each:
+        a payment company this program does not know, perhaps."""
+        found = {}
+        for line in self.payments:
+            if beside := self.any(self.rows[line - 1], _PARTY_FIELDS):
+                found.setdefault(beside, []).append(line)
+        open_columns = [column for column in range(len(self.headers)) if column not in self.placed]
+        self.constant = {name for name, lines in found.items() if len(lines) >= 3 and any(
+            len({text for line in lines if self.names_somebody(text := self.cell(line, column))}) >= 3 for column in open_columns)}
+
     def worth_reading(self):
         """Whether anything here may print a party elsewhere: most tables are done with their headings and one look at each line."""
         open_names = [name for column, name in enumerate(self.names) if column not in self.placed]
-        if any(heading.fullmatch(name) for name in open_names for heading in (_REAL, _MERCHANT, _PAYER, _PAYEE)):
+        if any(heading.fullmatch(name) for name in open_names for heading in (_REAL, _REAL_NUMBER, _MERCHANT, _PAYER, _PAYEE)):
             return True
         if not any(self.candidates.get(field) for field in (*_PARTY_FIELDS, *_NUMBER_FIELDS)):
             return True
-        texts, below = self.texts(), 0
+        texts, below, names = self.texts(), 0, Counter()
         for _line, row in self.lines():
+            if beside := self.any(row, _PARTY_FIELDS):
+                names[beside] += 1
+                if clearer(beside) or names[beside] > 2:
+                    return True
             if any(column < len(row) and isinstance(row[column], str) and _SPEAKS.search(row[column]) for column in texts):
                 return True
             written = [text for cell in row if cell is not None and cell != "" and (text := self.parser._text(cell).strip())]
-            if len(written) <= 2 and sum(map(str.isdigit, "".join(written))) >= 10 and re.search(r"[^\W\d_]{2}", " ".join(written)):
+            if len(written) <= 3 and re.search(r"[^\W\d_]{2}", " ".join(written)):
                 below += 1
                 if below > 1:
                     return True
@@ -165,8 +234,32 @@ class _Table:
             return None
         return parts[1], parts[0]
 
-    def own(self, name, number=""):
-        return self.parser._party_name_key(name) in self.holders or bool(number) and self.key(number) in self.numbers
+    def own(self, name="", number=""):
+        name = self.parser._party_name_key(name)
+        return bool(name) and any(name == holder or _masks(name, holder) for holder in self.holders) or bool(number) and self.key(number) in self.numbers
+
+    def party(self, text):
+        """The name of a cell that names somebody who is not the holder, else None: where no holder is known nobody can tell."""
+        parts = self.parts(text)
+        if not parts or not self.holders or clearer(parts[0]) or _NO_NAME.fullmatch(parts[0]) or self.own(*parts):
+            return None
+        return parts[0]
+
+    def account(self, text, beside):
+        """The account number of a cell of the party's own numbers, else None: not the holder's, nor the one beside the company."""
+        number, parser = re.sub(r"[ \-]", "", unicodedata.normalize("NFKC", text)), self.parser
+        if (not parser._PARTY_NUMBER.fullmatch(number) or "*" in number or parser._FIGURES_ELSE.fullmatch(number) or parser._CREDIT_CODE_FORM.fullmatch(number)
+                or self.own(number=number) or beside and self.key(beside) == self.key(number)):
+            return None
+        return number
+
+    def say(self, reading, line, columns, why="未读作对方"):
+        """Note what the cells of these columns say on the payment, and name the columns as unread."""
+        said = [(column, text) for column in columns if (text := self.cell(line, column)) and self.parser._states_someone(text)]
+        if said:
+            reading.aside.setdefault(line, []).append("、".join(
+                f"「{shortened(self.heading(column), 60)}」写有「{shortened(text, 120)}」" for column, text in said[:3]) + (f"等 {len(said)} 栏" if len(said) > 3 else "") + f"，{why}")
+            reading.unread.update((column, self.heading(column)) for column, _text in said)
 
     def ways(self):
         """{line: "in" or "out"}, as the table writes it, or as its balance moves by each amount."""
@@ -199,100 +292,57 @@ def read(parser, rows, header, headers, candidates, holders=(), numbers=()):
     if table.worth_reading():
         table.sort()
     if table.payments:
+        table.find_constant()
         _further_columns(table, reading)
         _payer_and_payee(table, reading)
         _lines_below(table, reading)
         _in_the_text(table, reading)
+        _in_other_columns(table, reading)
     return reading
 
 
-def _named(table, column, lines):
-    return {line: parts for line in lines if (parts := table.parts(table.cell(line, column)))}
-
-
 def _further_columns(table, reading):
-    """A column headed as the real party, or as the merchant, beside the party's column or without one."""
+    """A column headed as the real party beside the party's column or without one. A merchant's column is only noted: it names the
+    holder's own shop, a platform or a kind of payment as well."""
     real, merchants, numbers = [], [], {}
     for column, name in enumerate(table.names):
         if column in table.placed:
             continue
         if found := _REAL.fullmatch(name):
             real.append((column, "in" if found["payer"] else "out" if found["payee"] else ""))
-        elif found := _MERCHANT.fullmatch(name):
-            merchants.append((column, bool(found["deep"]) or name.startswith("sub")))
+        elif _MERCHANT.fullmatch(name):
+            merchants.append(column)
         elif found := _REAL_NUMBER.fullmatch(name):
-            numbers[found["stem"]] = column
-    if not real and not merchants:
+            numbers[column] = found["stem"]
+    if not real and not merchants and not numbers:
         return
     ways = table.ways()
-    fits = {column: _named(table, column, table.payments) for column, _kind in (*real, *merchants)}
-    fits = {column: cells for column, cells in fits.items() if cells}
-    trusted = {column: {line for line in fits[column] if not way or ways.get(line) == way} for column, way in real if column in fits}
-    card = table.parser.table_amount_sign.names_card([table.parser._text(cell) for row in table.rows[:table.header - 1] for cell in row or ()])
-    for column, _deep in merchants:
-        if column in fits:
-            trusted[column] = _bought_from(table, fits[column], ways, card)
-    order = [[column for column, _way in real if column in fits], [column for column, deep in merchants if deep and column in fits],
-             [column for column, deep in merchants if not deep and column in fits]]
-    left = set()
     for line in table.payments:
         row = table.rows[line - 1]
         beside, number = table.any(row, _PARTY_FIELDS), table.any(row, _NUMBER_FIELDS)
         company = bool(beside) and clearer(beside)
-        said = [(column, *fits[column][line]) for level in order for column in level if line in fits[column]]
-        if not said:
-            continue
-        differ = [entry for entry in said if not table.parser._one_name(entry[1], beside)] if beside else said
-        first = next(([entry for entry in said if entry[0] in level] for level in order if any(entry[0] in level for entry in said)))
-        name = first[0][1]
-        if not differ or company and all(clearer(entry[1]) for entry in differ):
-            continue  # The same name, or another word for the company.
-        if (beside and not company or number and not beside or any(table.candidates.get(field) for field in ("payer_name", "payee_name"))
-                or len({table.parser._party_name_key(entry[1]) for entry in first}) > 1 or company and clearer(name)
-                or table.own(name, first[0][2]) or line not in trusted[first[0][0]]):
-            left |= {entry[0] for entry in differ}
-            reading.aside[line] = "、".join(f"「{table.heading(entry[0])}」写有「{entry[1][:40]}」" for entry in differ) + "，未读作对方"
-            continue
-        column, name, own_number = first[0]
-        told = {"name": (column, name)}
-        stem = next((stem for stem in numbers if re.sub(rf"(?:账户|单位)?{_NAME}$", "", table.names[column]).startswith(stem)), None)
-        if not own_number and stem and table.parser._PARTY_NUMBER.fullmatch(re.sub(r"[ \-]", "", value := table.cell(line, numbers[stem]))) and not table.own("", value):
-            own_number, at = value, numbers[stem]
-            reading.used.add(at)
-        else:
-            at = column
-        if own_number:
-            told["number"] = at, own_number
-        if company:
-            heading = next(table.heading(item["index"]) for item in table.candidates["counter_name"] if item.get("index") is not None)
-            told["company"] = (f"「{heading}」写的是支付或清算机构「{beside[:60]}」" + (f"（{number[:40]}）" if number else "")
-                               + f"，对方取自「{table.heading(column)}」，不沿用该机构的账号")
-        reading.rows[line] = told
-        reading.used.add(column)
-    # A column read on some rows only is named where a name of it is passed over.
-    reading.unread.update((column, table.heading(column)) for column in left)
-
-
-def _bought_from(table, cells, ways, card):
-    """The lines on which a merchant is the other party. The holder must buy from two or more: a shop's own collections
-    name the shop under the same heading. Money received is a merchant's where the holder also bought there, where the
-    line speaks of a refund, or where the name stands once and nothing speaks of a collection: a name that comes back on
-    money received alone may be the holder's own shop. A credit card's bill lists purchases."""
-    names = {line: table.parser._party_name_key(name) for line, (name, _number) in cells.items()}
-    if len(set(names.values())) < 2 or any(name in table.holders for name in names.values()):
-        return set()
-    if card:
-        return set(names)
-    paid = {line for line in names if ways.get(line) == "out"}
-    received = {line for line in names if ways.get(line) == "in"}
-    bought, often = {names[line] for line in paid}, Counter(names[line] for line in received)
-    if len(bought) < 2:
-        return set()
-
-    def says(line, words):
-        return any(words.search(table.cell(line, column)) for column in table.texts())
-    return paid | {line for line in received if names[line] in bought or says(line, _REFUND) or (
-        often[names[line]] == 1 and not says(line, _COLLECTS))}
+        open_columns = [column for column in (*(column for column, _way in real), *numbers, *merchants) if not (
+            beside and table.parser._one_name(table.cell(line, column), beside) or number and table.key(table.cell(line, column)) == table.key(number))]
+        filled = [(column, way) for column, way in real if column in open_columns and table.parser._states_someone(table.cell(line, column))]
+        names = [table.party(table.cell(line, column)) for column, _way in filled]
+        if (filled and all(names) and len(set(map(table.parser._party_name_key, names))) == 1 and (company or not beside and not number)
+                and not any(table.candidates.get(field) for field in ("payer_name", "payee_name")) and all(not way or ways.get(line) == way for _column, way in filled)):
+            column = filled[0][0]
+            reading.rows[line] = told = {"name": (column, names[0]), "company": company}
+            own = [at for at, stem in numbers.items() if re.sub(rf"(?:账户|单位)?{_NAME}$", "", table.names[column]).startswith(stem)
+                   and table.account(table.cell(line, at), number)]
+            if len(own) == 1:
+                told["number"] = own[0], table.account(table.cell(line, own[0]), number)
+            # A cell that writes more than the name keeps its rest as a note.
+            read = {at for at, _way in filled if table.parts(table.cell(line, at))[1] == ""} | set(own if len(own) == 1 else ())
+            reading.used |= {column, *read}
+            open_columns = [column for column in open_columns if column not in read]
+            if company:
+                heading = next(table.heading(item["index"]) for item in table.candidates["counter_name"] if item.get("index") is not None)
+                reading.aside.setdefault(line, []).append(
+                    f"「{shortened(heading, 60)}」写的是支付或清算机构「{shortened(beside, 120)}」" + (f"（{number[:40]}）" if number else "")
+                    + f"，对方取自「{shortened(table.heading(column), 60)}」，不沿用该机构的账号")
+        table.say(reading, line, open_columns)
 
 
 def _payer_and_payee(table, reading):
@@ -308,25 +358,25 @@ def _payer_and_payee(table, reading):
     if [len(columns) for columns in sides.values()] != [1, 1]:
         return
     ways, told, refused = table.ways(), {}, False
-    named = {line: [(side, column, text) for side, [column] in sides.items() if table.parser._states_someone(text := table.cell(line, column))]
-             for line in table.payments}
-    for line, written in named.items():
+    [payer], [payee] = sides["in"], sides["out"]
+    for line in table.payments:
+        written = [(side, column, text) for side, column in (("in", payer), ("out", payee)) if table.parser._states_someone(text := table.cell(line, column))]
         if not written:
             continue
         side, column, text = written[0]
-        parts = table.parts(text)
-        if len(written) > 1 or not parts or ways.get(line, side) != side or table.own(*parts):
+        if len(written) > 1 or not (name := table.party(text)) or ways.get(line, side) != side:
             refused = True
             break
-        told[line] = {"name": (column, parts[0]), **({"number": (column, parts[1])} if parts[1] else {})}
+        told[line] = {"name": (column, name)}
     if not refused and sum(line in ways for line in told) >= 2:
         reading.rows.update(told)
-        reading.used |= {column for columns in sides.values() for column in columns}
+        reading.used |= {payer, payee}
+        for line, party in told.items():
+            if table.parts(table.cell(line, party["name"][0]))[1]:
+                table.say(reading, line, [party["name"][0]], "号码未读作对方账号")
         return
-    for line, written in named.items():
-        reading.unread.update((column, table.heading(column)) for _side, column, _text in written)
-        if written := [entry for entry in written if not table.own(entry[2])]:
-            reading.aside[line] = "、".join(f"「{table.heading(column)}」写有「{text[:40]}」" for _side, column, text in written) + "，未读作对方"
+    for line in table.payments:
+        table.say(reading, line, [column for column in (payer, payee) if not table.own(table.cell(line, column))])
 
 
 def _party_line(table, line):
@@ -351,10 +401,9 @@ def _party_line(table, line):
 
 
 def _lines_below(table, reading):
-    """Name and number on a line of their own below each payment."""
-    if reading.rows:
-        return
-    lines = {line: party for line in table.others if (party := _party_line(table, line))}
+    """Name and number on a line of their own below each payment: a note on it. Where they hold through the whole table the line
+    belongs to its payment and begins no other account; a line that speaks of a reversal stays to be seen."""
+    lines = {line: party for line in table.others if (party := _party_line(table, line)) and not _REVERSAL.search(party[1])}
     if len(lines) < 2:
         return
     written = [line for line in range(table.header + 1, len(table.rows) + 1) if any(
@@ -367,83 +416,73 @@ def _lines_below(table, reading):
             and 2 * len(bare) < len(told)
             and not any(table.own("", number) for _column, _name, number in lines.values())
             and not any(table.any(table.rows[line - 1], (*_PARTY_FIELDS, *_NUMBER_FIELDS)) for line in table.payments)):
-        for line, below in told.items():
-            column, name, number = lines[below]
-            reading.rows[line] = {"name": (column, name), "number": (column, number)}
-            reading.parts[below] = line
-        return
+        reading.parts.update((below, line) for line, below in told.items())
     for column, _name, _number in lines.values():
         reading.unread[column] = table.heading(column)
-    reading.aside.update((line, f"下一行写有「{lines[below][1][:40]}」和一个号码，未能确认属于本行，未读作对方") for line, below in told.items())
+    for line, below in told.items():
+        reading.aside.setdefault(line, []).append(f"下一行写有「{shortened(lines[below][1], 120)}」和号码 {lines[below][2][:40]}，未读作对方")
 
 
-def labelled(table, text, way):
-    """(name, number) behind their labels in a text (对方:虚构甲 账号:6000… 用途:货款); () where a label of the other party
-    stands there and what follows it is not plain; None without such a label."""
-    text = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).replace("帐", "账").strip()
-    marks = list(_LABEL.finditer(text))
-    said = [(mark[1].strip(), text[mark.end():marks[at + 1].start() if at + 1 < len(marks) else len(text)].strip(" ,;|/。"))
-            for at, mark in enumerate(marks)]
-    parties = [(at, found) for at, (label, _value) in enumerate(said) if (found := _PARTY_NAME.fullmatch(label))]
-    if not parties:
-        return None
-    if len(parties) != 1:
-        return ()
-    [(at, found)] = parties
-    if (found["payer"] and way != "in") or (found["payee"] and way != "out"):
-        return ()
-    value = said[at][1]
-    if not value:
-        return None
-    parts = table.parts(value)
-    if not parts or re.search(r"[一-鿿]", parts[0]) and re.search(r"[\s,;|/]", parts[0]):
-        return ()  # Words of something else stand behind the name.
-    name, number = parts
-    beside = [re.sub(r"[ \-]", "", value) for place, (label, value) in enumerate(said) if place in (at - 1, at + 1) and place >= 0 and _ITS_NUMBER.fullmatch(label)]
-    if beside:
-        if number or len(beside) > 1 or not table.parser._PARTY_NUMBER.fullmatch(beside[0]):
-            return ()
-        [number] = beside
-    return () if table.own(name, number) else (name, number)
+def _lines_beside(table, reading):
+    """What the lines between two payments say, where most payments have such lines, in whatever layout: a note on the payment above,
+    or on the one below where the lines begin the table and none stands behind the last payment."""
+    paid, others = set(table.payments), set(table.others)
+    first = next((line for line in sorted(paid | others)), None)
+    step = -1 if first in others and table.payments[-1] + 1 not in others else 1
+    found = {}
+    for line in table.payments:
+        at, said = line + step, []
+        while at in others and at not in table.headings and len(said) < 3:
+            said.append(" ".join(text for column in range(len(table.rows[at - 1] or ())) if (text := table.cell(at, column))))
+            at += step
+        text = " / ".join(said[::step])
+        if re.search(r"[^\W\d_]{2}|[0-9]{10}", text) and not _NO_PARTY_LINE.search(text):
+            found[line] = text
+    if len(found) > 1 and 2 * len(found) > len(table.payments):
+        for line, text in found.items():
+            if line not in reading.rows and table.unknown(line) and not any("下一行写有" in said for said in reading.aside.get(line, ())):
+                reading.aside.setdefault(line, []).append(f"{'下' if step > 0 else '上'}一行写有「{shortened(text, 240)}」，未读作对方")
+
+
+def _in_other_columns(table, reading):
+    """A name in a column no rule reads, beside a payment company or a name that stands on many rows, whatever its heading says."""
+    _lines_beside(table, reading)
+    for line in table.payments:
+        if line in reading.rows or not table.any(table.rows[line - 1], _PARTY_FIELDS) or not table.unknown(line):
+            continue
+        noted = " ".join(reading.aside.get(line, ()))
+        table.say(reading, line, [column for column in range(len(table.headers)) if column not in table.placed and (text := table.cell(line, column))
+                                  and table.names_somebody(text) and f"「{shortened(text, 120)}」" not in noted
+                                  and not table.parser._one_name(text, table.any(table.rows[line - 1], _PARTY_FIELDS))])
 
 
 def _in_the_text(table, reading):
-    """The party behind its label in the payment's text, or a word on a text that ends in names nobody can tell apart."""
-    texts = [column for column in table.texts() if column not in reading.used]
-    ways, loose = None, {}
-    parties = any(table.candidates.get(field) for field in (*_PARTY_FIELDS, *_NUMBER_FIELDS))
+    """A label of the other party in the payment's text, or a text that ends in a name, is a note on a payment without a party."""
+    texts, loose = [column for column in table.texts() if column not in reading.used and not _MERCHANT.fullmatch(table.names[column])], {}
     for line in table.payments:
-        row = table.rows[line - 1]
-        if line in reading.rows or table.any(row, _PARTY_FIELDS):
+        beside = table.any(table.rows[line - 1], _PARTY_FIELDS)
+        if line in reading.rows or not table.unknown(line):
             continue
-        found = {}
         for column in texts:
             text = table.cell(line, column)
             if not text:
                 continue
-            if ":" in text or "：" in text:
-                ways = table.ways() if ways is None else ways
-                if (party := labelled(table, text, ways.get(line))) is not None:
-                    found[column] = party
-            elif not parties and (tail := re.fullmatch(r"[一-鿿]{2,6}[\s\-/|,，、]+([一-鿿·]{2,}(?:[(（][一-鿿]+[)）][一-鿿]*)?|.*(?:ltd\.?|limited|inc\.?|llc))", text, re.I)):
+            label = _SPEAKS.search(text)
+            if label and text[label.end():].strip() != beside or not label and _LONG_NUMBER.search(text) and re.search(
+                    r"[^\W\d_]{2}", re.sub(r"订单|单号|流水|编号|凭证|交易|支付|消费|转账|付款|号", "", text)) and not (beside and beside in text):
+                start = label.start() if label and len(text.encode("utf-8")) > 240 else 0
+                reading.aside.setdefault(line, []).append(f"「{shortened(table.heading(column), 60)}」写有「{shortened(text[start:], 240)}」，未读作对方")
+                reading.unread[column] = table.heading(column)
+            elif not label and (tail := re.fullmatch(r"[一-鿿]{2,6}[\s\-/|,，、]+([一-鿿·]{2,}(?:[(（][一-鿿]+[)）][一-鿿]*)?|.*(?:ltd\.?|limited|inc\.?|llc))", text, re.I)):
                 loose.setdefault(column, {})[line] = tail[1]
-        if not found:
-            continue
-        number = table.any(row, _NUMBER_FIELDS)
-        said = {party for party in found.values()}
-        if len(said) == 1 and (party := next(iter(said))) and not (number and (not party[1] or table.key(party[1]) != table.key(number))):
-            column = next(iter(found))
-            reading.rows[line] = {"name": (column, party[0]), **({"number": (column, party[1])} if party[1] and not number else {})}
-        else:
-            reading.unread.update((column, table.heading(column)) for column in found)
-            reading.aside[line] = "、".join(f"「{table.heading(column)}」" for column in found) + "里写有对方的标签，未能读出对方"
     if not reading.rows:
         for column, ends in loose.items():
             tails = list(ends.values())
             if len(tails) >= 2 and 3 * len(tails) >= len(table.payments) and 2 * len(set(tails)) >= len(tails) and (
                     any(map(_COMPANY_END.search, tails)) or len(set(tails)) > 2):
                 reading.unread[column] = table.heading(column)
-                reading.aside.update((line, f"「{table.heading(column)}」末尾写有「{tail[:40]}」，没有标明是对方，未读作对方") for line, tail in ends.items())
+                for line, tail in ends.items():
+                    reading.aside.setdefault(line, []).append(f"「{shortened(table.heading(column), 60)}」末尾写有「{shortened(tail, 120)}」，没有标明是对方，未读作对方")
 
 
 def told(parser, rows, header, headers, candidates, own=None):

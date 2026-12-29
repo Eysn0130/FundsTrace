@@ -18963,9 +18963,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     structure_notes["time"] = f"本行没有写日期，按第 {day[1]} 行的日期 {day[0][:10]}：原表把日期写在同一天交易的末尾" if day[1] > index else (
                         f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上")
                 if exported_codes and structure and header_no is not None:
-                    row_money_candidates, party_note = printed_parties().candidates(index, row_money_candidates)
-                    if party_note:
-                        structure_notes["party"] = party_note
+                    row_money_candidates = printed_parties().candidates(index, row_money_candidates)
+                    if party_note := printed_parties().note(index):
+                        details[table_printed_party.NOTE] = party_note
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
