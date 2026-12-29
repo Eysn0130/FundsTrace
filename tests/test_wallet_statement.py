@@ -561,7 +561,20 @@ def test_all_bank_candidates_are_reachable_and_expire_with_the_canvas_or_revisio
         assert answer.status_code == status, answer.text
         return answer.json()
 
-    selected = [read(page) for page in (1, 2, 3)]
+    from app import db
+    # A successful payment lookup must not also build the source-only view.
+    statements = []
+    query = db.q_raw
+
+    def measured(sql, params=None):
+        if "flows_among(" in sql:
+            statements.append(sql)
+        return query(sql, params)
+
+    with pytest.MonkeyPatch.context() as measure:
+        measure.setattr(db, "q_raw", measured)
+        selected = [read(page) for page in (1, 2, 3)]
+    assert len(statements) == 3 and all("from effective_flows_among(" in sql for sql in statements)
     assert [len(x["candidates"]) for x in selected] == [8, 8, 3]
     assert all(x["count"] == 19 and x["flow_id"] == bound["flow_id"] for x in selected)
     assert selected[0]["candidates"] == payment["payment"]["bank_candidates"]
@@ -572,6 +585,9 @@ def test_all_bank_candidates_are_reachable_and_expire_with_the_canvas_or_revisio
     read(True, 422)
     read(2, 404, canvas_id=9999)
     read(1, 409, analysis_revision="0" * 32)
+    read(1, 404, flow_id=str(2**63))
+    # This is visible bank evidence, never a wallet transaction.
+    read(1, 404, flow_id=selected[0]["candidates"][0]["id"])
     other = make_case("SYN other")
     foreign = graph(client, other)
     read(1, 404, case_id=other, membership_digest=foreign["membership_digest"],

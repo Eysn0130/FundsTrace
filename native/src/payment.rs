@@ -146,8 +146,87 @@ fn alipay_holder(value: &str) -> PyResult<Option<(&str, &str)>> {
     Ok((depth == 0).then_some((account, title)))
 }
 
+// Each scope is one already validated (issuing account, order number).
+// Keep the positions, not a product of every balance line and order.
+// A third entry with other ends still prevents proof in the caller.
+type Posting<'a> = (
+    usize,
+    bool,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+type Sides = (Vec<usize>, Vec<usize>);
+
+fn issuing_number(account: &str) -> Option<u64> {
+    let digits = account.strip_prefix("支付宝·用户ID·")?;
+    if digits.len() != 16
+        || !digits.starts_with("2088")
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+// No map or Python lists to allocate for a single possible pair.
+#[pyfunction]
+fn same_alipay_ends(
+    payer: Option<&str>,
+    payee: Option<&str>,
+    other_payer: Option<&str>,
+    other_payee: Option<&str>,
+) -> bool {
+    payer != payee
+        && payer == other_payer
+        && payee == other_payee
+        && payer.and_then(issuing_number).is_some()
+        && payee.and_then(issuing_number).is_some()
+}
+
+#[pyfunction]
+fn alipay_competition(py: Python<'_>, entries: &Bound<'_, PyAny>) -> PyResult<Vec<Sides>> {
+    use pyo3::exceptions::PyMemoryError;
+    use std::collections::HashMap;
+
+    let page = crate::page::pin(entries)?;
+    let rows = crate::page::read::<Posting<'_>>(&page)?;
+    py.detach(move || {
+        let mut positions = HashMap::new();
+        let mut groups: Vec<Sides> = Vec::new();
+        let too_large = |_| PyMemoryError::new_err("payment competition");
+        positions.try_reserve(rows.len()).map_err(too_large)?;
+        groups.try_reserve(rows.len()).map_err(too_large)?;
+        for (i, (scope, book, payer, payee, currency)) in rows.into_iter().enumerate() {
+            let (Some(from), Some(to)) = (
+                payer.and_then(issuing_number),
+                payee.and_then(issuing_number),
+            ) else {
+                continue;
+            };
+            if from == to {
+                continue;
+            }
+            let slot = positions
+                .entry((scope, from, to, currency))
+                .or_insert_with(|| {
+                    groups.push((Vec::new(), Vec::new()));
+                    groups.len() - 1
+                });
+            let (books, orders) = &mut groups[*slot];
+            let side = if book { books } else { orders };
+            side.try_reserve(1).map_err(too_large)?;
+            side.push(i);
+        }
+        groups.retain(|(left, right)| !left.is_empty() && !right.is_empty());
+        Ok(groups)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(alipay_holder, m)?)?;
+    m.add_function(wrap_pyfunction!(same_alipay_ends, m)?)?;
+    m.add_function(wrap_pyfunction!(alipay_competition, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_state, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_move, m)?)?;
     Ok(())

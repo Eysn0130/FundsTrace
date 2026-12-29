@@ -691,8 +691,13 @@ def payment_candidates(body: PaymentLookupIn):
         if membership != body.membership_digest:
             raise HTTPException(409, "图谱上的关系成员已更新，请刷新后核对",
                                 headers={"X-FundsTrace-Canvas-Error": "membership"})
-        ids = _require_flows(cid, [body.flow_id], effective=True)
-        rows = db.q_raw("select id,raw_self_account,trade_no from effective_flows_among(?,?)", [cid, ids])
+        # A financial record is visible by definition (source_visible_sql).
+        # Only on a miss do we need the second, wider projection to
+        # distinguish a source-only observation from a missing record.
+        rows = db.q_raw("""select id,raw_self_account,trade_no
+            from effective_flows_among(?,[try_cast(? as bigint)])""", [cid, body.flow_id])
+        if len(rows) != 1:
+            _require_flows(cid, [body.flow_id], effective=True)
         wallet_links.decorate(cid, rows, page=body.page)
         payment = rows[0].get("payment") if rows else None
         if not payment or payment.get("conflict") or (body.page > 1 and not payment["bank_candidates"]):

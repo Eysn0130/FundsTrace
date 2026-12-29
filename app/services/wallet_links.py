@@ -286,6 +286,66 @@ def _agreed(book, order, processed, paid, to_second):
             and (processed == paid or to_second and processed.replace(microsecond=0) == paid))
 
 
+def _matching_observations(targets):
+    """Pairs of slots, never conclusions. Each scope includes all its entries.
+
+    The issuer and order have already been checked against each row's own
+    account and trade number. Amount, date and balance are proof conditions,
+    never filters on competition.
+    """
+    from .. import native
+    from ..wallet_statement import ALI_BOOK, ALI_ORDERS, ALI_UID
+    if native.core is None:
+        for key, items in targets.items():
+            balances = [item for item in items if item["kind"] == ALI_BOOK]
+            orders = [item for item in items if item["kind"] == ALI_ORDERS]
+            for book in balances:
+                for order in orders:
+                    if (any(book[field] != order[field] for field in (
+                            "self_account", "payer_account", "payee_account", "currency"))
+                            or book["payer_account"] == book["payee_account"]
+                            or any(not re.fullmatch(ALI_UID + r"2088[0-9]{12}", book[field] or "")
+                                   for field in ("payer_account", "payee_account"))):
+                        continue
+                    yield key, book, order
+        return
+
+    # One common order number may cover many unrelated counterparties.
+    # Flush between orders only, never inside one of the competing sets.
+    entries, slots = [], []
+
+    def page():
+        for books, orders in native.core.alipay_competition(entries):
+            for left in books:
+                key, book = slots[left]
+                for right in orders:
+                    yield key, book, slots[right][1]
+        entries.clear()
+        slots.clear()
+
+    for number, (key, items) in enumerate(targets.items()):
+        if len(items) < 2:
+            continue
+        if len(items) == 2:
+            book, order = items
+            if book["kind"] == order["kind"] or book["currency"] != order["currency"]:
+                continue
+            if book["kind"] == ALI_ORDERS:
+                book, order = order, book
+            if native.core.same_alipay_ends(book["payer_account"], book["payee_account"],
+                                           order["payer_account"], order["payee_account"]):
+                yield key, book, order
+            continue
+        for item in items:
+            entries.append((number, item["kind"] == ALI_BOOK, item["payer_account"],
+                            item["payee_account"], item["currency"]))
+            slots.append((key, item))
+        if len(entries) >= 4096:
+            yield from page()
+    if entries:
+        yield from page()
+
+
 def ledger_pairs(case_id):
     """Reconcile *two views of the same Alipay account*, never a bank account.
 
@@ -379,8 +439,12 @@ def ledger_pairs(case_id):
                         # Never jump a gap to reach an earlier, convenient balance.
                         incomplete.add(document)
                 continue
-            original = row.pop("original")
-            row["eligible"] = _posted(row, original)
+            # The binding is fully checked above. Do not keep its digests,
+            # policy or journal metadata in the account's balance timeline.
+            eligible = _posted(row, row["original"])
+            row = {name: row[name] for name in ("id", "kind", "source_id", "member_path", "trade_time", "currency",
+                                                "self_account", "payer_account", "payee_account", "balance", "amount")}
+            row["eligible"] = eligible
             clock = payment.get("processing_time" if kind == ALI_BOOK else "paid")
             row["at"] = _processing_clock(clock)
             row["to_second"] = row["at"] is not None and "." not in clock
@@ -399,29 +463,18 @@ def ledger_pairs(case_id):
         [case_id, list(keys)])}
     registered = same_side_pairs._rows(case_id, list(keys))
     full, partial, used = set(), set(), set()
-    for key, items in targets.items():
-        balances = [item for item in items if item["kind"] == ALI_BOOK]
-        orders = [item for item in items if item["kind"] == ALI_ORDERS]
-        if not (balances and orders):
+    for key, book, order in _matching_observations(targets):
+        pair = tuple(sorted((book["id"], order["id"])))
+        if pair[0] == pair[1] or not blocked.isdisjoint(pair) or any(not registered.get(i) for i in pair):
             continue
-        for book in balances:
-            for order in orders:
-                pair = tuple(sorted((book["id"], order["id"])))
-                if (pair[0] == pair[1] or not blocked.isdisjoint(pair) or any(not registered.get(i) for i in pair)
-                        or any(book[field] != order[field] for field in (
-                            "self_account", "payer_account", "payee_account", "currency"))
-                        or book["payer_account"] == book["payee_account"]
-                        or any(not re.fullmatch(ALI_UID + r"2088[0-9]{12}", book[field] or "")
-                               for field in ("payer_account", "payee_account"))):
-                    continue
-                used.update(pair)
-                proved = (len(items) == 2 and key not in uncertain and key[1] not in unassigned
-                          and book["id"] in witnessed
-                          and (order["source_id"], order["member_path"]) not in damaged
-                          and book["eligible"] and order["eligible"]
-                          and all(len(registered[i]) == 1 and not registered[i][0]["verified"] for i in pair)
-                          and _agreed(book, order, book["at"], order["at"], order["to_second"]))
-                (full if proved else partial).add(pair)
+        used.update(pair)
+        proved = (len(targets[key]) == 2 and key not in uncertain and key[1] not in unassigned
+                  and book["id"] in witnessed
+                  and (order["source_id"], order["member_path"]) not in damaged
+                  and book["eligible"] and order["eligible"]
+                  and all(len(registered[i]) == 1 and not registered[i][0]["verified"] for i in pair)
+                  and _agreed(book, order, book["at"], order["at"], order["to_second"]))
+        (full if proved else partial).add(pair)
     return full, partial, {key: registered[key] for key in used}
 
 
