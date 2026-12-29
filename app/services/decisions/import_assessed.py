@@ -910,13 +910,15 @@ def names_party(entries):
 
 def question(narrowed, second_book=False):
     """The question version a unit is calibrated under: packet, options and this check. A second-book question also
-    asks the first models what the heading names."""
+    asks the first models what the heading names. The review answers on the program's lines, which are part of it."""
+    from .column_evidence import VERSION as evidence
+
     if second_book:
         from . import heading_meaning
         # A unit is named without a plus sign.
-        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION))
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION, evidence))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
-    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
+    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}|{evidence}"
 
 
 def _reader(session, request, profile):

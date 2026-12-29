@@ -250,11 +250,15 @@ REVIEWED = ("交易时间,交易金额,标记,账号,对方,余额\n"
             "2026-01-01 10:03:00,5.50,借,SYN-A,SYN-B,114.50\n").encode()
 
 
-@pytest.mark.parametrize("confidence, threshold, tools, admission", [
-    (0.97, 0.95, True, "auto"), (0.90, 0.95, True, None), (0.97, None, True, None), (0.97, 0.95, False, None)])
+@pytest.mark.parametrize("confidence, threshold, tools, cited, admission", [
+    (0.97, 0.95, True, ["BALANCE"], "auto"), (0.90, 0.95, True, ["BALANCE"], None), (0.97, None, True, ["BALANCE"], None),
+    (0.97, 0.95, False, ["BALANCE"], None),
+    # An answer that names a line which does not speak for it stands on nothing, however sure it is.
+    (0.97, 0.95, True, ["BALANCE", "DAYS"], None)])
 def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_column_read(
-        client, make_case, monkeypatch, runtime, confidence, threshold, tools, admission):
-    from test_decisions_review import Answers, gateway
+        client, make_case, monkeypatch, runtime, confidence, threshold, tools, cited, admission):
+    from app.services import official_review_wire as wire
+    from test_decisions_review import Answers
     from test_official_review_tools import agent_review, calls
 
     class Reviewer(Answers):
@@ -263,8 +267,8 @@ def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_
             if not tools:
                 return {"choice": "direction"}
             looks = [calls("column_profile", {"column": 3})] if self.looks else []
-            return agent_review(self, [*looks, gateway.says({"answer": "direction", **(
-                {"confidence": confidence} if threshold else {})})], prompt, offers, read, fresh, binding,
+            return agent_review(self, [*looks, calls(wire.SUBMIT, {"answer": "direction", "basis": cited, **(
+                {"confidence": confidence} if threshold else {})}, "c9")], prompt, offers, read, fresh, binding,
                 tools=tools, answer_schema=answer_schema, thinking=thinking)
 
     provider = Reviewer({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .9)}, None)
@@ -291,7 +295,8 @@ def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(
         client, make_case, monkeypatch, runtime, confidences, admission):
     """The case's sources change after a first review passed the threshold; the one that counts does not."""
     from app.services.decisions import queue
-    from test_decisions_review import Answers, gateway
+    from app.services import official_review_wire as wire
+    from test_decisions_review import Answers
     from test_official_review_tools import agent_review, calls
 
     reviews = []
@@ -302,8 +307,8 @@ def test_a_question_asked_again_keeps_nothing_an_earlier_review_passed(
             if not tools:
                 return {"choice": "direction"}
             reviews.append(confidences[len(reviews)])
-            return agent_review(self, [calls("column_profile", {"column": 3}), gateway.says(
-                {"answer": "direction", "confidence": reviews[-1]})], prompt, offers, read, fresh, binding,
+            return agent_review(self, [calls("column_profile", {"column": 3}), calls(wire.SUBMIT, {
+                "answer": "direction", "confidence": reviews[-1], "basis": ["BALANCE"]}, "c9")], prompt, offers, read, fresh, binding,
                 tools=tools, answer_schema=answer_schema, thinking=thinking)
 
     runtime(Reviewer({"d1-2b": ("direction", .9), "d3-nano": ("direction", .6)}, None))

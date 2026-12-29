@@ -503,7 +503,8 @@ def reviewer(monkeypatch):
     """The review model by its three answers: what it names after looking, and in each option order. In every test of
     this file, since no answer is given without it; it names the other party unless a test says otherwise."""
     from app.services.decisions import investigate, review
-    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": []}
+    said = {"look": "PARTY", "forward": "PARTY", "backward": "PARTY", "witness": True, "told": True, "unread": False, "stage": None, "seen": [], "answers": [],
+            "cited": ("HEADING", "BOOKS"), "cards": []}
 
     def agent(_provider, decision, text, question, options, tools, schemas, binding, _active, **more):
         found = tools["column_profile"].run({**binding, "seen": ()}, {"column": 4})
@@ -511,8 +512,10 @@ def reviewer(monkeypatch):
                              "supplement": more["supplement"], "first": {tag: one.choice for tag, one in decision.first.items()}})
         if said["told"]:  # as the review gate tells a result it delivered
             more["trace"]("tool", tool="column_profile", result=found.text, summary={"finding_sha256": "0" * 64})
+        said["cards"].append(more["verdict"])
         return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
-                                       witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"])
+                                       witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"],
+                                       verdict=investigate.Verdict(tuple(said["cited"]), ()))
 
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
@@ -544,6 +547,9 @@ def _attempt(case):
     (UNSURE, {"forward": "THIRD"}, "review_disagree"), (UNSURE, {"backward": "OPEN"}, "review_abstained"),
     (UNSURE, {"backward": None}, "review_invalid"), (UNSURE, {"witness": False}, "review_evidence_missing"),
     (UNSURE, {"told": False}, "review_evidence_missing"),
+    # A yes has to rest on the books and the heading, and on no line that does not speak for it or is not there.
+    (UNSURE, {"cited": ()}, "review_citation_invalid"), (UNSURE, {"cited": ("HEADING",)}, "review_citation_invalid"),
+    (UNSURE, {"cited": ("BOOKS",)}, "review_citation_invalid"), (UNSURE, {"cited": ("HEADING", "BOOKS", "COMPANION")}, "review_citation_invalid"),
     # The same for a first model that surely names somebody else: the review is not even asked.
     ((("PARTY", .95), ("THIRD", .8)), {}, "first_support_low"), ((("THIRD", .99), ("THIRD", .99)), {}, "first_abstained"),
     # And for one that gives the other party too little probability, whatever it chose.
@@ -557,7 +563,8 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
     reviewer.update(said)
     case = make_case()
-    view, _ = asked(client, case, MADE, (0, 1, 2))
+    # Where the judges stop the question the books name no holder: with one, the review is asked without them.
+    view, _ = asked(client, case, MADE, (0, 1, 2), holder="" if (reason or "").startswith("first_") else None)
     assert import_queue.settle(client.app, 30)
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     outcome, told, counts = _attempt(case)
@@ -575,9 +582,13 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     shown = "".join((look["text"], look["question"], look["supplement"], *(text for _, text, _ in reviewer["answers"])))
     assert "其他账本核对" not in shown and OWN not in shown and "合成甲" not in shown
     # The two answers are asked only where they can still make a yes.
-    answered = reviewer["look"] == "PARTY" and reviewer["told"]
+    answered = reviewer["look"] == "PARTY" and reviewer["told"] and reason != "review_citation_invalid"
     assert [order for order, _, _ in reviewer["answers"]] == ["forward", "backward"] * answered
     assert all(look["found"] in text for _, text, _ in reviewer["answers"])
+    # The program's lines stand in front of the look and of both answers, the same bytes.
+    lines = "BOOKS 支持：能在本案另一本账里找到的付款，这一列写的都是那本账自己的账号。"
+    assert all(lines in text and "COMPANION 无从核对" in text for text in (look["supplement"], *(text for _, text, _ in reviewer["answers"])))
+    assert reviewer["cards"][0].requires == {"PARTY": ("HEADING", "BOOKS")}
     # What each of the three named stays with the attempt.
     named = {f"review_{part}_{reviewer[part].lower()}" for part in ("look", *(("forward", "backward") if answered else ()))
              if reviewer[part]}
@@ -725,3 +736,53 @@ def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instructio
     assert '第4列"交易伙伴账号"' in line({1: "交易时间", 4: ASKED}, 4)
     many = line({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
     assert len(many) <= heading_meaning.TABLE_CHARS and "第200列" in many and "因篇幅未列" in many
+
+
+BACKED = "兜底人账号"
+
+
+@pytest.mark.parametrize("name,review", [
+    # The same word heads a name column that names somebody else than the row's party: no model can say yes to it.
+    (lambda at, party: f"另立{('钱', '孙', '周')[at % 3]}", False),
+    # It names the party on every row: the comparison speaks for the column.
+    (lambda at, party: f"合成{party}", True),
+])
+def test_a_name_column_of_the_same_word_that_names_somebody_else_ends_the_question(client, make_case, models, reviewer, name, review):
+    models[1]["answer"] = lambda _role, text: ("PARTY" if meaning(text) else "NONE", .95)
+    case = make_case()
+    # The payees' books name no holder, so nothing but this column tells the two apart.
+    view, questions = asked(client, case, MADE, (0, 1, 2), holder="", heading=BACKED, beside="兜底人名称", more=name)
+    assert questions == {"C4": {"rows": 6, "parties": 3, "silent": 0}}
+    assert import_queue.settle(client.app, 30)
+    _, told, _ = _attempt(case)
+    found = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested" and d["column"] == 4]
+    assert bool(reviewer["seen"]) == review and bool(found) == review
+    if review:
+        assert "COMPANION 支持" in reviewer["seen"][0]["supplement"]
+    else:
+        assert told == "review_evidence_against"
+
+
+@pytest.mark.parametrize("holder,look,offered", [
+    # The accounts belong, by the case's own books, to the people the rows name: the review is asked without the judges.
+    (None, "PARTY", True),
+    # It still has to say yes, and the heading may still speak for somebody else.
+    (None, "THIRD", False),
+    # Where the books name no holder nothing carries the column without the judges, and they stop it as before.
+    ("", "PARTY", False),
+])
+def test_the_review_recovers_what_the_judges_lost_only_where_the_books_name_the_party(client, make_case, models, reviewer, monkeypatch, holder, look, offered):
+    models[1]["answer"] = lambda _role, text: ("THIRD" if meaning(text) else "NONE", .95)
+    reviewer["look"] = look
+    _calibrate(client, monkeypatch, import_party_proof.PATH)
+    case = make_case()
+    view, _ = asked(client, case, MADE, (0, 1, 2), holder=holder)
+    assert import_queue.settle(client.app, 30)
+    found = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested"]
+    # An offer, also under a measured unit: the judges were against it.
+    assert [(d["field"], d["admission"]) for d in found] == [("counter_account", "confirm_required")] * offered
+    assert bool(reviewer["seen"]) == (holder is None)
+    _, reason, counts = _attempt(case)
+    assert counts.get("review_recovered", 0) == (holder is None)
+    if not offered:
+        assert reason == ("review_disagree" if look == "THIRD" else "first_abstained")
