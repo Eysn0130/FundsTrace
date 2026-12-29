@@ -1186,19 +1186,21 @@ def run_all(case_id, params=None):
     # report overview counts. The pure helpers only read these row dictionaries.
     from . import db
     from .import_coverage import import_coverage
+    from . import confirmed_totals
     from .services.cases import undecided_groups
     with db._lock:
         flows = load_flows(case_id)
         coverage = import_coverage(case_id)
         undecided = undecided_groups(case_id)
+        # The case page's own count and money; what confirmed events establish stays in ``funds``.
+        fields = funds_projection.transaction_fields(flows)
+        certainty = confirmed_totals.whole_case(case_id, fields)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     funds = funds_projection.summarize_rows(flows)
-    # The case page's own count and money; what confirmed events establish stays in ``funds``.
-    fields = funds_projection.transaction_fields(flows)
     out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.SELECTION_POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
            "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
-               "undecided_groups": undecided, "statistics_policy": funds_projection.SELECTION_POLICY}}
+               "undecided_groups": undecided, "certainty": certainty, "statistics_policy": funds_projection.SELECTION_POLICY}}
     if "cycles" in algorithms:
         out["cycles"] = find_cycles(case_id, max_len=p.get("cycle_max_len", 4), max_cycles=p.get("cycle_max", 30),
                                     window_days=p.get("cycle_window_days", 7), min_total=p.get("cycle_min_total", 0),

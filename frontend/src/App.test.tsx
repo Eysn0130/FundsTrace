@@ -222,6 +222,14 @@ describe('FundsTrace case workspace', () => {
     expect(container.querySelector('.case-count')).toBeNull();
   });
 
+  it('leads each case count with what is certain and sets what is open beside it', async () => {
+    const api = fakeApi();
+    api.caseCounts = vi.fn(async () => ({ items: [{ id: '1', flow_count: 14, certainty: { state: 'settled' as const, confirmed: { cnt: 8, amount_totals: [] }, open: { cnt: 6, amount_totals: [] } } },
+      { id: '2', flow_count: 3, certainty: { state: 'failed' as const, confirmed: null, open: null } }] }));
+    const { container } = render(<App api={api} />);
+    await waitFor(() => expect([...container.querySelectorAll('.case-count')].map(node => node.textContent)).toEqual(['8 笔待认定 6 笔', '3 笔待重新核对']));
+  });
+
   it('draws the case list without counts on a service that does not offer them', async () => {
     const api = fakeApi(); api.caseCounts = vi.fn(async () => ({ items: [{ id: '1' }, { id: '2' }] }));
     const { container } = render(<App api={api} />);

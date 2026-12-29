@@ -103,6 +103,14 @@ function fundsCount(_funds, fallback) {
 }
 function fundsTotal(funds, totals, fallback, currency) { return totalLabel(totals, fallback, currency); }
 function fundsTotalHtml(funds, totals, fallback, currency) { return esc(fundsTotal(funds, totals, fallback, currency)).replace(/\n/g, '<br>'); }
+// What of an account's sum is certain, then what an open question may take away: both as the service states them.
+function certainHtml(certainty, count, totals, fallback) {
+  const {state: settled = 'settled', confirmed, open} = certainty || {}, sure = !!(confirmed && open?.cnt);
+  return {count: fundsCount(null, sure ? confirmed.cnt : count),
+    total: fundsTotalHtml(null, sure ? confirmed.amount_totals : totals, sure ? undefined : fallback),
+    open: settled !== 'settled' && count ? '<small class="open-part">待重新核对</small>'
+      : sure ? `<small class="open-part">待认定 ${esc(fundsCount(null, open.cnt))}<br>${fundsTotalHtml(null, open.amount_totals)}</small>` : ''};
+}
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
@@ -890,7 +898,7 @@ function renderFlows(rows) {
       <td title="${esc(fmtTime(r.trade_time))}">${flowTimeCell(r.trade_time)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
       <td title="${esc([r.payee_name,r.payee_display_account || r.payee_account].filter(Boolean).join('\n'))}">${partyCell(r.payee_name, r.payee_display_account || r.payee_account)}</td>
-      <td class="amt"><span class="flow-amount-value">${moneyHtml(r.amount, r.currency)}</span>${r.source_ledger ? sourceLedgerHtml(r) : ''}</td>
+      <td class="amt">${r.undecided ? '<i class="undecided-dot" role="img" aria-label="待认定" title="待认定"></i>' : ''}<span class="flow-amount-value">${moneyHtml(r.amount, r.currency)}</span>${r.source_ledger ? sourceLedgerHtml(r) : ''}</td>
       <td class="sum" title="${esc(r.summary)}"><span class="flow-summary">${esc(r.summary || '')}</span></td>
       <td class="acts"><span class="flow-row-actions">
         <button class="btn tiny${flowObservationIds(r).some(id => tracked.has(String(id))) ? '' : ' primary'} act-track">${flowObservationIds(r).some(id => tracked.has(String(id))) ? '移出' : '上图'}</button>
@@ -6768,8 +6776,12 @@ function renderNodeStats(workspace = nodeWorkspace) {
   if (!nodeWorkspaceIsCurrent(workspace) || !workspace.profile) return;
   const graph = workspace.scope === 'graph', values = graph ? workspace.node : workspace.profile;
   $('#ndScopeCase').setAttribute('aria-pressed', String(!graph)); $('#ndScopeGraph').setAttribute('aria-pressed', String(graph));
-  $('#ndStats').innerHTML = `<div><span>转入 ${esc(fundsCount(values.in_funds, values.in_cnt))}</span><strong>${fundsTotalHtml(values.in_funds, values.in_totals, values.in_amt)}</strong></div>
-    <div><span>转出 ${esc(fundsCount(values.out_funds, values.out_cnt))}</span><strong>${fundsTotalHtml(values.out_funds, values.out_totals, values.out_amt)}</strong></div>
+  const got = certainHtml(values.in_certainty, values.in_cnt, values.in_totals, values.in_amt);
+  const paid = certainHtml(values.out_certainty, values.out_cnt, values.out_totals, values.out_amt);
+  const elsewhere = values.questions_elsewhere;
+  $('#ndStats').innerHTML = `<div><span>转入 ${esc(got.count)}</span><strong>${got.total}</strong>${got.open}</div>
+    <div><span>转出 ${esc(paid.count)}</span><strong>${paid.total}</strong>${paid.open}</div>
+    ${elsewhere ? `<p class="open-part">${esc(fundsCount(null, elsewhere))}可能与其他账户的同一笔，待认定</p>` : ''}
     <dl><div><dt>首笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmin) || '—')}</dd></div><div><dt>末笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmax) || '—')}</dd></div></dl>`;
   $('#ndStatsScope').hidden = !graph;
   $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';

@@ -1,3 +1,4 @@
+import type { Certainty } from '../lib/certainty';
 export type AccountSource = 'flows' | 'identity';
 export type AccountContext = Readonly<{ caseId: string; name: string; generation: number }>;
 export type AccountRow = Readonly<{
@@ -8,7 +9,9 @@ export type AccountRow = Readonly<{
   /** Per-account totals in the list; an older service leaves them out. */
   banks?: string[];
 }> & AccountRowTotals;
-export type AccountRowTotals = Readonly<{ cnt?: number | null; in_cnt?: number | null; out_cnt?: number | null; in_totals?: CurrencyTotal[]; out_totals?: CurrencyTotal[]; tmin?: string | null; tmax?: string | null }>;
+export type AccountRowTotals = Readonly<{ cnt?: number | null; in_cnt?: number | null; out_cnt?: number | null; in_totals?: CurrencyTotal[]; out_totals?: CurrencyTotal[]; tmin?: string | null; tmax?: string | null }> & AccountCertainty;
+/** What of each sum is certain, and how many payments may be one with a payment of another account. */
+export type AccountCertainty = Readonly<{ certainty?: Certainty; in_certainty?: Certainty; out_certainty?: Certainty; questions_elsewhere?: number }>;
 export type CurrencyTotal = Readonly<{ currency: string; amount: string | null }>;
 export type AccountPage = Readonly<{ case_id: string; source: AccountSource; total: number; page: number; page_size: number; items: AccountRow[] }>;
 export type AccountProfile = AccountRow & Readonly<{

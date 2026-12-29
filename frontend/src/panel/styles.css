@@ -1726,3 +1726,21 @@ to {
 :where(.funds-trace) .filters.ranged label {
   min-width: 150px
 }
+
+:where(.funds-trace) .open-part {
+  color: var(--state-warning);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap
+}
+
+:where(.funds-trace) .undecided-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border: 1px solid #7a4b00;
+  border-radius: 50%;
+  background: #ffb81c;
+  vertical-align: middle
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
 import { formatMoney, displayTime } from '../lib/format';
+import { certainPart, OpenPart } from '../lib/certainty';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
 import { unreadText } from '../features/ImportDetails';
@@ -206,6 +207,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     finally { if (!signal.aborted) setGraphBusy(false); }
   };
   const totals = stats?.amount_totals || [];
+  // The main figures are what is certain; what a question may take away stands beside them.
+  const certain = certainPart(stats?.certainty), listed = certainPart(page?.certainty);
+  const sums = certain?.amount_totals ?? totals;
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
   const cover = stats?.import_coverage;
@@ -274,7 +278,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重新加载</button></div>}
       {graphError && <div role="alert" className="error-banner">{graphError}</div>}
       <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
-        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(stats.flows)} 笔` : '—'}</strong>
+        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(certain?.cnt ?? stats.flows)} 笔` : '—'}</strong>
+          {stats?.flows != null && <OpenPart certainty={stats.certainty} amounts={false} />}
           {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
         <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
@@ -285,13 +290,13 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
             收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
-        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
+        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
       </section>
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}
       <section className="transactions" aria-label="流水明细" data-columns={fullColumns ? 'all' : 'compact'}>
         <div className="table-heading">
           <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}</span></h2>
-          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(page.cnt)} 笔</span>{(page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</p>}
+          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(listed?.cnt ?? page.cnt)} 笔</span>{(listed?.amount_totals ?? page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}<OpenPart certainty={page.certainty} /></p>}
           {ranged.current && columnsButton}
           <form className={ranged.current ? "filters ranged" : "filters"} role="search" aria-label="筛选流水" onSubmit={search}>
             <label><span className="sr-only">账号筛选</span><input ref={accountInput} aria-label="账号筛选" placeholder="付款或收款账号" value={accountDraft} onChange={event => setAccountDraft(event.target.value)} /></label>
@@ -335,7 +340,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
               <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
               {ledgerNotes && <td className="ledger-source" title={sourceLedgerText(row)}>{sourceLedgerText(row)}</td>}
-              <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
+              <td className="align-right money-cell mono">{row.undecided && <span className="undecided-dot" role="img" aria-label="待认定" title="待认定" />}<span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
               <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
           </table>

@@ -1,4 +1,5 @@
 import { displayOperationalTime } from './lib/format';
+import { certainPart, OpenPart, type Certainty } from './lib/certainty';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
 import type { Case, RereadStatus } from '../../contracts/api-v1';
@@ -48,7 +49,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const notifiedImports = useRef(new Set<string>());
   const settledImports = useRef(new Set<string>());
   const [cases, setCases] = useState<Case[]>([]);
-  const [caseCounts, setCaseCounts] = useState<Record<string, number>>({});
+  const [caseCounts, setCaseCounts] = useState<Record<string, { count: number; certainty?: Certainty }>>({});
   const [selectedId, setSelectedId] = useState('');
   const [generation, setGeneration] = useState(0);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -339,7 +340,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     api.caseCounts(controller.signal).then(result => {
       const items: unknown = result?.items;
       if (controller.signal.aborted || !Array.isArray(items)) return;
-      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
+      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, { count: item.flow_count, certainty: item.certainty }])));
     }).catch(() => { /* The list stays as drawn, without counts. */ });
     return () => controller.abort();
   }, [api, cases, dataRevision, selectedId, generation]);
@@ -555,7 +556,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
             <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
-            {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}
+            {caseCounts[item.id] != null && <span className="case-count">{(certainPart(caseCounts[item.id].certainty)?.cnt ?? caseCounts[item.id].count).toLocaleString('zh-CN')} 笔{caseCounts[item.id].count > 0 && <OpenPart certainty={caseCounts[item.id].certainty} amounts={false} />}</span>}
           </button>)}
         {!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}
         {!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}

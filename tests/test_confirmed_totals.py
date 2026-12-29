@@ -1,0 +1,241 @@
+"""What is certain of a sum stands apart from what an open question may take away: one calculation, every screen."""
+from datetime import datetime, timedelta
+from decimal import Decimal
+import io
+from itertools import combinations
+import random
+import re
+
+import openpyxl
+import pytest
+
+from app import account_identity, confirmed_totals, db
+from test_near_times import account, brought
+
+DAY = datetime(2025, 3, 3, 9, 17, 8)
+PAYER, HOLDER, RECEIVER = (account(number) for number in (1, 4, 5))
+SHOP, COMPANY, THIRD = "6000990000000400", "6000990000000500", "6000990000000600"
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额\n"
+
+
+def statement(own, name, payments, late=0):
+    return HEAD + "".join(f"{at + timedelta(seconds=late)},{own},{name},{peer},{peer_name},{side},{amount}.00\n"
+                          for at, peer, peer_name, side, amount in payments)
+
+
+@pytest.fixture
+def asked(client, make_case):
+    """Three accounts whose second statement prints some payments a minute later, so that both prints count and are asked:
+    four payments of the first account, one payment of the second (its receipt is printed once), and one receipt of the
+    third (its payment is printed once)."""
+    case = make_case("confirmed")
+    paid = [(DAY + timedelta(days=day), SHOP, "虚构商店", "借", 1000 + 100 * day) for day in range(4)]
+    held = [(DAY + timedelta(days=9), COMPANY, "虚构公司", "贷", 9000), (DAY + timedelta(days=9, hours=1), THIRD, "虚构丙", "借", 9000)]
+    came = [(DAY + timedelta(days=9), COMPANY, "虚构公司", "贷", 7000), (DAY + timedelta(days=9, hours=1), THIRD, "虚构丙", "借", 7000)]
+    brought(client, case, {PAYER: statement(PAYER, "合成甲", paid), HOLDER: statement(HOLDER, "合成丁", held), RECEIVER: statement(RECEIVER, "合成戊", came)},
+            {PAYER: statement(PAYER, "合成甲", paid, 60), HOLDER: statement(HOLDER, "合成丁", held[1:], 60), RECEIVER: statement(RECEIVER, "合成戊", came[:1], 60)})
+    assert account_identity.unread(int(case)) is None
+    return case
+
+
+def cny(amount, count=None):
+    return [{"currency": "CNY", "amount": amount, **({} if count is None else {"count": count})}]
+
+
+def shown(split):
+    """(confirmed payments, their sum, open payments, their sum) of a split in one currency; None while none is stated."""
+    if split["confirmed"] is None:
+        assert split["open"] is None and split["state"] != "settled"
+        return None
+    assert split["state"] == "settled"
+    (sure,), waiting = split["confirmed"]["amount_totals"], split["open"]["amount_totals"] or [{"count": 0, "amount": "0.00"}]
+    assert waiting[0]["count"] == split["open"]["cnt"] and len(waiting) == 1
+    return split["confirmed"]["cnt"], sure["amount"], split["open"]["cnt"], waiting[0]["amount"]
+
+
+def read(client, path, **params):
+    response = client.get(path, params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_every_screen_states_what_is_certain_beside_what_is_open(client, asked):
+    # The overview, and the list of cases.
+    stats = read(client, f"/api/v1/cases/{asked}/stats")
+    assert (stats["flows"], stats["amount_totals"]) == (14, cny("57200.00"))  # what is counted stays as it was
+    assert shown(stats["certainty"]) == (8, "36600.00", 6, "20600.00")
+    assert stats["certainty"]["confirmed"]["amount_totals"] == cny("36600.00", 8)
+    [listed] = [item for item in read(client, "/api/v1/cases", with_counts=True)["items"] if item["id"] == str(asked)]
+    assert listed["flow_count"] == 14 and shown(listed["certainty"]) == shown(stats["certainty"])
+
+    # The accounts: all, received, paid; and the page of each says the same.
+    accounts = {item["account"]: item for item in read(client, "/api/account-registry", case_id=asked, with_activity=True, page_size=100)["items"]}
+    expected = {PAYER: ((4, "4600.00", 4, "4600.00"), None, (4, "4600.00", 4, "4600.00")),
+                HOLDER: ((2, "18000.00", 1, "9000.00"), (1, "9000.00", 0, "0.00"), (1, "9000.00", 1, "9000.00")),
+                RECEIVER: ((2, "14000.00", 1, "7000.00"), (1, "7000.00", 1, "7000.00"), (1, "7000.00", 0, "0.00")),
+                COMPANY: ((2, "16000.00", 1, "7000.00"), None, (2, "16000.00", 1, "7000.00")),
+                THIRD: ((2, "16000.00", 1, "9000.00"), (2, "16000.00", 1, "9000.00"), None)}
+    for number, parts in expected.items():
+        pages = [accounts[number], read(client, "/api/account-registry/profile", case_id=asked, account=number),
+                 read(client, f"/api/accounts/{number}/profile", case_id=asked)]
+        for page in pages:
+            assert page["questions_elsewhere"] == 0
+            for key, counted, part in zip(("certainty", "in_certainty", "out_certainty"), ("cnt", "in_cnt", "out_cnt"), parts):
+                if part is None:
+                    assert page[counted] == 0 and page[key]["confirmed"] == {"cnt": 0, "amount_totals": []}
+                else:
+                    assert shown(page[key]) == part and page[counted] == part[0] + part[2]
+
+    # The transactions: the sum of what is listed, and the rows in question.
+    page = read(client, f"/api/v1/cases/{asked}/flows")
+    assert shown(page["certainty"]) == (8, "36600.00", 6, "20600.00") and page["cnt"] == 14
+    assert sorted(item["amount"] for item in page["items"] if not item.get("undecided")) == ["7000.00", "9000.00"]
+    assert sum(bool(item.get("undecided")) for item in page["items"]) == 12
+    assert shown(read(client, f"/api/v1/cases/{asked}/flows", account=RECEIVER)["certainty"]) == (2, "14000.00", 1, "7000.00")
+    assert shown(read(client, f"/api/v1/cases/{asked}/flows", max_amount="1100")["certainty"]) == (2, "2100.00", 2, "2100.00")
+    assert sum(bool(row.get("undecided")) for row in read(client, "/api/flows", case_id=asked)["rows"]) == 12
+
+    # The analysis and its report.
+    found = client.post("/api/analysis/run", json={"case_id": int(asked), "params": {}}).json()["source_snapshot"]
+    assert shown(found["certainty"]) == (8, "36600.00", 6, "20600.00")
+    report = client.post("/api/analysis/report", json={"case_id": int(asked), "params": {}}).text
+    assert "已确认 8 笔　CNY 36,600.00　另待认定 6 笔　CNY 20,600.00" in report
+
+    # The workbook of a canvas that holds them all.
+    db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select ?,id,0 from effective_flows where case_id=?", [int(asked)] * 2)
+    book = workbook(client, asked)
+    head, line = book["资金统计"]
+    line = dict(zip(head, line))
+    assert [line[key] for key in ("已确认笔数", "已确认金额", "待认定笔数", "待认定金额", "交易笔数", "交易金额")] == [
+        8, "36600.00", 6, "20600.00", 14, "57200.00"]
+    head, *rows = book["追踪流水"]
+    assert [row[head.index("同笔认定")] for row in rows].count("待认定") == 12
+
+
+def workbook(client, case):
+    response = client.get("/api/export/tracked.xlsx", params={"case_id": case, "canvas_id": 0})
+    assert response.status_code == 200, response.text
+    book = openpyxl.load_workbook(io.BytesIO(response.content), read_only=True)
+    return {name: [list(row) for row in book[name].iter_rows(values_only=True)] for name in book.sheetnames}
+
+
+def test_accounts_are_ordered_by_what_is_certain(client, asked):
+    def order(**given):
+        return [item["account"] for item in read(client, "/api/account-registry", case_id=asked, with_activity=True, page_size=100, **given)["items"]]
+    # Counted: the payer and the shop 8, the others 3 each. Certain: 4 and 2.
+    assert set(order(sort="count")[:2]) == {PAYER, SHOP}
+    # Counted, the holder paid 18,000 and the company 23,000; certain are 9,000 and 16,000, then the receiver's 7,000.
+    assert order(sort="out_amount")[:4] == [COMPANY, HOLDER, RECEIVER, PAYER]
+    # Counted, the receiver got 14,000 and the holder 9,000. Certain are 7,000 and 9,000.
+    assert [number for number in order(sort="in_amount") if number in (HOLDER, RECEIVER)] == [HOLDER, RECEIVER]
+
+
+@pytest.mark.parametrize("why, state", [("pending", "pending"), ("failed", "failed"), ("memory", "failed")])
+def test_nothing_is_confirmed_while_the_comparison_runs_or_has_failed(client, asked, why, state, monkeypatch):
+    db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select ?,id,0 from effective_flows where case_id=?", [int(asked)] * 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(account_identity, "unread", lambda case_id: why)
+        stats = read(client, f"/api/v1/cases/{asked}/stats")
+        assert stats["flows"] == 14 and stats["certainty"] == {"state": state, "confirmed": None, "open": None}
+        [listed] = [item for item in read(client, "/api/v1/cases", with_counts=True)["items"] if item["id"] == str(asked)]
+        assert shown(listed["certainty"]) is None and listed["flow_count"] == 14
+        assert shown(read(client, f"/api/v1/cases/{asked}/flows")["certainty"]) is None
+        assert shown(read(client, f"/api/v1/cases/{asked}/flows", account=PAYER)["certainty"]) is None
+        for page in (read(client, "/api/account-registry", case_id=asked, with_activity=True, page_size=100)["items"][0],
+                     read(client, "/api/account-registry/profile", case_id=asked, account=PAYER),
+                     read(client, f"/api/accounts/{PAYER}/profile", case_id=asked)):
+            assert {shown(page[key]) for key in ("certainty", "in_certainty", "out_certainty")} == {None}
+        report = client.post("/api/analysis/report", json={"case_id": int(asked), "params": {}}).text
+        assert "14 笔　CNY 57,200.00（各份流水的比对没有完成，笔数和金额尚未确认）" in report and "已确认 8 笔" not in report
+        head, line = workbook(client, asked)["资金统计"]
+        line = dict(zip(head, line))
+        assert (line["已确认金额"], line["待认定金额"], line["交易笔数"]) == ("比对未完成", "比对未完成", 14)
+    assert shown(read(client, f"/api/v1/cases/{asked}/stats")["certainty"]) == (8, "36600.00", 6, "20600.00")
+
+
+# --- The calculation alone, on questions put together by hand.
+
+def questions(money, pairs=(), blocks=(), asked=()):
+    """``Questions`` without a case: ``money`` {payment: (currency, amount)}, ``pairs``, ``blocks`` of two sides, ``asked``."""
+    found = object.__new__(confirmed_totals.Questions)
+    found.money = {fact: (currency, None if amount is None else Decimal(amount)) for fact, (currency, amount) in money.items()}
+    found.fact_of, found.asked, found.ends = {fact: fact for fact in money}, dict(asked), {}
+    found.beside, found.within = {}, {}
+    for one, other in pairs:
+        found.beside.setdefault(one, set()).add(other)
+        found.beside.setdefault(other, set()).add(one)
+    found.blocks = [tuple(map(frozenset, sides)) for sides in blocks]
+    for number, sides in enumerate(found.blocks):
+        for side, facts in enumerate(sides):
+            for fact in facts:
+                found.within.setdefault(fact, []).append((number, side))
+    found.open_facts = {*found.beside, *found.within, *found.asked}
+    return found
+
+
+def equal(count, amount=100):
+    return {number: ("CNY", amount) for number in range(count)}
+
+
+@pytest.mark.parametrize("pairs, blocks, count, falls", [
+    ([(0, 1)], [], 2, 1),
+    ([(0, 1), (1, 2), (0, 2)], [], 3, 2),  # three prints, each asked with each
+    ([(0, 1), (1, 2)], [], 3, 1),  # the first and the last are known to be two
+    ([(0, 2), (0, 3), (1, 2), (1, 3)], [], 4, 2),  # two payments, each in two books
+    ([(0, 1), (0, 1), (1, 0)], [], 2, 1),  # one pair in several groups
+    ([], [((0, 1, 2, 3), (0, 1, 2, 3))], 4, 3),  # too many to list: any two of them
+    ([], [((0, 1), (2, 3, 4))], 5, 2),  # any payer with any payee: at least three
+    ([(3, 4)], [((0, 1, 2, 3), (0, 1, 2, 3))], 5, 3)])
+def test_the_least_number_of_payments_stays(pairs, blocks, count, falls):
+    found = questions(equal(count), pairs, blocks)
+    assert found.open_part(set(range(count))) == {"CNY": (falls, Decimal(100 * falls))}
+
+
+def test_a_selection_with_one_side_of_a_question_keeps_its_sum():
+    found = questions(equal(4), [(0, 1), (2, 3)], [((0, 1, 2), (0, 1, 2))])
+    assert found.open_part({0}) == {} and found.elsewhere({0}) == 1
+    assert found.open_part({0, 3}) == {} and found.elsewhere({0, 3}) == 2
+    assert found.elsewhere({0, 1, 2, 3}) == 0
+    # A star's middle is outside: what is left of the block still holds pairs.
+    assert found.open_part({1, 2}) == {"CNY": (1, Decimal(100))}
+
+
+def test_a_question_across_directions_or_currencies_leaves_neither_certain():
+    found = questions(equal(3), [(0, 1)])
+    assert found.open_part({0}, among={0, 1, 2}) == {"CNY": (1, Decimal(100))} == found.open_part({1, 2}, among={0, 1, 2})
+    found = questions({0: ("CNY", 5), 1: ("", 5), 2: ("CNY", 5)}, [(0, 1)])
+    assert found.open_part({0, 1, 2}) == {"": (1, Decimal(5)), "CNY": (1, Decimal(5))}
+
+
+def test_a_rows_own_question_is_open_where_its_answer_changes_the_sum():
+    found = questions(equal(3), asked={0: True, 1: False})  # whether money moved; which way it moved
+    assert found.open_part({0, 1, 2}) == {"CNY": (1, Decimal(100))}
+    assert found.open_part({0, 1, 2}, account=True) == {"CNY": (2, Decimal(200))}
+
+
+def test_an_unknown_amount_leaves_the_sum_unknown_and_the_count_known():
+    part = questions({0: ("CNY", None), 1: ("CNY", 7)}, [(0, 1)]).open_part({0, 1})
+    assert part == {"CNY": (1, Decimal(7))}
+    split = confirmed_totals.split("settled", {"cnt": 3, "amount_totals": [{"currency": "CNY", "amount": None}]}, part)
+    assert split["confirmed"] == {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": None}]}
+
+
+def test_what_is_called_certain_is_never_more_than_the_truth():
+    """Any way of answering: payments that are one are all joined by open pairs, and the certain part never exceeds it."""
+    dice = random.Random(904)
+    for _ in range(400):
+        count = dice.randint(2, 7)
+        truth = [dice.randrange(count) for _ in range(count)]
+        amounts = {one: dice.choice((100, 100, 250)) for one in set(truth)}
+        money = {number: ("CNY", amounts[one]) for number, one in enumerate(truth)}
+        pairs = [(one, other) for one, other in combinations(range(count), 2)
+                 if truth[one] == truth[other] or money[one] == money[other] and dice.random() < 0.4]
+        blocks = [(range(count), range(count))] if dice.random() < 0.15 and len(set(amounts.values())) == 1 else []
+        found = questions(money, pairs, blocks)
+        for size in range(1, count + 1):
+            chosen = set(dice.sample(range(count), size))
+            payments = {truth[number] for number in chosen}
+            falls, amount = found.open_part(chosen).get("CNY", (0, Decimal(0)))
+            assert size - falls <= len(payments), (truth, pairs, chosen)
+            assert sum(money[number][1] for number in chosen) - amount <= sum(amounts[one] for one in payments)
+            assert size - falls >= 1
