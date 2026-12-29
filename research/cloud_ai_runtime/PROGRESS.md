@@ -15,23 +15,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M24 Bind the FT25 registered replay to physical sources and trace native stages
-Parent 83b4685b14f5dc3ea4387b7759bbc5822432c629. Verify this candidate with git rev-parse HEAD and remote.
-Frozen M22 45d5ddae and all trials unchanged. Cloud 2 public handoff
-95a559f5b455a5c69af8e0f8d96db0fb309b52e6 independently matched the
-24 sends and six tool-result receipts. First directory query 404, fixed
-with pinned Git tree. 40 file hashes verified. First source-only attempt
-lacked static mount. sources2 checked every original CSV, manifest and
-both complete application requests. 4 observer tests passed twice.
-See DSH_RUNTIME.md. Not an inference result. M22 session 40934 a2 active.
-b2 overlaps source checks, including 32 CPU seconds. Preserve and mark it.
-Cell 832 collects 40934 then starts budget1 in /workspace/ft5/ft25.
-Next verify budget1, run box_v1.py with baseline_ab native window issuer
-then baseline_ba native issuer window, sequential. Keep all mounted sources,
-binary, code and policy unchanged. Score cli_series, build safe timeline
-readback and a separate Rust adapter. Keep kb_stage.py and resume M22
-mixed reverse, profiles, faults and public pilot then commitment before
-any fresh collection. No Windows, GPU, adoption or calibration authority.
+### M25 Verify frozen two-order CLI series and bind FT25 runtime readback
+Parent 781abcdfc90e3e31bb61e00fec85da95fe5459b1. Verify this candidate with git rev-parse HEAD and remote.
+M22 series 40934 exited. 78/78 scripted text answers unchanged, 9578
+same-scope prompt hits, none on transitions. 7.15 vs 27.32 s CLI median
+first text. Slower switch tail and B2 source-check overlap preserved.
+See RESULTS.md. 13 FT25 tests and numerical receipt readback passed.
+Cloud 2 fde8f0ab85b619586089ce4e1bf35e9eed2971b5 handoff unchanged.
+budget1 passed four Node guards. Session 47695 baseline_ab running at
+M24 781abcdfc90e3e31bb61e00fec85da95fe5459b1, /workspace/ft5/ft25.
+Window paired firsts 4.22/11.50 s, zero outputs and exact native response
+digests. Blind request also matches. No terminal yet. Keep v1 frozen.
+Next monitor timeline and read back with ft25/readback_v1.py, preserve
+failure if any, repeat with baseline_ba native issuer window. Only light
+independent work until idle. No M22 or M24 source or scorer changes.
+Prepare opt-in Rust follow-up, then resume mixed reverse, profiles,
+faults, public panel and fresh commitments. Keep kb_stage.py intact.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -499,3 +498,21 @@ Keep M22 mounted files and release binary unchanged. Follow-up Rust gets
 a separate target. Preserve uncommitted kb_stage.py and kb metadata and
 resume remaining M22 comparisons after joint priority. No OOM.
 22 Rust, 41 Python, Clippy and transport byte audit.
+
+### M24 Bind the FT25 registered replay to physical sources and trace native stages
+Parent 83b4685b14f5dc3ea4387b7759bbc5822432c629. Verify this candidate with git rev-parse HEAD and remote.
+Frozen M22 45d5ddae and all trials unchanged. Cloud 2 public handoff
+95a559f5b455a5c69af8e0f8d96db0fb309b52e6 independently matched the
+24 sends and six tool-result receipts. First directory query 404, fixed
+with pinned Git tree. 40 file hashes verified. First source-only attempt
+lacked static mount. sources2 checked every original CSV, manifest and
+both complete application requests. 4 observer tests passed twice.
+See DSH_RUNTIME.md. Not an inference result. M22 session 40934 a2 active.
+b2 overlaps source checks, including 32 CPU seconds. Preserve and mark it.
+Cell 832 collects 40934 then starts budget1 in /workspace/ft5/ft25.
+Next verify budget1, run box_v1.py with baseline_ab native window issuer
+then baseline_ba native issuer window, sequential. Keep all mounted sources,
+binary, code and policy unchanged. Score cli_series, build safe timeline
+readback and a separate Rust adapter. Keep kb_stage.py and resume M22
+mixed reverse, profiles, faults and public pilot then commitment before
+any fresh collection. No Windows, GPU, adoption or calibration authority.

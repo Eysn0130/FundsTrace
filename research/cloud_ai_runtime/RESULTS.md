@@ -92,3 +92,49 @@ priorities and the foreground quiet period. No timeouts, survivors or OOM
 kills occurred. Resident execution saved two Qwen reloads and one embedding
 reload, at higher peak memory and with cgroup reclaim pressure. Keep the
 single-worker path available. The burst does not support a general change.
+
+## M22 CLI series · two orders, full history
+
+The [raw numerical receipts and digests](evidence/cli_series.json) come from
+the frozen `45d5ddae4a68d3425ce01b1b5a3a8c856db098af` series with the
+`4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3`
+Rust executable. Each arm used Qwen3.5-9B, b12548 on CPU and a real local
+Harness session pair. The input is a 13-turn phrase recall test with a
+switch and return. No tool grant or financial inference. All six runs
+completed with the same 13 answers, history and requested token budgets.
+Two fresh model starts per strategy, 14,404 prompt and 416 generated
+tokens each, no timeouts, OOMs or survivors. Values below pool 26 turns
+per strategy. Wall throughput includes verification, startup and cleanup.
+
+| Strategy | CLI first P50 / P95 s | Final P50 / P95 s | Correct/min | CPU s/correct | Cached tokens | Peak tree GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| A · buffered | 27.32 / 56.53 | 27.32 / 56.54 | 1.96 | 113.35 | 0 | 9.47 |
+| B · streaming | 24.24 / 64.43 | 28.30 / 69.74 | 1.77 | 126.02 | 0 | 9.48 |
+| C · scoped streaming | 7.15 / 44.44 | 11.38 / 48.61 | 3.79 | 56.67 | 9,578 | 10.05 |
+
+Each arm was run in the order A B C then C B A. The second B overlaps
+FT25 source registration checks, including 32.21 CPU seconds for the
+successful check. Keep this cost in the observed comparison. There is
+substantial between-run variation. In order of collection the wall times
+were 372.0, 405.9, 186.4, 225.3, 477.5 and 423.1 s. Scoped reuse spent
+250.64 s in prefill across both repeats, compared with 629.77 s for A and
+724.36 s for B. Decode totals stayed near 115 s. The 20 same-session
+continuations on C saw first text P50 / P95 of 6.52 / 7.80 s. There were
+zero cache hits on transitions. The slowest of four switches on C still
+took 60.57 s to first text and 67.67 s to completion, worse than A.
+The two cold starts and four switches are too few for a tail guarantee.
+Streaming alone had a slower end-to-end tail here. Streaming exposes
+provisional text before validation and must never publish a verdict or
+execute a tool from a fragment. This experiment supports further scoped
+text-only testing and gives no DSH investigation or business approval.
+
+From the setup in [RUN.md](RUN.md), in a fresh private directory `d`,
+reproduce at the frozen code and externally verified binary.
+
+```sh
+for pair in a1:buffered b1:uncached c1:scoped c2:scoped b2:uncached a2:buffered
+do
+  python3 -B "$P/isolate.py" "$R" "$d/cli20_${pair%:*}" cli_play "${pair#*:}" 8
+done
+python3 -B "$P/cli_report.py" "$d" cli20_a1 cli20_b1 cli20_c1 cli20_c2 cli20_b2 cli20_a2
+```
