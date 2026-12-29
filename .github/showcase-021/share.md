@@ -1,8 +1,10 @@
-# 循迹 FundsTrace · 分享素材 / Press kit
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-night.jpg"><img src="assets/card-day.jpg" width="338" alt="循迹 FundsTrace"></picture></h1>
 
-[🇨🇳&#160;简&#8288;体&#8288;中&#8288;文](#zh-cn) &thinsp; [🇺🇸&#160;English](#en) &thinsp; [🇯🇵&#160;日&#8288;本&#8288;語](#ja) &thinsp; [🇫🇷&#160;Français](#fr) &thinsp; [🇷🇺&#160;Русский](#ru) &thinsp; [🇧🇷&#160;Português](#pt-br) &thinsp; [🇰🇷&#160;한&#8288;국&#8288;어](#ko) &thinsp; [🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文](#zh-tw)
+<p align="center"><strong>分享素材 &nbsp; / &nbsp; Press kit</strong></p>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-night.jpg"><img src="assets/card-day.jpg" width="1200" alt="循迹 FundsTrace"></picture>
+<p align="center"><a href="#zh-cn">🇨🇳&#160;简&#8288;体&#8288;中&#8288;文</a> &thinsp; <a href="#en">🇺🇸&#160;English</a> &thinsp; <a href="#ja">🇯🇵&#160;日&#8288;本&#8288;語</a> &thinsp; <a href="#fr">🇫🇷&#160;Français</a> &thinsp; <a href="#ru">🇷🇺&#160;Русский</a> &thinsp; <a href="#pt-br">🇧🇷&#160;Português</a> &thinsp; <a href="#ko">🇰🇷&#160;한&#8288;국&#8288;어</a> &thinsp; <a href="#zh-tw">🇹🇼&#160;繁&#8288;體&#8288;中&#8288;文</a></p>
+
+<p align="center"><a href="assets/desk-agent.jpg?raw=1"><img src="assets/desk-agent.jpg" width="1200" alt="循迹中文合成演示。左侧是资金流向图，右侧 Agent 回放列出两笔实付，合计 14,291.65 元。"></a></p>
 
 <a name="zh-cn"></a>
 
@@ -22,8 +24,18 @@
 
 循迹 FundsTrace 图标与透光玻璃字标
 
-- 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [日光](assets/card-day.jpg?raw=1) · [夜光](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg?raw=1) · [夜光](assets/share-night.jpg?raw=1)
+
+**图谱与 Agent**
+
+运费初稿为什么多了 320 元？两趟夜班的运费已含装卸，初稿却又各加了 160 元。跟着循迹核对这份合成账单。Agent 对话按脚本回放。
+
+**图片替代文字**
+
+循迹中文合成演示。左侧是资金流向图，右侧 Agent 回放列出两笔实付，合计 14,291.65 元。
+
+1200 × 630 · [下载整窗配图](assets/desk-agent.jpg?raw=1) · [查看原图](assets/north.webp?raw=1) · [看三轮问答 · 42 秒](assets/conversation.mp4?raw=1)
 
 [返回首页](../README.md) · [全部影片与说明](film.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载说明](https://fundstrace.cn/download.html)
 
@@ -45,8 +57,18 @@ A transfer recorded by both parties counts once after confirmation. FundsTrace k
 
 FundsTrace icon and translucent glass lettering
 
-- 1280 × 640 · GitHub · [Day](assets/card-day.jpg) · [Night](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [Day](assets/share-day.jpg) · [Night](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [Day](assets/card-day.jpg?raw=1) · [Night](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [Day](assets/share-day.jpg?raw=1) · [Night](assets/share-night.jpg?raw=1)
+
+**The graph and the Agent**
+
+Why was the draft freight bill CNY 320 too high? The night rate included handling, but the draft added another CNY 160 for each of two trips. Check the figures in FundsTrace with a synthetic statement and a scripted Agent replay.
+
+**Image description**
+
+FundsTrace with synthetic data in Chinese. A payment graph is on the left. The scripted Agent reply on the right lists two payments totaling CNY 14,291.65.
+
+1200 × 630 · [Download the full-window image](assets/desk-agent.jpg?raw=1) · [Full size](assets/north.webp?raw=1) · [Watch the three exchanges · 42 s](assets/conversation.mp4?raw=1)
 
 [Back to the project](README.en.md) · [All videos and transcripts](film.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows download guide](https://fundstrace.cn/download.html)
 
@@ -68,8 +90,18 @@ FundsTrace icon and translucent glass lettering
 
 循迹 FundsTrace のアイコンと光を透かすガラスの文字
 
-- 1280 × 640 · GitHub · [昼](assets/card-day.jpg) · [夜](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [昼](assets/share-day.jpg) · [夜](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [昼](assets/card-day.jpg?raw=1) · [夜](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [昼](assets/share-day.jpg?raw=1) · [夜](assets/share-night.jpg?raw=1)
+
+**グラフと Agent**
+
+運賃の精算額がなぜ 320 元も多いのか。夜間運賃に含まれる荷役料を、精算書の下書きで 2 便に 160 元ずつ重ねて計上していました。FundsTrace で架空の明細を照合します。Agent との会話は台本に沿って再生しています。
+
+**画像の代替テキスト**
+
+架空のデータを使った FundsTrace の中国語画面。左は送金の流れ。右は Agent の回答の再生で、支払いは 2 件、合計 14,291.65 元。
+
+1200 × 630 · [ウィンドウ全体の画像をダウンロード](assets/desk-agent.jpg?raw=1) · [原寸で見る](assets/north.webp?raw=1) · [3 往復のやりとりを見る（42 秒）](assets/conversation.mp4?raw=1)
 
 [プロジェクトに戻る](README.ja.md) · [すべての映像と説明](film.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版の入手方法](https://fundstrace.cn/download.html)
 
@@ -91,8 +123,18 @@ Un débit et un crédit confirmés comme le même virement ne comptent qu’une 
 
 Icône de FundsTrace et nom en lettres de verre translucide
 
-- 1280 × 640 · GitHub · [Jour](assets/card-day.jpg) · [Nuit](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [Jour](assets/share-day.jpg) · [Nuit](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [Jour](assets/card-day.jpg?raw=1) · [Nuit](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [Jour](assets/share-day.jpg?raw=1) · [Nuit](assets/share-night.jpg?raw=1)
+
+**Le graphe et l’Agent**
+
+D’où viennent les 320 CNY de trop ? Le tarif de nuit incluait la manutention. Le décompte ajoutait pourtant 160 CNY pour chacun des deux trajets. Vérification dans FundsTrace sur un relevé fictif. Dialogue scénarisé avec l’Agent.
+
+**Texte alternatif**
+
+FundsTrace en chinois, données fictives. À gauche, le graphe des flux. À droite, la réponse préparée de l’Agent détaille deux paiements pour un total de 14 291,65 CNY.
+
+1200 × 630 · [Télécharger l’image de la fenêtre entière](assets/desk-agent.jpg?raw=1) · [Voir en grand](assets/north.webp?raw=1) · [Voir les trois échanges · 42 s](assets/conversation.mp4?raw=1)
 
 [Retour au projet](README.fr.md) · [Toutes les vidéos et leurs descriptions](film.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Téléchargement pour Windows](https://fundstrace.cn/download.html)
 
@@ -114,8 +156,18 @@ Icône de FundsTrace et nom en lettres de verre translucide
 
 Значок FundsTrace и надпись из полупрозрачного стекла
 
-- 1280 × 640 · GitHub · [День](assets/card-day.jpg) · [Ночь](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [День](assets/share-day.jpg) · [Ночь](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [День](assets/card-day.jpg?raw=1) · [Ночь](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [День](assets/share-day.jpg?raw=1) · [Ночь](assets/share-night.jpg?raw=1)
+
+**Граф и Агент**
+
+Откуда лишние 320 юаней в расчёте? Погрузка и разгрузка входили в ночной тариф, но за каждый из двух рейсов добавили ещё 160 юаней. Сверка в FundsTrace на вымышленной выписке. Диалог с Агентом идёт по сценарию.
+
+**Описание изображения**
+
+FundsTrace на китайском языке, вымышленные данные. Слева граф переводов. Справа в заранее подготовленном ответе Агента указаны два платежа на общую сумму 14 291,65 юаня.
+
+1200 × 630 · [Скачать изображение всего окна](assets/desk-agent.jpg?raw=1) · [Открыть оригинал](assets/north.webp?raw=1) · [Посмотреть три вопроса и ответа · 42 с](assets/conversation.mp4?raw=1)
 
 [К проекту](README.ru.md) · [Все видео и описания](film.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Загрузка для Windows](https://fundstrace.cn/download.html)
 
@@ -137,8 +189,18 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 
 Ícone do FundsTrace e letras em vidro translúcido
 
-- 1280 × 640 · GitHub · [Dia](assets/card-day.jpg) · [Noite](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [Dia](assets/share-day.jpg) · [Noite](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [Dia](assets/card-day.jpg?raw=1) · [Noite](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [Dia](assets/share-day.jpg?raw=1) · [Noite](assets/share-night.jpg?raw=1)
+
+**O grafo e o Agente**
+
+Por que a prévia do frete ficou CNY 320 acima do devido? A tarifa noturna já incluía carga e descarga, mas somaram CNY 160 a cada uma das duas viagens. Confira no FundsTrace. Extrato fictício e conversa com o Agente baseada em roteiro.
+
+**Texto alternativo**
+
+FundsTrace em chinês, com dados fictícios. À esquerda, o grafo de transferências. À direita, a resposta roteirizada do Agente lista dois pagamentos que somam CNY 14.291,65.
+
+1200 × 630 · [Baixar a imagem da janela inteira](assets/desk-agent.jpg?raw=1) · [Ver em tamanho real](assets/north.webp?raw=1) · [Ver as três perguntas e respostas · 42 s](assets/conversation.mp4?raw=1)
 
 [Voltar ao projeto](README.pt-BR.md) · [Todos os vídeos e descrições](film.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Guia de download para Windows](https://fundstrace.cn/download.html)
 
@@ -160,8 +222,18 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 
 循迹 FundsTrace 아이콘과 반투명 유리 글자
 
-- 1280 × 640 · GitHub · [낮](assets/card-day.jpg) · [밤](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [낮](assets/share-day.jpg) · [밤](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [낮](assets/card-day.jpg?raw=1) · [밤](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [낮](assets/share-day.jpg?raw=1) · [밤](assets/share-night.jpg?raw=1)
+
+**그래프와 에이전트**
+
+운임 정산 초안에 왜 320위안이 더 잡혔을까요? 야간 운임에 이미 포함된 상하차비를 두 차례 운행에 각각 160위안씩 더했습니다. 가상 거래 명세서로 FundsTrace에서 금액을 대조하는 과정을 보여 드립니다. 에이전트와의 대화는 대본에 따라 재생됩니다.
+
+**이미지 대체 텍스트**
+
+가상 데이터를 사용한 FundsTrace 중국어 화면. 왼쪽에는 자금 흐름 그래프가 있고 오른쪽에는 두 건의 지급 내역과 합계 14,291.65위안이 담긴 에이전트 답변이 재생됩니다.
+
+1200 × 630 · [전체 창 이미지 다운로드](assets/desk-agent.jpg?raw=1) · [원본 크기로 보기](assets/north.webp?raw=1) · [세 번의 문답 보기 · 42초](assets/conversation.mp4?raw=1)
 
 [프로젝트로 돌아가기](README.ko.md) · [모든 영상과 장면 설명](film.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows 다운로드 안내](https://fundstrace.cn/download.html)
 
@@ -183,7 +255,17 @@ Um débito e um crédito confirmados como a mesma transferência contam uma vez.
 
 循迹 FundsTrace 圖示與透光玻璃字標
 
-- 1280 × 640 · GitHub · [日光](assets/card-day.jpg) · [夜光](assets/card-night.jpg)
-- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg) · [夜光](assets/share-night.jpg)
+- 1280 × 640 · GitHub · [日光](assets/card-day.jpg?raw=1) · [夜光](assets/card-night.jpg?raw=1)
+- 1200 × 630 · Open Graph · [日光](assets/share-day.jpg?raw=1) · [夜光](assets/share-night.jpg?raw=1)
+
+**圖譜與 Agent**
+
+運費初稿怎麼多了人民幣 320 元？兩趟夜班的運費都已包含裝卸費，初稿卻又各加了 160 元。跟著循迹核對這份模擬帳單。Agent 對話依腳本重播。
+
+**圖片替代文字**
+
+循迹中文示範，使用模擬資料。左側是資金流向圖，右側重播的 Agent 回覆列出兩筆實付款，合計人民幣 14,291.65 元。
+
+1200 × 630 · [下載完整視窗配圖](assets/desk-agent.jpg?raw=1) · [查看原圖](assets/north.webp?raw=1) · [觀看三輪問答 · 42 秒](assets/conversation.mp4?raw=1)
 
 [返回首頁](README.zh-TW.md) · [所有影片與說明](film.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載說明](https://fundstrace.cn/download.html)
