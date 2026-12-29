@@ -20026,6 +20026,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 account_table = sheet["path"], *document["header_rows"][-1:]
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
                     {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
+            if disposition == "accepted" and document["header_rows"] and owed_tables.asks_of_an_account(asked := details.get(table_amount_sign.QUESTION)):
+                details[table_amount_sign.QUESTION] = table_amount_sign.of_table(asked, document["header_rows"][-1])
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details

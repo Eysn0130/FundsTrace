@@ -1071,6 +1071,8 @@ class ImportAnswer(ContractModel):
 
 class ImportAnswersRequest(ContractModel):
     answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+    # The one direction given holds for this many own accounts of the table that ask the same.
+    accounts: Annotated[int, Field(ge=2)] | None = None
 
 
 class RepreviewRequest(ContractModel):
@@ -1992,6 +1994,7 @@ class RowDirectionChoice(ContractModel):
     """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
     direction: Literal["in", "out"] | None
     answered: bool
+    accounts: int | None = Field(default=None, exclude_if=lambda value: value is None)  # own accounts of its table one answer may settle together
 
 
 class TableAccountChoice(ContractModel):

@@ -23,6 +23,7 @@ its columns; without a balance only the title of the book tells.
 """
 from collections import Counter, defaultdict
 from decimal import Decimal
+import json
 import re
 import unicodedata
 
@@ -267,6 +268,11 @@ def agreed(rows, moved):
     # A payment (付款) lowers a debt to a supplier as it lowers money held; only spending raises the one and lowers the other.
     spent = any(fact.get("card_kind") == "spent" and (moved.get(fact["row"]) or 0) < 0 for fact in rows)
     return spent and told[True] >= 2 and not told[False] and rows[0].get("titled") != PARTY and not rows[0].get("owed")
+
+
+def asks_of_an_account(asked):
+    """Whether a question is the one each own account of a table asks for itself: whether its balance is money held."""
+    return bool(asked) and str(json.loads(asked).get("reason")).startswith(COUNTED[WAITS["held"]])
 
 
 def exported(rows):

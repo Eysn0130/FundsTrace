@@ -6,7 +6,7 @@ import { feedbackReason, originalPlace } from './ImportDetails';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 import { ImportFullValue } from './ImportFullValue';
-import { RowDirectionSelect, TableAccountSelect, settleRowDirection, settleTableAccount, type RowWay, type TableAccount } from './RowDirections';
+import { RowDirectionSelect, TableAccountSelect, settleAccountsAlike, settleRowDirection, settleTableAccount, type RowWay, type TableAccount } from './RowDirections';
 import { previewCells, previewHeadings, previewWidths } from './ImportDataPreview';
 
 const fields = ['source_row','trade_time','kind','counterparty','payer_name','payer_account','payee_name','payee_account','amount','currency','balance','summary','trade_no','payer_bank','payee_bank','channel','self_account','self_name'];
@@ -139,7 +139,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const hide = () => {clearTimeout(timer.current);pinned.current=false;setPopover(undefined);};
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   useEffect(()=>()=>settlement.current?.abort(),[client,scopeSignal]);
-  const settle = (row: ImportReviewRecord, direction: RowWay) => answered(signal => settleRowDirection(client, sourceId, row, direction, signal));
+  const settle = (row: ImportReviewRecord, direction: RowWay, accounts?: number) => answered(signal => accounts
+    ? settleAccountsAlike(client, sourceId, row, direction, accounts, signal) : settleRowDirection(client, sourceId, row, direction, signal));
   const settleAccount = (row: ImportReviewRecord, value: TableAccount) => answered(signal => settleTableAccount(client, sourceId, row, value, signal));
   async function answered(write: (signal: AbortSignal) => ReturnType<typeof settleRowDirection>) {
     const controller = settlement.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
@@ -362,7 +363,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
             const original=column.index===-2?row.original?.find(cell=>cell.column===extras[index-base.length].column&&cell.header===extras[index-base.length].header):undefined;
             const value=column.index===-2?(original?cellText(original):'—'):column.index>=0&&values?values[column.index]:rawValue(row,column.field,column.heading);
             const way=asksWay&&column.field==='direction'?row.row_direction:undefined;
-            if(way)return <td key={column.field}><RowDirectionSelect value={way.direction} settled={!way.answered} basis={row.details.sign_convention} place={originalPlace(row)} disabled={settling} onChange={direction=>void settle(row,direction)}/></td>;
+            if(way)return <td key={column.field}><RowDirectionSelect value={way.direction} settled={!way.answered} basis={row.details.sign_convention} place={originalPlace(row)} disabled={settling} accounts={(client.answerImport&&way.accounts)||undefined} onChange={(direction,accounts)=>void settle(row,direction,accounts)}/></td>;
             const account=asksAccount&&column.field==='self_account'?row.table_account:undefined;
             if(account)return <td key={column.field} className="ft-table-account">{value&&value!=='—'&&<span>{value}</span>}<TableAccountSelect value={account.value ?? null} place={originalPlace(row)} disabled={settling} onChange={value=>void settleAccount(row,value)}/></td>;
             const problem=bad&&(original?original.fields.some(field=>problems.has(field)):problems.has(column.field));

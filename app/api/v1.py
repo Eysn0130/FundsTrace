@@ -754,7 +754,7 @@ def answer_import(case_id: CaseId, source_id: ImportId, body: ImportAnswersReque
     from app.services import import_answers
 
     cases.require_case(case_id)
-    return import_answers.answer(int(case_id), source_id, [item.model_dump() for item in body.answers])
+    return import_answers.answer(int(case_id), source_id, [item.model_dump() for item in body.answers], body.accounts)
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")

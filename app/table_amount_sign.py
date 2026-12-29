@@ -1340,6 +1340,11 @@ def overridden(sign, override):
     return {**sign, "status": status, "direction": None, "forced": override[1]}
 
 
+def of_table(asked, header):
+    """A question with the header row of its table, as the like questions of its other accounts name it."""
+    return json.dumps({**json.loads(asked), "table": header}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 TWO_ENDED_REASON = "两端式表的负数没有本方一侧作参照，收付方向原据不足"
 
 

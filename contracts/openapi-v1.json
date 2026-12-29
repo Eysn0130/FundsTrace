@@ -3477,6 +3477,18 @@
       "ImportAnswersRequest": {
         "additionalProperties": false,
         "properties": {
+          "accounts": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accounts"
+          },
           "answers": {
             "items": {
               "$ref": "#/components/schemas/ImportAnswer"
@@ -12760,6 +12772,17 @@
         "additionalProperties": false,
         "description": "How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row.",
         "properties": {
+          "accounts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accounts"
+          },
           "answered": {
             "title": "Answered",
             "type": "boolean"
