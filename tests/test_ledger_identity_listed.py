@@ -109,15 +109,16 @@ def test_four_numbers_are_one_book_together(client, make_case, order):
 
 @pytest.mark.parametrize("numbers", [2, 3])
 @pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
-def test_a_book_whose_balance_never_moves_is_not_shown_by_its_rows(client, make_case, numbers, still):
+def test_a_book_whose_balance_never_moves_is_shown_by_the_banks_own_numbers_alone(client, make_case, numbers, still):
     """However many parties the holder pays: a payroll in halves leaves two accounts the same rows, and only balances that
-    move tell them from one book (2026-12-29). Every row counts under each number and is asked about."""
+    move tell them from one book, or the numbers the bank gave each payment, where four parties are paid (2026-12-29)."""
     rows, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
     few = [(stamp, COUNTERS[at % 6], *rest) for at, (stamp, _, *rest) in enumerate(rows)]
-    for name, book in (("three parties paid", few), ("six", rows)):
+    for name, book, cells in (("three parties paid", few, listed(few)), ("no number", rows, _change(listed(rows), range(40), 交易流水号=""))):
         cid = make_case(name)
-        _apart(client, cid, [(own, listed(book)) for own in NUMBERS[:numbers]], book * numbers)
-        assert undecided_count(cid) == 40
+        _apart(client, cid, [(own, cells) for own in NUMBERS[:numbers]], book * numbers)
+        assert undecided_count(cid) == 40, name
+    _once(client, make_case("six, and the bank's numbers"), [(own, listed(rows)) for own in NUMBERS[:numbers]], rows)
 
 
 def test_a_clock_to_the_minute_is_no_reason_to_hold_a_listing(client, make_case):
