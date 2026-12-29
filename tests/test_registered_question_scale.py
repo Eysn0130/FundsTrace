@@ -13,9 +13,11 @@ from test_pair_assessed import _books
 @contextmanager
 def _timing(name):
     start = time.perf_counter(), time.process_time()
-    yield
-    print(f"synthetic {name} wall={time.perf_counter()-start[0]:.5f}"
-          f" cpu={time.process_time()-start[1]:.5f} peak_rss_bytes={rss_high_water_bytes()}", flush=True)
+    try:
+        yield
+    finally:
+        print(f"synthetic {name} wall={time.perf_counter()-start[0]:.5f}"
+              f" cpu={time.process_time()-start[1]:.5f} peak_rss_bytes={rss_high_water_bytes()}", flush=True)
 
 
 def _read(case, payer, payee):
@@ -46,10 +48,8 @@ def _read(case, payer, payee):
     return group, originals, reported, checked, assessed
 
 
-def test_closed_question_and_its_entire_competition_survive_a_large_unrelated_journal(client, database, make_case):
-    case, payer, payee = _books(client, make_case)
+def _extend(case):
     assert account_identity.wait_idle(30)
-    before = _read(case, payer, payee)
     # The default exercises the same case and boundary as larger local runs.
     # This setting only increases the number of independent rows.
     n = max(4_096, int(os.environ.get("FT_BENCH_JOURNAL_ROWS", "4096")))
@@ -60,5 +60,13 @@ def test_closed_question_and_its_entire_competition_survive_a_large_unrelated_jo
     n_rows = db.q_raw("select count(*) n from flows where case_id=?", [case])[0]["n"]
     assert n_rows == n + 5
     print("synthetic journal rows", n_rows)
+    return n
+
+
+def test_closed_question_and_its_entire_competition_survive_a_large_unrelated_journal(client, database, make_case):
+    case, payer, payee = _books(client, make_case)
+    assert account_identity.wait_idle(30)
+    before = _read(case, payer, payee)
+    _extend(case)
     for _ in range(2):
         assert _read(case, payer, payee) == before
