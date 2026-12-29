@@ -1119,12 +1119,15 @@ def any_covered(case_id, flow_ids):
 def rests(case_id, source_sql, params):
     """``[{id, payer_account, currency, amount, single}]``: what of a selection's payments their receipts leave uncovered
     and no account got.
-    ``single``: it is no payment more (a printed fee)."""
+    ``single``: it is no payment more (a printed fee). ``unexplained``: nor does any row say what it was for."""
     if not db.q_raw("select 1 from covered_payments where case_id=? limit 1", [case_id]):
         return []
-    return db.q_raw(totals_cte(source_sql) + "select id,payer_account,currency,amount,fact_joined single from ordinary_facts "
-                    "where fact_rest or coalesce(payee_account,'')='' and fact_status='unresolved' and amount<>observation_amount order by id",
-                    params)
+    found = db.q_raw(totals_cte(source_sql) + "select id,coalesce(fact_rep_id,id) kept,payer_account,currency,amount,fact_joined single from ordinary_facts "
+                     "where fact_rest or coalesce(payee_account,'')='' and fact_status='unresolved' and amount<>observation_amount order by id",
+                     params)
+    unexplained = {row["flow_id"] for row in db.q_raw("""select c.flow_id from covered_payments c join mirror_groups g on g.case_id=c.case_id
+        and g.group_key=c.unit where c.case_id=? and json_extract_string(g.facts_json,'$.lead.kind')='short'""", [case_id])} if found else ()
+    return [{**row, "unexplained": row["kept"] in unexplained} for row in found]
 
 
 def _less_covered(case_id, facts):

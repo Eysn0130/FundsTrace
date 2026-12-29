@@ -410,7 +410,7 @@ def of_peers(case_id, account, peers):
     for peer in peers:
         _, taken, given = found.ends.get(peer["acct"], (_NONE, _NONE, _NONE))
         for way, facts in (("in", received & given), ("out", made & taken)):
-            part = found.open_part(facts, account=True, received=facts) if read.state == "settled" else {}
+            part = found.open_part(facts, account=True, received=facts if way == "in" else _NONE) if read.state == "settled" else {}
             if part or read.state != "settled":
                 peer[f"{way}_certainty"] = split(read.state, {"cnt": peer[f"{way}_cnt"], "amount_totals": peer[f"{way}_totals"]}, part)
 

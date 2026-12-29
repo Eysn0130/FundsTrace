@@ -128,7 +128,8 @@ from .table_import import _ISO_CURRENCIES
 # v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
 # (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
 # v77: a pair of that kind that waits behind another open question is noted (mirror_waiting), marked and open with it.
-POLICY = "ledger-mirror-pairs-v77"
+# v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
+POLICY = "ledger-mirror-pairs-v78"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -6023,10 +6024,11 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
 
 def _check_unlike(lead, members, verdict, actor, scope, answered):
     """Refuse an answer on one payment written in unlike amounts whose sums would not say what counts."""
+    from . import mirror_unequal
     from .services.cases import ServiceError
     if actor == "model":
         raise ServiceError(409, "mirror_unequal_amounts", "两侧金额不同，只能由用户认定")
-    one_to_one = lead["kind"] in {"fee", "exchange"}
+    one_to_one = lead["kind"] in mirror_unequal.ONE_TO_ONE
     if scope == "pair" and len(members) > 2 and (answered or verdict == "same" and not one_to_one):
         raise ServiceError(409, "mirror_unequal_whole", "这一组是一笔付款对多条收款，请整组认定")
     if verdict != "same" or scope == "pair":

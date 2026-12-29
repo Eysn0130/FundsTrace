@@ -1,4 +1,4 @@
-"""One payment two books write differently: asked about, never folded here (v71).
+"""One payment two books write differently: asked about, never folded here (v71, ``short`` v78).
 
 The two-ledger rules read two rows of one amount that an account, a name or a number ties together. One true payment
 may be written otherwise in the two books, and would then count twice in silence:
@@ -8,11 +8,12 @@ may be written otherwise in the two books, and would then count twice in silence
 ``parts``     one row here, several there, under one printed batch number: they add up to it, or are marked 1/2, 2/2;
 ``payroll``   one row paid to nobody named, for a printed number of payments, and receipts that name its account;
 ``order``     a payment company stands between: neither row names the other book, both print one order number;
-``remark``    neither row fills its party, and each remark names the other's holder or the end of the other's number.
+``remark``    neither row fills its party, and each remark names the other's holder or the end of the other's number;
+``short``     each row names the other's account in full, a little less came in than went out within a day, no row says
+              why, and neither has another such partner.
 
 Each is a question to the user, and says so in its facts (``lead``). Both sides count until it is answered. A lead is
-what the rows print, checked by exact arithmetic: a small difference nobody explains, or two rows of one amount that
-no number ties, is not asked about. It runs last, over records no rule folded and no other question holds, so it takes
+what the rows print, checked by exact arithmetic: two rows of one amount that no number ties are not asked about. It runs last, over records no rule folded and no other question holds, so it takes
 nothing from any of them.
 """
 from __future__ import annotations
@@ -25,9 +26,11 @@ import unicodedata
 
 from . import db, mirror_relations, printed_figures
 
-KINDS = ("fee", "exchange", "parts", "payroll", "order", "remark")
-UNLIKE = frozenset(("fee", "exchange", "parts", "payroll"))  # Both sides are not of one amount.
+KINDS = ("fee", "exchange", "parts", "payroll", "order", "remark", "short")
+UNLIKE = frozenset(("fee", "exchange", "parts", "payroll", "short"))  # Both sides are not of one amount.
+ONE_TO_ONE = frozenset(("fee", "exchange", "short"))  # One row stands against one, never against several.
 REACH_DAYS = 3
+SHORT_AMOUNT, SHORT_SHARE = Decimal(50), Decimal("0.01")  # Less came in by no more than the greater of the two.
 BEFORE = timedelta(seconds=120)  # How far a receipt's clock may stand before its payment's.
 PAYROLL_REACH = timedelta(days=1)
 # Where a day holds more receipts than one payroll row explains, those nearest to it are read.
@@ -41,6 +44,7 @@ _PART = re.compile(r"(?<![\d/.])(\d{1,3})\s*/\s*(\d{1,3})(?![\d/.])")
 _PART_WORDS = re.compile(r"第\s*(\d{1,3})\s*[笔批次期](?:\D{0,4}共\s*(\d{1,3})\s*[笔批次期])|共\s*(\d{1,3})\s*[笔批次期]\D{0,4}第\s*(\d{1,3})\s*[笔批次期]")
 _COUNT = re.compile(r"(?<![第\d.])(\d{1,5})\s*(?:笔|人|户|条|份)")
 _DIGITS = re.compile(r"\d+")
+_FULL = re.compile(r"\d{8,}(?:[A-Z]{3})?")  # An account number written out, no part of it masked.
 # RE2 patterns for the database: what could hold a lead at all. The patterns above decide.
 _SQL_COUNT = r"[0-9０-９]\s*(笔|人|户|条|份)"
 _WIDE = "translate(upper(coalesce({}, '')),'０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ－＿','0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ-_')"
@@ -116,7 +120,7 @@ class _Row:
     """One payment of one book, as its rows print it."""
 
     __slots__ = ("id", "paying", "own", "book", "payer", "payee", "amount", "currency", "utc", "at", "timed", "text", "number",
-                 "holder", "fees", "rates", "ends")
+                 "holder", "fees", "rates", "ends", "in_full")
 
     def __init__(self, row, one_book):
         def book(number):
@@ -134,6 +138,7 @@ class _Row:
         self.fees, self.rates = ({value for text in printed_figures.in_text(self.text, kind) if (value := printed_figures.figure(text))}
                                  for kind in (printed_figures.FEE, printed_figures.RATE))
         self.ends = {fold(row[end]) for end in _ENDS if row[end]}
+        self.in_full = bool(_FULL.fullmatch(re.sub(r"[\s-]", "", fold(row["raw_payee_account" if self.paying else "raw_payer_account"]))))
 
     @property
     def day(self):
@@ -294,6 +299,28 @@ def _named_leads(named, leads):
         _parts(payers, payees, leads)
 
 
+def _short_leads(named, leads):
+    """A receipt a little under the one payment it can be, between two books that name each other in full. Only rows no
+    figure explains: a printed fee, rate or batch number says more than a likeness."""
+    told = {flow_id for pair in leads.links for flow_id in pair}
+    receipts, near = defaultdict(list), {}
+    rows = [row for row in named.values() if row.in_full and row.id not in told]
+    for row in rows:
+        if not row.paying:
+            receipts[row.payer, row.payee, row.currency, row.day].append(row)
+    back = defaultdict(list)
+    for payer in rows:
+        if payer.paying:
+            most = max(SHORT_AMOUNT, payer.amount * SHORT_SHARE)
+            near[payer] = [payee for days in (-1, 0, 1) for payee in receipts.get((payer.payer, payer.payee, payer.currency, payer.day + timedelta(days=days)), ())
+                           if 0 < payer.amount - payee.amount <= most and _follows(payer, payee, 1)]
+            for payee in near[payer]:
+                back[payee].append(payer)
+    for payer, payees in near.items():
+        if len(payees) == 1 and len(back[payees[0]]) == 1:
+            leads.add(payer, payees[0], "short", _plain(payer.amount - payees[0].amount))
+
+
 def _parts(payers, payees, leads):
     marked = [defaultdict(list), defaultdict(list)]
     accounts = set().union(*(row.ends for row in (*payers, *payees)))
@@ -409,6 +436,7 @@ def leads(case_id, classes, closed):
             found.add(payer, payee, "order", token)
     if bare:
         _remark_leads(bare, _holders(case_id, classes.one_book), found)
+    _short_leads(named, found)
     return found.links
 
 
@@ -507,7 +535,7 @@ def answered(case_id, classes, parts):
         group.update(verdict="same", score=100)
         group["facts"]["lead"] = {**{key: lead[key] for key in ("kind", "figure") if key in lead}, "payer": _sums(payers), "payee": _sums(payees)}
         groups.append(group)
-        covered |= {(row["id"], group["key"], side, lead["kind"] in ("fee", "exchange"), lead["kind"] != "payroll")
+        covered |= {(row["id"], group["key"], side, lead["kind"] in ONE_TO_ONE, lead["kind"] != "payroll")
                     for side, members in (("payer", payers), ("payee", payees)) for row in members}
     return groups, covered
 

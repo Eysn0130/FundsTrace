@@ -49,6 +49,7 @@ def profile(client, case, own):
 
 @pytest.mark.parametrize("form, before, after, payer_alone", [
     ("fee in its own column", (2, "2005.00"), (1, "1005.00"), "1005.00"),
+    ("short, three hours later", (2, "12858.66"), (1, "6431.83"), "6431.83"),
     ("parts that add up", (3, "4326.46"), (2, "2163.23"), "2163.23"),
     ("one part of two is held", (2, "2884.30"), (2, "2163.23"), "2163.23"),
     ("paid in parts, received as one", (3, "4326.46"), (1, "2163.23"), "2163.23"),
@@ -160,7 +161,7 @@ def test_the_answer_travels_in_a_package(client, make_case):
     assert figures[0] == figures[1]
 
 
-@pytest.mark.parametrize("form", ["fee in its own column", "payroll, one receipt of three", "payroll, every receipt held"])
+@pytest.mark.parametrize("form", ["fee in its own column", "short, three hours later", "payroll, one receipt of three", "payroll, every receipt held"])
 def test_the_canvas_draws_the_rest_on_the_payer(client, make_case, form):
     case, [question] = questions(client, make_case, *ASKED[form][1])
     assert answer(client, case, question, "same").status_code == 200
@@ -181,6 +182,8 @@ def test_the_canvas_draws_the_rest_on_the_payer(client, make_case, form):
     # A fee is a line on the payer's own account; the rest of a payroll still goes where its row says.
     [rest] = [*edges.values()] or nodes[PAYER]["terminal_subtotals"]
     assert D(rest["total"]) == paid_out - receipt
+    # What no row calls a fee is not named one.
+    assert rest.get("label") == {"fee in its own column": "费用", "short, three hours later": "无对手方支出"}.get(form)
     assert edge["cnt"] + rest["cnt"] == graph["transaction_count"] == nodes[PAYER]["out_cnt"]
     frame = client.post("/api/graph/view", json={"case_id": case, "canvas_id": 0, "start": None, "end": None}).raise_for_status().json()
     assert frame["funds"] == graph["funds"]
