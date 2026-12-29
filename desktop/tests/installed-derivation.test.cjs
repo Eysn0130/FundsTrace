@@ -21,6 +21,12 @@ test('the books state every transfer twice, keep their balances and are partly e
     assert.equal(cents(book[i][7]) - cents(book[i - 1][7]), cents(book[i][6]) * (book[i][5] === '贷' ? 1n : -1n));
   }
   assert.equal(books.flat().length, made.events + made.inside);
+  // A balance below zero is written like any other, one with less than a unit too.
+  assert.ok(made.files.flatMap(rows).every(row => /^-?\d+\.\d\d$/.test(row[7])));
+  assert.ok(books.flat().filter(row => row[7].startsWith('-')).length > made.rows / 10);
+  assert.equal(made.transfers.length, made.inside);
+  const posted = new Map(books.flat().map(row => [row[8], row]));
+  assert.ok(made.transfers.every(([out, into]) => posted.get(out)[3] === posted.get(into)[1] && posted.get(out)[6] === posted.get(into)[6]));
   const own = books.flat().filter(row => row[3].startsWith('62300000000001'));
   assert.equal(own.length, 2 * made.inside);
   assert.ok(own.every(row => row[1] !== row[3] && row[10] === '本人转账'));
@@ -58,7 +64,8 @@ test('the verdict names each broken promise', async () => {
     reads: { figures: { answers: 2, first: 3, longest: 29, failed: 0, caseWaits: 0, waiting: null }, records: { answers: 3, first: 0, longest: 0, failed: 0, caseWaits: 3, waiting: null } },
     rest: { records: { answers: 1, failed: 0, caseWaits: 0 } }, writes: [{ name: '101', during: true, seconds: 1, status: 200, waits: '', stands: true },
       { name: '102', during: true, seconds: 1, status: 409, waits: '{"detail":"后台正在核对本案流水，请稍后再试。"}', repeated: 200, stands: true }], shown: { earlier: 8, before: true, after: true }, compared: 300,
-    fresh: { figures: { seconds: 4, failed: 0 }, filtered: { seconds: 320, failed: 0 } } };
+    fresh: { figures: { seconds: 4, failed: 0 }, filtered: { seconds: 320, failed: 0 } },
+    counted: { events: 3, shown: 5, missing: 0, twice: 2, open: 2, unasked: 0, asked: 0 } };
   assert.deepEqual(verdictOf(good), []);
   for (const [change, code] of [
     [{ job: { stage: 'done', ok: 4 } }, 'import'],
@@ -69,6 +76,8 @@ test('the verdict names each broken promise', async () => {
     [{ after: { a: 'earlier' } }, 'not_derived'],
     [{ tables: ['mirror_pairs'] }, 'tables_differ:mirror_pairs'],
     [{ figures: { flows: 4 } }, 'figures_differ'],
+    ...[[{ missing: 1 }, 'payments_missing'], [{ open: 1, unasked: 1 }, 'counted_twice_unasked'], [{ asked: 1 }, 'counted_twice_unasked'],
+      [{ events: 4 }, 'payments_not_counted'], [{ shown: 6 }, 'payments_not_counted']].map(([change, code]) => [{ counted: { ...good.counted, ...change } }, code]),
     [{ line: { samples: 0, samplesWithServers: 0 } }, 'not_measured'],
     [{ line: { samples: 9, samplesWithServers: 1 } }, 'models_during_derivation'],
     [{ reason: 'memory' }, 'derivation_memory'],

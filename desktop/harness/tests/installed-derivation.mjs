@@ -10,14 +10,15 @@ import zlib from 'node:zlib';
 
 // Books of one person's accounts:
 // every fifth event is a transfer between two of them, which both books state; every third book is exported a second
-// time under its card number. Returns the files, and the events, each of which is one payment.
+// time under its card number. Half of the accounts end far below zero. Returns the files, the events, each of which is
+// one payment, and the numbers of the two postings of each transfer between own accounts.
 export function booksOf(rows, books) {
   const two = value => String(value).padStart(2, '0'), account = book => '62300000000001' + two(book), card = book => '62220000111100' + two(book);
   const head = '交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,币种,摘要';
   const again = '交易时间,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,币种';
   const lines = Array.from({ length: books }, () => [head]), copies = Array.from({ length: books }, () => [again]);
-  const balance = Array.from({ length: books }, () => 5000000000n), start = Date.UTC(2024, 0, 2, 8, 0, 0);
-  const cents = value => value / 100n + '.' + two(Number(value % 100n));
+  const balance = Array.from({ length: books }, () => BigInt(rows) * 8000n), start = Date.UTC(2024, 0, 2, 8, 0, 0);
+  const cents = value => value < 0n ? '-' + cents(-value) : value / 100n + '.' + two(Number(value % 100n)), transfers = [];
   let stated = 0, events = 0, inside = 0;
   const post = (book, at, other, name, out, amount) => {
     balance[book] += out ? -amount : amount;
@@ -26,14 +27,14 @@ export function booksOf(rows, books) {
     lines[book].push([time, account(book), '合成甲', facts, inside && other.startsWith('623000000000') ? '本人转账' : '合成往来'].join(','));
     stated++;
     if (book % 3 === 0) { copies[book].push([time, card(book), '合成甲', facts].join(',')); stated++; }
+    return serial;
   };
   while (stated < rows) {
     const i = events++, book = i % books, at = start + i * 37000, amount = BigInt(1000 + (i * 7919) % 900001);
     if (i % 5 === 0) {
       const other = (book + 1 + (i / 5) % (books - 1)) % books;
       inside++;
-      post(book, at, account(other), '合成甲', true, amount);
-      post(other, at + 2000, account(book), '合成甲', false, amount);
+      transfers.push([post(book, at, account(other), '合成甲', true, amount), post(other, at + 2000, account(book), '合成甲', false, amount)]);
     } else {
       const peer = (i * 31) % 5000;
       post(book, at, '6217000000' + String(peer).padStart(6, '0'), '合成对方' + String(peer).padStart(4, '0'), i % 2 === 0, amount);
@@ -41,7 +42,7 @@ export function booksOf(rows, books) {
   }
   const files = lines.map((text, book) => ({ name: 'SYN-BOOK-' + two(book) + '.csv', text: text.join('\n') + '\n', rows: text.length - 1 }));
   copies.forEach((text, book) => { if (text.length > 1) files.push({ name: 'SYN-CARD-' + two(book) + '.csv', text: text.join('\n') + '\n', rows: text.length - 1 }); });
-  return { files, events, inside, rows: stated };
+  return { files, events, inside, transfers, rows: stated };
 }
 
 export function zipOf(files) {
@@ -160,7 +161,7 @@ export const differing = (one, other) => [...new Set([...Object.keys(one), ...Ob
   .filter(table => JSON.stringify(one[table]) !== JSON.stringify(other[table]));
 
 // What is wrong, as codes; empty when the case came through the update as it has to.
-export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason, rest, writes, shown, fresh, compared }) {
+export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason, rest, writes, shown, fresh, compared, counted }) {
   const wrong = [];
   if (job.stage !== 'done' || job.ok !== rows) wrong.push('import');
   if (!waited) wrong.push('the_case_did_not_wait');
@@ -170,6 +171,10 @@ export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, 
   if (differing(marks, after).length) wrong.push('not_derived');
   if (tables.length) wrong.push('tables_differ:' + tables.join('+'));
   if (JSON.stringify(before) !== JSON.stringify(figures)) wrong.push('figures_differ');
+  // Each payment stands once. One that no rule proves stands twice, and then as an open question; no other does.
+  if (counted.missing) wrong.push('payments_missing');
+  if (counted.twice !== counted.open || counted.unasked || counted.asked) wrong.push('counted_twice_unasked');
+  if (counted.shown !== before.flows || counted.shown !== counted.events + counted.twice) wrong.push('payments_not_counted');
   if (!line.samples) wrong.push('not_measured');
   if (line.samplesWithServers) wrong.push('models_during_derivation');
   if (reason) wrong.push('derivation_' + reason);
@@ -206,7 +211,7 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
   const say = (name, value) => console.log('FTQA old case', name, JSON.stringify(value));
   const measured = (name, from, to = Date.now()) => { const line = summaryOf(samples(), { name, from, to }); say('measured', line); lines.push(line); return line; };
   const database = path.join(process.env.APPDATA, 'FundsTrace', 'data-v2', 'fund.duckdb');
-  const tool = async task => JSON.parse((await promisify(execFile)(python, [fileURLToPath(new URL('installed-derivation-case.py', import.meta.url)), task, database, '1'],
+  const tool = async (task, ...more) => JSON.parse((await promisify(execFile)(python, [fileURLToPath(new URL('installed-derivation-case.py', import.meta.url)), task, database, '1', ...more],
     { windowsHide: true, maxBuffer: 2 ** 24 })).stdout);
   // Long requests run in the page and are asked for: one evaluation may take 30 seconds only.
   const inPage = async (code, limit) => {
@@ -243,6 +248,8 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     await fs.writeFile(file, zipOf(made.files), { flag: 'wx' });
     say('made', { rows: made.rows, large: made.rows >= LARGE, events: made.events, inside: made.inside, files: made.files.map(({ name, rows }) => [name, rows]), bytes: (await fs.stat(file)).size });
     made.files.length = 0;
+    const truth = path.join(process.env.RUNNER_TEMP, 'SYN-TRANSFERS.json');
+    await fs.writeFile(truth, JSON.stringify(made.transfers), { flag: 'wx' });
     phase('old case: read');
     let from = Date.now();
     await hold(file);
@@ -278,12 +285,23 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
       canvases: '/api/canvases?case_id=1', filtered: CASE + '/flows?page_size=50&account=6230000000000101',
       account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
     const asking = (pause, often) => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause},${often});true`);
+    // The books may still be compared after the opening. That is no rest yet: how long it lasts is said, not judged.
+    const calm = Date.now();
+    let calls = 0;
+    await until(async () => { const [status, waits] = await inPage(`const r=await fetch('${urls.records}');return [r.status,r.headers.get('X-FundsTrace-Case')==='waits']`, 600000);
+      if (!waits) { if (status !== 200) throw Error('records at rest'); return true; } calls++; await delay(5000); return false; }, 3600000);
+    say('before it rested', { refused: calls, seconds: Math.round((Date.now() - calm) / 1000) });
+    await resting(3600000);
     await asking(600000, 600000);
     await until(async () => Object.values(await readsNow(false)).every(read => read.answers), 3600000);
     const rest = await readsNow(true);
     say('reads at rest', rest);
     say('figures', before);
-    const total = url => inPage(`return (await (await fetch('${url}')).json()).cnt`, 1800000);
+    const total = async url => {
+      const [status, waits, count] = await inPage(`const r=await fetch('${url}'),j=await r.json();return [r.status,r.headers.get('X-FundsTrace-Case')==='waits',j.cnt??null]`, 1800000);
+      if (!count) say('total', { status, waits, count });
+      return count;
+    };
     const totals = { transactions: await total(urls.transactions), filtered: await total(urls.filtered) };
     if (!totals.transactions || !totals.filtered) throw Error('no total');
     say('totals', totals);
@@ -291,6 +309,8 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const marks = await tool('marks'), tables = await tool('digest');
     if (marks['same_side_state.numbers_version'] === '') throw Error('the number cells were not looked for');
     say('marks', marks);
+    const counted = await tool('count', truth);
+    say('payments counted', counted);
 
     phase('old case: open it as an earlier version left it, and close it in the middle');
     say('marks', await tool('age'));
@@ -371,9 +391,12 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     say('figures', after);
     await close('at the end');
     const wrong = verdictOf({ job, rows: made.rows, waited: waited && again, cutWaiting, cutMarks, cutTables,
-      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason, rest, writes, shown, fresh, compared });
+      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason, rest, writes, shown, fresh, compared, counted: { ...counted, events: made.events } });
     console.log('FTQA old case verdict', wrong.length ? wrong.join(',') : 'passed');
     if (wrong.length) throw Error('old case');
+  } catch (failure) {
+    say('stopped', String(failure?.message).slice(0, 200));
+    throw failure;
   } finally {
     watch.kill();
   }

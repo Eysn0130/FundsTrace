@@ -1,6 +1,7 @@
 """The stored case of a closed synthetic profile: make its version marks old, and state what its tables hold.
 
     python installed-derivation-case.py age|marks|digest <fund.duckdb> <case id>
+    python installed-derivation-case.py count <fund.duckdb> <case id> <transfers.json>
 
 Only for the disposable profile of installed-derivation.mjs, with the DuckDB version of the application.
 """
@@ -53,7 +54,36 @@ def digest(connection, case_id):
     return found
 
 
+def count(connection, case_id, transfers):
+    """Every payment against the rows that stand for it. ``transfers``: the numbers of the two postings of each transfer
+    between own accounts; any other number is a payment of its own, whether or not its book was exported twice.
+
+    shown: the rows counted. missing: payments without one. twice: rows beyond the one of their payment. open: those of them
+    whose payment is asked about, all its rows in one question. unasked: payments counted twice without that. asked:
+    payments counted once and still asked about."""
+    payment = {number: pair[0] for pair in transfers for number in pair}
+    folded = {flow for flow, in connection.execute(
+        "select flow_id from fact_fold_members where case_id=? and kept_id<>flow_id", [case_id]).fetchall()}
+    asked = {}
+    for table in ("mirror_group_members", "same_side_group_members"):
+        for flow, group in connection.execute(f"select flow_id,group_key from {table} where case_id=?", [case_id]).fetchall():
+            asked.setdefault(flow, set()).add((table, group))
+    kept, every = {}, set()
+    for flow, number in connection.execute("select id,trade_no from flows where case_id=?", [case_id]).fetchall():
+        every.add(payment.get(number, number))
+        if flow not in folded:
+            kept.setdefault(payment.get(number, number), []).append(flow)
+    twice = {one: flows for one, flows in kept.items() if len(flows) > 1}
+    together = {one for one, flows in twice.items() if set.intersection(*(asked.get(flow, set()) for flow in flows))}
+    return {"payments": len(every), "shown": sum(map(len, kept.values())), "missing": len(every - set(kept)),
+            "twice": sum(len(flows) - 1 for flows in twice.values()), "open": sum(len(twice[one]) - 1 for one in together),
+            "unasked": len(set(twice) - together), "asked": sum(len(flows) == 1 and flows[0] in asked for flows in kept.values()),
+            "below_zero": connection.execute("select count(*) from flows where case_id=? and balance<0", [case_id]).fetchone()[0],
+            "without_balance": connection.execute("select count(*) from flows where case_id=? and balance is null", [case_id]).fetchone()[0]}
+
+
 if __name__ == "__main__":
-    task, path, case_id = sys.argv[1:]
+    task, path, case_id, *more = sys.argv[1:]
     with duckdb.connect(path, read_only=task != "age") as opened:
-        print(json.dumps({"age": age, "marks": marks, "digest": digest}[task](opened, int(case_id))))
+        given = [json.load(open(name, encoding="utf-8")) for name in more]
+        print(json.dumps({"age": age, "marks": marks, "digest": digest, "count": count}[task](opened, int(case_id), *given)))
