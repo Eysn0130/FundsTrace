@@ -7,12 +7,14 @@ import pytest
 from app import paths
 from app.services import official_review_wire as wire
 from app.services import case_database_review
-from app.services.decisions import evidence_number, evidence_pair, evidence_trace, procedures
+from app.services.decisions import evidence_names, evidence_number, evidence_pair, evidence_trace, procedures
 
 
 SKILLS = paths.ROOT / procedures.FOLDER
 # What each procedure may name: its question's tools, rival codes and answer values.
 DOMAINS = {
+    "earlier-payment": {"tools": set(evidence_names.TEXT_TOOLS), "rivals": set(), "answers": set()},
+    "name-meaning": {"tools": set(evidence_names.NAME_TOOLS), "rivals": set(), "answers": set()},
     "import-column": {
         "tools": {"column_profile", "column_cell", "compare_columns", "direction_balance"},
         "rivals": set(),

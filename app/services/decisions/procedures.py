@@ -25,6 +25,9 @@ END = "【调查规程结束】"
 FOLDER = "resources/review-skills"
 # Every procedure the review may deliver, by name: the digest of the whole file.
 REGISTRY = {
+    # Which earlier payment a remark speaks of, and what the other party's name stands for (`evidence_names`).
+    "earlier-payment": "02369c3c6abb9edd550f60b51feff3d9e714c09c1e881314a089f7f4e2eb34f2",
+    "name-meaning": "c26ee10c1f90f670beee2abdfd46767bcbdc150b56837e349280388f5955e487",
     "import-column": "d5e6ef4ce289ce04a13342a194fac7b7ce82a31229e3edcf578dece4f4a42c01",
     # Is a number the case has no book for another number of a book it has (same transaction, tracing).
     "number-link": "384caef0948e9064097624be78ee170610701a4d38e5a3843df822a6f4faf6d7",
