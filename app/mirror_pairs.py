@@ -82,7 +82,8 @@ from .table_import import _ISO_CURRENCIES
 # v37: a line that states no holder, a product, a card beside the account or its bank otherwise parts no two books
 #      (mirror_relations.ledger_claims).
 # v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
-POLICY = "ledger-mirror-pairs-v38"
+# A date-only match can be undone by an unpaired booking of either book.
+POLICY = "ledger-mirror-pairs-v38+62d3-day-1"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2330,7 +2331,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
         balance_conflicts.update(gaps)
-    timed, same_day = [], set()
+    timed, daily = [], []
     for payer, payee in found:
         if payer["id"] in gaps:
             wait("reciprocal_balance_gaps", (payer, payee))
@@ -2349,14 +2350,113 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             classes.retired.update((payer["cls"], payee["cls"]))
             continue
         if is_dated:
-            result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
-            same_day.update((payer["id"], payee["id"]))
+            daily.append((payer, payee))
         else:
             timed.append((payer, payee))
-    for payer, payee in _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day,
-                                     lambda payer, payee: payer["id"] in vouched or _shares(references, payer["id"], payee["id"])):
+
+    def independent(payer, payee):
+        return payer["id"] in vouched or _shares(references, payer["id"], payee["id"])
+
+    blocked = _unexplained_days(case_id, (pair for pair in daily if not independent(*pair)), classes, held, reversals)
+    while True:
+        daily_ids = {r["id"] for pair in daily for r in pair}
+        timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, daily_ids, independent)
+        paired_now = daily_ids | {r["id"] for pair in timed for r in pair}
+        dropped = _day_challenges(daily, by_key, key, paired_now, reversals, blocked, independent)
+        if not dropped:
+            break
+        # Keep every released alternative for the pending groups. It cannot
+        # be taken straight back by a longer, less precise matching window.
+        for pair in daily:
+            if pair[0]["id"] in dropped:
+                wait("lone_nearby", pair)
+                classes.retired.update(r["cls"] for r in pair)
+        daily = [pair for pair in daily if pair[0]["id"] not in dropped]
+    for payer, payee in daily:
+        result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
+    for payer, payee in timed:
         result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
+
+
+def _unexplained_days(case_id, pairs, classes, held, reversals):
+    """Same-direction alternatives on a book that do not identify another book.
+
+    The two-sided candidate index cannot see a blank account or an intermediary
+    outside the case. Read the complete books through the same comparison
+    mapping. Bound the stream by the amounts and sides under consideration.
+    A different known ledger is counterevidence, never an unexplained peer.
+    """
+    slots = defaultdict(lambda: defaultdict(set))
+    for payer, payee in pairs:
+        for paying, leg in ((True, payer), (False, payee)):
+            slot = leg["self_account"], paying, leg["amount"], leg["currency"]
+            slots[slot][_day(leg)].add(payer["id"])
+    if not slots:
+        return set()
+    days = {slot: sorted(items) for slot, items in slots.items()}
+    source, args = mirror_relations.comparison_source(classes.books, case_id)
+    contested = set()
+    # The wanted list can repeat an amount. Each observation is read once.
+    # Project only the identity and clock across the interpreter boundary.
+    with db.raw_rows(f"""with wanted as (
+            select unnest(?::varchar[]) own, unnest(?::boolean[]) paying,
+                   unnest(?::decimal(38,2)[]) amount, unnest(?::varchar[]) currency),
+        known as (select distinct self_account from {db.case_flows(case_id)}
+                  where case_id=? and coalesce(self_account,'')<>'')
+        select f.id,w.own,w.paying,w.amount,w.currency,f.trade_time,f.trade_time_utc
+          from {source} f join wanted w on w.own=f.self_account and w.amount=f.amount and w.currency=f.currency
+            and w.own=if(w.paying,f.payer_account,f.payee_account)
+          where f.case_id=? and not exists (select 1 from known
+                  where self_account=if(w.paying,f.payee_account,f.payer_account))
+            and not exists (select 1 from event_members e where e.case_id=f.case_id
+                            and e.flow_id=f.id and e.status='confirmed')""",
+                     [*map(list, zip(*slots)), case_id, *args, case_id]) as rows:
+        for row in rows:
+            flow = row["id"]
+            if flow in reversals or flow in classes.kept or classes.rep(flow) in held:
+                continue
+            slot = row["own"], row["paying"], row["amount"], row["currency"]
+            dates = days[slot]
+            if row["trade_time_utc"] is None and row["trade_time"] is not None:
+                day = row["trade_time"].date()
+                dates = dates[bisect_left(dates, _shift(day, -PENDING_DAYS)):
+                              bisect_right(dates, _shift(day, PENDING_DAYS))]
+            for day in dates:
+                contested.update(slots[slot][day])
+    return contested
+
+
+def _day_challenges(daily, by_key, key, paired, reversals, blocked, independent):
+    """Release all dependent day pairs, including chains of overlapping windows.
+
+    Every tentative pair has an unqualified date, covering that whole
+    calendar day. A leftover row therefore reaches every such pair up to
+    PENDING_DAYS away in either direction. A released pair itself leaves
+    two more rows. Consume each day bucket at most once per relation.
+    """
+    days = defaultdict(lambda: defaultdict(list))
+    for payer, payee in daily:
+        if not independent(payer, payee):
+            days[key(payer)][_day(payer)].append((payer, payee))
+    dropped = set()
+    for relation, dates in days.items():
+        frontier = [day for day, pairs in dates.items() if any(a["id"] in blocked for a, _ in pairs)]
+        for row in by_key[relation]:
+            if row["id"] in paired or row["id"] in reversals:
+                continue
+            if row["basis"] != "unqualified":
+                frontier.extend(dates)
+                break
+            frontier.append(_day(row))
+        while frontier and dates:
+            here = frontier.pop()
+            for n in range(-PENDING_DAYS.days, PENDING_DAYS.days + 1):
+                day = _shift(here, DAY * n)
+                if removed := dates.pop(day, None):
+                    dropped.update(a["id"] for a, _ in removed)
+                    frontier.append(day)
+    return dropped
 
 
 LONE_REACH = timedelta(minutes=10)
