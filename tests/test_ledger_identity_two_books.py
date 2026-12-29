@@ -96,7 +96,7 @@ CASES = {
     "one row in twenty blank on one side": (_shares(60, range(0, 60, 20)), 63, 3, False),
     "one in six": (_shares(60, range(0, 60, 6)), 70, 10, False),
     "one in six of a longer book": (_shares(120, range(0, 120, 6)), 140, 20, False),
-    "half": (_shares(60, range(0, 60, 2)), 90, 30, False),
+    "half": (_shares(60, range(0, 60, 2)), 120, 60, False),
     "nearly all": (_shares(60, range(57)), 120, 60, False),
     "one in six without the number alone": (lambda: [_table(_book(), _write(_book(), range(0, 60, 6), ""))], 70, 10, False),
     "one in six, and a row of its own each": (lambda: [_table(
