@@ -1,0 +1,19 @@
+{
+  "attempt": 1,
+  "checks": [
+    "unchanged_receipt",
+    "unchanged_monetary_records",
+    "same_attempt",
+    "cold_readback",
+    "repeat_cold",
+    "stale_withdraw",
+    "withdraw",
+    "cold_empty",
+    "original_preserved"
+  ],
+  "initial": "importing_with_committed_receipt",
+  "original_db": "19bd2f6d10836ec6380285f1853ecab7599028d4aae7df7f3b93c7eab6bd7b35",
+  "original_wal": "9354fe127c7fb42e250c60c29dafa0dfec71303c6c09bb9e49e3d0f927d27325",
+  "rows": 5,
+  "source": "108007fe9c02f441a79eb001c5a82975649ec344fb42c3d87d56f104a8581aa0"
+}
