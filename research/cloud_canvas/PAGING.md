@@ -143,3 +143,27 @@ python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --rounds 20 -
 | 600 | 20 | 2 → 0 | 2 → 0 | 46.5 / 85.2 / 87.5 | 35.5 | 53.0 |
 
 Both trials alternated Enter and pointer activation and reversed every move. They kept the camera, G6 checks, pixels, label text, focus and exact control identities. The moved legend measured 14 px and the smallest navigation or resize target measured 26 px. Each formerly blocked center at 600 accepted a direct click on the unchanged drawing. Enter opened exactly the requested relationship. Both single observations and all nine cells of each original matched. Resizing by 20 px using the arrow keys, cancelling a 32 px drag, zooming and returning to 100%, expanding the minimap, narrowing the window, hiding the caption and a remove/add sequence passed. The 18 clipped labels and the 501 converging strokes are still present. The user still needs other cameras or the chooser to inspect these. These trials do not establish coverage at other positions or in the desktop shell.
+
+## Complete visits and overlapping requests
+
+```bash
+python -B "$R/test_ledger_paths.py"
+python -B "$R/ledger_paths.py" "$RUN/page-7999" "$RUN/page-8000" "$RUN/page-8001" --strict
+```
+
+This extra report reuses the strict profile reader. It requires natural order, the two reversed blocks of ten walks per arm, the 501-entry input and every page with request categories. `--pilot` also admits smaller and ordered complete route-timed runs. It checks visits, ID counts, page coverage, service counts, original article reads and frame thresholds. The four pick-through-open summaries in each walk never count as additional inputs or frames.
+
+Pair by block, view and walk number. The difference is Rust minus full JS. Earlier counts strictly negative differences. Each block column uses the median of its own differences. The pick+close interval covers the entire visit from the first trusted pointer input to the settled close, including every page, the two articles on the unknown account, and driver and checking time between inputs. The camera was already positioned. Individual inputs use the previously defined browser windows. Later collects all post-opening page actions including mode switches. Interior and last include only next-page actions. At 501 each last page has one entry.
+
+Covered is the length of the union of the completed foreground request intervals within one trusted input window. Account and MainOrProfile use subsets of those same intervals. Outside is the time in that window outside the union. AfterLast includes only time after the final foreground response. These measurements include client scheduling and overlap. They cannot isolate server CPU, database work, rendering or screen scanout. All reported p95 values are calculated separately. Do not add or subtract percentiles.
+
+The single ordered controls have the following **individual** mixed openings. Both sides issued 14 completed foreground requests and received 772251 encoded body bytes in the opening window, including the 11 exact-account pages. The mixed visit includes 22 page views. Times are in ms.
+
+| Accounts | Arm | Pick through close | Open | Covered | Exact account | Main or profile | Outside | After last |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | Full JS | 55407.3 | 21021.6 | 20801.0 | 16444.4 | 3684.0 | 220.6 | 56.5 |
+| 7999 | Rust | 47582.7 | 18221.5 | 17923.7 | 13986.5 | 3248.8 | 297.8 | 95.7 |
+| 8000 | Full JS | 38433.8 | 11388.5 | 11183.6 | 7734.1 | 2698.1 | 204.9 | 61.4 |
+| 8000 | Rust | 35206.0 | 11590.1 | 11369.5 | 8121.9 | 2594.9 | 220.6 | 53.3 |
+
+Both ordered controls passed strict comparison with `--pilot`. Without that flag the single ordered block at 8000 was rejected. The three-walk ordered pilot at 80 reproduced 18 differences in each arm against the first walk, zero when comparing the last walk against the second, and zero between arms. Strict comparison still exited 1. These results reuse the earlier sessions and do not increase sample sizes.
