@@ -476,11 +476,13 @@ def test_database_messages_alone_never_authorize_a_mixed_hand_in(books, path):
         steps.append(calls("case_db_query", {"sql": "SELECT flow_no FROM ledger_rows"}, "query"))
     if path == "summary":
         steps.append(calls("case_db_summary", {"sql": "SELECT flow_no FROM ledger_rows", "by": "currency"}, "sum"))
-    reply, provider, seen = _review([*steps, _mixed_turn(), gate.says(GOOD)], (*tools.values(), _submit()),
+    reply, provider, seen = _review([*steps, _mixed_turn(), gate.says(GOOD), gate.says(GOOD)], (*tools.values(), _submit()),
                                     answer_schema=investigate.submission_schema(SUBMISSION))
     assert provider.last_review_tool_progress == (len(steps), len(steps))
     assert reply is None and provider.official_review_receipt is None
-    assert len(seen) == len(steps) + 1 and provider.last_review_stage == "native_stream_rejected"
+    # Given back once with the request to read an original first; without a reading nothing that follows is taken.
+    assert seen[len(steps) + 1]["messages"][-1]["content"] == investigate.HANDED_BACK["read_first"]
+    assert len(seen) <= len(steps) + 3 and provider.last_review_stage in ("native_stream_rejected", "verdict_invalid")
 
 
 @pytest.mark.parametrize("business", ["", "2026-01-01 12:34:00", "2026-01-01 12:34:17"])
