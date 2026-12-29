@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only the dedicated cloud checkout on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `c3512fde6ec57ec1e8527058cbb6711f88a3507b`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `96f2e1f86b651962d95be67d2535bc74bee8a230`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld dispositions do not imply confirmed negatives. Phase One CSV could not encode t08, t15 and 16 generated manifest conflicts. Exercise all 18 using their separate manifests. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -25,4 +25,4 @@ FT25-INTEROP-2 · [Semantic and runtime handoff](know_v1/DSH_REPLAY.md). Preserv
 
 **Active jobs** Original issuer retirement, trace cold checks, offline verifier and the new 24-position transfer study are active. Recover exact local handles from private scratch. Never resume in a second checkout.
 
-**Next** Run native business controls as capacity clears. Complete both original fourth application opens, verify the full 127-position report and run the original blind observation. Retain publication barriers and finish the other two studies. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.
+**Next** Finish issuer and route fourth reads, record only complete safe receipts, then assemble the 127 original positions. Run the enrolled business controls, original blind diagnostics and final transfer stages. Keep the synthetic scoring barriers and public handoff checks. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.

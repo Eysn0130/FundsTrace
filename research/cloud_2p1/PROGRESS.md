@@ -758,3 +758,11 @@ Verified c3512fde6ec57ec1e8527058cbb6711f88a3507b. The locked six-case enrollmen
 Ran application_paths three times including one --record. Receipt 01a091a3a52ce8ed89617ae8e658fd4e79408b5e25d4b8e73555e741f613ddb6. Verified 70 named call sites plus runtime denial of model-write authority. Reparsed three original public single and six paired first responses. Direction showed three of ten rows. The issuer material included two rivals and the window included three targets. First responses contain a choice, confidence and probabilities with no separate model-authored original citation. Independent physical proof stays mandatory. No inference rerun, no shared edits.
 
 Next keep the original offline verifier and campaigns active to fourth-open readback. Run the locked business arm on disposable cases, then the registered and original blind diagnostics when import and inference can be isolated. Verify remote commitments before any later scoring.
+
+### Reversible tracing publication · 19:18 UTC
+
+Verified 96f2e1f86b651962d95be67d2535bc74bee8a230. See CENSUS.md. Ran application_census --coordinates twice. The first test checked 107 debit coordinates and 368 invalid requests. Extended accounting to explicitly check the remaining unencodable window was withheld and also refused a debit. All 47 windows retained. Labels remain local. The complete original route receipt must round-trip byte for byte before any combined claim.
+
+Rechecked two existing stores with application_census --store and the original fourth-open verifier. The 36-position import receipt matched f70cf0bdea22b8c0832bc43a8316d3161ea0a4cf14977ebdb86531c91bd10301. Fourteen supported and completed, 22 withheld. The earlier 44-position payment campaign matched 32d64c8a87ad08a17e0a8219a2dae3c47c5f23166a756c31fd7d6acff9d74242. Eighteen completed, 26 withheld. No incorrect adoptions or missed supported cases. Await final-code payment and tracing closures. All 24 transfer applications entered the cold stage. The six locked controls are enrolled. Continue application work as earlier load clears.
+
+Public runtime report 27a590176b61fb890c1c2e7b51bfdc37aff0c823 records a different mixed workload window cutoff and an issuer stream refusal. Keep both separate from the pinned and reference joins. Zero new acceptance or model-write claims.
