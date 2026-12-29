@@ -44,7 +44,9 @@ from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
-from .account_keys import full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key
+from .account_keys import (
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
+)
 from . import same_ledger_repeat
 
 
@@ -3718,19 +3720,26 @@ IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFI
 _UNSORTED_RANK = 10 ** 9
 
 
+_TELLS_A_PAYMENT = re.compile("对方|对手|对端|借贷|收付|收支|进出|标志|标识|方向")
+
+
 def _main_account_place(names, own, times, region_rows):
     """How 主账号 beside other own account columns is read: "fill" where they lead and it is their number wherever both
     are written, "asked" where they lead and it differs, so that a row it fills is marked, None where they are no full numbers of their own (001) or one of
     them stands beside two main accounts: then the main account is what tells the customers apart."""
     main, beside, differs = names.index("主账号"), defaultdict(set), False
     rows, first = region_rows[:2] if region_rows is not None else ((), 0)
+    moves = [index for index, name in enumerate(names) if index != main and index not in own and _TELLS_A_PAYMENT.search(name)]
     for row in rows[first:]:
-        # Only a payment says how its accounts are numbered: no total, and no cell that states nothing (-, 无).
-        if not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times):
+        # Only a payment says how its accounts are numbered: it has a day and, where the table has a column for them, a
+        # direction or another party. A total has neither (合计, 共2笔), and a cell that states nothing (-, 无) names none.
+        if (not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times)
+                or moves and not any(_states_someone(_text(row[index])) for index in moves)
+                or any(table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text) for text in map(_text, row) if text)):
             continue
         whole = _full_number(_text(row[main])) if _states_someone(_text(row[main])) else ""
-        # A total line, whatever it says, writes no main account; a payment that does tells whether 001 is a number of its own.
-        for number in {_full_number(text) for index in own if _text(row[main]) and _states_someone(text := _text(row[index]))}:
+        # A payment that writes a main account tells whether 001 is a number of its own.
+        for number in {_full_number(text) for index in own if any(map(str.isdigit, whole)) and _states_someone(text := _text(row[index]))}:
             if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
                 return None
             if whole:
@@ -3908,11 +3917,14 @@ _PROVED_OTHER = re.compile(
 # payment or the posting itself (支出费用, 交易额度, 支出数量), and 费用 alone says of no payment that it is something else.
 _PROVED_OTHER_SUM = re.compile(
     r"(?:(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|(?:授信|信用|可用|剩余|透支|临时|固定|审批|核定|合同)(?:总)?额度|(?:账户|账面|当前|日终|期末)现额|"
-    r"积分|份额|单价|净值|积数|累计(?:金额|数额?|额)?|"
-    r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信)费(?:用|金额)?|税[额金费款]?)$"
+    r"积分|份额|单价|净值|积数|"
+    r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信|转账|汇款?|取现|提现|跨行)费(?:用|金额)?|税[额金费款]?)$"
     r"|(?<![a-z])(?:fee|tax|limit)$")
 _NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取缴付还]|赎回|到款|收款|实收|应收|借方?|贷方?|交易|发生|[入出进到]账|消费|充值|本[笔次]|退|返还|减免|"
                               r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense|refund|receive|return)")
+# A running total says nothing beside itself (日累计); 利息累计 and 代发累计额 may be what was paid. 本次数 is this time's sum.
+_A_TOTAL = re.compile(r"(?:截[至止]?|至今|[当本每]?[日周月季年期]度?|历史|全部)*累计(?:金额|数额?|额)?")
+_THIS_TIME = re.compile(r"本[次期笔]数额?")
 # A serial's heading says nothing else; 贷方流水 may be what a side received.
 _A_SERIAL = re.compile(r"(?:交易|业务|柜员|核心|系统|银行|平台|主机|前置|会计|记账|账务|操作|原|全局|渠道)*(?:流水|日志|传票|凭证|票据|支票)")
 # Where and with what device somebody logged in; the heading may go on in any words.
@@ -3923,7 +3935,17 @@ _SUM_WITHIN = re.compile(r"(?<![\da-zA-Z.])\d[\d,]*\.\d{2}(?![\d.])")
 _A_FIGURE = re.compile(
     r"[(]?[-+]?(?:[a-z]{0,3}[¥￥$€£]|[a-z]{3}|人民币|美元|港币|欧元)?:?[-+]?(\d[\d,]*)?(\.\d+)?[-+]?"
     r"([百千万亿]*(?:元|圆|整|块|美元|港币|欧元|rmb|cny|usd)*)[)]?(?:cr|dr|[dc借贷])?")
-_SAYS_MONEY = re.compile(r"[\d零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟](?:元(?![旦月])|圆|块|角)|金额|款|收入|支出|转[入出]|[入出到]账|存入|支取|人民币|rmb|cny|usd|hkd|eur")
+_CURRENCY_NAMES = (r"人民币|新?台币|[港澳加新日马纽]币|澳门[币元]|[美日港欧澳加新韩][元圆]|美金|欧|英镑|[泰]?铢|瑞郎|法郎|卢布|卢比|比索|越南盾|林吉特|yuan|"
+                   + "|".join(sorted(code.lower() for code in _CURRENCY_CODES)))
+_PAID = (r"金额|款项?|收入|支出|转[入出账]|[入出到进]账|存[入款]|支取|支付|消费|充值|提现|取现|汇[款入出]|退[款回]|还款|缴[费款]|扣[款费]|合计|共计?|总计|小计|"
+         r"工资|奖金|[付收支存取扣退还汇转入出进缴借贷]|(?<![a-z])(?:out|in|paid|pay|debit|credit)(?![a-z])")
+_FIGURE = r"\d[\d,]*(?:\.\d+)?"
+_SAYS_MONEY = re.compile(
+    rf"(?:{_CURRENCY_NAMES}|(?<![a-z])(?:rm|rp|rs|kr|fr|us|hk|nt)|{_PAID})[:=为计]?[-+]?{_FIGURE}(?![\d.])"
+    rf"|{_FIGURE}[百千万亿]*(?:{_CURRENCY_NAMES}|元(?![旦月店])|圆|块|角(?!区)|{_PAID}|[a-z]{{3}}$)")
+_WORD_FIGURES = "零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿"
+# A number of ten or more in words, alone or after a word for a payment (四十, 支出肆拾); any before 元.
+_WORDED_SUM = re.compile(rf"(?:{_PAID}|{_CURRENCY_NAMES})?(?=.*[十拾百佰千仟万亿])[{_WORD_FIGURES}]{{2,}}|[^\d]*[{_WORD_FIGURES}](?:元(?![旦月店])|圆|块|角(?!区)).*")
 _WRITTEN_SUM = re.compile(r"(?:人民币)?[零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿]+[元圆][零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖角分整正]*")
 
 
@@ -3934,8 +3956,12 @@ def _names_no_money(heading):
     words = re.sub(r"(?<=.)[(\[【][^()\[\]【】]*[)\]】]$", "", words)
     name = _norm(words)
     if (_PROVED_OTHER_SUM.search(words) or not name.isascii() and _PROVED_OTHER_SUM.search(name)) and not _NAMES_A_PAYMENT.search(
-            re.sub("(?:交易|转账|汇款|取现|提现|跨行|代扣)(?=手续费|税)|电汇(?=费)|汇划(?=费)|交易(?=限额)|存期", "", name)):
+            re.sub("(?:交易|转账|汇款|取现|提现|跨行|代扣|支付|消费|还款)(?=手续费|税|限额)|(?:转账|汇款|取现|提现|跨行|电?汇|汇划)(?=费)|存期", "", name)):
         return True
+    if _A_TOTAL.fullmatch(name):
+        return True
+    if _THIS_TIME.fullmatch(name):
+        return False
     if in_money and not re.search(r"余额\d?$|结余$|结存$", name):
         return False  # A unit of money measures no serial, count or place.
     return bool(_A_SERIAL.fullmatch(name) or _PROVED_OTHER.search(words) or _PROVED_OTHER.search(name)
@@ -3949,9 +3975,10 @@ def _writes_a_sum(text):
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
     if _WRITTEN_SUM.fullmatch(text):
         return True
-    # A figure beside a sign of currency, a unit of money or a word for a payment is a sum, whether or not it can be read.
-    if len(text) <= 24 and any(char.isnumeric() and unicodedata.numeric(char) for char in text) and (
-            any(unicodedata.category(char) == "Sc" for char in text) or _SAYS_MONEY.search(text)):
+    # A figure beside a sign of currency, a unit of money or a word for a payment is a sum, whether or not it can be read;
+    # 二维码收款 and 第三方收款 write none.
+    if len(text) <= 24 and (_WORDED_SUM.fullmatch(text) or re.fullmatch(r"[dcj]:?[-+]?(?=.*[1-9])\d[\d,]*\.\d+", text) or any(re.search("[1-9]", found[0]) for found in _SAYS_MONEY.finditer(text))
+                            or re.search("[1-9]", text) and any(unicodedata.category(char) == "Sc" for char in text)):
         return True
     if not (found := _A_FIGURE.fullmatch(text)):
         # Longer texts are remarks.
@@ -10508,6 +10535,15 @@ def _short_day(text):
     return False
 
 
+def _spells_day(text, posted):
+    """Whether bare figures write a posting day or one of the three days before it: 1109, 091124, 241109, 11092322."""
+    if not re.fullmatch(r"\d{4}|\d{6}|\d{8}", text):
+        return False
+    days = [posted - dt.timedelta(days=back) for back in range(4)]
+    return any(text in (f"{day:%m%d}", f"{day:%d%m%y}", f"{day:%y%m%d}") or len(text) == 8 and text[:4] == f"{day:%m%d}" and table_financial.clock(text[4:] + "00")
+               for day in days)
+
+
 def _day_beside_clock(row, candidates):
     """(the posting day, the clock) of a row whose transaction time writes a clock without a day, else (None, "").
 
@@ -10524,8 +10560,8 @@ def _day_beside_clock(row, candidates):
                 continue
             if item.get("time_role") == "transaction":
                 plain = _plain_stamp(text)
-                # 240104 or 45295 may be a day, and so may any figures under a heading that names one (交易日期).
-                if re.fullmatch(r"\d{1,6}(?:\.0+)?", text) and (
+                # 240104 or 45295 may be a day, 45605.974190 a day with its time, and so may any figures under a heading that names one (交易日期).
+                if re.fullmatch(r"[2-7]\d{4}\.\d*[1-9]\d*", text) or re.fullmatch(r"\d{1,6}(?:\.\d+)?", text) and (
                         re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(text.partition(".")[0]) is None and _short_day(text)):
                     return None, ""
                 if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
@@ -10539,6 +10575,8 @@ def _day_beside_clock(row, candidates):
                 return None, ""
     if not clocks or len({day["source_component"] for day in days}) != 1:
         return None, ""
+    if any(_spells_day(text, dt.datetime.fromisoformat(days[0]["source_component"])) for text in clocks):
+        return None, ""  # A day of its own, not a clock: the user says which.
     return days[0], clocks[0]
 
 
@@ -12149,6 +12187,13 @@ def _open_flags(seen, plan):
 
 
 _ANOTHER_FLAG = re.compile("现转|转现|钞汇|汇钞|冲正|冲补|补正|抹账|红蓝|红字|主动|被动|有效|是否|成功|本他行|境内|境外")
+
+
+def _heads_a_table(row, profile):
+    """Whether a row stands over the columns of a table: it names two fields, or one and writes no digit at all."""
+    texts = [_text(cell) for cell in row]
+    named = sum(map(bool, _candidates(texts, profile).values()))
+    return named > 1 or named == 1 and not any(char.isdigit() for text in texts for char in text)
 
 
 def _names_the_direction(heading, profile):
@@ -17067,7 +17112,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
-    pinyin_facts = (table_amount_sign.pinyin_facts((sheet["rows"] for sheet in sheets), lru_cache(maxsize=1024)(lambda heading: _names_the_direction(heading, profile)))
+    pinyin_facts = (table_amount_sign.pinyin_facts((sheet["rows"] for sheet in sheets), lru_cache(maxsize=1024)(lambda heading: _names_the_direction(heading, profile)),
+                                                   lambda row: _heads_a_table(row, profile))
                     if sign_reading and table_structure_reading.both_sides() else frozenset())
     pinyin_file = table_amount_sign.pinyin_company(pinyin_facts | table_amount_sign.PINYIN_ELSEWHERE.get())
     # A time column whose heading has no word for one, or a sum whose heading writes its unit, opens its table only where

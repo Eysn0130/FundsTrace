@@ -285,3 +285,36 @@ def test_every_way_the_reader_takes_a_sum_holds_a_zero_row():
     for heading in ("科目", "行次", "存期", "累计金额", "日累计", "余额2"):
         raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n".encode()
         assert read(raw)["stats"]["reason_counts"] == {"transaction_valid": 1, "zero_amount": 1}, heading
+
+
+_BESIDE = ("日元 港元 英镑 韩元 泰铢 新台币 澳元 加元 新元 瑞郎 卢布 欧 美金 人民币 JPY GBP AUD CAD SGD CHF KRW THB TWD RUB CNH yuan").split()
+_PAYS = "付 收 支 存 取 扣 退 还 汇 转 消费 充值 提现 合计 工资".split()
+
+
+@pytest.mark.parametrize("cell", [*(f"100{word}" for word in _BESIDE), *(f"{word}100" for word in _BESIDE), *(f"{word}40" for word in _PAYS),
+                                  "RM40", "40 out", "40 in", "一百", "壹佰", "四十", "肆拾", "壹仟贰佰", "支出四十", "五元", "40元0角", "D40.00", "贷40"])
+def test_a_whole_sum_beside_a_currency_or_in_words_is_a_sum(cell):
+    from app import table_import
+
+    assert table_import._writes_a_sum(cell)
+
+
+@pytest.mark.parametrize("cell", "二维码收款 第三方收款 一般存款账户 一次性收款 统一付款 万达收款 百货款 三角区 一网通转入 3月款 10元店 一类户 三方 支付0元 0日元 二".split())
+def test_a_word_with_a_numeral_in_it_is_no_sum(cell):
+    from app import table_import
+
+    assert not table_import._writes_a_sum(cell)
+
+
+@pytest.mark.parametrize("heading", "转账费 汇费 取现费 提现费 跨行费 支付手续费 消费手续费 还款手续费 转账限额 累计金额 日累计 本年累计额 透支额度 交易限额 份额 单价 积分".split())
+def test_the_fee_of_a_payment_is_no_payment(heading):
+    from app import table_import
+
+    assert table_import._names_no_money(heading)
+
+
+@pytest.mark.parametrize("heading", "代发累计额 利息累计 用款累计 收入累计金额 本次数 本期数".split())
+def test_a_total_that_names_a_payment_and_this_times_figure_may_be_one(heading):
+    from app import table_import
+
+    assert not table_import._names_no_money(heading)
