@@ -2936,9 +2936,25 @@ def _unresolved_rows(plan):
     return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
+def _one_side_waits(summary):
+    """Whether a table reads money in or money out alone while rows of the file wait for their amount: the other side
+    may stand in a column nobody has read, so the file is not half imported on its own."""
+    if not (summary.get("reason_counts") or {}).get("missing_amount"):
+        return False
+    read = {}
+    for item in summary.get("mapping_evidence") or ():
+        if item.get("field") in ("amount", "income_amt", "expense_amt"):
+            read.setdefault((item.get("member_path"), item.get("header_row")), set()).add(item["field"])
+    return any(fields in ({"income_amt"}, {"expense_amt"}) for fields in read.values())
+
+
 def _words_wait(result):
-    """Whether a file of several tables has direction words only the user can explain: once imported it takes no answer."""
-    documents = (result.get("table_summary") or {}).get("documents") or ()
+    """Whether a file of several tables has direction words only the user can explain (once imported it takes no
+    answer), or one side of its money is still unread."""
+    summary = result.get("table_summary") or {}
+    if _one_side_waits(summary):
+        return True
+    documents = summary.get("documents") or ()
     return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
             and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
                     for value in column["values"]))

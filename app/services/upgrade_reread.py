@@ -347,13 +347,18 @@ from .cases import ServiceError
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
-REREAD_GENERATION = 81
+#  84  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
+#      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
+#      amounts. A zero beside money nobody has read waits. D beside J is 贷 and J 借, and all their rows wait where a
+#      balance says otherwise; formerly D counted as money out. Balances alone no longer make a column the amount where
+#      its heading or its table leaves room for a principal or a total.
+REREAD_GENERATION = 84
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {81: "b1df944b7d2dbddb266f42d289f6e09b"}
+READINGS_PINNED = {84: "52b6c27df831d9544655bcedf47988b3"}
 
 
 def readings_digest():

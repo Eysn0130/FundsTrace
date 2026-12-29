@@ -712,6 +712,23 @@ def paired_letters(values):
     return found == set(LETTERS)
 
 
+# J is 借 in pinyin, and beside it D is 贷 and not debit. No one writes J beside a D for debit.
+PINYIN_LETTERS = {"j": "out", "d": "in"}
+# The code of such a flag, apart from a J or D of any other column.
+PINYIN_CODES = {f"dj:{letter}": way for letter, way in PINYIN_LETTERS.items()}
+
+
+def pinyin_letters(values):
+    """Whether a flag column writes D and J and, blanks apart, nothing else."""
+    found = set()
+    for value in values:
+        if value := letter_code(value):
+            found.add(value)
+            if value not in PINYIN_LETTERS:
+                return False
+    return found == set(PINYIN_LETTERS)
+
+
 # A suspicious-transaction report writes 资金收付标志 as 01 received, 02 paid: 《银行业金融机构反洗钱现场检查数据接口规范
 # （试行）》, table 15 (tb_sus_report), field TSDR「01：收；02：付」. Told by its heading beside the other fields of that table.
 REPORT_CODES = {"01": "in", "02": "out"}
@@ -3183,10 +3200,31 @@ def _column_majorities(facts, way=None):
 def _file_code(code):
     """Whether a flag is a number, or an I or O no pair explains."""
     from .table_structure_reading import exported_codes
-    return bool(code) and (code.isdigit() or code in LETTERS and exported_codes())
+    return bool(code) and (code.isdigit() or code in LETTERS and exported_codes() or _pinyin(code))
+
+
+def _pinyin(code):
+    from .table_structure_reading import both_sides
+    return code in PINYIN_CODES and both_sides()
 
 
 def _code_meanings(facts, unlocated, proven):
+    """``_balance_codes``; but D beside J is 贷 and J 借 (PINYIN_LETTERS), whether or not the table writes balances. One
+    balance that moves the other way may be that of a debt, or show the letters turned: then neither means anything."""
+    meanings, unshown = _balance_codes(facts, unlocated, proven)
+    pinyin = {fact["code"] for fact in facts if _pinyin(fact.get("code"))}
+    if not pinyin:
+        return meanings, unshown
+    regions = defaultdict(list)
+    for fact in facts:
+        regions[fact["path"], fact["header"]].append(fact)
+    against = any((way := chain_direction(fact, proven, liability=_card_region(members))[0]) and way != PINYIN_CODES[fact["code"]]
+                  for region, members in regions.items() if region not in unlocated for fact in members if _pinyin(fact.get("code")))
+    return {**{code: way for code, way in meanings.items() if code not in pinyin},
+            **({} if against else {code: PINYIN_CODES[code] for code in pinyin})}, None
+
+
+def _balance_codes(facts, unlocated, proven):
     """F6: numeric flag codes, and a lone I or O (F91), with one meaning for the whole file.
 
     A code means a direction when every row carrying it whose balance chain
@@ -4924,7 +4962,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 if fact["status"] != DECIDED:
                     if meaning:
                         # Every row read against the other code says so; the first that counts asks for all of them.
-                        outcomes[key] = "direction", meaning, CODE_BASIS, False, OTHER_CODE_REASON if code == unshown else None
+                        outcomes[key] = ("direction", meaning, "explicit_direction" if _pinyin(code) else CODE_BASIS, False,
+                                         OTHER_CODE_REASON if code == unshown else None)
                     elif direction:
                         outcomes[key] = "direction", direction, basis, False, doubt
                     elif turn is None and not fact.get("reversal") and named.get(code):
@@ -5043,6 +5082,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
+    # A J or D the balances of the file do not bear out stays open on every row, never on half of them.
+    for outcomes in (final, fallback):
+        for key, outcome in outcomes.items():
+            code = by_key[key].get("code") if key in by_key else None
+            if _pinyin(code) and not codes.get(code) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
+                outcomes[key] = "question", "negative_amount" if by_key[key]["sign"] == "-" else "missing_direction"
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):
         for key in likely.keys() & outcomes.keys():

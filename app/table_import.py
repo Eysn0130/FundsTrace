@@ -3069,6 +3069,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _reading_roles(headers, found, family=family or alone, unnamed_party=alone)
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
+    if reading and table_structure_reading.both_sides():
+        _note_unread_money(headers, found)
     return found
 
 
@@ -3762,6 +3764,9 @@ def _paired_split_columns(headers, found, profile):
     sides = table_structure_reading.paired_sides({
         index: _text(header) if table_structure_reading.split_side(_text(header)) else parts[index][0]
         for index, header in enumerate(headers)})
+    crossed = set(sides.values()) != {"in", "out"} and table_structure_reading.both_sides() and not found.get("amount")
+    if crossed:
+        sides = table_structure_reading.crossed_sides({index: part[0] for index, part in parts.items()})
     if set(sides.values()) != {"in", "out"} or any(item["index"] not in sides for item in found.get("amount", ())):
         return
     for index, side in sides.items():
@@ -3769,7 +3774,7 @@ def _paired_split_columns(headers, found, profile):
         if any(item["index"] == index for item in found.get(field, ())):
             continue
         base, factor, unit = parts[index]
-        if table_structure_reading.split_side(base) is None:
+        if not crossed and table_structure_reading.split_side(base) is None:
             factor, unit = Decimal(1), "元/默认基础单位"
         for other in list(found):
             found[other] = [item for item in found[other] if item["index"] != index]
@@ -3779,6 +3784,39 @@ def _paired_split_columns(headers, found, profile):
             "index": index, "factor": factor, "unit": unit, "signed": False,
             "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": table_structure_reading.SPLIT_BASIS,
             **({"same_entry_after": False, "same_entry_before": False} if profile in CONTRACT_PROFILES else {})})
+
+
+# Headings that hold decimals and no money.
+_DECIMALS_NO_MONEY = re.compile(r"率|比例|[经纬]度|longitude|latitude|版本|version")
+# Headings that hold whole figures and no money.
+_FIGURES_NO_MONEY = re.compile(r"流水|日志|传票|凭证|票据|支票|标[志识记]|类[型别]|状态|柜台|地区|邮编|户号|顺序|日期|时间|年月|版|页|serial|seq|date|time|type|flag|status")
+
+
+def _unread_money(row, candidates):
+    """The heading of a column that nothing reads and that writes a sum in this row, or None. A fee, a balance, a frozen
+    sum and the like name another item; what any other heading means is not told, so a zero beside it is not the row's."""
+    used = {item["index"] for items in candidates.values() for item in items if item.get("index") is not None}
+    # A table that writes its own sums without a point may write the unread ones so.
+    whole = any(re.fullmatch(r"[-+]?0", _text(_value(row, item)).strip()) for field in _POSTED_MONEY for item in candidates.get(field, ()))
+    for index, heading in next((items[0]["unread_money"] for field in _POSTED_MONEY
+                                if (items := candidates.get(field)) and "unread_money" in items[0]), ()):
+        if index in used or index >= len(row):
+            continue
+        text = _text(row[index]).strip()
+        value, error = _money(text, {"factor": Decimal(1)}) if text else (None, None)
+        if value and not error and ("." in text or _ITEM_WORD["amount"].search(_norm(heading)) or whole and re.fullmatch(
+                r"[-+]?(?:[1-9]\d{0,8}|[1-9]\d{0,2}(?:,\d{3})+)", text) and not _FIGURES_NO_MONEY.search(_norm(heading))):
+            return heading
+    return None
+
+
+def _note_unread_money(headers, found):
+    """What `_unread_money` looks at, written on the first column of the posted money."""
+    columns = tuple((index, _text(header)) for index, header in enumerate(headers) if (name := _norm(_text(header)))
+                    and not _OTHER_ITEM["amount"].search(name) and not _DECIMALS_NO_MONEY.search(name))
+    for field in _POSTED_MONEY:
+        if items := found.get(field):
+            items[0]["unread_money"] = columns
 
 
 def _shape(candidates, profile=IDENTITY_PROFILE):
@@ -10802,6 +10840,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             continue
         if declared_direction := candidate.get("rechecked_direction"):
             direction_values.append(declared_direction)
+        elif not meant and _pinyin_flag(value, amount_sign):
+            flag_code = f"dj:{table_amount_sign.letter_code(value)}"
+            _sign_used(amount_sign, "flag_code")
         elif value in _IN:
             direction_values.append("in")
         elif value in _OUT:
@@ -10945,8 +10986,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if amount is not None and split_amount is not None and abs(amount) != split_amount:
         issues.append("conflicting_amount")
     amount = amount if amount is not None else split_amount
-    if amount is None:
+    unread = None if amount else _unread_money(row, candidates)
+    if amount is None or unread:
         issues.append("missing_amount")
+    if unread:
+        notes["reason"] = f"读到的金额为{'空' if amount is None else '零'}，而同一行“{unread}”一列写着金额，这一列的用途还没有认定，本行不按零金额略过。"
     if (opposed and mode == "B" and not direction and sign is not None and sign["status"] == table_amount_sign.UNDECIDED
             and not sign_negative and len(candidates["direction"]) == 1 and not source_contract):
         direction, sign = _opposed_side(row, candidates, amount, opposed, sign, notes,
@@ -11613,9 +11657,17 @@ def _flag_meant(raw, reading):
     return (way, True) if way and not _flag_read(raw, reading) else (None, False)
 
 
+def _pinyin_flag(value, reading):
+    """Whether this flag is a D or J of a column that writes both and nothing else (pinyin_letters)."""
+    return bool(value and reading is not None and reading.get("pinyin")
+                and table_amount_sign.letter_code(value) in table_amount_sign.PINYIN_LETTERS)
+
+
 def _flag_read(raw, reading):
     """Whether a rule reads this flag from its writing alone, the user's word aside."""
     value = _enum(raw)
+    if _pinyin_flag(value, reading):
+        return False
     code = table_amount_sign.letter_code(value)
     return bool(value in _IN or value in _OUT or code.replace("帐", "账") in (reading.get("word_pair") or {})
                 or reading.get("report_codes") and code in table_amount_sign.REPORT_CODES
@@ -16510,7 +16562,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
-    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs = [], set(), set(), {}, {}, {}, {}, {}
+    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin = [], set(), set(), {}, {}, {}, {}, {}, {}
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, first_headers = {}, {}
 
@@ -17397,6 +17449,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "letters": exported_codes and not letters_turned and _flags_all(
                                      table_amount_sign.paired_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, headers, flag_letters, sheet["path"], row),
+                                 "pinyin": table_structure_reading.both_sides() and _flags_all(
+                                     table_amount_sign.pinyin_letters, raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     candidates, headers, flag_pinyin, sheet["path"], row),
                                  "word_pair": _flags_all(
                                      lambda flags: table_amount_sign.word_pair(flag for flag in flags if not _no_entry(_enum(flag))),
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
@@ -17491,7 +17546,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if adopted["original"] is not None:
                         parsed_details["balance_chain_original"] = adopted["original"]
                 elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction", "unknown_unit"}
-                      and balance_reading_on() and not unread_book):
+                      and balance_reading_on() and not unread_book
+                      # A J or D waits for its whole column: a debt's balances would turn it row by row.
+                      and not (reason == "missing_direction" and any(
+                          _pinyin_flag(_enum(_value(money_row, item)), sign_options) for item in row_money_candidates.get("direction", ())))):
                     candidate = _chain_candidate(money_row, row_candidates, actual_mode, read_row, reason, parsed_details)
                     if candidate is not None:
                         candidate["headings"] = tuple(region_header or ())
