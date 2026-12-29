@@ -65,6 +65,8 @@ def test_competition_all_roles_including_unknown_utc_and_partial_sources(databas
         database.executemany("insert into account_spelling_matches values (?,?,?)", [(cid, "B-2", "B"), (cid, "B-2", "C")])
     monkeypatch.setattr(mirror_candidates, "_eligible", lambda case_id: True)
     monkeypatch.setattr(mirror_candidates, "_PAGE", 7)
+    if seed in (18, 527):
+        monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
     _equal(cid, database, {("C", "777"): ("C", "D"), ("SYN-A", "B"): ("A", "B")}, {rows[1][1]})
 
 
@@ -182,6 +184,90 @@ def test_both_directions_need_two_resolved_owners_for_the_same_amount_and_unit(d
                             "CNY", now, None, "SYN-REFERENCE-1")])
         fresh = _equal(case, database, {})
         assert fresh.may_meet() and set(fresh.selection[0]) == {40, 43}
+
+
+def test_sparse_mirror_reads_owners_outside_the_pair_and_every_repeated_serial(database, make_case, monkeypatch):
+    cid = make_case("SYN other amounts state actual owners")
+    monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
+    monkeypatch.setattr(mirror_candidates, "_eligible", lambda case_id: True)
+
+    def row(i, p, q, own, amount, holder, other, serial=None):
+        return (cid, i, p, q, own, "合成甲", other, holder, amount, None, "CNY",
+                "2042-01-01 11:11:11", None, serial or f"SYN-{i}")
+
+    _insert(database, [
+        row(101, "A", "CARD", "A", "1.01", "合成甲", "合成乙"),
+        row(102, "A", "B", "B", "1.01", "曾用名", "曾用名"),
+        row(103, "B", "X", "B", "9.03", " 合成乙 ", "合成外"),
+        row(104, "A", "C", "A", "2.02", "合成甲", "合成乙"),
+        row(105, "A", "B", "B", "2.02", "曾用名", "曾用名"),
+        row(106, "C", "X", "C", "9.06", "合成丙", "合成外"),
+        row(107, "D", "X", "D", "9.07", "合成丁", "合成外", "SYN-D-100"),
+        row(108, "D", "Y", "D", "9.08", "合成丁", "合成外", " SYN-D-100 "),
+    ])
+    with database.transaction():
+        ids, holders = mirror_candidates._sparse({}, cid)
+        # Only 103 supplies the name that links B. Only 106 makes C
+        # an actual ledger, disallowing an apparent second link to B.
+        assert ids == [101, 102, 104, 105, 107, 108]
+        assert ("B", "合成乙") in holders and ("C", "合成丙") in holders
+        sparse = _equal(cid, database, {})
+        assert sparse.retained(cid) is None
+        assert {x[0] for x in sparse.selection[2]} == {101, 102}
+        assert sparse.repeated(lambda i: i) == {107, 108}
+        assert not sparse.repeated(lambda i: 107 if i == 108 else i)
+        with monkeypatch.context() as dense:
+            dense.setattr(mirror_candidates, "_MAX_SPARSE", 1)
+            assert mirror_candidates._sparse({}, cid) is None
+            full = _equal(cid, database, {})
+            assert full.retained(cid) is not None
+            assert sorted(full.selection[2]) == sorted(sparse.selection[2])
+            assert full.repeated(lambda i: i) == {107, 108}
+
+
+def test_sparse_mirror_dispatch_reads_all_names_and_only_possible_postings(database, make_case, monkeypatch):
+    from benchmarks.large_ledger import with_supports
+    case = make_case("SYN one possible mirror among unrelated payments")
+    big = 2**53 + 1
+    original = native.core.MirrorRoster
+    pages, names = [], []
+
+    class Reader:
+        def __init__(self):
+            self.roster = original()
+
+        def holders(self, rows):
+            names.extend(rows)
+            self.roster.holders(rows)
+
+        def extend(self, rows):
+            pages.extend(row[0] for row in rows)
+            self.roster.extend(rows)
+
+        def __getattr__(self, key):
+            return getattr(self.roster, key)
+
+    monkeypatch.setattr(native.core, "MirrorRoster", Reader)
+    with database.import_transaction(single_thread=True) as con:
+        with_supports(con, case, 32_768)
+        _insert(database, [(case, big+i, "A", "B", owner, "甲", "乙", label, "65.01", None, "CNY",
+                            "2042-01-01 11:11:11", None, f"SYN-REF-{i}")
+                           for i, (owner, label) in enumerate((("A", "甲"), ("B", "乙")))])
+        scope = _equal(case, database, {})
+        assert scope.retained(case) is None
+        assert sorted(scope.selection[0]) == sorted(pages) == [big, big+1]
+        assert len(names) == len(set(names)) == 2048*3 + 2
+        assert {("A", "甲"), ("B", "乙")} <= set(names)
+
+
+def test_sparse_owner_names_never_seal_a_balance_book():
+    roster = native.core.MirrorRoster()
+    roster.holders([("SYN-A", "合成甲"), ("SYN-B", None)])
+    with pytest.raises(ValueError):
+        roster.collect([])
+    assert roster.complete() == ([], [], [], [])
+    with pytest.raises(ValueError):
+        roster.holders([])
 
 
 def test_last_opposite_withdrawal_republishes_empty_comparison(database, make_case, monkeypatch):

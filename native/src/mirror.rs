@@ -125,14 +125,8 @@ impl MirrorRoster {
     fn name(&mut self, text: Option<&str>) -> PyResult<Key> {
         self.words.intern(text.unwrap_or(""))
     }
-    fn read(&mut self, row: Input<'_>) -> PyResult<()> {
-        let (id, payer, payee, own, name, other, raw, cents, unit, clock, serial, values) = row;
-        let Some(own) = own else {
-            return Ok(());
-        };
+    fn owner(&mut self, own: &str, name: Option<&str>) -> PyResult<Key> {
         let mine = self.words.intern(own)?;
-        let pays = payer == Some(own);
-        let booked = pays || payee == Some(own);
         if mine != 0 {
             self.owners.insert(mine);
             let holder = self.name(name)?;
@@ -140,6 +134,17 @@ impl MirrorRoster {
                 self.names.entry(holder).or_default().insert(mine);
             }
         }
+        Ok(mine)
+    }
+
+    fn read(&mut self, row: Input<'_>) -> PyResult<()> {
+        let (id, payer, payee, own, name, other, raw, cents, unit, clock, serial, values) = row;
+        let Some(own) = own else {
+            return Ok(());
+        };
+        let mine = self.owner(own, name)?;
+        let pays = payer == Some(own);
+        let booked = pays || payee == Some(own);
         // SQL groups on self_account = payer_account. A null basis
         // cannot survive the inner join back on that grouping key.
         if booked && payer.is_some() {
@@ -375,6 +380,23 @@ impl MirrorRoster {
             }
         }
         Ok(())
+    }
+
+    /// A sparse comparison still receives the entire owner/name relation.
+    /// These rows never supply a posting or a complete balance book.
+    fn holders(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {
+        if self.sealed || self.balances.is_some() || !self.entries.is_empty() {
+            return Err(invalid());
+        }
+        let page = crate::page::pin(batch)?;
+        let rows = crate::page::read::<(&str, Option<&str>)>(&page)?;
+        self.separate = true;
+        py.detach(move || {
+            for (own, name) in rows {
+                self.owner(own, name)?;
+            }
+            Ok(())
+        })
     }
 
     fn extend(&mut self, py: Python<'_>, batch: &Bound<'_, PyAny>) -> PyResult<()> {

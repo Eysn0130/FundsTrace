@@ -12,6 +12,7 @@ from . import db, mirror_relations, native
 
 _PAGE = 16384
 _MIN_LEDGER = 32768
+_MAX_SPARSE = 16_384
 _EPOCH = datetime(1970, 1, 1)
 _COMMON = """f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
     f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.raw_payer_account,f.raw_payee_account,
@@ -33,6 +34,55 @@ def _eligible(cid):
         strlen(coalesce(payee_account,''))+strlen(coalesce(self_account,''))+strlen(coalesce(currency,''))),0) chars
         from flows where case_id=?""", [cid])
     return row["n"] >= _MIN_LEDGER and row["n"] * 132 + row["chars"] <= min(budget // 6, 384 * 1024**2)
+
+
+def _sparse(books, cid):
+    """A complete candidate set when few ledgers can meet.
+
+    Use the same interpreted endpoints as the ordinary comparison. Even
+    a possible link by name or digits needs two opposite postings of
+    distinct owners with the same currency and amount. Include all owners
+    and every name they state, including on records without an amount.
+    """
+    if db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] < _MIN_LEDGER:
+        return
+    if db.q_raw("""select 1 from flows where case_id=?
+            and (not isfinite(trade_time) or not isfinite(trade_time_utc)) limit 1""", [cid]):
+        return
+    limit = _MAX_SPARSE + 1
+    # A reused serial can be stated on another day, currency or side.
+    # Only a serial not repeated even on the original physical rows can
+    # safely be omitted here. Keep every occurrence for the normal reader.
+    numbered = db.q_raw(f"""with repeated as materialized (
+            select trim(trade_no) serial from flows where case_id=? and trim(trade_no)<>''
+            group by all having count(*)>1 limit {limit})
+        select f.id from flows f semi join repeated r on trim(f.trade_no)=r.serial
+        where f.case_id=? limit {limit}""", [cid, cid])
+    if len(numbered) >= limit:
+        return
+    source, params = mirror_relations.comparison_source(books, cid)
+    # Each selected key supplies at least two rows. Hitting any bound
+    # chooses the full pass, never a prefix of the competitive domain.
+    data = db.q_raw(f"""with entries as materialized (
+            select f.id,f.self_account as account,trim(f.self_name) as holder,f.amount,f.currency,
+                   f.self_account=f.payer_account as paid,f.self_account=f.payee_account as received
+            from {source} f where f.case_id=? and coalesce(f.self_account,'')<>''),
+        amounts as (
+            select amount,currency from entries where amount>0 and (paid or received)
+            group by all having bool_or(paid) and bool_or(received) and min(account)<>max(account)
+            limit {limit}),
+        chosen as (
+            select id from entries e semi join amounts a on e.amount=a.amount
+                and e.currency is not distinct from a.currency
+            where paid or received limit {limit}),
+        holders as (select distinct account,holder from entries limit {limit})
+        select id,null as account,null as holder from chosen
+        union all select null,account,holder from holders""", [*params, cid])
+    owners = [(row["account"], row["holder"]) for row in data if row["id"] is None]
+    ids = {row["id"] for row in data if row["id"] is not None}
+    ids.update(row["id"] for row in numbered)
+    if max(len(owners), len(ids)) < limit:
+        return sorted(ids), owners
 
 
 def _stamp(value):
@@ -113,7 +163,15 @@ class Roster(dict):
             for batch in stream:
                 roster.aliases(batch)
         together = _eligible(cid)
-        source, params = mirror_relations.comparison_source(self, cid, originals=together)
+        if together and (selection := _sparse(self, cid)) is not None:
+            ids, holders = selection
+            roster.holders(holders)
+            source, params = mirror_relations.comparison_source(self, cid, ids=ids)
+            # The narrowed comparison supplies no balance or coverage
+            # authority. Those readers still use complete books.
+            together = False
+        else:
+            source, params = mirror_relations.comparison_source(self, cid, originals=together)
         # All ledger owners and their stated names are in scope, including
         # a record that is not itself a candidate. Do not trim identifiers.
         fields = f"""f.id,f.payer_account,f.payee_account,f.self_account,trim(f.self_name),
