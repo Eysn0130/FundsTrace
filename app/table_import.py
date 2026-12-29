@@ -14422,6 +14422,9 @@ ADMITTED_RULE_COLUMN = object()
 # The other party's account told by a second book of the case, taken by the check or confirmed by the user: only a cell
 # that writes a whole account number gives its row one. The evidence reads MODEL_COLUMN_BASIS or the user's own.
 ADMITTED_PARTY, CONFIRMED_PARTY = object(), object()
+# A column of the filled-in layout (decisions/table_layout.py) the user confirmed: its heading is one no rule knows.
+# The evidence reads the user's own.
+CONFIRMED_LAYOUT = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -15107,7 +15110,7 @@ def summary_heading(heading):
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
-        index, by_chain = column - 1, basis == RULE_COLUMN_BASIS
+        index, by_chain, layout = column - 1, basis == RULE_COLUMN_BASIS, basis is CONFIRMED_LAYOUT
         whole = basis is ADMITTED_PARTY or basis is CONFIRMED_PARTY
         if whole and field != "counter_account":
             raise ModelColumnError("所选列用途与已核对的原列冲突")
@@ -15124,13 +15127,13 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif basis is ADMITTED_COLUMN or basis is ADMITTED_PARTY:
             basis = MODEL_COLUMN_BASIS
-        elif basis is CONFIRMED_PARTY:
+        elif basis is CONFIRMED_PARTY or layout:
             basis = "manual_override"
         elif basis is ADMITTED_RULE_COLUMN:
             basis = RULE_COLUMN_BASIS
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
-        if field in _MODEL_CONFIRM_HEADINGS and not by_chain and (
+        if field in _MODEL_CONFIRM_HEADINGS and not by_chain and not layout and (
                 field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
                 and field != unfamiliar_use(  # What the column writes is checked before a model's choice, and the user may name any.
                     _text(headers[index]), candidates, profile, written=True, unit_written=True)

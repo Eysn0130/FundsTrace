@@ -1838,7 +1838,7 @@ def member_rows(source, session, member_path, encoding, sheet, last, profile):
 def settle_headers(case_id, import_id, preview):
     """Rules first: the heading row of a member no heading was found in, where the whole table bears it out."""
     from .. import import_ready_evidence, imports
-    from . import import_readings
+    from . import import_readings, table_layout
 
     summary = preview.get("table_summary") or {}
     members = {member["member_path"]: member for member in summary.get("members", ()) if member.get("role") == "table"}
@@ -1869,23 +1869,24 @@ def settle_headers(case_id, import_id, preview):
                 rows = member_rows(source, session, path, encoding, sheet, last, profile)
                 if not rows:
                     continue
-                opened = (header := import_readings.header_row(rows, profile)) is None
-                if opened:
-                    header = import_readings.open_header(rows, profile)
-                if header is not None:
-                    chosen.append((path, header, last, encoding, sheet, rows[header], opened))
+                for version, find in ((import_readings.HEADER_VERSION, import_readings.header_row),
+                                      (import_readings.OPEN_HEADER_VERSION, import_readings.open_header),
+                                      (import_readings.SHAPE_HEADER_VERSION, table_layout.header)):
+                    if (header := find(rows, profile)) is not None:
+                        chosen.append((path, header, last, encoding, sheet, rows[header], version))
+                        break
     except (OSError, ServiceError):
         chosen = []
     before = preview
     try:
         for start in range(0, min(len(chosen), RULE_BATCH * RULE_ATTEMPTS), RULE_BATCH):
             receipts = []
-            for path, header, last, encoding, sheet, headings, opened in chosen[start:start + RULE_BATCH]:
+            for path, header, last, encoding, sheet, headings, version in chosen[start:start + RULE_BATCH]:
                 scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
                          "region_last_row": last, "preview_revision": revision}
                 position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
                 _stage(case_id, import_id, revision, position, {
-                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, opened=opened),
+                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile, version=version),
                     "encoding": encoding, "sheet": sheet})
                 receipts.append(position)
             try:
@@ -2068,7 +2069,64 @@ def apply_rules(case_id, import_id, preview):
                 not _waits(preview, result,
                            json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
             preview = result
+    suggest_layouts(case_id, import_id, preview)
     return preview
+
+
+def _shaped(session):
+    """The regions whose heading row the table's cells alone gave (table_layout.header)."""
+    from .. import import_column_decision
+    from . import import_readings
+
+    return {(item["member_path"], item["header_row"])
+            for item in import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
+            if item["reading"] == import_readings.HEADER
+            and item["decision"]["proof"]["version"] == import_readings.SHAPE_HEADER_VERSION}
+
+
+def suggest_layouts(case_id, import_id, preview):
+    """Fill in the columns of a table of which nothing counts for want of its money (table_layout), for the user to
+    confirm. No model is asked, and the preview stays as it is."""
+    from .. import imports
+    from . import table_layout
+
+    layout = _layout(case_id, import_id, preview)
+    if layout is None:
+        return 0
+    session, manifest, revision, members, _regions, _reserved, open_cells = layout
+    summary = preview.get("table_summary") or {}
+    if summary.get("accepted"):
+        return 0  # some table of this file counts already: which one cannot be told from here
+    known, single = {member["member_path"]: member for member in summary.get("members", ())}, {}
+    for document in summary.get("documents", ()):
+        if len(document.get("header_rows") or ()) == 1 and type(document.get("source_rows")) is int:
+            single[document["member_path"], document["header_rows"][0]] = document
+    asked = [key for key, fields, *_rest in open_cells if key in single and set(fields) & {"amount", "income_amt", "expense_amt"}]
+    count, cells, started, profile = 0, 0, time.monotonic(), imports._table_profile(session)
+    if not asked:
+        return 0
+    try:
+        with imports._source(session, snapshot=True) as source:
+            for member, header in asked[:RULE_BATCH]:
+                document, last = single[member, header], single[member, header]["source_rows"]
+                if time.monotonic() - started > RULE_SECONDS or cells + last > RULE_ROWS:
+                    break
+                cells += last
+                encoding, sheet = known[member]["encoding"], document.get("sheet", "")
+                rows = member_rows(source, session, member, encoding, sheet, last, profile)
+                chosen = table_layout.columns(rows, profile, header) if rows else {}
+                if not chosen or not _live(case_id, import_id, revision):
+                    continue
+                scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
+                         "region_last_row": last, "preview_revision": revision}
+                prefix = f"{revision[:12]}:{members.index(member)}:{header}:layout"
+                for field, column in chosen.items():
+                    _stage(case_id, import_id, revision, f"{prefix}:{field}", table_layout.staged(
+                        scope, rows[header], field, column, chosen, encoding, sheet))
+                count += len(chosen)
+    except (OSError, ServiceError) as error:
+        _log.info("layout not suggested: %s", type(error).__name__)
+    return count
 
 
 def _balance_columns(case_id, import_id, preview):
@@ -2091,9 +2149,10 @@ def _balance_columns(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts, looked, started = [], False, time.monotonic()
+    apart = _shaped(session)  # there the balance alone would choose the amount
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
-                if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > (
+                if set(fields) & set(RULE_FIELDS) and key not in apart and key in ends and ends[key] - key[1] > (
                     import_balance_proof.FLAG_STEPS if "direction" in fields else import_balance_proof.MIN_STEPS)]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
