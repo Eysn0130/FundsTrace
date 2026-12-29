@@ -44,6 +44,10 @@ def sweep(page, args):
         report(beforeStrokes=ink['hits'])
         lines = raster(page, args, 'dense')
         if not args.base:
+            measured = None
+            if args.placements:
+                measured = page.evaluate('count=>measureClearance(count)', args.placements)
+                report(placement=measured)
             labels = page.evaluate('gestures.inspect().labels')
             moves = page.evaluate('regional=>arrangeCanvasLabels({regional})', args.regional)
             idle(page)
@@ -59,6 +63,11 @@ def sweep(page, args):
             if moves['moved']:
                 page.evaluate('keys=>gestures.verifyPlacement(keys)', moves['moved'])
                 saved = page.evaluate('gestures.inspect().labels')
+                if measured is not None:
+                    actual = page.evaluate(
+                        'keys=>keys.map(key=>key+"@"+state.edgeLabelPos[key])', moves['moved']
+                    )
+                    assert actual == measured['selected'], (actual, measured['selected'])
                 for action, expected in [('undo', labels), ('redo', saved)]:
                     assert page.evaluate('FundsCanvasEditor.history.' + action + '()')
                     idle(page)
@@ -222,6 +231,8 @@ def run(args):
             page.on('pageerror', lambda error: errors.append(str(error)))
             for file in ['probe.js', 'gesture.js', 'check.js', 'coverage.js']:
                 page.add_init_script(path=HERE / file)
+            if args.placements:
+                page.add_init_script(path=HERE / 'placement_cost.js')
             if args.light:
                 page.add_init_script("""if(location.protocol==='http:')localStorage.setItem('fund_appearance',
                   JSON.stringify({version:1,theme:'light',accent:'blue',translucency:false}));""")
@@ -266,6 +277,9 @@ if __name__ == '__main__':
         help='check and drill a crossing with both endpoints outside the viewport',
     )
     cli.add_argument('--dense', action='store_true')
+    cli.add_argument(
+        '--placements', type=int, default=0, help='compare the measured Wasm and exhaustive plans'
+    )
     cli.add_argument('--light', action='store_true')
     cli.add_argument(
         '--regional', action='store_true', help='retain the original G6 regional redraw for placement'
@@ -280,6 +294,8 @@ if __name__ == '__main__':
     cli.add_argument('--dpr', type=int, choices=(1, 2), default=1)
     cli.add_argument('--browser', default='/usr/bin/chromium')
     args = cli.parse_args()
+    if args.placements and (args.base or not args.dense or args.through_only or args.placements < 1):
+        cli.error('Use a positive --placements count on the candidate dense camera.')
     args.ink = args.ink or args.capture
     if args.ink and (not args.dense or args.through_only):
         cli.error('Use --dense to measure glyphs.')

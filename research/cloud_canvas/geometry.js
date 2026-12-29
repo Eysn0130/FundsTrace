@@ -181,6 +181,11 @@ window.installClearance = async url => {
     if (accepted && report.moved.length && !regional) window.watchPlacementTravel?.(caption);
     return {...report,accepted};
   }
+  if (typeof window.observeCanvasClearance==='function') {
+    window.observeCanvasClearance({snapshot:()=>collect(state.graph,state.graphView),plan,
+      ratios:ratios.slice(),passes:kernel.placement_passes?.()??1,
+      bytes:()=>kernel.memory.buffer.byteLength});
+  }
   window.arrangeCanvasLabels=arrange;
   const button=document.createElement('button');
   button.type='button';button.className='btn small';button.textContent='避让重叠金额';
