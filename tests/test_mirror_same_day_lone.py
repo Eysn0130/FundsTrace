@@ -8,7 +8,9 @@ from decimal import Decimal
 import pytest
 
 from app import db
-from test_folder_evidence import table, transaction
+from mirror_order_evidence import clearing_file
+from test_event_import import csv_rows
+from test_folder_evidence import accepted, table, transaction
 from test_mirror_cards import A, B, SHOP, _case
 
 
@@ -80,3 +82,19 @@ def test_a_payment_left_over_that_does_not_name_the_book(client, make_case, late
     cid = _case(client, make_case, pay, _whole(B, (later, "进", A, "300.00")), _whole(THIRD))
     assert _joined(cid) == ([(later, later)] if joins else [])
     assert [row for row in _mute(cid) if row["trade_time"].date() != date(2041, 3, 1)] == []
+
+
+@pytest.mark.parametrize("numbered", [(0,), (0, 1)], ids=["one", "both"])
+def test_a_pair_the_issuers_own_reference_proves_stands_beside_the_day(client, make_case, numbered):
+    """The issuer's reference in both rows proves a pair without the day, and what is left over is not asked for it: the import ends."""
+    rows, references = [], []
+    for own, peer, flag, step in ((A, B, "借", -300), (B, A, "贷", 300)):
+        left = 9000
+        for place, (day, other, amount) in enumerate([(-9, SHOP, 2), (4, peer, 300), (8, peer, 300), (20, SHOP, 2)]):
+            left += step if amount == 300 else 2
+            rows.append({"本方账号": own, "对方账号": other, "借贷标志": flag if amount == 300 else "贷", "交易时间": _day(day)[:10], "交易金额": f"{amount}.00",
+                         "交易币种": "CNY", "本笔交易后账面余额": f"{left}.00", "记账顺序号": str(place + 1), "交易流水号": f"SYN{own[-3:]}{place}", "摘要": "转账"})
+            references.append(place if amount == 300 and place - 1 in numbered else None)
+    cid = make_case("Synthetic register of two days")
+    accepted(client, cid, [clearing_file(("register.csv", csv_rows(rows)), references)], scope_bank=None)
+    assert _joined(cid) == [(4, 4), (8, 8)]
