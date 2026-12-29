@@ -1,0 +1,425 @@
+{
+  "timed": false,
+  "reason": "Other CPU work concurrent. Functional tests only.",
+  "limits_pair": {
+    "file_sha": "bbe8ae2380b111ca9bde13be4d0e6312013f6548d7b6f44a296501e708f45fd5",
+    "rows": [
+      {
+        "role": "d1-2b",
+        "status": 500,
+        "error_type": "server_error",
+        "message": "input (19236 tokens) is too large to process. increase the physical batch size (current batch size: 8192)",
+        "request": "ff583d7b86c00d3173b449e19436727967cd4c6b9b79edd0bbf4df706bd16d2a",
+        "response": "2b1d7db8340fe02a94f8540fe2db415bbbf673cb9d6ba04ed754a5c6d541583c",
+        "worker": {
+          "pid": 12892,
+          "birth": "693513",
+          "role": "d1-2b",
+          "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+          "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+          "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+          "slots": 1,
+          "build": "b12548-f8caa5ea3",
+          "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+          "threads": 2,
+          "context": 8192,
+          "verify_ms": 3535.132851,
+          "load_ms": 4506.110379,
+          "peak_kib": 1857192
+        }
+      },
+      {
+        "role": "d3-nano",
+        "status": 500,
+        "error_type": "server_error",
+        "message": "input (19291 tokens) is too large to process. increase the physical batch size (current batch size: 8192)",
+        "request": "ff583d7b86c00d3173b449e19436727967cd4c6b9b79edd0bbf4df706bd16d2a",
+        "response": "f8d30b7f6ae34d9bdb4209669c06e0e1b2c8e301f0975e6c59daf6edff882281",
+        "worker": {
+          "pid": 12920,
+          "birth": "694334",
+          "role": "d3-nano",
+          "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+          "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+          "archive": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+          "slots": 1,
+          "build": "b12548-f8caa5ea3",
+          "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+          "threads": 2,
+          "context": 8192,
+          "verify_ms": 3581.801571,
+          "load_ms": 2437.402639,
+          "peak_kib": 2705512
+        }
+      },
+      {
+        "outcome": {
+          "id": 1,
+          "status": "contract_refused",
+          "elapsed_ms": 14723,
+          "completed_legs": 0
+        }
+      },
+      {
+        "footprint": {
+          "binary": "61d64478a31345f0424dc2d582aa148d07238022564117e9087933368ae47c96",
+          "mode": "serial2",
+          "samples": 2,
+          "sampled_rss_kib": 4585616
+        }
+      }
+    ]
+  },
+  "limits_chat": {
+    "file_sha": "61f9e194d43a8e5a6d01495a2bfbbcd8fccf700ce3d2a7cf23533ed90948977e",
+    "rows": [
+      {
+        "id": 1,
+        "status": "over_budget",
+        "elapsed_ms": 19911,
+        "completed_legs": 0
+      },
+      {
+        "interrupted": {
+          "id": 2,
+          "status": "stale",
+          "elapsed_ms": 43427,
+          "completed_legs": 0
+        },
+        "provisional": 1
+      },
+      {
+        "footprint": {
+          "binary": "6e7ce64433392b2169de8016d3186579884b661090062b7c187c0f40bc0e892d",
+          "mode": "serial2",
+          "samples": 581,
+          "sampled_rss_kib": 9617740
+        }
+      }
+    ]
+  },
+  "limits_review": {
+    "file_sha": "6c8f3b722274ad5d02ee1a0cc8c4a452064d29ad07b34bbc4a30d59239df0800",
+    "rows": [
+      {
+        "id": 1,
+        "status": "over_budget",
+        "elapsed_ms": 31869,
+        "completed_legs": 0
+      },
+      {
+        "footprint": {
+          "binary": "6e7ce64433392b2169de8016d3186579884b661090062b7c187c0f40bc0e892d",
+          "mode": "serial2",
+          "samples": 1,
+          "sampled_rss_kib": 9446068
+        }
+      }
+    ]
+  },
+  "faults3": {
+    "file_sha": "e150cbd42ccc97172d996721fdb5e5bedb534914dcb2ea00608971c65516ac1e",
+    "rows": [
+      {
+        "id": 1,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 2,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 3,
+        "status": "insufficient_memory",
+        "expected": "insufficient_memory",
+        "elapsed_ms": 0,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 6,
+        "status": "cancelled",
+        "expected": "cancelled",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 5,
+        "status": "timeout",
+        "expected": "timeout",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 7,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 8,
+        "status": "invalid_request",
+        "expected": "invalid_request",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 4,
+        "status": "cancelled",
+        "expected": "cancelled",
+        "elapsed_ms": 7520,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 9,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": 6246,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 10,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 11,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": 12,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 12,
+        "status": "stale",
+        "expected": "stale",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 13,
+        "status": "pressure",
+        "expected": "pressure",
+        "elapsed_ms": 8183,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 14,
+        "status": "pressure",
+        "expected": "pressure",
+        "elapsed_ms": 6777,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 15,
+        "status": "worker_failed",
+        "expected": "worker_failed",
+        "elapsed_ms": 6442,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 16,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 31243.165,
+        "queue_ms": 0.029,
+        "completed_legs": null,
+        "generations": [
+          13,
+          14
+        ]
+      },
+      {
+        "id": 17,
+        "status": "timeout",
+        "expected": "timeout",
+        "elapsed_ms": 369,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 18,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 25422.697,
+        "queue_ms": 0.077,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "id": 20,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 46531.642,
+        "queue_ms": 25422.618,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "id": 19,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 70397.662,
+        "queue_ms": 46532.608,
+        "completed_legs": null,
+        "generations": [
+          15,
+          16
+        ]
+      },
+      {
+        "id": 21,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 89992.59,
+        "queue_ms": 70397.763,
+        "completed_legs": null,
+        "generations": [
+          16,
+          15
+        ]
+      },
+      {
+        "rotation": [
+          18,
+          20,
+          19,
+          21
+        ]
+      },
+      {
+        "id": 22,
+        "status": "preempted",
+        "expected": "preempted",
+        "elapsed_ms": 239,
+        "queue_ms": null,
+        "completed_legs": 0,
+        "generations": []
+      },
+      {
+        "id": 24,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 5729.762,
+        "queue_ms": 234.986,
+        "completed_legs": null,
+        "generations": [
+          17
+        ]
+      },
+      {
+        "interactive_wait_ms": 5731.189253
+      },
+      {
+        "id": 23,
+        "status": "held",
+        "expected": "held",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 25,
+        "status": "held",
+        "expected": "held",
+        "elapsed_ms": null,
+        "queue_ms": null,
+        "completed_legs": null,
+        "generations": []
+      },
+      {
+        "id": 26,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 5167.209,
+        "queue_ms": 0.012,
+        "completed_legs": null,
+        "generations": [
+          18
+        ]
+      },
+      {
+        "id": 27,
+        "status": "ok",
+        "expected": "ok",
+        "elapsed_ms": 20401.985,
+        "queue_ms": 20016.636,
+        "completed_legs": null,
+        "generations": [
+          18
+        ]
+      },
+      {
+        "status": {
+          "ack": "status",
+          "workers": [
+            {
+              "role": "qwen3-embedding-06b",
+              "generation": 18,
+              "pid": 13750,
+              "adapter": 13748
+            }
+          ],
+          "held": false,
+          "active": null,
+          "starts": 18,
+          "sampled_rss_kib": 4672028,
+          "samples": 4783,
+          "reserve_mib": 0
+        },
+        "footprint": {
+          "binary": "61d64478a31345f0424dc2d582aa148d07238022564117e9087933368ae47c96",
+          "mode": "paired",
+          "samples": 4783,
+          "sampled_rss_kib": 4672028
+        }
+      }
+    ]
+  }
+}

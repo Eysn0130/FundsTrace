@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import resource
 import shutil
+import tempfile
 import subprocess
 import sys
 import tarfile
@@ -39,7 +40,16 @@ def config(root,run):
     check(names=={f for f in src.rglob('*') if not f.is_dir() or f.is_symlink()},'extra source')
     out=upstream/'ik-build'
     out.mkdir(mode=0o700,exist_ok=True)
-    args=private()+['--ro-bind',src,'/src','--ro-bind',upstream/'tools','/tools',
+    # CMake emits common/build-info.cpp alongside sources. Present just
+    # that subtree as a private copy. Leave the verified tree read-only.
+    common=Path(tempfile.mkdtemp(dir=upstream,prefix='ik-codegen-'))
+    shutil.copytree(src/'common',common,dirs_exist_ok=True,symlinks=True)
+    def snapshot(base):
+        return {x.relative_to(base):sha(x.read_bytes()) for x in base.rglob('*') if x.is_file()}
+    reference=snapshot(src/'common')
+    check(reference==snapshot(common),'changed build input')
+    args=private()+['--ro-bind',src,'/src','--bind',common,'/src/common',
+        '--ro-bind',upstream/'tools','/tools',
         '--bind',out,'/build','--chdir','/build','/tools/bin/cmake']
     opts=['-G','Ninja','-S','/src','-B','/build','-DCMAKE_BUILD_TYPE=Release',
         '-DLLAMA_BUILD_TESTS=OFF','-DLLAMA_BUILD_SERVER=ON','-DLLAMA_BUILD_EXAMPLES=ON',
@@ -50,10 +60,13 @@ def config(root,run):
     if run:
         subprocess.run(args+['--build','/build','--target','llama-server','--parallel','2'],
                        check=True,env={})
+        observed=snapshot(common)
+        generated=observed.pop(Path('build-info.cpp'))
+        check(reference==observed,'unexpected build mutation')
         server=out/'bin/llama-server'
         with server.open('rb') as f:
             digest=hashlib.file_digest(f,'sha256').hexdigest()
-        receipt=encode(dict(sha256=digest,bytes=server.stat().st_size,source=IK,
+        receipt=encode(dict(sha256=digest,bytes=server.stat().st_size,source=IK,codegen=generated,
                              license_sha=sha((src/'LICENSE').read_bytes()),options=opts))
         (out/'server.json').write_text(receipt)
         print(receipt)

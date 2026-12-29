@@ -21,7 +21,7 @@ def command(root,engine,role):
     stage.verify(weight,manifest['bytes'],manifest['sha256'])
     base=Path(__file__).resolve().parent
     cmd=private()+['--ro-bind',weight,'/models/'+weight.name]
-    if engine=='mistral':
+    if engine in ('mistral','mrs-unseeded'):
         exe=folder/'mistralrs'
         stage.verify(folder/'mistral.tar.gz',36346799,MRS)
         with tarfile.open(folder/'mistral.tar.gz') as tf:
@@ -47,6 +47,7 @@ def trial(root,engine,role,inputs,path):
         inventory(root)
     packets=decode(Path(inputs).read_bytes())
     cmd,identity=command(root,engine,role)
+    identity['startup']=engine
     with Path(path).open('x') as f, Path(str(path)+'.diagnostic').open('xb') as diagnostic:
         def log(**data):
             print(encode(data),file=f,flush=True)

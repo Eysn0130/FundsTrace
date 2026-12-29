@@ -32,11 +32,15 @@ def run(engine,role):
         else:
             args+=['--jinja']
     else:
-        check(engine=='mistral','engine')
+        check(engine in ('mistral','mrs-unseeded'),'engine')
         args=['/server','serve','--cpu','--no-ui','--token-source','none','--max-seqs','1',
-              '--prefix-cache-n','0','--max-model-len',ctx,'--seed','20261122','-f',weight,*network]
+              '--prefix-cache-n','0','--seed','20261122',*network]
+        if engine=='mrs-unseeded':
+            del args[args.index('--seed'):args.index('--seed')+2]
         if role==EMBED:
-            args+=['embedding']
+            args+=['embedding','-m','/models','--max-model-len',ctx,'-f',Path(weight).name]
+        else:
+            args+=['--max-model-len',ctx,'-f',weight]
     env={'HOME':'/tmp','HF_HUB_OFFLINE':'1','RAYON_NUM_THREADS':'4','OMP_NUM_THREADS':'4',
          'TOKENIZERS_PARALLELISM':'false','LD_LIBRARY_PATH':'/libs'}
     t=CLOCK()

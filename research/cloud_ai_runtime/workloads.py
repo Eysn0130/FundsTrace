@@ -14,9 +14,9 @@ QUERIES = ['Which record mentions a basalt shipment?', 'Find the optical lens do
 QUERY_PREFIX = 'Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: '
 
 
-def retrieve(ask,batch=1,docs=DOCS):
-    check(len(docs)==len(DOCS),'knowledge scope')
-    inputs=list(docs)+[QUERY_PREFIX+q for q in QUERIES]
+def retrieve(ask,batch=1,docs=DOCS,queries=QUERIES):
+    check(len(docs)==len(DOCS) and len(queries)==len(QUERIES),'knowledge scope')
+    inputs=list(docs)+[QUERY_PREFIX+q for q in queries]
     rows=[]
     events=[]
     for i in range(0,len(inputs),batch):

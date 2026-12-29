@@ -119,3 +119,40 @@ offline simulator. The fictional numbers and 1-second freshness bound are
 test inputs. No physical adapter or driver is read. A simulated fit has no
 authority to load hardware. Multiple slots increase the assumed charge.
 Review still reserves the full 32K physical context on the shared profile.
+
+## Limits, cancellations and mixed sessions
+
+Run all Python entry points at the checkout root with `-B`. Current fault
+checks kill exactly one owned server with a verified pidfd, reserve memory
+in the scheduler without allocating it, and verify process disappearance.
+`contract_refused` for an oversize pair is deliberate. Both actual servers
+reject it at their physical batch guard with HTTP 500. No child output
+becomes a valid vote on that path. The device-free simulations do not depend
+on server processes.
+
+```sh
+for lane in pair lookup chat review; do
+  python3 -B "$P/limits.py" "$R" "$d/limits_$lane" "$lane"
+done
+for mode in serial resident; do
+  python3 -B "$P/sessions.py" "$R" "$d/sessions_$mode" "$mode"
+done
+python3 -B "$P/session_report.py" "$d" sessions_serial sessions_resident
+```
+
+The only supported tool in this synthetic gateway is a read of original
+page R1. A scope's host rechecks the active task, tool budget, history,
+knowledge edition, exact page hash, UTF-8 byte range and citation at return.
+The model does not receive the oracle. The synthetic records and mini index
+do not establish desktop KB compatibility. Each CLI gets an isolated home.
+The host provides explicit prior messages in the initial text and rebinds
+the next invocation. This is separate from native multi-message streaming.
+
+Rust checks job shape and duplicate keys before foreground preemption.
+Each priority rotates the ready sessions in arrival order, with a FIFO per
+session. Strict priority and grace can starve indexing under sustained load.
+`resident` is opt-in, permits co-resident embedding and Qwen only after
+both fit under the live limit, and never admits two active generative turns.
+`paired13` uses one D1 thread and three D3 threads. Under all modes the host
+must drain the private output continuously and discard provisional text on
+failure or change in authority. No model has a financial write path.

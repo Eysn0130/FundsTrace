@@ -4,11 +4,39 @@ import sys
 from driver import Client,scope
 from dialogue import opening,payload
 from faults import reaped
-from worker import check,decode,encode,EMBED,QWEN
+from worker import check,decode,encode,EMBED,FIRST,Server,sha
 from workloads import retrieve
 
 
+def pair_limit(root,out):
+    packet=encode(dict(state='0 '*9600+' END',questions=dict(choice=dict(type='choice',
+        instructions='Select unknown for missing evidence.',criteria={'base':'base','unknown':'unknown'}))))
+    with Path(out).open('x') as f:
+        for role in FIRST:
+            server=Server(root,role,threads=2)
+            try:
+                status,raw,_=server.http('/v1/systemone',packet.encode(),60)
+                reason=decode(raw).get('error',{})
+                print(encode(dict(role=role,status=status,error_type=reason.get('type'),
+                    message=reason.get('message','')[:180],request=sha(packet.encode()),
+                    response=sha(raw),worker=server.info)),file=f,flush=True)
+                check(status in (400,413,500) and 'answers' not in decode(raw),'accepted overrun')
+            finally:
+                server.close()
+        with Client(root,'serial2') as c:
+            s=scope(3)
+            c.bind(s,'pair')
+            result=c.wait(c.submit(s,'pair',packet))
+            print(encode(dict(outcome=result)),file=f,flush=True)
+            check(result['status'] in ('contract_refused','over_budget') and
+                  result['completed_legs']==0 and 'legs' not in result,'overrun leaked')
+            check(not c.command('status')['workers'],'unreleased pair')
+            print(encode(dict(footprint=c.footprint())),file=f)
+
+
 def test(root,out,lane):
+    if lane=='pair':
+        return pair_limit(root,out)
     with Path(out).open('x') as f, Client(root,'serial2',stream=True,cache=True) as c:
         def log(**data):
             print(encode(data),file=f,flush=True)

@@ -314,8 +314,18 @@ impl Runtime {
                     fail(id, "held");
                     return true;
                 }
-                let admitted =
-                    Job::new(id, lane, scope, body, ms, at).and_then(|j| self.queue.enqueue(j));
+                let admitted = Job::new(id, lane, scope, body, ms, at).and_then(|j| {
+                    if !self.queue.current(&j) {
+                        return Err("stale");
+                    }
+                    if !ft_lab::wire::valid(lane, &j.body) {
+                        return Err("invalid_request");
+                    }
+                    if Instant::now() >= j.deadline {
+                        return Err("timeout");
+                    }
+                    self.queue.enqueue(j)
+                });
                 if let Err(e) = admitted {
                     fail(id, e);
                     return true;
@@ -558,10 +568,31 @@ impl Runtime {
         }
         // Retain at most one additional server, never across the first/review
         // split. Reserve full cold memory for each, including the physical KV.
+        let loading = self.workers.values().any(|w| w.info.is_none());
+        // A cold worker's private pages already count toward memory.stat
+        // before its authenticated pid is available for attribution. Hold
+        // the reservation through that interval. A hard pressure event
+        // still aborts immediately. Re-evaluate before sending any input.
+        let other = self.other_mib(used);
         let joint = self.joint
             && matches!(roles, [Q] | [E])
-            && self.workers.values().all(|w| w.info.is_some())
-            && admit(total, self.other_mib(used), &[E, Q]);
+            && if loading {
+                self.workers.contains_key(Q) && self.workers.contains_key(E)
+            } else {
+                admit(total, other, &[E, Q])
+            };
+        if !loading && !admit(total, other, roles) {
+            let running = roles
+                .iter()
+                .any(|r| self.workers.get(r).is_some_and(|w| w.pending.is_some()));
+            self.end(if running {
+                "pressure"
+            } else {
+                "insufficient_memory"
+            });
+            self.workers.clear();
+            return;
+        }
         self.workers.retain(|r, w| {
             if !roles.contains(r) {
                 w.prefix = None;

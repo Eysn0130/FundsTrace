@@ -3,10 +3,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+from citation import Page
 from driver import Client,scope
 from harness import Gate,box
 from worker import CLOCK,EMBED,QWEN,check,decode,encode,sha
-from workloads import DOCS,retrieve
+from workloads import DOCS,QUERIES,retrieve
 
 INSTRUCTION='Read the original page R1 with read_source_witness once. Include [R1] after its code.'
 BOOKS={1:['R1: Violet archive. Basalt shipment reference V-240. Packing slip V-385.',*DOCS[1:]],
@@ -54,23 +55,26 @@ def conversation(root,path,mode):
             chat,kb=chats[case]
             receipts=[]
             docs=BOOKS[case]
-            evidence=retrieve(c.ask(kb,'lookup',EMBED,receipts),6,docs)
+            page=Page.read(chat,kb,docs,field)
+            check(page.value==truth,'source differs from task card')
+            question=f'What is the basalt {field} code in this archive?'
+            evidence=retrieve(c.ask(kb,'lookup',EMBED,receipts),6,docs,[question,*QUERIES[1:]])
             check(evidence['ranks'][0][0]==0,'wrong retrieved page')
             original=docs[evidence['ranks'][0][0]]
-            question=f'What is the basalt {field} code in this archive?'
             material=encode(histories[case])
             prompt=('Earlier turns for this archive only.\n'+material+'\nCurrent question. '+
                     question+' '+instruction+' Reply only with the code followed by [R1].')
             check(('P-617' if case==1 else 'V-240') not in prompt,'foreign transcript')
-            live={case:chat.copy()}
+            live={'chat':chat.copy(),'kb':kb.copy()}
             def authorized(live=live,case=case,chat=chat,kb=kb):
-                return live.get(case)==chat and kb['edition']==chat['edition']==case
+                return live.get('chat')==chat and live.get('kb')==kb and kb['edition']==chat['edition']==case
             g=Gate(prompt,source=original,front=True,active=authorized)
             invoke=c.ask(chat,'chat',QWEN,receipts)
             def ask(body):
                 ms=240000-int((CLOCK()-begin)/1e6)
                 check(ms>0 and authorized(),'chat deadline')
                 return invoke(body,ms)
+            ready=CLOCK()
             result=None
             try:
                 result=g.run(root,ask,max(1,int(240-(CLOCK()-begin)/1e9)))
@@ -80,15 +84,20 @@ def conversation(root,path,mode):
                       result['tools'][0]['facts_sha256']==sha(BOOKS[kb['edition']][0].encode()),'source binding')
                 answer=result['answer']
                 check(('P-617' if case==1 else 'V-240') not in answer,'cross-case content')
-                ok=answer.replace(' ','')==truth+'[R1]'
+                proof=page.verify(live['chat'],live['kb'],BOOKS[case],result['tools'][0],answer)
+                ok=proof['verified']
                 if ok:
                     histories[case].append(dict(user=question,assistant=answer))
                 log(i=i,case=case,field=field,correct=ok,ms=(CLOCK()-begin)/1e6,readback_ms=(CLOCK()-t)/1e6,
+                    before_cli_ms=(ready-begin)/1e6,
                     history_sha=sha(material.encode()),history_turns=len(decode(material)),
                     instruction_sha=sha(instruction.encode()),vector_sha=evidence['vector_sha'],
-                    ranks=evidence['ranks'],result=result,receipts=receipts)
+                    ranks=evidence['ranks'],embedding=evidence['events'][0],proof=proof,
+                    result=result,receipts=receipts)
             except Exception as exc:
-                log(i=i,case=case,field=field,correct=False,ms=(CLOCK()-begin)/1e6,
+                log(i=i,case=case,field=field,correct=False,vector_sha=evidence['vector_sha'],
+                    ranks=evidence['ranks'],embedding=evidence['events'][0],history_sha=sha(material.encode()),
+                    before_cli_ms=(ready-begin)/1e6,ms=(CLOCK()-begin)/1e6,
                     error=str(exc),events=g.events,methods=g.methods,receipts=receipts)
             finally:
                 live.clear()

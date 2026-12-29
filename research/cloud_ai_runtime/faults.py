@@ -81,6 +81,9 @@ def run(root,inputs,out):
         expect(other,'cancelled')
         expect(queued,'timeout')
         ws=status(c,first,FIRST)
+        expect(c.submit(ui,'lookup','{}'),'invalid_request')
+        expect(c.submit(ui,'lookup',EMBED_REQ.replace('{','{"input":[], ')),'invalid_request')
+        check(c.command('status')['active']==first,'invalid preemption')
         c.command('cancel',id=first)
         expect(first,'cancelled')
         reaped(ws)
@@ -99,6 +102,14 @@ def run(root,inputs,out):
         expect(old,'stale')
         expect(pair(a),'stale')
         check(not c.command('revoke',scope=a)['ok'],'revoked future')
+        # Reserve just enough to threaten the worker envelope without reaching
+        # the 1 GiB emergency threshold. Never apply real external pressure.
+        j=pair(a2)
+        ws=status(c,j,FIRST)
+        c.command('reserve',mib=9000)
+        expect(j,'pressure')
+        reaped(ws)
+        c.command('reserve',mib=0)
         # Active pressure, then a separate authorized retry after confirmed teardown.
         j=pair(a2)
         ws=status(c,j,FIRST)

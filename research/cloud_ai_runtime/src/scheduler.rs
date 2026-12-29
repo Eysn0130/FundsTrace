@@ -117,6 +117,7 @@ pub struct Queue {
     // One FIFO per scope, rotation by last dispatch, including when a long
     // running scope requeues after other sessions arrive.
     items: [BTreeMap<u64, VecDeque<Job>>; 3],
+    ready: [VecDeque<u64>; 3],
     last: [u64; 3],
     max_id: u64,
 }
@@ -180,26 +181,31 @@ impl Queue {
         if queued + j.body.len() > (32 << 20) {
             return Err("busy");
         }
-        self.items[j.lane.priority()]
-            .entry(j.scope.session)
-            .or_default()
-            .push_back(j);
+        let i = j.lane.priority();
+        let pending = self.items[i].entry(j.scope.session).or_default();
+        if pending.is_empty() {
+            self.ready[i].push_back(j.scope.session);
+        }
+        pending.push_back(j);
         Ok(())
     }
     pub fn pop(&mut self, foreground_only: bool) -> Option<Job> {
         for i in 0..if foreground_only { 1 } else { 3 } {
             let map = &mut self.items[i];
-            let key = map
-                .keys()
-                .copied()
-                .find(|k| *k > self.last[i])
-                .or_else(|| map.keys().next().copied());
-            if let Some(id) = key {
+            let ring = &mut self.ready[i];
+            // New sessions always join at the tail. If the only scope at
+            // dispatch requeued during service it still yields to a peer.
+            if ring.len() > 1 && ring.front() == Some(&self.last[i]) {
+                ring.rotate_left(1);
+            }
+            if let Some(id) = ring.pop_front() {
                 self.last[i] = id;
                 let q = map.get_mut(&id).unwrap();
                 let j = q.pop_front();
                 if q.is_empty() {
                     map.remove(&id);
+                } else {
+                    ring.push_back(id);
                 }
                 return j;
             }
@@ -209,7 +215,7 @@ impl Queue {
     pub fn sweep(&mut self, now: Instant, cancel: Option<u64>) -> Vec<(u64, &'static str)> {
         let mut dropped = vec![];
         let live = &self.live;
-        for map in &mut self.items {
+        for (map, ring) in self.items.iter_mut().zip(&mut self.ready) {
             map.retain(|_, q| {
                 q.retain(|j| {
                     let reason = if cancel == Some(j.id) {
@@ -230,6 +236,7 @@ impl Queue {
                 });
                 !q.is_empty()
             });
+            ring.retain(|id| map.contains_key(id));
         }
         dropped
     }
@@ -282,7 +289,7 @@ mod tests {
         }
     }
     fn job(id: u64, s: Scope, l: Lane) -> Job {
-        Job::new(id, l, s, "x".into(), 20, Instant::now()).unwrap()
+        Job::new(id, l, s, "x".into(), 5000, Instant::now()).unwrap()
     }
     #[test]
     fn fairness() {
@@ -308,6 +315,38 @@ mod tests {
         for i in [1, 4, 2, 5, 3, 6] {
             assert_eq!(q.pop(false).unwrap().id, i);
         }
+    }
+    #[test]
+    fn late_arrivals_do_not_jump_the_ring() {
+        let mut q = Queue::default();
+        for session in [1, 500, 2, 3, 4] {
+            assert!(q.bind(scope(session), Lane::Pair));
+        }
+        q.enqueue(job(1, scope(1), Lane::Pair)).unwrap();
+        assert_eq!(q.pop(false).unwrap().id, 1);
+        for (id, session) in [(2, 1), (3, 500), (4, 2), (5, 3), (6, 4), (7, 500)] {
+            q.enqueue(job(id, scope(session), Lane::Pair)).unwrap();
+        }
+        assert_eq!(q.sweep(Instant::now(), Some(4)), [(4, "cancelled")]);
+        for id in [3, 5, 6, 2, 7] {
+            assert_eq!(q.pop(false).unwrap().id, id);
+        }
+        assert!(q.pop(false).is_none());
+    }
+    #[test]
+    fn bounded_per_scope_queue_and_authority() {
+        let mut q = Queue::default();
+        assert!(q.bind(scope(1), Lane::Chat));
+        let mut j = job(1, scope(1), Lane::Chat);
+        j.body = "0".repeat(16 << 20);
+        q.enqueue(j.clone()).unwrap();
+        assert_eq!(q.enqueue(j.clone()), Err("duplicate"));
+        j.id = 2;
+        q.enqueue(j).unwrap();
+        assert_eq!(q.enqueue(job(3, scope(1), Lane::Chat)), Err("busy"));
+        assert!(q.revoke(&scope(1)));
+        assert_eq!(q.sweep(Instant::now(), None).len(), 2);
+        assert!(q.pop(false).is_none());
     }
     #[test]
     fn revocation_aba() {
@@ -344,7 +383,7 @@ mod tests {
         q.enqueue(job(3, scope(1), Lane::Pair)).unwrap();
         assert_eq!(q.sweep(Instant::now(), Some(2)), [(2, "cancelled")]);
         assert_eq!(
-            q.sweep(Instant::now() + Duration::from_secs(1), None),
+            q.sweep(Instant::now() + Duration::from_secs(6), None),
             [(3, "timeout")]
         );
         assert!(Job::new(4, Lane::Pair, scope(1), "x".into(), 180001, Instant::now()).is_err());
