@@ -159,6 +159,10 @@ def run(args):
                 page.evaluate("() => { lab.reference = FundsGraphView.createIndex; }")
                 page.add_script_tag(path=HERE/'adapter.js')
                 page.evaluate("installCanvasDelta('/lab/delta.wasm')")
+            motion=None
+            if args.motion:
+                from motion import Motion
+                motion=Motion(page)
             print(page.evaluate("lab.install()"),flush=True)
             page.evaluate('auditCanvas(%d,false)' % args.n)
             for i in range(2*args.rounds):
@@ -169,11 +173,17 @@ def run(args):
                 assert box.is_checked() != included
                 spans.clear()
                 with Peak() as peak:
-                    page.evaluate('lab.begin()')
+                    if motion:
+                        motion.arm()
+                    else:
+                        page.evaluate('lab.begin()')
                     box.click()
                     page.click('#btnCloseFlowOverview')
-                    page.wait_for_function('([id,target])=>lab.settled(id,target)',arg=[args.n+1,included])
-                    sample = page.evaluate('lab.end()')
+                    if motion:
+                        sample=motion.drive(args.n+1,included)
+                    else:
+                        page.wait_for_function('([id,target])=>lab.settled(id,target)',arg=[args.n+1,included])
+                        sample = page.evaluate('lab.end()')
                 sample["peakRss"] = peak.peak
                 if args.wasm:
                     sample['rust']=page.evaluate('canvasDelta')
@@ -191,6 +201,11 @@ def run(args):
                     page.locator('#graphContainer').screenshot(path=path.with_suffix('.png'))
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))
+                if motion:
+                    sample['motion']['hover']=page.evaluate('[state.graphView.hoveredAccount,state.graphView.hoveredEdge]')
+                    sample['neutral']=motion.neutral()
+                    if args.capture and i<2:
+                        path.with_suffix('.neutral').write_text(page.evaluate('sceneDigest(true)'))
                 sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
                 if args.capture and i<2:
                     # Force a clean whole-canvas draw only after measuring the
@@ -216,6 +231,7 @@ if __name__ == '__main__':
     parser.add_argument('--grid',action='store_true')
     parser.add_argument('--wasm',type=Path)
     parser.add_argument('--capture')
+    parser.add_argument('--motion',action='store_true',help='move a trusted pointer during each edit')
     parser.add_argument('--ordered',action='store_true')
     parser.add_argument('--stable-wire',action='store_true',help='order every server projection for a separate visual control')
     parser.add_argument('--served',action='store_true',help='exercise the complete loopback candidate')

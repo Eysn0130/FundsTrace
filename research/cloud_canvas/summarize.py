@@ -17,7 +17,7 @@ def read(path):
     rows=[json.loads(line) for line in lines if line.startswith('{"n"')]
     for i,row in enumerate(rows):
         assert row['n']==row['checked'] and row['add']==(i%2==0)
-        assert row['zoom']==1 and len(row['net'])==1
+        assert row.get('enabled',True) and abs(row['zoom']-1)<=1e-15 and len(row['net'])==1
         assert row['protocol']==('json' if row['n']<8000 else 'references')
         paths={entry['path']:entry for entry in row['server']}
         assert paths['_graph']['delta']==(row['n']>=8002)
@@ -50,13 +50,26 @@ def table(headers,rows):
 
 
 def summarize(folder,sizes,rounds):
-    latency,stages,tail,visual=[],[],[],[]
+    latency,stages,tail,visual,motion=[],[],[],[],[]
+    neutral=[]
     for n in sizes:
         arms={arm:read(folder/f'{arm}-{n}.log') for arm in ('base','rust')}
         for arm,rows in arms.items():
             assert len(rows)==2*rounds
             def values(key):
                 return [v[key] for v in rows]
+            if 'motion' in rows[0]:
+                samples=values('motion')
+                assert all(m['queue']['count']==sum(m['targets'].values()) for m in samples)
+                assert all(m['queryUntilEnabled'] is not None for m in samples)
+                motion.append([n,arm,sum(m['queue']['count'] for m in samples),
+                    sum(m['targets'].get('canvas',0) for m in samples),
+                    sum(m['targets'].get('canvasWrap',0) for m in samples),
+                    sum(m['initialGuard'] for m in samples),
+                    median(m['queryUntilEnabled'] for m in samples),
+                    *[stat(m[key][field] for m in samples)
+                        for key in ('queue','twoFrames','gap','host')
+                        for stat,field in ((median,'p95'),(max,'worst'))]])
             for add in [True,False]:
                 selected=[v for v in rows if v['add']==add]
                 query=[v['queryMs'] for v in selected]
@@ -70,6 +83,13 @@ def summarize(folder,sizes,rounds):
         pairs=list(zip(arms['base'],arms['rust']))
         def count(fields):
             return sum(all(a[k]==b[k] for k in fields) for a,b in pairs)
+        if 'neutral' in pairs[0][0]:
+            def settled(*fields):
+                return sum(all(a['neutral'][k]==b['neutral'][k] for k in fields) for a,b in pairs)
+            neutral.append([n,len(pairs),
+                sum(a['motion']['hover']==b['motion']['hover'] for a,b in pairs),
+                settled('nodeHash','edgeHash'),settled('camera'),settled('bitmap'),
+                settled('nodes','edges','clipped','small','collisions')])
         visual.append([n,len(pairs),count(['nodeHash','edgeHash']),count(['camera']),
                        count(['bitmap']),count(['nodes','edges','clipped','small','collisions']),
                        max(v['collisions'] for v in arms['rust']),max(v['clipped'] for v in arms['rust'])])
@@ -77,6 +97,11 @@ def summarize(folder,sizes,rounds):
     table('Accounts Arm PUT Projection Encode Server KiB Body Read JSON Expand Index Wasm Layout Render Labels Viewport Draw Region FullDraw Table'.split(),stages)
     table('Accounts Arm Down95 Pick95 Event95 Frame95 Gap95 Worst RSSMax HeapMax'.split(),tail)
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(),visual)
+    if neutral:
+        table('Accounts Pairs SameLiveHover NeutralModels Camera Bitmap Clarity'.split(),neutral)
+    if motion:
+        assert len(motion)==2*len(sizes)
+        table('Accounts Arm Moves Direct Pane Guarded UntilEnabled Queue95 Worst FramePair95 Worst Gap95 Worst Host95 Worst'.split(),motion)
 
 
 if __name__=='__main__':

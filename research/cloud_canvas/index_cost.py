@@ -25,7 +25,8 @@ def run(args):
             page.add_init_script(path=HERE/'check.js')
             page.goto(url+'/lab/')
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'",timeout=120000)
-            result=page.evaluate((HERE/'index_cost.js').read_text(),
+            script='row_cost.js' if args.compare_rows else 'index_cost.js'
+            result=page.evaluate((HERE/script).read_text(),
                                  dict(n=args.n,iterations=args.iterations))
             assert result['frameHints']==(args.n>=8000),result
             assert not errors,errors
@@ -40,6 +41,7 @@ if __name__=='__main__':
     cli=argparse.ArgumentParser()
     cli.add_argument('--n',type=int,default=8000)
     cli.add_argument('--iterations',type=int,default=24)
+    cli.add_argument('--compare-rows',action='store_true')
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--browser',default='/usr/bin/chromium')
     args=cli.parse_args()

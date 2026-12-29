@@ -104,16 +104,19 @@ window.lab = (() => {
     const shape = g.get('canvas').getShape(x,y,{type:'mousemove',buttons:0});
     hitMs = now()-t;
     const hit = shape?.get('parent')?.get('item')?.getModel()?.id;
+    const point=g.getClientByPoint(m.x,m.y);
+    const pointerTarget=document.elementFromPoint(point.x,point.y);
+    const enabled=graphCameraInteractionAllowed() && pointerTarget===g.get('canvas').get('el');
     const ready = now();
     active = false;
     cancelAnimationFrame(frame);
-    if (!query || !start || !down || hit !== 'A0' || initial === state.lastGraph)
-      throw Error(JSON.stringify({query,start,down,hit,x,y,changed:initial!==state.lastGraph}));
+    if (!enabled || !query || !start || !down || hit !== 'A0' || initial === state.lastGraph)
+      throw Error(JSON.stringify({query,start,down,hit,x,y,enabled,target:pointerTarget?.id,changed:initial!==state.lastGraph}));
     initial = null;
     const net = performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/graph?'))
       .map(e=>({ttfb:e.responseStart-e.requestStart,body:e.responseEnd-e.responseStart,bytes:e.encodedBodySize}));
     return {queryMs:ready-query, editMs:ready-start, inputMs:down[1]-down[0],
-      events,hitMs,protocol,times,net,
+      events,hitMs,enabled,protocol,times,net,
       frame95:gaps.slice().sort((a,b)=>a-b)[Math.ceil(.95*gaps.length)-1],
       over50:gaps.filter(t=>t>50).length, worstMs:Math.max(...gaps),frames:gaps.length,
       heap:performance.memory?.usedJSHeapSize, zoom:g.getZoom()};

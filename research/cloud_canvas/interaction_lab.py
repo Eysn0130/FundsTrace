@@ -1,5 +1,7 @@
 """Exercise real G6 input, retained history, snapshot restore and downloads."""
 import argparse
+import base64
+import io
 import json
 import math
 import os
@@ -169,38 +171,115 @@ def check_html(path,n):
             assert edge['labelRatio']==.5
 
 
-def export_files(page,n):
-    for format_name in ['html','png','pdf','xlsx']:
-        start=page.evaluate('gestures.inspect()')
-        clock=time.monotonic()
-        with page.expect_download(timeout=180000) as download:
-            status=page.evaluate("""async fmt=>{
-              await exportWorkspace.submit(fmt);
-              return [exportWorkspace.status().phase,document.querySelector('#exportError').textContent];
-            }""",format_name)
-            assert status[0]=='done',status
-        file=download.value.path()
-        elapsed=1000*(time.monotonic()-clock)
-        assert file and file.stat().st_size>1024
-        if format_name=='html':
-            check_html(file,n)
+def verify_pixels(file,format_name,body,n,binding):
+    case,canvas,revision,digest=binding
+    assert body['case_id']==case and body['canvas_id']==canvas
+    assert body['expected_revision']==revision and body['membership_digest']==digest
+    assert len(body['flow_ids'])==n
+    assert set(body['flow_ids'])=={str(i+1) for i in range(n)}
+    prefix='data:image/png;base64,'
+    assert body['image'].startswith(prefix)
+    png=base64.b64decode(body['image'][len(prefix):],validate=True)
+    with Image.open(io.BytesIO(png)) as original:
+        assert original.width>1000 and original.height>700
+        assert any(a!=b for a,b in original.getextrema())
         if format_name=='png':
             with Image.open(file) as image:
-                assert image.width>1000 and image.height>700
-                assert any(a!=b for a,b in image.getextrema())
+                assert image.size==original.size and image.mode==original.mode
+                assert image.tobytes()==original.tobytes()
+                description=image.info.get('Description','')
             with Image.open(file) as image:
                 image.verify()
-        if format_name=='pdf':
-            import pypdfium2
-            with pypdfium2.PdfDocument(str(file)) as pdf:
+        else:
+            import pypdfium2 as pdfium
+            with pdfium.PdfDocument(str(file)) as pdf:
                 assert len(pdf)==1
+                description=pdf.get_metadata_value('Subject')
+                sheet=pdf[0]
+                objects=list(sheet.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]))
+                assert len(objects)==1
+                bitmap=objects[0].get_bitmap()
+                image=bitmap.to_pil()
+                assert image.size==original.size,(image.size,original.size)
+                if 'A' in original.getbands():
+                    assert original.getchannel('A').getextrema()==(255,255)
+                assert image.convert('RGB').tobytes()==original.convert('RGB').tobytes()
+                bitmap.close()
+                sheet.close()
+        assert body['description'] in description
+        return [original.width,original.height]
+
+
+def verify_offline(browser,file,n):
+    # No origin, filesystem URL or external fetch. The export is self-contained.
+    context=browser.new_context(viewport={'width':1600,'height':1000},offline=True)
+    try:
+        errors=[]
+        page=context.new_page()
+        page.on('pageerror',lambda error:errors.append(str(error)))
+        page.on('request',lambda req:errors.append(req.url[:120]) if req.url.startswith(('http:','https:')) else None)
+        start=time.monotonic()
+        page.set_content(file.read_text(),wait_until='load',timeout=240000)
+        page.wait_for_function('!!window.__g',timeout=120000)
+        page.wait_for_timeout(400)
+        opened=(time.monotonic()-start)*1000
+        metrics=page.evaluate((HERE/'offline.js').read_text(),n)
+        report(offline=metrics,openedMs=opened)
+        assert not errors,errors
+        assert metrics['hidden']==0 and metrics['nodes']==metrics['edges']==n
+    finally:
+        context.close()
+
+
+def export_files(page,n,offline):
+    page.add_script_tag(path=HERE/'export_check.js')
+    for format_name in ['html','png','pdf','xlsx']:
+        start=page.evaluate('gestures.inspect()')
+        binding=page.evaluate("""[state.caseId,state.canvasId||0,state.lastGraph.analysis_revision,
+                                  state.lastGraph.membership_digest]""")
+        paint=format_name in ('png','pdf')
+        audit={}
+        requests=[]
+        def observe(req):
+            if req.url.endswith('/api/export/graph.'+format_name) and req.method=='POST':
+                requests.append(req)
+        if paint:
+            page.on('request',observe)
+            page.evaluate('observePrint()')
+        try:
+            clock=time.monotonic()
+            with page.expect_download(timeout=180000) as download:
+                status=page.evaluate("""async fmt=>{
+                  await exportWorkspace.submit(fmt);
+                  return [exportWorkspace.status().phase,document.querySelector('#exportError').textContent];
+                }""",format_name)
+                assert status[0]=='done',status
+            file=download.value.path()
+            elapsed=1000*(time.monotonic()-clock)
+            assert file and file.stat().st_size>1024
+        finally:
+            if paint:
+                page.remove_listener('request',observe)
+                printouts=page.evaluate('finishPrint()')
+        if format_name=='html':
+            check_html(file,n)
+            if offline:
+                verify_offline(page.context.browser,file,n)
+        if paint:
+            assert len(requests)==len(printouts)==1,(len(requests),printouts)
+            info=printouts[0]
+            report(printScene=format_name,metrics=info)
+            dimensions=verify_pixels(file,format_name,requests[0].post_data_json,n,binding)
+            assert dimensions==[info['w'],info['h']],(dimensions,info)
+            assert info['nodes']+info['edges']+info['hidden']==2*n
+            audit=dict(lossless=True,allFlowIds=n)
         if format_name=='xlsx':
             check_book(file,n)
         idle(page)
         restored=page.evaluate('gestures.inspect()')
         for k in ('labels','bends','tracked','nodes','edges','matrix'):
             assert restored[k]==start[k],(format_name,k)
-        report(export=format_name,bytes=file.stat().st_size,ms=elapsed)
+        report(export=format_name,bytes=file.stat().st_size,observedMs=elapsed,**audit)
 
 
 def restore(page,browser,url,args,errors):
@@ -323,8 +402,8 @@ def run(args):
             membership(page,args.n)
             if args.cycles:
                 endurance(page,args.cycles,account)
-            if small or args.exports:
-                export_files(page,args.n)
+            if small or args.exports or args.offline:
+                export_files(page,args.n,args.offline)
             if small or args.restore:
                 page=restore(page,browser,url,args,errors)
             assert not errors,errors
@@ -339,6 +418,7 @@ if __name__=='__main__':
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--n',type=int,default=72)
     cli.add_argument('--exports',action='store_true')
+    cli.add_argument('--offline',action='store_true',help='also open the full HTML in an offline context')
     cli.add_argument('--restore',action='store_true')
     cli.add_argument('--cycles',type=int,default=0)
     cli.add_argument('--base',action='store_true')

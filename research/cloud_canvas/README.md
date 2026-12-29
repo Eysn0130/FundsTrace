@@ -42,7 +42,32 @@ python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --cycles 100
+python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --offline --restore
+python -B "$R/binding_lab.py" --wasm "$W" --n 72
+python -B "$R/binding_lab.py" --wasm "$W" --n 8000 --stream
+python -B "$R/ui_lab.py" --wasm "$W" --capture
+python -B "$R/topology.py" --wasm "$W" --n 7999
+python -B "$R/topology.py" --wasm "$W" --n 8002 --extended
 ```
+
+For same-input controls, isolated phase measurement and pointer motion use the following commands. See [validation data](VALIDATION.md) for the scope and failure history. The unsorted replay records and reapplies the baseline projection order. The reverse replay sorts the addition in the opposite order. These runs are outside the measurement matrix.
+
+```bash
+for count in 144 7999 8000 8001; do
+  python -B "$R/replay_lab.py" --wasm "$W" --n "$count" --reverse
+done
+python -B "$R/replay_lab.py" --wasm "$W" --n 7999
+python -B "$R/replay_lab.py" --wasm "$W" --n 7999 --reverse --dpr 2
+for count in 7999 8000 8001 8002; do
+  python -B "$R/index_cost.py" --wasm "$W" --n "$count" --iterations 24
+done
+python -B "$R/index_cost.py" --wasm "$W" --n 7999 --compare-rows --iterations 10
+python -B "$R/matrix.py" --wasm "$W" --served --motion --sizes 7999 8000 8001 --rounds 3
+python -B "$R/summarize.py" "$MOTION_DIR" --sizes 7999 8000 8001 --rounds 3
+python -B "$R/runtime_matrix.py" --electron "$ELECTRON" --wasm "$W" --rounds 3
+```
+
+The motion driver sends one trusted pointer move at a time, up to 60 per second. Events received by the pane and by the canvas are counted separately. A long main-thread task can reduce the number of dispatched inputs. Check worst delivery gap and worst host wait alongside the per-edit input percentiles. The live pointer endpoint may differ by arm. An additional untimed neutral comparison moves it outside the graph in both arms. Use the temporary directories printed by the driver in place of `MATRIX_DIR` and `MOTION_DIR`. The Electron driver records stdout and stderr separately there and supports `--report DIR` for a second reading. No browser or service needs a persistent profile.
 
 For focused diagnostics, run the two arms with identical inputs and separate output prefixes. Use a fresh temporary directory for each comparison.
 

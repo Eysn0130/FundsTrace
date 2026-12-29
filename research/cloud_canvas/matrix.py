@@ -7,13 +7,19 @@ import sys
 import tempfile
 
 
-def run(folder, module, rounds, sizes, browser, served):
+def run(folder, module, rounds, sizes, browser, served, motion, capture, stable_wire):
     for i, n in enumerate(sizes):
         arms = ['base','rust'] if i%2==0 else ['rust','base']
         for arm in arms:
             print(n,arm,flush=True)
             command=[sys.executable,'-B',str(Path(__file__).with_name('lab.py')),
                      '--n',str(n),'--grid','--ordered','--rounds',str(rounds),'--browser',browser]
+            if motion:
+                command.append('--motion')
+            if capture:
+                command.extend(['--capture',str(folder/f'{arm}-{n}-capture-')])
+            if stable_wire:
+                command.append('--stable-wire')
             if arm=='rust':
                 command.extend(['--wasm',str(module)])
                 if served:
@@ -29,7 +35,10 @@ if __name__=='__main__':
     cli.add_argument('--sizes',nargs='+',type=int,default=[7999,8000,8001,8002])
     cli.add_argument('--browser',default='/usr/bin/chromium')
     cli.add_argument('--served',action='store_true')
+    cli.add_argument('--motion',action='store_true')
+    cli.add_argument('--capture',action='store_true',help='add first-pair diagnostics outside performance runs')
+    cli.add_argument('--stable-wire',action='store_true',help='sort every projection for a separate visual control')
     args=cli.parse_args()
     folder=Path(tempfile.mkdtemp(prefix='ft-matched-'))
     print(folder,flush=True)
-    run(folder,args.wasm,args.rounds,args.sizes,args.browser,args.served)
+    run(folder,args.wasm,args.rounds,args.sizes,args.browser,args.served,args.motion,args.capture,args.stable_wire)
