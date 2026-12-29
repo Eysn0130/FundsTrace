@@ -27,10 +27,15 @@ def mount(
         if base:
             raise ValueError('Use --all-tools only on the candidate')
         reuse = reader = settle_hover = curves = captions = True
+    if not base:
+        from unoriented import mount_original
+
+        mount_original(app)
     scripts = (
         'exact.js',
         'camera.js',
         'adapter.js',
+        'unoriented.js',
         'drill.js',
         'placement_repaint.js',
         'legend.js',

@@ -174,9 +174,10 @@
       if (identity) identity.after(root);
       else document.querySelector('#drawerBody').prepend(root);
     }
-    let seq=0, controller, page=1, kind='observations', total=members?.length||0, rows=[];
+    let seq=0, controller, original, page=1, kind='observations', total=members?.length||0, rows=[];
     function cancel() {
       seq++;
+      original?.close();original=null;
       if (controller) {stats.aborted++;controller.abort();controller=null;}
     }
     // Native confirmation, node writes and removal own the workspace
@@ -188,6 +189,7 @@
     function sync(owner) {
       if (owner!==workspace || !root.isConnected) return;
       const busy=blocked();
+      if (busy) {original?.close();original=null;}
       if (busy && controller) {
         cancel();
         scroll.setAttribute('aria-busy','false');
@@ -385,7 +387,21 @@
           const button=document.createElement('button');
           button.className='btn small';
           button.textContent='回查';
-          button.onclick=()=>{if (valid(token) && rows===result) return openContext(String(row.id));};
+          const unknown=row.source_ledger?.direction==='unknown' &&
+            !row.payer_account && !row.payee_account;
+          if (unknown) {
+            button.textContent='查看原行';
+            button.setAttribute('aria-haspopup','dialog');
+          }
+          button.onclick=()=>{
+            if (!valid(token) || rows!==result) return;
+            const id=idKey(row.id);
+            if (!unknown) return openContext(id);
+            original?.close();
+            original=openLabOriginal({id,row,context,revision,resolution,digest,verify,
+              valid:()=>valid(token) && rows===result && button.isConnected,
+              recheck:signal=>readObservations([id],signal)});
+          };
           tr.insertCell().append(button);
           const notes=[row.event_state==='unknown'?'未知':row.event_state];
           if (row.own_transfer==='unknown' || row.source_ledger?.direction==='unknown') notes.push('方向未知');

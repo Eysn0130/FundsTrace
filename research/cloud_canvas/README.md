@@ -86,6 +86,8 @@ python -B "$R/probe_check.py"
 python -B "$R/churn_lab.py" --wasm "$W" --n 8000 --steady
 python -B "$R/churn_lab.py" --wasm "$W" --n 8000
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/terminal_lab.py" --wasm "$W" --originals --source-faults
+python -B "$R/terminal_lab.py" --wasm "$W" --count 498 --originals --source-faults --faults
 python -B "$R/test_cancel_body.py"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 20 --relations --retirement
@@ -232,6 +234,12 @@ python -B "$R/journey_lab.py" --compare "$GESTURES/base.log" "$GESTURES/rust.log
 After a real membership addition, each cycle uses a trusted selection, node drag, Space-pan and two wheel notches of opposite signs. Each action starts from a settled camera. An empty-space click clears the selection before each new selection. The driver measures event queue delay and two subsequent animation callbacks. Ready includes input delivery from the first press or wheel timestamp, motion, release, observed change, two stable callbacks, retirement of pan and zoom surfaces and a fresh G6 pick on A102. Release95 starts at the last observed input timestamp. Both include controller overhead. Gap95 and MaxGap cover frame callbacks in this gesture window. AnchorPx is the largest displacement of the world point under a wheel event. These isolated actions complement the continuous endurance and in-flight pointer runs.
 
 The check requires the selected item, drag and pan displacement, anchored zoom direction, unaffected coordinates and manual bends and ratios. It records every final pose and compares actual text, placements, pick owners, camera, models and bitmap after each cycle and the two bookending edits. This diagnostic fixes wire order. Use the separate checkbox matrix for real-order query timings.
+
+## One-sided payments and unknown direction
+
+In the candidate, open a node and choose 来源观察. A payment on a single account can appear on that account without a connecting relationship. A payment with no stated direction stays unknown. The pager checks the native tracked account read against the graph, then verifies the complete observation set in batches of 50. A pending or rejected read has no source actions.
+
+Use 回查 for the usual native review. Choose 查看原行 for a registered source posting with neither account side. This case cannot open the native side-based context. The temporary workbench reads the selected original via the application's verified source reader. The article shows the ordered raw cells and separate registration and journal statuses. The adapter offers no review decision and never adds a side or an edge. Close the dialog with Escape or 关闭. See [source checks](INTERACTION.md#payments-without-a-second-account) for the limits of this comparison.
 
 ## Read and render boundaries
 

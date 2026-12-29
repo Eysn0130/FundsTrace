@@ -191,7 +191,94 @@ def open_node(page, account):
     )
 
 
+def check_unoriented(page, key, wanted):
+    row = page.locator(f'#labLedger tr[data-flow="{key}"]')
+    trigger = row.locator('button')
+    context = page.request.get(
+        f"{page.url.split('/lab/')[0]}/api/context/{key}?case_id=1&canvas_id=0&review=true&x=5"
+    )
+    assert context.status == 422 and '该侧账号缺失' in context.json()['detail'], context.status
+    with page.expect_response(lambda res: f'/lab/unoriented/{key}?' in res.url) as pending:
+        trigger.click()
+    response = pending.value
+    assert response.ok, (response.status, response.text()[:170])
+    assert response.headers.get('cache-control') == 'no-store'
+    original = response.json()
+    pos = wanted['origin']
+    assert original['flow_id'] == key
+    assert (original['filename'], original['source_row'], original['member_path']) == (
+        'native.csv',
+        pos,
+        'table.csv',
+    )
+    source = list(wanted['fields'].items())
+    assert [(x['column'], x['header'], x['value']) for x in original['cells']] == [
+        (i, *pair) for i, pair in enumerate(source, 1)
+    ]
+    dialog = page.locator('#labOriginal')
+    dialog.locator('[role=status]').filter(has_text='已核对原件').or_(
+        dialog.locator('[role=status]').filter(has_text='请关闭')
+    ).first.wait_for()
+    assert dialog.evaluate(
+        "e=>e.matches(':modal') && e.contains(document.activeElement) && e.scrollWidth<=e.clientWidth+1"
+    )
+    effect = '资金影响未知' if wanted['row'][2] == '12.34' else '无资金变动'
+    assert '方向未知' in dialog.locator('h2').inner_text() and effect in dialog.inner_text()
+    article = dialog.locator('article')
+    assert article.count() == 1, dialog.inner_text()[:210]
+    assert article.locator(':scope > p').inner_text() == f'native.csv · table.csv · 原行 {pos}'
+    assert article.locator('dl').evaluate("dl=>Array.from(dl.children,n=>[n.tagName,n.textContent])") == [
+        item for label, value in source for item in (['DT', label], ['DD', value or '—'])
+    ]
+    article.locator('summary').click()
+    details = article.locator('details').inner_text()
+    assert (
+        original['sha256'] in details and '来源登记 imported' in details and '原行处置 unresolved' in details
+    ), details
+    assert dialog.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    widths = []
+    view = page.viewport_size
+    if pos == 3:
+        for width in [640, 384, view['width']]:
+            page.set_viewport_size(dict(width=width, height=640 if width < view['width'] else view['height']))
+            dialog.evaluate(
+                'e=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))'
+            )
+            metrics = dialog.evaluate("""e=>{
+              const box=e.getBoundingClientRect(), button=e.querySelector('header button').getBoundingClientRect();
+              const cells=Array.from(e.querySelectorAll('dd,dt'));
+              const bad=cells.filter(c=>c.scrollWidth>c.clientWidth+1 || c.scrollHeight>c.clientHeight+1);
+              return {width:innerWidth,overflow:e.scrollWidth-e.clientWidth,clipped:bad.length,
+                font:Math.min(...cells.map(c=>parseFloat(getComputedStyle(c).fontSize))),
+                fits:box.left>=0 && box.right<=innerWidth && button.top>=0 && button.bottom<=innerHeight};
+            }""")
+            widths.append(metrics)
+            assert (
+                metrics['width'] == width
+                and metrics['overflow'] <= 1
+                and metrics['clipped'] == 0
+                and metrics['font'] >= 14
+                and metrics['fits']
+            ), metrics
+        emit(originalWidths=widths)
+    if pos == 3:
+        page.keyboard.press('Escape')
+    else:
+        dialog.locator('header button').click()
+    assert not dialog.count() and trigger.evaluate('e=>document.activeElement===e')
+    emit(
+        original=key,
+        source='native.csv',
+        line=pos,
+        cells=len(source),
+        nativeContext=context.status,
+        unknown=effect,
+    )
+
+
 def check_original(page, key, wanted):
+    if wanted['who'] == ['unknown']:
+        return check_unoriented(page, key, wanted)
     row = page.locator(f'#labLedger tr[data-flow="{key}"]')
     row.locator('button').click()
     page.wait_for_function("state.ctx?.phase==='ready' || state.ctx?.phase==='error'")
@@ -214,7 +301,7 @@ def check_original(page, key, wanted):
     assert response.ok, response.status
     (original,) = response.json()['originals']
     pos = wanted['origin']
-    filename = 'native.csv' if wanted['who'] == ['unknown'] else 'synthetic-terminal.csv'
+    filename = 'synthetic-terminal.csv'
     assert (original['filename'], original['source_row']) == (filename, pos), (
         original['filename'],
         original['source_row'],
@@ -242,6 +329,20 @@ def check_original(page, key, wanted):
     page.click('#ctxClose')
     page.wait_for_function('state.ctx.closed && state.ctx.phase==="closed"')
     emit(original=key, source=filename, line=pos, cells=len(cells))
+
+
+def original_faults(page, accounts, expected):
+    key, other = [k for k, r in expected.items() if r['who'] == ['unknown']]
+    ordinary = next(k for k, r in expected.items() if r['tag'] == 'SYN-OUT')
+    open_node(page, accounts['unknown'])
+    result = page.evaluate(
+        (HERE / 'original_faults.js').read_text(),
+        dict(key=key, other=other, ordinary=ordinary, accounts=accounts),
+    )
+    emit(originalFaults=result)
+    assert not result['failures'], result['failures']
+    assert len(result['denied']) == 11 and result['checks'] == 23 and len(result['holds']) == 5
+    page.click('#btnCloseDrawer')
 
 
 def browse(page, kind, account, expected, selected):
@@ -315,6 +416,8 @@ def run(args):
             page.goto(url + '/lab/')
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
             audit(page, accounts, expected)
+            if args.source_faults:
+                original_faults(page, accounts, expected)
             if args.faults:
                 targets = {
                     kind: [key for key, row in expected.items() if kind in row['who']]
@@ -357,6 +460,9 @@ if __name__ == '__main__':
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--count', type=int, default=5)
     cli.add_argument('--originals', action='store_true', help='Open six representative original articles')
+    cli.add_argument(
+        '--source-faults', action='store_true', help='Hold, close and deny unknown original requests'
+    )
     cli.add_argument('--faults', action='store_true', help='Interrupt or alter tracked account pages')
     cli.add_argument('--diagnose', action='store_true', help='Check the other account types before failing')
     args = cli.parse_args()
