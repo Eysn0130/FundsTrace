@@ -5368,6 +5368,7 @@ def rebuild(case_id):
     answers = _same_answers(case_id)
     contradicted = _contradicted(case_id, answers)
     mirror_cards.answer(case_id, [pair for pair in answers if frozenset(pair) not in contradicted])
+    mirror_cards.beside_lists(case_id)
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to

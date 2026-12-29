@@ -127,6 +127,11 @@ class _Links:
         for itself never outweighs a row that prints the card."""
         return set() if card in shown and card in self.by_list else self.declared.get(card, set())
 
+    def told_alone(self):
+        """The cards nothing but such a list ties to an account: read as that account's or not, they are asked about as
+        before wherever its book is not here (known)."""
+        return self.by_list - self.printed.keys()
+
     def of(self, card):
         """The accounts with a book here that may be the card's."""
         return (self.printed.get(card, set()) | self.declared.get(card, set())) & self.own
@@ -261,7 +266,7 @@ def _naming(rows, book, silent="false", nameless="nameless"):
 # asked about against the book that lists it: the two say different things of it.
 _UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             nameless as materialized (select * from (select id,own,paying,amount,currency,clock,number,
-                    {_KEY.format("other")}=number and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves) as free
+                    ({_KEY.format("other")}=number or number in (select unnest(?::varchar[]))) and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves) as free
                 from moves where regexp_full_match(number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and (not inside or number not in (select card from listed)))
                 where free or number in (select card from listed)),
             bearing as (select card,account from tied union select card,account from listed),
@@ -356,7 +361,7 @@ def opposed(case_id, ids):
             and v.paying<>c.paying and v.own<>c.own and v.clock between c.clock-{near} and c.clock+{near}
         union all select distinct case when payer_names then payee else payer end,case when payer_names then payer else payee end,
                 case when (number,peer) in (select (card,account) from listed) then null else number end from unknown""",
-        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), sorted(links.known)])
+        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), sorted(links.told_alone()), sorted(links.known)])
     found = {row["id"] for row in rows if row["peer"] is None}
     if unnamed := [(row["id"], row["peer"]) for row in rows if row["peer"] is not None
                    and (row["number"] is None or _whole(row["number"]) and not {row["id"], row["peer"]}.isdisjoint(ids))]:
@@ -426,7 +431,8 @@ def _unknown(case_id, links, classes, settled, asked, groups):
     explains, and the other, in another book within two minutes, names the first one's book, or names nobody in a book that
     lists the card (_Links.listed). They wait: that the two rows met is no proof whose the number is.
     ``settled``: the records decided. ``asked``: those that wait already; such a one is asked about with
-    this one too, so that nobody is shown one of several, unless each like it has a row of its own that names its book.
+    this one too, so that nobody is shown one of several, unless each like it has a row of its own that names its book: by
+    more than an account list alone says of its card.
     ``groups``: {record: the group of another rule it waits in}; two that wait together there stay as they are asked."""
     tied = links.pairs()
     key = "own,peer,payer_names,amount,currency,clock"
@@ -439,13 +445,14 @@ def _unknown(case_id, links, classes, settled, asked, groups):
                 said as (select * from (select id,own,paying,amount,currency,clock,other named from moves where coalesce(other,'')<>''
                         and amount in (select amount from naming)
                     union select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account from moves m join bearing t on t.card=m.number
-                        where m.amount in (select amount from naming))
+                        where m.amount in (select amount from naming) and m.number not in (select unnest(?::varchar[])))
                     where id not in (select unnest(?::bigint[]))),
                 counts as (select {key},count(*) filter (where outright) outright,count(*) filter (where not outright) alike from (
                     {beside("own", "peer", "k.payer_names", "true")} union all {beside("peer", "own", "not k.payer_names", "false")}) group by all)
             select distinct u.payer,u.payee,u.number,u.payer_names,u.peer,u.silent,u.silent or coalesce(c.outright,0)<coalesce(c.alike,0) short
             from unknown u left join counts c using ({key})""",
-                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()), sorted(links.known), sorted(settled)])
+                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()),
+                                      sorted(links.told_alone()), sorted(links.known), sorted(links.told_alone()), sorted(settled)])
              if _whole(row["number"]) and settled.isdisjoint((row["payer"], row["payee"]))
              and (asked.isdisjoint((row["payer"], row["payee"])) or row["short"])]
     together = lambda row: row["payer"] in groups and groups[row["payer"]] == groups.get(row["payee"])
@@ -1070,6 +1077,38 @@ def answer(case_id, same):
     """Read what the user's answers say (_answers)."""
     if same:
         _write(case_id, _answers(case_id, same)[0])
+
+
+def beside_lists(case_id):
+    """Read the card a record names as the account that the record it meets prints the card beside, where only an account
+    list says otherwise (_Links.by_list): the list gives the card another account too, or another alone. The two name each
+    other, of one amount and currency, one paying and one receiving, a day apart at most, and one book alone prints the card.
+    It is read so on that record alone, before the rules, and they judge the two as any other pair. The card stays a number
+    of its own: what else is paid to it may be the other account's. The user's answers come first."""
+    links = _Links(case_id)
+    cards = sorted((card, account) for card in links.by_list for account in (links.printed.get(card) or ())
+                   if len(links.printed[card]) == 1 and account in links.own)
+    if not cards:
+        return
+    rows = db.q_raw(f"""with {_MOVES},
+            listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            shown as (select distinct c.flow_id,l.card,l.account from flow_source_cards c join listed l on {_KEY.format("c.own_card")}=l.card
+                where c.case_id=? and c.own_card<>c.own_account),
+            -- What each record says its other end is: the account the case reads, or one that prints the card.
+            said as materialized (select id,own,paying,amount,currency,clock,other account,null card from moves
+                    where not inside and sure is null and coalesce(other,'')<>''
+                union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,l.account,l.card from moves m join listed l on l.card=m.number
+                    where not m.inside and m.sure is null and m.other<>l.account and m.own<>l.account),
+            met as (select a.*,b.id peer,b.card back from said a join said b on b.own=a.account and b.account=a.own and b.amount=a.amount
+                    and b.currency=a.currency and b.paying<>a.paying and b.clock between a.clock-interval 1 day and a.clock+interval 1 day
+                where a.card is not null)
+        select distinct m.id,m.paying,m.card,m.account from met m join shown s on s.flow_id=m.peer and s.card=m.card
+            where m.back is null or exists (select 1 from shown t where t.flow_id=m.id and t.card=m.back)""",
+        [*_moves_of(case_id), [card for card, _ in cards], [account for _, account in cards], case_id])
+    ends = {(row["id"], "payee" if row["paying"] else "payer"): (row["account"], (
+        f"对方账本这一行写明账号 {row['account']}、卡号 {row['card']}，与本行同额、一付一收，这一笔读作该账号（规则）")) for row in rows}
+    if ends:
+        _write(case_id, {**ends, **_held(case_id)})
 
 
 def refused(case_id, same):

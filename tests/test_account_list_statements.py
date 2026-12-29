@@ -291,6 +291,21 @@ def test_a_list_that_gives_the_card_to_an_account_without_a_book_takes_no_questi
     assert pairs == [] and "A1+R1" in waiting
 
 
+@pytest.mark.parametrize("prints", [True, False])
+def test_only_the_card_a_row_prints_as_its_own_outweighs_the_list(client, database, make_case, prints):
+    """TWO's payment names CARD_ONE, which the list gives to FOUR alone; the receipt stands on ONE, a second later."""
+    def around(amount):
+        return ("2026-01-05 09:00:00", "进", "900.00", "900.00", OTHER, "合成丁", "S"), ("2026-01-08 09:00:00", "出", "10.00", amount, OTHER, "合成丁", "T")
+
+    first, last = around("640.00")
+    paid = postings(32, TWO, first, ("2026-01-06 10:00:00", "出", "250.00", "650.00", CARD_ONE, "", "A1"), last)
+    first, last = around("1140.00")
+    got = postings(32, ONE, first, ("2026-01-06 10:00:01", "进", "250.00", "1150.00", TWO, "", "R1"), last, card=CARD_ONE if prints else "")
+    cid = taken(client, make_case, [("一.csv", paid), ("二.csv", got), ("账户.csv", written(known("account", 43), *HELD[1:]))])
+    pairs, waiting = outcome(database, cid)
+    assert "A1+R1" in (pairs if prints else waiting) and "A1+R1" not in (waiting if prints else pairs)
+
+
 SPELT = {"the same": (BANK, BANK, True), "a branch of it": (BANK, BANK + "北城支行", True), "another": ("合成甲银行", "丙丁银行", False)}
 
 
@@ -308,3 +323,43 @@ def test_the_bank_a_list_prints_parts_two_numbers_of_one_book_only_where_it_is_a
     register(client, cid, ("list.csv", written(known("account", 45), *rows)), timeout=120)
     _read(cid)
     assert (len(mirror_relations.one_book(cid)), _found(cid)) == ((2, ({"120s": 30}, 0)) if joined else (0, ({}, 30)))
+
+
+DAY = "2026-01-20 "
+UNKNOWN = "6229990000000000977"
+IN, OUT = (DAY + "10:00:01", 250, CARD_ONE, "a1"), (DAY + "10:00:00", -250, TWO, "r1")
+# What TWO's book writes of the card ONE's rows print, and what ONE's book writes of TWO.
+MEETINGS = {
+    "a payment to the card": ([(DAY + "10:00:00", -250, CARD_ONE, "a1")], [(DAY + "10:00:01", 250, TWO, "r1")]),
+    "two within the two minutes": ([IN, (DAY + "10:00:21", 250, CARD_ONE, "a2")], [OUT, (DAY + "10:00:20", -250, TWO, "r2")]),
+    "a receipt booked later": ([IN, (DAY + "10:49:01", 250, CARD_ONE, "a2")], [OUT, (DAY + "10:40:00", -250, TWO, "r2")]),
+    "sent back before, booked late": ([IN, ("2026-01-15 10:00:00", -250, CARD_ONE, "a2")], [OUT, ("2026-01-15 10:09:01", 250, TWO, "r2")]),
+    "named by a card too": ([IN], [(DAY + "10:00:00", -250, CARD_TWO, "r1")]),
+    "beside a number nobody knows": ([IN, (DAY + "10:00:30", 250, UNKNOWN, "a2")], [OUT]),
+    "one receipt more than payments": ([IN, (DAY + "10:00:21", 250, CARD_ONE, "a2")], [OUT]),
+}
+
+
+def ledger(own, moves, card):
+    balance, rows = 5000, []
+    for time, amount, other, serial in sorted([("2026-01-01 09:00:00", -10, OTHER, "s"), *moves, ("2026-02-20 09:00:00", -10, OTHER, "t")]):
+        balance += amount
+        rows.append((time, "进" if amount > 0 else "出", f"{abs(amount)}.00", f"{balance}.00", other, "合成丁" if other == OTHER else "", serial))
+    return postings(32, own, *rows, card=card)
+
+
+@pytest.mark.parametrize("prints", [True, False], ids=["printed", "not printed"])
+@pytest.mark.parametrize("meeting", MEETINGS)
+def test_beside_a_row_that_prints_the_card_a_list_changes_nothing(client, database, make_case, meeting, prints):
+    """``prints``: whether ONE's rows print CARD_ONE. Where none does, the list may leave a question open, never silence a record."""
+    theirs, ours = MEETINGS[meeting]
+    files = [("二.csv", ledger(TWO, theirs, CARD_TWO)), ("一.csv", ledger(ONE, ours, CARD_ONE if prints else ""))]
+    found = {name: outcome(database, taken(client, make_case, [*files, *([("账户.csv", written(known("account", 43), *rows))] if rows else [])], name))
+             for name, rows in (("no list", ()), ("two accounts", HELD), ("another account", HELD[1:]))}
+    today = found.pop("no list")
+    for now in found.values():
+        if prints:
+            assert now == today
+        else:
+            spoken = [{serial for group in side for one in group for serial in one.split("+")} for side in (today, now)]
+            assert spoken[0] <= spoken[1]
