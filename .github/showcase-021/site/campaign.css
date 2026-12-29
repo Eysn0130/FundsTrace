@@ -305,6 +305,33 @@ details[open]:not(.language) { padding-bottom: 1.6rem; }
   .mark, h1 picture { forced-color-adjust: none; }
   .language nav { border-color: CanvasText; }
 }
+/* When the viewer turns captions on, reserve space above the picture.
+   Leave room for the browser controls below the image at narrow widths. */
+@supports (width: 1cqi) {
+  .viewer { container-type: inline-size; }
+  .viewer video[data-captions]:not(:fullscreen) {
+    --picture: 100cqi;
+    --lettering: clamp(.8125rem, 3cqi, 1.45rem);
+    --band: calc(var(--lettering) * 3.6 + .3125rem);
+    --controls: 3.4rem;
+    height: calc(var(--picture) * .5625 + var(--band) + var(--controls));
+    object-fit: contain;
+    object-position: 50% var(--band);
+    background-color: #08090c;
+  }
+  .viewer video[data-captions]:not(:fullscreen)::cue {
+    font-size: var(--lettering);
+    background-color: #08090c;
+  }
+  @media (max-width: 38rem) {
+    .viewer video[data-captions]:not(:fullscreen) {
+      --picture: calc(100cqi + .96 * var(--gutter));
+      --lettering: clamp(.8125rem, 3.6cqi, 1rem);
+      --controls: 4.1rem;
+    }
+  }
+}
+
 @media print {
   .mast, .chooser, .actions, video, .foot, .back { display: none; }
   .module[hidden] { display: block; }

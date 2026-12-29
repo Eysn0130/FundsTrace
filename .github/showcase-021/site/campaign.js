@@ -99,6 +99,20 @@ players.forEach(player => {
     }
     local.mode = "disabled";
   }
+  // Keep the native caption selector. Nothing changes size between individual cues.
+  function positionCaptions() {
+    const active = Array.from(player.textTracks).find(t => t.kind === "captions" && t.mode === "showing");
+    player.toggleAttribute("data-captions", Boolean(active));
+    if (!active?.cues) return;
+    for (const cue of active.cues) {
+      if (!("snapToLines" in cue)) continue;
+      cue.snapToLines = false;
+      cue.line = 3;
+    }
+  }
+  player.textTracks.addEventListener("change", positionCaptions);
+  track.addEventListener("load", positionCaptions);
+  positionCaptions();
   for (const item of items) {
     const time = item.querySelector("time");
     const button = document.createElement("button");
