@@ -76,7 +76,6 @@ def test_one_book_needs_the_payment_in_both_statements():
 
 @pytest.mark.parametrize("why,statements", [
     ("one number says each", {A: [(1, X, D("10.10"), "in")], B: [(1, X, D("20.20"), "out")]}),
-    ("a refund of the same day", {A: [(1, X, D("10.10"), "in"), (1, X, D("10.10"), "out")]}),
 ])
 def test_facts_that_contradict_each_other_are_told(why, statements):
     assert listed(PAY, statements, company=X).grade == AGAINST, why
@@ -91,3 +90,15 @@ def test_one_amount_however_often_says_nothing_about_a_heading():
     rows = [(day, number, D("50"), "out") for day, number in ((1, A), (2, B), (3, C))]
     assert party(M, rows, turned(rows, ""), {}).grade == NOTHING
     assert party(M, ROWS[:1], WHOLE, {M: "甲", A: "乙"}).grade == NOTHING
+
+
+def test_a_payment_paid_back_on_the_same_day_tells_nothing_and_stops_nothing():
+    back = {A: [(1, X, D("10.10"), "in"), (1, X, D("10.10"), "out")]}
+    assert listed(PAY, back).grade == NOTHING
+    more = [*PAY, (2, A, D("40.40"), "out")]
+    assert listed(more, {**turned(more), A: [*back[A], (2, X, D("40.40"), "in")]})[:2] == (PROVED, OTHER)
+
+
+def test_a_row_with_a_turned_twin_in_the_list_is_no_evidence():
+    twins = [(1, A, D("10.10"), "out"), (1, A, D("10.10"), "in")]
+    assert listed(twins, {X: [(1, A, D("10.10"), "in"), (1, A, D("10.10"), "out")], B: [(1, A, D("10.10"), "in")]}).grade == NOTHING

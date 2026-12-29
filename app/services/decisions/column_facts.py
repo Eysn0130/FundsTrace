@@ -64,9 +64,11 @@ def listed(rows, statements, company=None):
     """Whether the numbers of a list that names no other party are books, or the other side of one book.
 
     ``company`` is the number the list itself names above the table, if any. The way of the payment in a second
-    statement decides: as the list has it, the number is the book; turned, it is the other side."""
+    statement decides: as the list has it, the number is the book; turned, it is the other side. A row that fits
+    both ways, as one paid back on the same day, tells nothing and speaks against nothing."""
     numbers = {row[1] for row in rows}
     alike = Counter((day, number, amount) for day, number, amount, _ in rows)
+    written = set(rows)
     book, other = set(), set()
     facts = Counter()
     carried = {}
@@ -81,6 +83,8 @@ def listed(rows, statements, company=None):
                     row[0] == day and row[2] == amount and row[1] == company for row in statements[number])
             elif ways:
                 facts["both_ways"] += 1
+        if (day, number, amount, _TURNED[way]) in written:
+            continue
         for name, statement in statements.items():
             if name == number:
                 continue
@@ -94,7 +98,7 @@ def listed(rows, statements, company=None):
                 facts["both_statements"] += number in statements and _ways(statements[number], day, amount) == {way}
     facts["book"], facts["other"] = len(book), len(other)
     facts["carried"] = max(map(len, carried.values()), default=0)
-    if book and other or facts["both_ways"]:
+    if book and other:
         return Finding(AGAINST, None, facts)
     if not book and not other:
         return Finding(NOTHING, None, facts)
