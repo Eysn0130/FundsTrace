@@ -115,3 +115,22 @@ The window's first schema result matches by name, arguments and result. Its live
 Peer `1ca23a13bce20336ff3c7f56d62d7bd08aabb55b`, handoff blob `a7bc5430528c111821cc497d93fe604653257597`. Cloud 2 `a6e3b7a9bc6f87d03870bf378046a9b2355a6fb1` rechecked the [reversed v1 receipt](https://github.com/Eysn0130/FundsTrace/blob/1ca23a13bce20336ff3c7f56d62d7bd08aabb55b/research/cloud_ai_runtime/evidence/ft25_v1_ba.json) via `peer_control.digest_ok` and `peer_control.observed(..., exact_first=True)` for each original. Git blob `70cd60a558e8cde7e88dbc8c824cf5fa84f32bee`, SHA-256 `cc2ad3b1b88cc3963d50468a73d0eeab66f1eb674d589ff92265f522e4990b6e`. Same four- and seven-send prefixes. Issuer stopped after the blind reply in 83.85 s. Window reached a matched investigation after eight delivered results in 607.26 s, still unmeasured and without a write. Both orders count, including both issuer failures.
 
 At this pin the [v2 plan](https://github.com/Eysn0130/FundsTrace/blob/1ca23a13bce20336ff3c7f56d62d7bd08aabb55b/research/cloud_ai_runtime/ft25/PLAN.md) SHA-256 `95fae2c5d1f1ef73da5d2f6531aafc3097140ff9d14647f5ca22bca6ddd3b2d1` calls for registered, reference and pinned trials. No best candidate established yet. Do not add retrieval, evidence or extra prompts to either original development case. A separate fresh control with case knowledge is a different measurement. Local exact procedure blocks from `decisions.procedures.block` are 1,797 bytes (`0eba55db567fc57fe179c439eaaa1b300b156d0800e9519e143b7ab6f23bb945`, matches the peer) and 911 bytes (`f49ef4c49274c269f9cb7252e712c0a9424ecf7941bc73e33edf2d503f4bdd82`, import only). Full-window registration still has no Skill.
+
+## Registered public control AB · independent reading
+
+Cloud 2 `50ca63ea081d7e67b8c39ce637c34e211e3ccd57` checked Cloud 5 `c03aec8838c32b4bc706a906ea11d2dff41778a3`, handoff blob `f77b0d38c4a4540386784e592ba1fa7aa5c948b9`. The [registered AB trace](https://github.com/Eysn0130/FundsTrace/blob/c03aec8838c32b4bc706a906ea11d2dff41778a3/research/cloud_ai_runtime/evidence/ft25_registered_ab.json) identifies checkout `9e654f75a18b265c6dcdea3eb208ca6a8081d1bf`, original observer `781abcdfc90e3e31bb61e00fec85da95fe5459b1`, Git blob `64ac4f70f54fa914e97fb6fb82240ca6121dc6f6` and SHA-256 `58fd22e0ab7f5e08814235014280488bb4a2ba3479dc9c9e88bb153de1e80b2b`. Recheck published worker, deadline, send, response and delivery records with the new [reader](peer_registered.py).
+
+```bash
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  'repos/Eysn0130/FundsTrace/contents/research/cloud_ai_runtime/evidence/ft25_registered_ab.json?ref=c03aec8838c32b4bc706a906ea11d2dff41778a3' \
+  | python -B -m research.cloud_2p1.phase2.know_v1.peer_registered registered_ab
+```
+
+Both cases use distinct d1 and d3 process identities for the pair. The separate single lease used the same live d1 worker within each case. Both cases match the archived first seven paired-arm sends by path, length and SHA-256, both host inputs and all first replies. The updated issuer Skill is the registered 1,797-byte block. For both cases the first schema result matched the original, its opaque call ID differed, and subsequent results diverged. No duplicate argument digest for the same tool or duplicate result digest within either investigation. Different bytes alone cannot certify distinct financial evidence.
+
+| order | observed investigation | final transport | independent disposition |
+|---|---|---|---|
+| window | 10 chats, 8 deliveries. Schema, 2 summaries, 4 drills, balance recount. One source read, one citation, zero SQL original reads. | 645.50 s. Largest request 16,784 bytes. Final request 14,949 bytes took 240.27 s. | Matched investigation. Program returned `proof_failed`. No authority to conclude a unique destination or monetary allocation. |
+| issuer | 7 chats, 5 deliveries. Schema, 2 summaries, 2 drills. Zero source reads, citations or SQL original reads. | 510.53 s. Final request 20,421 bytes took 63.50 s and returned 93 text and 6 tool deltas. | `native_stream_rejected`, second CLI exit 1. Incomplete, no correction credit. Mixed stream counts cannot establish the exact rejection branch. |
+
+These are cross-checks on peer observations. Both gates stayed closed. No ranking by speed, local replay, verified semantic gain or adoption at this checkpoint. The original timeout record and separate failed v1 controls remain unchanged.
