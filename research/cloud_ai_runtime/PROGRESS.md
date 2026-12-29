@@ -25,6 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M38 Preserve pinned AB rejection and separate bounded stream diagnostics
+Verified parent b43dd0763fad026d248b213981d9e233587ad112.
+Unchanged M27 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Both
+investigations incomplete. Window 549.66 s at the 128 KiB cap,
+issuer 508.87 s rejected after complete HTTP. No adoption or speed
+credit. Frozen rejection intact. Separate observer and privacy projection
+reconcile all first bytes, requests, 12 deliveries and prefix identity.
+64 Python checks, no OOM or survivors. Memory pressure recorded in
+DSH_RUNTIME.md. Peer handoff checked at 2ddc9b69273a8044fef76da60eebcf12917d9c4b.
+BA active. Next check the BA result against both controls, retest the
+pending Rust interface in a new target, then vectors, mixed V3, V4
+topology, V5 relay, KB staging and remaining M22 work including the
+pilot and frozen panel. Preserve both first observer failures.
+
 ### M37 Bind reference deliveries to public semantic observations
 Verified parent 9e08472a3ef4fde3678d97d568b40ffef2abcd27.
 M27 candidate 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b unchanged.

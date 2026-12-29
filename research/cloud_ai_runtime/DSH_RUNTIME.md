@@ -631,3 +631,86 @@ gh api -H 'Accept: application/vnd.github.raw+json' \
 python3 -B "$P/ft25/delivery_join.py" "$HISTORY" "$TRANSPORT" |
   cmp - "$P/evidence/ft25_delivery_reference.json"
 ```
+
+## First pinned order · two failures
+
+[AB diagnostic](evidence/ft25_pinned_ab_cut.json) SHA-256
+`355ffd673fd9a07fe84989e8c91e6e54bbef83d24450d5ee9c662dc849cc5b1a`.
+Launcher checkout `7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09`.
+Same M27 executable, CLI, synthetic inputs, blind procedure, grants,
+four threads and measured budgets as reference AB. Only the Qwen
+worker's initial CPU eligibility changes from five to four IDs.
+No retuning. The first seven sends in both cases match the archive.
+All six first-response bytestrings agree with their originals, including
+the single calls. All issued tool names belong to the original offer.
+The failed legs have no terminal grant record. Do not infer a match for
+that missing field.
+
+| Observed seconds unless noted | Window | Issuer |
+| --- | ---: | ---: |
+| Case including preparation and readback | 561.720 | 532.453 |
+| Preparation / post-lease readback | 4.999 / 0.029 | 11.039 / 0.051 |
+| Single HTTP / single cold load | 4.172 / 1.841 | 6.889 / 3.030 |
+| Paired product / full arm | 549.66 / 550.555 | 508.87 / 510.980 |
+| Lease lock, microseconds | 4 | 6 |
+| Paired loads including Qwen / Qwen alone | 12.978 / 12.139 | 17.732 / 15.735 |
+| d1 reused process HTTP / d3 HTTP | 4.166 / 12.217 | 6.856 / 17.674 |
+| Tokenizer / tools excluding tokenizer | 0.114 / 2.964 | 0.137 / 2.263 |
+| Chat HTTP / serialization / unassigned | 512.111 / 0.069 / 5.935 | 460.139 / 0.176 / 6.003 |
+| Chat requests / deliveries / server timings | 9 / 7 / 8 | 7 / 5 / 7 |
+| Timed prefill tokens / cached / decoded | 5588 / 23833 / 298 | 7081 / 26541 / 478 |
+| Timed prefill seconds / decode seconds | 240.866 / 90.370 | 301.498 / 158.509 |
+| Last HTTP first text / observed body | 5.983 / 180.753 | 20.895 / 102.158 |
+| Seconds left at last send / body / last serialization | 1431.672 / 1250.919 / 1250.389 | 1393.963 / 1291.805 / 1291.237 |
+| Terminal / investigation CLI exit / adoption | absent / 1 / 0 | absent / 1 / 0 |
+
+Window's ninth request includes the seventh tool result. The gateway
+read **131073 bytes** on a chunked reply at the fixed 131072 byte
+[limit](../../app/services/desktop_model_trial.py#L26). The
+[bounded read](../../app/services/official_review_gateway.py#L1162)
+reports `native_response_over_budget` with `input_over_budget`.
+There were 539 observed text events, no tool events and no observed
+end marker. Event counts are not token counts. No last-response prefill,
+decode, cache or server completion can be established. This is a
+reproduction of a size refusal, separate from the original timeouts.
+The Rust finish acknowledgment covers only bytes observed. The
+application and the frozen observer both rejected the result.
+
+Issuer's final HTTP body has an end marker, 177 text and six tool
+events and 227 predicted tokens. Application stage `native_stream_rejected`,
+reason `investigation_reply_invalid`. The specific parser line was
+unobserved. No call from that rejected stream received authority.
+No shutdown timer was observed in either arm. Including the isolation
+harness, the order took 1136.366 s wall and 4086.384 CPU seconds.
+Six model starts. Sampled process tree peak 10713892 KiB, anonymous
+5149552 KiB. Cgroup max events increased by 15374, no OOM or survivor.
+File cache also counts in the cgroup. Attribution of all pressure to the
+workers would be unwarranted.
+
+Against reference AB, only four of the first seven window tool names,
+two argument digests and one result digest matched. Issuer matched
+five names, three argument digests and one result digest. No call IDs
+matched. Both cases count, neither earns credit. A change in trajectory
+or system pressure precludes a causal speed comparison. Keep the
+registered serial default.
+
+### Reproduce the rejection
+
+Use the same launch recipe as reference with `pinned_ab pinned window issuer`
+as the last four arguments to `box_v2.py`. Keep the failed
+`summary.py` observation. On the original isolated run, the
+[rejection reader](ft25/rejected.py) requires precisely `incomplete stream`,
+reconciles each complete exchange and verifies the bounded prefix,
+clock, CLI, exact worker, tool and teardown receipts. It refuses complete
+runs. The [projection](ft25/publish_cut.py) replaces local process
+identities and marks the prefix explicitly. The [timing join](ft25/cut_phases.py)
+needs both original controls. Public-only readers can run the last two
+commands. No command repairs a stream or modifies a prior record.
+
+```sh
+result="$P/evidence/ft25_pinned_ab_cut.json"
+python3 -B "$P/ft25/publish_cut.py" "$R" pinned_ab | cmp - "$result"
+python3 -B "$P/ft25/cut_phases.py" "$R" pinned_ab
+python3 -B "$P/ft25/metrics.py" "$result"
+python3 -B "$P/ft25/prefix_times.py" "$result"
+```
