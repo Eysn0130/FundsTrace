@@ -561,3 +561,55 @@ edges in 3,916,621 bytes, SHA-256
 `b6985fc2851cfe6efb64cde48386b45f91b3fc4acba674ba12d9b7f13ef595a2`.
 The next build passed the unchanged offline package and module
 verification. This does not yet establish a usable knowledge engine.
+
+## Linux Lite · verified offline build
+
+Use the [approved build receipt](../evidence/ft25_lite_build.json),
+SHA-256 `0cab0ee1871072a8968a0b4ad1c3e79aaea9c69b12095791578d98b0e78a1fb5`.
+The first fetch and first build each failed once. After the graph
+step documented above, the first build passed the offline module
+checks. The 4 GiB free-space guard stopped it during linking. No
+binary was approved. The failure records remain separate.
+
+The second attempt used the same sources, verified toolchain,
+overlay, locked graph, flags, deadline and resource limits. Only
+compiler scratch was reclaimed. The temporary objects and failed
+link outputs were checked against a lossless archive or identical
+cache records first. No source, dependency, prior candidate or
+model was removed. The compiler reused part of its local cache.
+The second build started with 7,582 MiB free. Its compile step took
+174.119 s, sampled at most 4,143 MiB of anonymous plus kernel charge
+and retained at least 5,205 MiB free. These times do not represent
+a clean build or an inference speedup.
+
+| Verified object | Result |
+| --- | --- |
+| Package graph | 306 modules including the root |
+| Linked modules with verified checksums and licenses | 305 |
+| Linux amd64 Lite executable | 284,234,320 bytes |
+| Executable SHA-256 | `2cd6e70502e03ee63df00a86c03fa93878893983535e642c83744e5202c5dbc8` |
+| Staged read-only engine tree | 416 files, 298,558,943 bytes |
+| Tree SHA-256 | `18e8cedbf361149e1a2e79dc9e81494e0459838ef1048bde8670140d64195bdd` |
+
+An independent local pass checked the offline listing, checksum
+and license records, original lock and source metadata, SQLite
+header, executable bytes and staged runtime. All nine focused
+grant and readback tests passed. Only the verified build receipt
+is public. The retained build label is `build2`. Reproduce the
+build in an unused private store and keep each attempt separate.
+If a new result differs, require its own reviewed approval.
+
+```sh
+set -eC
+python3 -B "$P/kb_build.py" "$R/kb" build build2 > "$R/kb/build2.json"
+ref="$P/evidence/ft25_lite_build.json"
+approval=0cab0ee1871072a8968a0b4ad1c3e79aaea9c69b12095791578d98b0e78a1fb5
+cmp "$ref" "$R/kb/audit-build2/verified"
+test "$(sha256sum "$ref" | cut -d' ' -f1)" = "$approval"
+python3 -B "$P/ft25/lite_box.py" "$R" build2 "$approval" lite_first
+PYTHONPATH=. "$R/ft25/venv/bin/python" -B "$P/ft25/lite_readback.py" "$R" lite_first > "$R/ft25/lite_first.json"
+```
+
+Skip the build command on the retained store. Recheck the private
+engine directory against the committed receipt before launch.
+A verified executable confers no retrieval or publication authority.

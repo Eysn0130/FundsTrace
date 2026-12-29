@@ -25,21 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M71 Bind V7 builds and preserve Lite first failure
-Verified parent 366d47c0f708dd6a633c513b4f03bdac134d6431.
-V7 d1da9c4c51f65902b0e00567db9ec4c484190e49, 32 inputs and M69
-dependencies verified, five new pre-build checks pass. Build pair
-and public observation still pending. See ft25/INTAKE.md.
-M68 graph1 fixed module metadata. Linux Lite build1 passed offline
-module checks then stopped on 4 GiB disk reserve during linking.
-No binary approval. No OOM. Preserve error and temporary link data.
-Only an isolated compiler archive is active or recently finished.
-Next verify temporary objects losslessly before reclaiming space.
-Retry the same guarded build with a fresh label and verify licenses.
-Then publish any verified build before use. No live inference.
-M22 reverse mixed, profiles, faults, pilot, published commitment
-before blind scoring, V6 and V7 follow. Keep timeouts and cuts and
-M70 simulation only. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
+### M72 Approve the isolated Linux Lite build only
+Verified parent 370b1da6a969bd00cd9f46fd33a604f984ca5a9e.
+Engine build2 from shipping lock, receipt
+0cab0ee1871072a8968a0b4ad1c3e79aaea9c69b12095791578d98b0e78a1fb5.
+305 linked checksum and license records, 416 staged files. 21
+focused checks pass. See ft25/KNOWLEDGE.md. Preserve fetch1 missing
+metadata, graph1 recovery and build1 disk stop. Only new compiler
+intermediates archived with byte checks. 8072 MiB free. No live job.
+Next launch lite_first with build2 unchanged, inspect readback.
+M71 build pair for V7 still pending, observation reader in progress.
+Then M22 mixed reverse only, profiles, current binary fault and
+dialogue checks. All 45 M22 sources verified. Six CLI20 runs match,
+earlier failure, session and dialogue runs used older binaries.
+Pilot, publish fresh commitment before blind collection, V6 then V7.
+Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7. No placement change,
+no hardware or adoption claim. Preserve timeouts and bounded cuts.
 
 ## Permanent priority · ordinary Windows laptops
 
