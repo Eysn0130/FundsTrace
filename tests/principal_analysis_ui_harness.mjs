@@ -112,7 +112,7 @@ test('hidden header and query summaries preserve authoritative counts and source
 });
 
 test('node labels use the scoped representative card and retain account fallback', () => {
-  const scope=vm.createContext({state:{showIds:false},fmtCount:String});
+  const scope=vm.createContext({shownName:(name,queried,none)=>name||queried||none,state:{showIds:false},fmtCount:String});
   vm.runInContext(app.slice(app.indexOf('function nodeLabel('),app.indexOf('/* ---------- 边标签')),scope);
   scope.node={account:'fte_INTERNAL',account_number:'000SYN-ACCOUNT',display_account:'000SYN-CARD-1',
     name:'合成户名',kind:'subaccount',status:'conflict',cards:['000SYN-CARD-1','000SYN-CARD-2']};

@@ -22,7 +22,7 @@ function node(data, label) {
   return { children, getModel: () => ({ id: data.account, label, data }), getContainer: () => group };
 }
 function harness() {
-  const context = vm.createContext({ state: { graphView: { traceDotNodes: new Set(), cardMarkNodes: new Set(), exportDepth: 0 } },
+  const context = vm.createContext({ shownName: (name, queried, none = '未提供户名') => name || (queried ? `${queried}（查询户名）` : none), state: { graphView: { traceDotNodes: new Set(), cardMarkNodes: new Set(), exportDepth: 0 } },
     graphTextSize: text => ({ width: String(text).length * 6 + 12 }), effectiveGraphLabelStyle: () => ({ fill: '#223344' }),
     indexNodeHit: () => ({ minX: 0, maxX: 1, minY: 0, maxY: 1 }) });
   // The dot's colour comes from the 2+1 queue state kept beside the edge dots.

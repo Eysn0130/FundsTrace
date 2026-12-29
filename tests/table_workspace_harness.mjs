@@ -260,7 +260,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     navigator: { clipboard: { writeText: async value => { clipboardWrites.push(value); } } },
     requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
     $: selector => doc.querySelector(selector), $$: selector => doc.querySelectorAll(selector),
-    fmtCount: String, fmtTime: String, fmtTradeTime: row => String(row?.trade_time), flowTimeCell: row => String(row?.trade_time), moneyHtml: String,
+    shownName: (name, queried, none = '未提供户名') => name || (queried ? `${queried}（查询户名）` : none), fmtCount: String, fmtTime: String, fmtTradeTime: row => String(row?.trade_time), flowTimeCell: row => String(row?.trade_time), moneyHtml: String,
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     syncFlowTableScroll() {}, openContext(value) { contextCalls.push(value); }, trackFlows() {},
     selectCase(value) {

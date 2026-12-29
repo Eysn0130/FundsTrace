@@ -110,6 +110,13 @@ function provedDay(row) {
   return row?.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row?.trade_time || '')?.[1] ?? null;
 }
 function fmtTradeTime(row) { const day = provedDay(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
+// 原件没有写户名、只写明按谁查询时，照写并注明；它不证明账户归谁。
+function shownName(name, queried, none = '未提供户名') {
+  return name || (queried ? `${queried}（查询户名）` : none);
+}
+function queriedNameOf(account) {
+  return state.lastGraph?.nodes?.find(node => String(node.account ?? node.id) === String(account))?.queried_name;
+}
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(utc || ''));
@@ -832,14 +839,6 @@ async function doSearch(page = 1) {
   state.search.total = r.total;
   renderFlows(r.rows);
   $('#resultInfo').textContent = ''; $('#resultInfo').title = ''; $('#resultInfo').hidden = true;
-}
-
-// 原件没有写户名、只写明按谁查询时，照写并注明；它不证明账户归谁。
-function shownName(name, queried, none = '未提供户名') {
-  return name || (queried ? `${queried}（查询户名）` : none);
-}
-function queriedNameOf(account) {
-  return state.lastGraph?.nodes?.find(node => String(node.account ?? node.id) === String(account))?.queried_name;
 }
 
 function partyCell(name, acct) {
