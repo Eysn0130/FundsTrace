@@ -3790,6 +3790,8 @@ def _paired_split_columns(headers, found, profile):
 _DECIMALS_NO_MONEY = re.compile(r"率|比例|[经纬]度|longitude|latitude|版本|version")
 # Headings that hold whole figures and no money.
 _FIGURES_NO_MONEY = re.compile(r"流水|日志|传票|凭证|票据|支票|标[志识记]|类[型别]|状态|柜台|地区|邮编|户号|顺序|日期|时间|年月|版|页|serial|seq|date|time|type|flag|status")
+# A heading that ends so names a code, whatever stands before it (现金标志, 款项类型).
+_NAMES_A_CODE = re.compile(r"(?:标[志识记]|类[型别]|状态|代?码|编?号|日期|时间)$")
 
 
 def _unread_money(row, candidates):
@@ -3804,7 +3806,8 @@ def _unread_money(row, candidates):
             continue
         text = _text(row[index]).strip()
         value, error = _money(text, {"factor": Decimal(1)}) if text else (None, None)
-        if value and not error and ("." in text or _ITEM_WORD["amount"].search(_norm(heading)) or whole and re.fullmatch(
+        named = not _NAMES_A_CODE.search(_norm(heading)) and _ITEM_WORD["amount"].search(_norm(heading))
+        if value and not error and ("." in text or named or whole and re.fullmatch(
                 r"[-+]?(?:[1-9]\d{0,8}|[1-9]\d{0,2}(?:,\d{3})+)", text) and not _FIGURES_NO_MONEY.search(_norm(heading))):
             return heading
     return None

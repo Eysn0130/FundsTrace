@@ -107,7 +107,8 @@ def test_the_pairs_cover_every_word_in_both_orders():
     assert len(list(itertools.product(INS[:12], OUTS[:11]))) == 132
 
 
-@pytest.mark.parametrize("unread, held", [("甲栏", 2), ("Inflow", 2), ("交易流水", 0), ("交易笔数", 0), ("柜员代码", 0), ("凭证类型", 0)])
+@pytest.mark.parametrize("unread, held", [("甲栏", 2), ("Inflow", 2), ("交易流水", 0), ("交易笔数", 0), ("柜员代码", 0), ("凭证类型", 0),
+                                          ("现金标志", 0), ("款项类型", 0), ("凭证金额", 2)])
 def test_whole_figures_beside_a_whole_zero_are_money_unless_their_heading_says_what_they_count(unread, held):
     raw = (f"账号,交易日期,支出金额,{unread},对方账号\n6200990000000000001,2024-03-01,0,100,6000990000000000011\n"
            "6200990000000000001,2024-03-02,40,0,6000990000000000012\n6200990000000000001,2024-03-03,0,1250,6000990000000000013\n").encode()
