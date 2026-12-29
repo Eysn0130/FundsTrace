@@ -822,3 +822,11 @@ Verified 86bcbe2dff1ef6698c394199f253d1afa4e663d3. The locked transfer study at 
 Receipt a5a7c68f55d4047da9f705374c44959c55ef77a75cc0ec7983cf5a64dc4f030c. Private archive commitment d294fa315885a17148780ac2c14052948f09703be97aba92ad0cc80d06320dc8. No failure in the four recorded stages. The study is synthetic-only with inference, production and activation disabled. No answer was inspected or scored before this checkpoint.
 
 Next verify this exact remote commit before starting transfer_score --record. Keep the original three-arm and six-case trials separate. Preserve the explicit-unit controls, active jobs and historical discrepancies.
+
+### Independent transfer result · 20:01 UTC
+
+Verified 9bd04c1a44c9dbbc0cb4650a777e71771b60f58b. Ran transfer_score --record only after the receipt was on the verified remote. All eligibility barriers and registered comparisons passed. Aggregate digest fca3c2c86c0b1e6253b8f84fa42ac37ca6caba830cd59e3a7e1defe7ab0c5088. See DSH_REPLAY.md. Corrected the population interpretation using disclosure.score. There are 51 distinct institutions across all three splits, of which 24 are unseen here.
+
+Eight positions in each domain. Each gained two exact autonomous results from zero and withheld six. Nine contradictions, five missing evidence and four incompatible scopes. All six supported resolved with 49 registered rows and eight sources withdrawn. No financial errors, false adoption, timeout, model write or avoidable abstention on this study. This is one interchange family only. No change to prior denominators or safety findings.
+
+The public mixed handoff at 8e4085354b025aa072a9cef6fa719151caef6cee adds no recommended treatment. A separate synthetic cancellation control is running. Next recheck the published score, then complete isolated payment intake validation and the original blind work.

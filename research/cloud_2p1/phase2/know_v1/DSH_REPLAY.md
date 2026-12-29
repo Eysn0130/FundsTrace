@@ -307,3 +307,19 @@ The [knowledge transfer publication profile](TRANSFER.md) binds the independent 
 The [supplementary reader](BLIND_EVIDENCE.md) protects the original three-arm comparison under the current publication limits. The three public controls preserve both 1800-second failures, six tool deliveries and no accepted review. Neither their terminal status nor the new reducer supplies a financial outcome. The original disclosure barrier remains in force.
 
 The public runtime handoff at `be635eceaa7f22bb86bb309932c94c604f8e46a1` now reports another distinct resident BA attempt. Its issuer stream was rejected. Its terminal window failed proof. The reported final window request took 232.870 seconds including 227.372 seconds of native prefill without reuse. These timings belong solely to that later request. No change to the historical timeouts, producer aliases, four reference joins or candidate decision.
+
+## Transfer to unseen institutions
+
+The independent [plan](transfer_plan.json) was published at `1f3567adcedbe3bc7e72b5981d1c2a930252b951`. All four application stages completed before the [observation commitments](transfer_observations.json) were published and remotely verified at `9bd04c1a44c9dbbc0cb4650a777e71771b60f58b`. Only then did `python -B -m research.cloud_2p1.phase2.know_v1.transfer_score --record` compare against independent synthetic truth. The [metrics](transfer_metrics.json) can be rechecked with the same module without arguments and the retained isolated archive.
+
+**Twenty-four institutions were unseen.** The value 51 counts distinct institutions across discovery, open validation and the unseen study together. No institution overlaps splits. All use one declared synthetic interchange family. This tests generalization to institutions within that family, with no claim about other formats or real banks.
+
+| Decision | Positions | Baseline admitted | Correct additional | Contradiction | Missing evidence | Incompatible | Registered rows | Sources withdrawn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direction | 8 | 0 | 2 | 3 | 1 | 2 | 32 | 2 |
+| Same payment | 8 | 0 | 2 | 3 | 2 | 1 | 7 | 4 |
+| Trace window | 8 | 0 | 2 | 3 | 2 | 1 | 10 | 2 |
+
+The original layout reader recognized no region in this family. The independently reviewed synthetic edition supported six exact decisions, all completed through the product. Eighteen cases had no financial write. Their categories describe why the rule cannot settle them. None establishes a negative payment or a zero transfer. No avoidable abstention, incorrect amount, false adoption, lost or duplicated payment, wrong identity, fold, allocation or excluded rival was reported. Cold reads, repeat, source withdrawal and final emptiness were checked separately. No model, user choice or live promotion was used.
+
+Keep the [127-position results](CENSUS.md) and [four original unit discrepancies](UNIT_SCOPE.md) separate. The public runtime handoff at `8e4085354b025aa072a9cef6fa719151caef6cee` retains all eight mixed observations. It reports four rejected issuer streams and no passed review gate. Investigation inputs diverged at the eighth post and residency lost one complete investigation. That comparison gives no new approval for an inference treatment.
