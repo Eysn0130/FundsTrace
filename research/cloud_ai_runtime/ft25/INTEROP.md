@@ -60,3 +60,51 @@ binding. Never derive a missing alias. Each side retains its own
 adoptions at zero and measured financial write null. No observation
 grants a new permission. The [bounded reader tests](test_framing_boundary.py)
 cover ingress, cancellation and the original deadline independently.
+
+## Public attempt readback
+
+The [compact receipt](../evidence/ft25_interop_alias.json) and
+[reader](alias_readback.py) use the owner's `ft25-attempt/1`.
+Each of the four observation objects matches the owner’s independent
+[readback](https://github.com/Eysn0130/FundsTrace/blob/5e340615b0d8a7862d142f1cab2000f64ae70d12/research/cloud_2p1/phase2/know_v1/attempt_checks.json)
+field for field. Proof status comes only from that publication. It is
+unknown for both issuer attempts and window AB. Window BA has an
+explicit failed proof. All 26 deliveries are included, including their
+turns, call, argument, result and following request digests. The
+`unmatched` diagnostic is the separate bounded reply. Its seven
+deliveries have seven distinct results. Repeating an argument does
+not establish a repeated result. Its observed prefix has no full
+response digest and cannot acquire a business alias.
+
+Use a full history of this dedicated checkout and run from its root.
+Set `V` to a new private scratch directory and `TRANSPORT` to the
+[public baseline](../DSH_RUNTIME.md#recheck-the-public-baseline) transport.
+The reader verifies the whole files before decoding and checks local
+historical archives against their publication revisions. No peer code
+is executed.
+
+```sh
+set -eC
+P=research/cloud_ai_runtime
+base=repos/Eysn0130/FundsTrace/contents/research/cloud_2p1/phase2/know_v1
+for f in SEMANTICS.md reference_readback.json COMPATIBILITY.md attempt_vectors.json attempt_checks.json
+do
+  case "$f" in
+    SEMANTICS.md|reference_readback.json) r=2ddc9b69273a8044fef76da60eebcf12917d9c4b ;;
+    COMPATIBILITY.md|attempt_vectors.json) r=3fb191d582963db176d321632a72c52b96eb6954 ;;
+    attempt_checks.json) r=5e340615b0d8a7862d142f1cab2000f64ae70d12 ;;
+  esac
+  gh api -H 'Accept: application/vnd.github.raw+json' "$base/$f?ref=$r" > "$V/$f"
+done
+python3 -B "$P/ft25/alias_readback.py" "$V" "$TRANSPORT" |
+  cmp - "$P/evidence/ft25_interop_alias.json"
+python3 -B "$P/ft25/alias_checks.py" "$V" "$TRANSPORT"
+```
+
+[Controls](alias_checks.py) independently exercised the 24 golden join
+events, 29 further denials and six changes during use. The comparison
+accepts one snapshot per caller-held read lock, rechecks it on use,
+rejects recursive publication and preserves the first refusal. The
+local test scope and clocks exercise read permission only. They cannot
+issue or reactivate an application grant. Replay the file comparison
+in a fresh invocation. Leave historical observations unchanged.

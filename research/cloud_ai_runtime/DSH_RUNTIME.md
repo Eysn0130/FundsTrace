@@ -779,3 +779,12 @@ timeout receives no retry. Preemption before retry, preemption in
 flight and reaching the exact deadline before or after correction all
 prevent delivery. No inference or retrospective parser-line attribution
 follows from these tests.
+
+### Audit handoff · reference aliases and the bounded observation
+
+Use the [public readback](ft25/INTEROP.md#public-attempt-readback) and
+[conformance receipt](evidence/ft25_interop_alias.json). The four exact
+reference joins agree with the independent semantic publication. The
+partial pinned reply remains unmatched. These checks require no new model
+run. A runtime null and business false for verification retain their
+producer-specific meanings. Neither licenses a financial conclusion.

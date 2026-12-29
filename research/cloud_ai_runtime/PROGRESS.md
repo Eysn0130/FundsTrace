@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M40 Verify both attempt producers and retain the unmatched prefix
+Verified parent 73564753654f16703639d837d27de3fbe39d462a.
+M27 unchanged. FT-AUDIT-5-1229 public comparison at ft25/INTEROP.md.
+Alias receipt SHA-256 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83.
+All four joined objects match peer 5e340615b0d8a7862d142f1cab2000f64ae70d12.
+Owner vectors 3fb191d582963db176d321632a72c52b96eb6954. All 24 join
+events, 29 more denials, six mid-use checks and 75 Python tests pass.
+Preserved the initial offline draft and failed build four. First ad hoc
+vector read from the research subdirectory lacked the manifest. Verified
+from the repo root. A1 B1 B2 closed and A2 active. After A2, verify
+the new projection then run Rust interop build five in a fresh target.
+Exercise all 11 negotiation controls per domain, 18 public vectors and
+late withdrawals. Next mixed V3, placement probe and frozen V4, V5 relay,
+KB staging and remaining M22 profiles, pilot and committed blind panel.
+No adoption, release or default change.
+
 ### M39 FT-AUDIT-5-1229 and the pinned reverse order
 Verified parent bf671882bfe05ed536364ad8b1a8793dc293a8b9.
 Unchanged M27. Pinned BA issuer rejected after 453.40 s, window

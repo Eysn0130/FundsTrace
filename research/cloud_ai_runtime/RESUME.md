@@ -25,23 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M39 FT-AUDIT-5-1229 and the pinned reverse order
-Verified parent bf671882bfe05ed536364ad8b1a8793dc293a8b9.
-Unchanged M27. Pinned BA issuer rejected after 453.40 s, window
-terminal with failed proof at 582.83 s. One of four pinned investigations
-complete. No default change. DSH_RUNTIME.md and ft25/INTEROP.md retain
-the histories, pairing rules and independent framing checks. 75 Python
-checks including 11 new controls. First alias readback matched four
-attempts and kept one prefix separate. Preserve its 29 adverse checks.
-Use peer 3fb191d582963db176d321632a72c52b96eb6954 attempt profile and
-golden vectors to finish the compact publication. Opaque aliases only.
-Keep business false, runtime null, adoptions zero and measured write
-unknown distinct. Never infer authority. Preserve partial and first failures.
-Vector control A1 active in the four-arm M27 collector. Rust interop
-build four passed 15 tests then Clippy flagged a double negative.
-Simplified it. After vectors, retest in a fresh isolated target and run
-canonical controls. Then mixed V3, V4, V5, KB and remaining M22 work
-including a pilot and prior published commitment before fresh collection.
+### M40 Verify both attempt producers and retain the unmatched prefix
+Verified parent 73564753654f16703639d837d27de3fbe39d462a.
+M27 unchanged. FT-AUDIT-5-1229 public comparison at ft25/INTEROP.md.
+Alias receipt SHA-256 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83.
+All four joined objects match peer 5e340615b0d8a7862d142f1cab2000f64ae70d12.
+Owner vectors 3fb191d582963db176d321632a72c52b96eb6954. All 24 join
+events, 29 more denials, six mid-use checks and 75 Python tests pass.
+Preserved the initial offline draft and failed build four. First ad hoc
+vector read from the research subdirectory lacked the manifest. Verified
+from the repo root. A1 B1 B2 closed and A2 active. After A2, verify
+the new projection then run Rust interop build five in a fresh target.
+Exercise all 11 negotiation controls per domain, 18 public vectors and
+late withdrawals. Next mixed V3, placement probe and frozen V4, V5 relay,
+KB staging and remaining M22 profiles, pilot and committed blind panel.
+No adoption, release or default change.
 
 ## Permanent priority · ordinary Windows laptops
 
