@@ -340,6 +340,14 @@ test('a range is shown though a payment of it lies past the loaded rows, and a f
   assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /原第 91 行|合计至少/);
 });
 
+test('a receipt a debt swallowed says that nothing is left to follow', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'none',rule:'debt_covered',basis:'debt_covered',debt:'250.00'}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /全部用于抵欠款/);
+  assert.match(h.element('ctxSuggest').innerHTML, /250.00/);
+});
+
 test('a drawn payment names the later ones that hold a part of the receipt, and says when nothing is left', async () => {
   const h = harness(), data = result();
   data.review.trace_steps = [{direction:'target',status:'proven',rule:'verified_balance_route',row_ids:['13'],used_up:true,

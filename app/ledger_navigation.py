@@ -38,6 +38,7 @@ def _ordered_group(group, account, metadata):
 LIMITED = "limited"
 # A destination step answered by a balance: nothing left the account before the time it names.
 RETAINED = "retained_until"
+COVERED = "debt_covered"
 # An equal amount or sum whose share of the anchor the balances bound short of the whole, and one they cannot check.
 SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
 # A payment of the step was, or may have been, sent back (``returned``): the way of the money is open.
@@ -376,8 +377,26 @@ def proven(case_id, account, anchor, direction):
     A payment that was sent back is no destination: the trace goes on from its return (``_past_returns``).
     """
     with one_reading():
+        if direction == "target" and (debt := _covered_debt(case_id, account, anchor)) is not None:
+            return {"status": "none", "rule": COVERED, "debt": debt, "rows": [], "candidates": []}
         decision = _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
         return _past_returns(case_id, account, anchor, decision) if direction == "target" else decision
+
+
+def _covered_debt(case_id, account, anchor):
+    """What the account owed before a receipt that went into that debt whole, or None: nothing of it is left to follow.
+    The row right before the receipt prints the debt itself; one that is only worked out leaves the step open."""
+    anchor, known = own_record(case_id, account, anchor)
+    if (not known or anchor.get("self_account") != account or anchor.get("balance") is None or Decimal(anchor["balance"]) > 0
+            or principal_ledger.unknown_currency(anchor.get("currency") or "")):
+        return None
+    currency = anchor["currency"]
+    clocks, own = _once(("own", case_id, account, currency), lambda: _own_ledger(case_id, account, currency))
+    place = next((place for place, row in enumerate(own) if row["id"] == int(anchor["id"])), 0)
+    if not place or own[place - 1]["balance"] != Decimal(anchor["balance"]) - Decimal(anchor["amount"]):
+        return None
+    rows = _closed_after(case_id, account, currency, anchor, clocks, own, place - 1, place)
+    return -own[place - 1]["balance"] if rows and len(rows) == 2 else None
 
 
 _RETURN_WORDS = re.compile("退汇|退回|退票|退款|退货|返还|冲正|冲销|撤销|撤消|抹账|拒付")
@@ -1165,7 +1184,7 @@ def _later_shares(case_id, account, anchor):
             break
         if own[place]["payer_account"] == account != own[place]["payee_account"]:
             debits.append(place)
-            if own[place]["balance"] == 0 or len(debits) == _LATER_PAYMENTS[0]:
+            if own[place]["balance"] <= 0 or len(debits) == _LATER_PAYMENTS[0]:
                 break
     rows = next((rows for count in dict.fromkeys(min(most, len(debits)) for most in _LATER_PAYMENTS)
                  if count and (rows := _closed_after(case_id, account, currency, anchor, clocks, own, first, debits[count - 1]))), None)
@@ -1174,6 +1193,9 @@ def _later_shares(case_id, account, anchor):
     paid = [row for row in rows if row["payer_account"] == account]
     if not paid or returns(case_id, account) and any(_returned(case_id, account, paid).values()):
         return None
+    # The last payment may take the account below zero: what the account held went into it, the rest is credit.
+    if rows[-1]["balance"] < 0:
+        rows = [*rows[:-1], {**rows[-1], "amount": rows[-1]["amount"] + rows[-1]["balance"], "balance": Decimal(0)}]
     try:
         entries = [{"id": str(row["id"]), "direction": "in" if row["payee_account"] == account else "out",
                     "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])} for row in rows]

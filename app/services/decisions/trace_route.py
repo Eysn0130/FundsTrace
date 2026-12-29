@@ -878,9 +878,10 @@ def _read(case_id, anchor_id, revision):
     found = {row["id"]: row for row in db.q_raw("select * from effective_visible_flows_among(?,?)", [case_id, ids])}
     if len(found) != len(ids):
         return
-    rows = [anchor, *(found[key] for key in ids)]
-    if any(row["balance"] is None or row["balance"] < 0 or row["self_account"] != anchor["self_account"]
-           or row["currency"] != anchor["currency"] for row in rows):
+    rows = _to_overdraft([anchor, *(found[key] for key in ids)])
+    ids = [int(row["id"]) for row in rows[1:]]
+    if any(row["balance"] is None or row["self_account"] != anchor["self_account"]
+           or row["currency"] != anchor["currency"] for row in rows) or any(row["balance"] < 0 for row in rows[:-1]):
         return
     # The amount rule may already have deferred before checking the other
     # books. A competing posting even after the last listed debit could be
@@ -890,6 +891,18 @@ def _read(case_id, anchor_id, revision):
     if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor["id"], *ids]):
         return
     return _originals(case_id, revision, rows)
+
+
+def _to_overdraft(rows):
+    """The receipt and its payments up to the first one that takes the account below zero: all the account held went into
+    it, so nothing of the receipt is left for the payments of a later time. One of the same time leaves them all."""
+    place = next((place for place, row in enumerate(rows) if place and row["balance"] is not None and row["balance"] < 0), None)
+    if place is None:
+        return rows
+    spent, clock = rows[place], transaction_time.clock
+    if clock(spent) is None or any(clock(row) is None or clock(row).replace(second=0) <= clock(spent) for row in rows[place + 1:]):
+        return rows
+    return rows[:place + 1]
 
 
 def _next_credit(case_id, account, rows):
@@ -1069,8 +1082,11 @@ def _rebuilt(case_id, rows, interval):
     prior = [ledger.proofs[ids[0]].prior] if near == "before" else []
     keys = {*prior, *ids, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
-    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
-            row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
+    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(row["balance"] is None for row in beside):
+        return
+    # The account may owe before the row that comes before the receipt, and after the last payment. Never between them.
+    held = {row["id"]: row["balance"] for row in beside}
+    if min(held[ids[0]] - rows[0]["amount"], *(held[row_id] for row_id in (*prior, *order[:-1]))) < 0:
         return
     followers = [row_id for row_id in keys - {*prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
@@ -1117,6 +1133,16 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
         rows = [anchor, *outgoing]
         interval = {**interval, "rows": [{**row, "amount": row["amount"] - covered} if row["id"] == str(anchor["id"]) else row
                                          for row in interval["rows"]]}
+    # The last payment may take the account below zero (`_to_overdraft`): what the account held went into it, the rest is credit.
+    over = -Decimal(outgoing[-1]["balance"]) if outgoing[-1]["balance"] is not None and outgoing[-1]["balance"] < 0 else 0
+    if over:
+        last, credit = {**outgoing[-1], "amount": outgoing[-1]["amount"] - over, "balance": Decimal(0)}, principal_ledger.units(over)
+        if last["amount"] <= 0:
+            return None, "支出前账上已无余额"
+        outgoing = [*outgoing[:-1], last]
+        rows = [anchor, *outgoing]
+        interval = {**interval, "rows": [{**row, "amount": row["amount"] - credit, "balance": last["balance"]}
+                                         if row["id"] == str(last["id"]) else row for row in interval["rows"]]}
     # _originals verified each source-ledger sign independently of the
     # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
@@ -1149,7 +1175,7 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
                                            opening=anchor["id"])
         if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
                 or ledger_navigation.told_by_balances(case_id, account, closed)) and (
-                share_only or owed or not _closed_blocks(case_id, rows)):
+                share_only or owed or over or not _closed_blocks(case_id, rows)):
             reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
         elif owed and (len(closed) == len(ids) or closed[-len(ids) - 1]["balance"] != -owed):
             reason = "入账前的欠款没有印在原件上"
@@ -1170,8 +1196,8 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
     if result["status"] != "ok":
         return None, "按账面余额未能核出每笔出账的可行份额"
-    forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
-    # The whole credit in one larger debit: only a balance spent to zero leaves a single share.
+    forced = not over and all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
+    # The whole credit in one larger debit: only a balance spent to zero, or below it, leaves a single share.
     cleared = not forced and len(outgoing) == 1 and all(
         t["min"] == t["max"] == entries[0]["amount"] for t in result["targets"])
     settled = forced or cleared
@@ -1188,13 +1214,15 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     certain = joint["min"] if principal_ledger.units(joint["min"]) else None
     grade = ledger_navigation.BALANCE_PROVEN if settled else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
     sentence = (group["judgment"] if forced
-                else f"原有 {group['opening_balance']} 加本笔 {principal_ledger.money(entries[0]['amount'])}，由这笔支出全部付出，余额归零。"
+                else f"原有 {group['opening_balance']} 加本笔 {principal_ledger.money(entries[0]['amount'])}，由这笔支出全部付出，余额归零{f'，其余 {principal_ledger.money(credit)} 为透支' if over else ''}。"
                 if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
     if owed:
         debt, left = (principal_ledger.money(principal_ledger.units(value)) for value in (owed, anchor["amount"]))
         sentence = f"入账前账上欠 {debt}，本笔先抵欠款，余下 {left} 继续追踪。" + sentence
+    if over and not cleared:
+        sentence += f"最后一笔支出使账户透支 {principal_ledger.money(credit)}，透支部分不来自本笔。"
     if open_peer and not settled:
         sentence += _OPEN_PEER[open_peer]
     elif open_peer:
@@ -1207,13 +1235,15 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
             **({"open_peer": open_peer} if open_peer else {}),
+            **({"overdrawn": True} if over else {}),
             # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
             **({"told": written} if not open_peer and (written := {
                 str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
-                      "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
+                      "lower": joint["min"], "upper": joint["max"],
+                      "total": principal_ledger.money(principal_ledger.units(sum(row["amount"] for row in outgoing) + over)) if over else group["observed_out"],
                       "currency": group["currency"], "allocations": ranges}}, None
 
 

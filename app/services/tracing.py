@@ -67,7 +67,7 @@ BATCH_STEP_LIMIT = 10
 # v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
 # v38: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
 # v39: a receipt that is the first record of its ledger states by its own balance what was there before it.
-TRACE_POLICY = "trace-window-v39"
+TRACE_POLICY = "trace-window-v40"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -606,10 +606,12 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
 
 
 def _with_route(decision, receipt):
-    if receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]:
+    # A payment that took the account below zero ends what the receipt can have gone into: the later ones are none of it.
+    rows = decision["candidates"][:len(receipt["row_ids"])] if receipt.get("overdrawn") else decision["candidates"]
+    if receipt["row_ids"] != [str(row["id"]) for row in rows]:
         return decision
     if receipt["result"] == "destination":
-        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": decision["candidates"]}
+        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": rows}
     return {**decision, "_route": receipt}
 
 
@@ -2042,6 +2044,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
             # What was paid after that is no destination the step draws. What the balances prove of it is shown.
             if direction == "target" and (later := ledger_navigation.later_shares(case_id, account, decision.get("_from") or anchor)):
                 step.update(conditional_range=True, **later)
+        elif decision["status"] == "none" and decision["rule"] == ledger_navigation.COVERED:
+            step.update(basis=decision["rule"], debt=str(decision["debt"]))
         elif decision["status"] == "none" and decision["rule"] == ledger_navigation.SHARED:
             step.update(conditional_range=True, row_ids=decision["shared"], proof=decision["proof"])
         elif decision["status"] == "none":
@@ -2066,7 +2070,10 @@ def _beyond(case_id, account, anchor, step):
     for them. All parts proved of one receipt come from one reading, so they never exceed it together."""
     if step["direction"] != "target" or not (proof := step.get("proof")) or step["status"] == "judged":
         return
-    if proof.get("certain") and Decimal(proof["certain"]) == Decimal(str(anchor["amount"])):
+    # A debt the receipt covered first is none of it that could go on.
+    amount, held = Decimal(str(anchor["amount"])), anchor.get("balance")
+    followed = min(amount, Decimal(str(held))) if held is not None and Decimal(str(held)) > 0 else amount
+    if proof.get("certain") and Decimal(proof["certain"]) == followed:
         step["used_up"] = True
         return
     if "used_up" in step or not (later := ledger_navigation.later_shares(case_id, account, anchor)):
