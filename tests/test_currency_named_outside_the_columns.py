@@ -240,10 +240,11 @@ def test_a_sum_in_a_foreign_currency_over_a_blank_column_asks(line, asks, again)
 @pytest.mark.parametrize("head", ["交易时间,本方账号,对方账号,收付标志,交易金额,余额", "交易时间,本方账号,对方账号,收付标志,交易金额"])
 @pytest.mark.parametrize("column", [None, "", "CNY"])
 @pytest.mark.parametrize("line,counted", [
-    *((unit, 2) for unit in ("万美元", "美元（K）", "USD'000", "USD’000", "'000", "K", "千元", "百万", "（万美元）", "US$'000", "in thousands")),
+    ("K", 2), *((unit, 0) for unit in ("万美元", "美元（K）", "USD'000", "USD’000", "'000", "千元", "百万", "（万美元）", "US$'000", "in thousands")),
     ("美元贸易万家公司", 4), ("张万元", 4), ("vip000", 4), ("M", 4)])
-def test_a_line_that_names_another_unit_makes_the_rows_below_wait(head, column, line, counted):
-    """Between payments, without a heading of its own: whether the sums below are of so many, nothing says."""
+def test_a_line_that_names_another_unit_makes_the_rows_wait(head, column, line, counted):
+    """Between payments, without a heading of its own: whether the sums are of so many, nothing says. A unit may speak
+    for the whole table, so every row asks; a lone K is no more than a line not understood, and holds those below it."""
     names = head.split(",") + ([] if column is None else ["币种"])
     values = {"本方账号": OWN, "对方账号": "6222000000009001", "收付标志": "付", "币种": column}
     rows = [[{**values, "交易时间": f"2026-05-0{day} 08:01:02", "交易金额": "50.00", "余额": f"{1000 - 50 * day}.00"}[name] for name in names]
