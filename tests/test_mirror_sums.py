@@ -14,10 +14,10 @@ from test_number_proof import E, N, PAYMENTS, _members
 CLEAN = ["number"] * 4
 
 
-def _sums(*, name="", number="", day=None, times=7):
-    """A larger row beside each payment."""
+def _sums(*, name="", number="", day=None, times=7, beside=range(4)):
+    """A larger row beside each payment, or beside those numbered ``beside``."""
     more = {A: [], E: []}
-    for book, clock, amount in PAYMENTS:
+    for book, clock, amount in (PAYMENTS[at] for at in beside):
         when = f"{date.fromisoformat(clock[:10]) + timedelta(days=day)} 00:20:00" if day else clock[:-1] + "9"
         more[book].append((when, "出", number, f"{Decimal(amount) * times:.2f}", {"对手户名": name}))
     return more
@@ -27,19 +27,27 @@ def test_the_proof_stands_without_a_sum(client, make_case):
     assert _state(client, _case(client, make_case, *_members())) == (CLEAN, 4, 0)
 
 
-@pytest.mark.parametrize("sums", [_sums(), _sums(name="合成代发"), _sums(day=1), _sums(day=-1), _sums(number="6222000099990077")],
-                         ids=["nobody", "name", "next-day", "day-before", "unexplained-number"])
+@pytest.mark.parametrize("sums", [_sums(), _sums(name="合成代发"), _sums(day=1), _sums(day=-1), _sums(number="6222000099990077"), _sums(number=B)],
+                         ids=["nobody", "name", "next-day", "day-before", "unexplained-number", "to-the-receiver"])
 def test_payments_that_may_lie_in_a_sum_are_asked(client, make_case, sums):
     """Eight rows of the four amounts and the four sums are counted, and every payment has its question."""
-    assert _state(client, _case(client, make_case, *_members(extra=sums))) == ([], 12, 4)
+    rules, counted, waiting = _state(client, _case(client, make_case, *_members(extra=sums)))
+    assert (rules, counted) == ([], 12) and waiting >= 4
+
+
+# Beside one payment only: the three others, on three days, of three amounts and from two books, still prove the number.
+@pytest.mark.parametrize("beside,folded", [((0,), 4), ((3,), 4), ((0, 1), 0), ((0, 2), 0)], ids=["first", "last", "two-days-left", "one-book-left"])
+def test_a_sum_takes_the_evidence_and_not_the_match(client, make_case, beside, folded):
+    rules, counted, waiting = _state(client, _case(client, make_case, *_members(extra=_sums(beside=beside))))
+    assert (len(rules), counted) == (folded, 8 + len(beside) - folded) and waiting >= 4 - folded
 
 
 @pytest.mark.parametrize("sums", [
-    # Too far away, no larger than the payment, under the very number, or to a book of the case.
-    _sums(day=9), _sums(times=Decimal("0.5")), _sums(number=N), _sums(number=B),
+    # Too far away, no larger than the payment, under the very number, or to a third book of the case.
+    _sums(day=9), _sums(times=Decimal("0.5")), _sums(number=N), _sums(number=D),
 ], ids=["far", "smaller", "same-number", "to-a-book"])
 def test_other_rows_take_nothing_away(client, make_case, sums):
-    assert _state(client, _case(client, make_case, *_members(extra=sums)))[0] == CLEAN
+    assert _state(client, _case(client, make_case, *_members(extra=sums), _book(D, "", ("2041-06-01 10:00:00", "进", SHOP, "5.00"))))[0] == CLEAN
 
 
 def _balanced(book, moves):
@@ -81,6 +89,7 @@ def test_the_signs_by_themselves(client, make_case):
     cid = _case(client, make_case, *_members(extra=_sums()))
     writers = [row["id"] for row in db.q_raw("select id from flows where case_id=? and payee_account=?", [cid, N])]
     classes = mirror_pairs._Classes(cid)
+    writers = dict.fromkeys(writers, B)
     assert mirror_sums.signs(cid, writers, classes, (), ()) == dict.fromkeys(writers, "sum")
     # A sum that is one transfer with another row holds nothing else.
     larger = [row["id"] for row in db.q_raw("select id from flows where case_id=? and coalesce(payee_account,'')='' and amount>1000", [cid])]

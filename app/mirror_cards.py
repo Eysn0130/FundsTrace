@@ -935,7 +935,7 @@ class _Step:
         lone row is met once with the pairs around it, whatever the order."""
         pair_of = {row["id"]: pair for pair in found for row in pair}
         lone = [row for row in self.rows if row["id"] not in pair_of]
-        beside, about = defaultdict(set), defaultdict(lambda: ([], []))
+        beside = defaultdict(set)
         while lone:
             row = lone.pop()
             for other, kind in self._opposite(row, _NEAR):
@@ -950,13 +950,19 @@ class _Step:
                 if not near and (mirror_pairs._within(*order, self.dated, mirror_pairs.WHOLE_REACH)
                                  and mirror_pairs.posting_order(*order, self.dated) != mirror_pairs.VIOLATES):
                     beside[payer["id"]].add(_paying(row))
-                # Or both by one clock that is off by a fixed time, a receipt then standing before its payment.
-                lone_paid, lone_got = about[payer["id"]]
-                (lone_paid if _paying(row) else lone_got).append(row)
-                if near or len(beside[payer["id"]]) == 2 or mirror_pairs._steady(
-                        payer, payee, *(([row], lone_got) if _paying(row) else (lone_paid, [row])), self.dated):
+                if near or len(beside[payer["id"]]) == 2:
                     del pair_of[payer["id"]], pair_of[payee["id"]]
                     lone += pair
+            if not lone:
+                # Or all pairs between two lone rows, by one clock that is off by a fixed time.
+                standing = [pair for pair in found if pair[0]["id"] in pair_of]
+                crossed = standing and mirror_pairs._crossed(
+                    standing, [one for one in self.rows if one["id"] not in pair_of and not _paying(one)],
+                    lambda receipt: [other for other, kind in self._opposite(receipt, _NEAR) if kind not in ("blank", "unsaid", "loose")], self.dated)
+                for pair in standing:
+                    if pair[0]["id"] in crossed:
+                        del pair_of[pair[0]["id"]], pair_of[pair[1]["id"]]
+                        lone += pair
         return [pair for pair in found if pair[0]["id"] in pair_of]
 
     def _ends(self, found, why="两本账同额、两分钟内一付一收且只有这一对"):
