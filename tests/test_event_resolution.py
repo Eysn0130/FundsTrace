@@ -111,7 +111,7 @@ def test_excluded_reference_entries_do_not_make_effective_denominator_negative(d
 
 def test_rebuild_releases_proof_inputs_before_writing_projection(database, make_case, monkeypatch):
     from weakref import ref
-    from app import bank_posting_pairs
+    from app import bank_posting_pairs, bank_projection
 
     class Observation(dict):
         pass
@@ -128,6 +128,24 @@ def test_rebuild_releases_proof_inputs_before_writing_projection(database, make_
         return [], [{"flow_id": "1", "event_id": None, "status": "conflict", "reason": "synthetic"},
                     {"flow_id": "2", "event_id": None, "status": "conflict", "reason": "synthetic"}], rows
 
+    def compact_rows(*args):
+        # The same five source observations on the compact interface.
+        # Pin their storage to the returned ID lists. Neither list should
+        # still own evidence once the projection write begins.
+        class Ids(list):
+            pass
+
+        records, members, rows = bank_rows()
+        active, excluded = Ids(), Ids()
+        active.originals = excluded.originals = rows
+        missing = 0
+        for row in rows:
+            if row["flow_id"] is None:
+                missing += 1
+            else:
+                (active if row["effective"] else excluded).append(int(row["flow_id"]))
+        return records, members, (len(rows), missing, active, excluded)
+
     write = events._write_projection
 
     def observed_write(*args):
@@ -136,6 +154,7 @@ def test_rebuild_releases_proof_inputs_before_writing_projection(database, make_
 
     monkeypatch.setattr(bank_posting_pairs, "has_sources", lambda case: True)
     monkeypatch.setattr(bank_posting_pairs, "project", bank_rows)
+    monkeypatch.setattr(bank_projection, "project", compact_rows)
     monkeypatch.setattr(events, "_write_projection", observed_write)
     with database.transaction():
         result = events.rebuild(cid)

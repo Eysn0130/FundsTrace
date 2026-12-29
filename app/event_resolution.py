@@ -355,11 +355,13 @@ def _full_rebuild(case_id, *, pair_decision=None):
     if bank_sources and native.core and getattr(db._transaction_state, "depth", 0):
         interests = {row["flow_id"] for row in observations if row.get("flow_id") is not None}
         bank_events, bank_members, banking = bank_projection.project(case_id, blocked, interests)
+        del interests
     elif bank_sources:
         bank_events, bank_members, bank_observations = bank_posting_pairs.project(
             case_id, excluded_ids=blocked, single_proof_bytes=True)
     else:
         bank_events, bank_members = [], []
+    del blocked
     events.extend(bank_events)
     has_adoption = pair_decision is not None or trial_delayed_pair.has_projection(case_id)
     deferred = None
@@ -404,7 +406,8 @@ def _full_rebuild(case_id, *, pair_decision=None):
     unresolved_count = sum(row.get("flow_id") is None for row in observations) + banking[1]
     # Projection writes need only events and memberships. Release the book
     # evidence before constructing database batches.
-    del observations
+    excluded_count = len(excluded_ids)
+    del observations, banking, excluded_ids
     # Source exclusions determine membership. Rejoining every account and
     # display projection just to count can exhaust the upgrade transaction.
     counts = db.q_raw(f"select count(*) n from {source_rows} where case_id=?", [case_id])[0]["n"]
@@ -423,7 +426,7 @@ def _full_rebuild(case_id, *, pair_decision=None):
         result = {"policy": BANK_SUMMARY_POLICY if bank_sources else POLICY, "confirmed_events": len(events), "confirmed_entries": confirmed,
                   "conflict_entries": conflicted, "unknown_entries": counts - confirmed - conflicted,
                   "observed_entries": counts, "reference_observations": reference_count,
-                  "excluded_reference_entries": len(excluded_ids),
+                  "excluded_reference_entries": excluded_count,
                   "unresolved_reference_observations": unresolved_count,
                   "confirmed_amount_totals": [{"currency": currency, "amount": format(amount, ".2f")} for currency, amount in sorted(totals.items())],
                   "complete_event_total": False,
