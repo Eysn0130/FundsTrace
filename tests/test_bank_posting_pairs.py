@@ -421,15 +421,16 @@ def test_flow_sources_uses_equality_join_and_keeps_proof_confirmed_only(client, 
     queries = []
 
     def capture_page(sql, params=None):
-        if "current_event_proof" in sql:
+        if any(table in sql for table in ("flow_sources", "event_members", "resolved_events", "import_records")):
             queries.append((sql, params))
         return original_query(sql, params)
 
     with monkeypatch.context() as capture:
         capture.setattr(database, "q_raw", capture_page)
         debit, = page(1)
-    (sql, params), = queries
-    nodes = json.loads(original_query("explain (format json) " + sql, params)[0]["explain_value"])
+    assert sum("evidence_json" in sql for sql, _ in queries) == 1 and any("join import_sources" in sql for sql, _ in queries)
+    nodes = [node for sql, params in queries
+             for node in json.loads(original_query("explain (format json) " + sql, params)[0]["explain_value"])]
     while nodes:
         node = nodes.pop()
         assert node["name"] != "BLOCKWISE_NL_JOIN"

@@ -267,7 +267,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     again under the identities it has just read, or a start
     (``mirror_pairs.derive``), which changes no record.
     """
-    from . import account_identity, account_keys, case_reversals, counterparty_copies, mirror_cards, mirror_pairs, same_side_pairs
+    from . import (account_identity, account_keys, case_derivation, case_reversals, counterparty_copies, mirror_cards, mirror_pairs,
+                   same_side_pairs)
+    case_derivation.require(case_id)
     # What the last rebuild read a card as is found again below; nothing before that may rest on it.
     mirror_cards.clear(case_id)
     # A reversal and its original in two files are read again on the rows the case now holds.
@@ -594,29 +596,36 @@ def _incremental(case_id, source_ids):
     return _store_summary(case_id, result)
 
 
-def ensure_bank_projection():
-    """Refresh only stale derived bank decisions when an earlier draft opens."""
-    from . import bank_posting_pairs, analysis_snapshot
+def stale_bank_projections(case_id=None):
+    """The cases (or this one) whose bank decisions an earlier version derived."""
+    from . import bank_posting_pairs
     stale = db.q_raw("""select distinct s.case_id from import_sources s
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id
         left join event_state e on e.case_id=s.case_id
         where s.parser_version in (select unnest(?::varchar[])) and contains(r.details_json,?)
-          and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>?""",
-        [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY])
+          and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>? and (?::integer is null or s.case_id=?)""",
+        [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY, case_id, case_id])
     # An earlier version let a word or zeros name an event; the cache still holds such a declaration. A rebuild leaves none.
     held = db.q_raw("""select distinct case_id,evidence from event_observation_cache
-        where not regexp_matches(coalesce(json_extract_string(evidence,'$.reference'),''),'[1-9]')""")
-    known = {row["case_id"] for row in stale}
-    stale += [{"case_id": case_id} for case_id in sorted({row["case_id"] for row in held if not _names_event(row["evidence"])} - known)]
-    if stale:
+        where not regexp_matches(coalesce(json_extract_string(evidence,'$.reference'),''),'[1-9]')
+          and (?::integer is null or case_id=?)""", [case_id, case_id])
+    return sorted({row["case_id"] for row in stale} | {row["case_id"] for row in held if not _names_event(row["evidence"])})
+
+
+def ensure_bank_projection(only=None):
+    """Refresh only stale derived bank decisions when an earlier draft opens (``case_derivation``), of the case ``only``
+    inside its caller's transaction."""
+    from . import analysis_snapshot
+    if cases := stale_bank_projections(only):
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
-        for row in stale:
-            with db.case_headroom("bank_projection_policy", row["case_id"]), db.case_transaction(row["case_id"]):
-                rebuild(row["case_id"], force_full=True)
-                analysis_snapshot.invalidate(row["case_id"])
-        with db._lock:
-            db.con().execute("checkpoint")
+        for case_id in cases:
+            with db.case_headroom("bank_projection_policy", case_id), db.case_transaction(case_id):
+                rebuild(case_id, force_full=True)
+                analysis_snapshot.invalidate(case_id)
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 def summary(case_id):

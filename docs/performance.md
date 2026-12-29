@@ -569,6 +569,8 @@ npm --prefix desktop test
 
 换版后的首次打开仍要重建一次，耗时与修改前相当。
 
+Since 2026-12-28 a large case is not derived at that opening but in the background ([Derived again after an update](import-lifecycle.md#derived-again-after-an-update)). Deriving a synthetic case at opening took 2.9 seconds for 5,000 records, 3.4 for 10,000 and 4.5 for 20,000 (Mac with 24 GB, under load; not measured on Windows).
+
 核对一次摘要在 154 万笔的案件上不到 0.1 秒。复核用 `.venv/bin/python scripts/test.py tests/test_source_index_marks.py`，每种改动后重开的结果都与整表重建逐行相同。未在 Windows 实机和真件案上量。
 
 ## 2026-12-24：本人账户内划转的内存与重算

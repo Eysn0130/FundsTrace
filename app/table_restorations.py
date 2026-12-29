@@ -33,6 +33,9 @@ the receipt before it. No wording is read, not even to group the rows, but to le
 drawdown raises, 进, and the interest too, 出, reads the same. One that neither its title nor its rows name as a debt
 cannot be told from a deposit.
 
+Rows that stand together and all deny their word move as the balances say where, beside a chain that closes about them only
+so, a second sign speaks (``_Book.beyond``): their payments right before them, both words exchanged, or several returns.
+
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
 them: no payment need stand before it, and a payment tried again right after it is no reason to wait.
@@ -50,6 +53,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import groupby
+from operator import ge
 
 from . import ledger_sequences as sequences
 from . import table_amount_sign as signs
@@ -79,6 +83,11 @@ SEVERAL_AMOUNTS, PER_GAP, PER_TURNED = 8, 5, 2
 HALVES = timedelta(hours=1)
 # The same share where the only rows in question bear a minus that the ledger's own payments go without.
 TORN = Decimal("0.2")
+# Further rows the balances turn (``_Book.beyond``): the moments before them that must close where the book ends sooner
+# than ``AROUND`` moments after them; how soon a payment comes back; the rows in a row that deny one word, or both, and
+# how many different amounts they have.
+TO_THE_END, SOON = 100, timedelta(minutes=10)
+IN_A_ROW, EXCHANGED = (3, 2), (4, 3)
 # Prints of one row that are compared: a row a table repeats more often is left as it is.
 PRINTS = 64
 
@@ -465,6 +474,128 @@ class _Book:
             # What does not hold stands as written, and the rest is read again beside it.
             rows = kept
         return {}
+
+    def beyond(self, found, answers=None):
+        """{(path, row): (the way it moved, whether it asks all the same)} of the rows, beside ``found``, that the balances
+        and a second sign both turn.
+
+        ``AROUND`` moments on both sides close only with them turned, in one way; but a movement of twice the amount left
+        out just before a row leaves the same balances, so that alone turns none. The second sign, for the rows that stand
+        together and all deny their word (a run): the payment they return stands right before them (``_came_back``); both
+        words are exchanged in ``EXCHANGED`` rows; or ``IN_A_ROW`` rows deny one word, one of them right
+        after its payment or each saying that it is a return. What was left out would have to be exactly twice the next
+        amount every time. One amount and party that would come back so more than once is a habit of what the export
+        leaves out, and stays. A row the user spoke of stays as it was said.
+
+        Two equal payments soon after each other name no party either, as at a cash machine. So a payment that came back
+        asks all the same, unless its row names a return, the payment does not, and ``AROUND`` moments follow. An overdraft
+        printed without its sign denies every word too, but the rows from and to its zeros prove nothing (``_against``) and
+        stand beside the run as a gap."""
+        said = {row for path, row in answers or {} if path == self.path}
+        turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in found
+                  or (answers or {}).get((self.path, fact["row"])) == signs._turned(fact["flag"] or "in")}
+        denied = {fact["row"] for fact in self.rows if fact["row"] not in turned and fact["row"] not in said
+                  and self._against(fact) and not self._told(fact)}
+        if not denied or not self._held() or self._owed():
+            return {}
+        runs = []
+        for at, _ in enumerate(self.times):
+            if all(fact["row"] in denied for fact in self._at(at, at)):
+                if runs and runs[-1][1] == at - 1:
+                    runs[-1][1] = at
+                else:
+                    runs.append([at, at])
+        signed, came = [], Counter()
+        for first, last in runs:
+            run = self._at(first, last)
+            words, shape = {fact["flag"] for fact in run}, (len(run), len({Decimal(fact["amount"]) for fact in run}))
+            exchanged = len(words) == 2 and all(map(ge, shape, EXCHANGED))
+            in_a_row = (len(words) == 1 and all(map(ge, shape, IN_A_ROW)) and (
+                all(fact["came_back"] for fact in run) or self._one_paid(first, run)))
+            before = None if exchanged or in_a_row else self._came_back(first, run)
+            if (exchanged or in_a_row or before) and not any(map(self._halved, run)):
+                asks = bool(before) and not (all(fact["came_back"] for fact in run) and not any(fact["refund"] for fact in before)
+                                             and last + AROUND < len(self.times))
+                signed.append((first, last, run, exchanged, asks))
+                if not (exchanged or in_a_row):
+                    came.update({self._payment(fact) for fact in run})
+        signed = [entry for entry in signed if all(came[self._payment(fact)] < 2 for fact in entry[2])]
+        # Each is read beside the others: what one of them leaves open stays open for those about it.
+        for _ in range(ROUNDS):
+            read = turned | {fact["row"]: fact for _, _, run, *_ in signed for fact in run}
+            whole = signed and self._whole(sequences.rebuild([self._row(fact, read) for fact in self.rows]), read, BROKEN)
+            kept = [entry for entry in signed if (whole or entry[3]) and self._closes_turned(*entry[:3], read)]
+            if len(kept) == len(signed):
+                return {(self.path, fact["row"]): (signs._turned(fact["flag"]), asks) for _, _, run, _, asks in kept for fact in run}
+            signed = kept
+        return {}
+
+    @staticmethod
+    def _payment(fact):
+        return fact["flag"], Decimal(fact["amount"]), fact["counter"], fact["counter_name"]
+
+    def _returns(self, paid, back):
+        """Whether ``paid`` is the payment ``back`` returns: one word, amount and party, soon before it."""
+        apart = _span(back)[0] - _span(paid)[0]
+        return (paid["flag"] == back["flag"] and paid["amount"] == back["amount"] and paid["sign"] == back["sign"]
+                and self._usable(paid) and self._balanced(paid) and not paid.get("reversal") and signs._one_party(paid, back)
+                and not paid.get("midnight") and not back.get("midnight") and timedelta(0) <= apart <= SOON)
+
+    @staticmethod
+    def _alike_named(paid, back):
+        """Whether two rows name one party alike: by one number, or both without a number and with one name or none."""
+        return paid["counter"] == back["counter"] and (bool(paid["counter"]) or paid["counter_name"] == back["counter_name"])
+
+    def _came_back(self, first, run):
+        """The rows right before a run, the first of moment ``first``, that it returns one by one, a fee with its payment;
+        or None. The greatest of them names its party alike on both (``_alike_named``)."""
+        before, at = [], first - 1
+        while len(before) < len(run) and at >= 0:
+            before, at = [*self._at(at, at), *before], at - 1
+        if len(before) != len(run):
+            return None
+        left, most = list(before), max(run, key=lambda fact: Decimal(fact["amount"]))
+        for back in sorted(run, key=lambda fact: -Decimal(fact["amount"])):
+            paid = next((fact for fact in left if self._returns(fact, back)
+                         and (back is not most or self._alike_named(fact, back))), None)
+            if paid is None:
+                return None
+            left.remove(paid)
+        return before
+
+    def _one_paid(self, first, run):
+        """Whether the payment of one row of a run stands in the moment before it, its party named alike."""
+        return any(self._alike_named(paid, back) and self._returns(paid, back)
+                   for paid in (self._at(first - 1, first - 1) if first else ()) for back in run)
+
+    def _closes_turned(self, first, last, run, turned):
+        """Whether the moments about a run close without a gap, and only with each of its rows against its word: their
+        words are left aside, and the balances give each one way. Where a payment is made again after its return, or was
+        made twice before it, the rows may be one round printed twice, and the ledger names no way for any of them
+        ("repeat_or_real"): then the row against its word has to close, and by its word to leave a gap, whichever rows are
+        prints."""
+        end = len(self.times) - 1
+        low, high = first - AROUND, last + AROUND
+        if high > end:
+            low, high = first - TO_THE_END, end
+        rows = self._at(low, high) if low >= 0 else ()
+        if not rows or len(rows) > WINDOW * 10:
+            return False
+        mine = {fact["row"] for fact in run}
+        ways = {fact["row"]: None if fact["row"] in mine else signs._turned(fact["flag"]) for fact in rows
+                if fact["row"] in mine or fact["row"] in turned}
+        ledger, against = sequences.rebuild([self._row(fact, (), ways) for fact in rows]), {fact["row"]: signs._turned(fact["flag"]) for fact in run}
+
+        def closes(said):
+            return not sequences.rebuild([self._row(fact, (), ways | against | said) for fact in rows]).gaps
+
+        def one_way(fact):
+            proof = ledger.proofs[fact["row"]]
+            if proof.move is None and proof.reason == "repeat_or_real":
+                return closes({}) and not closes({fact["row"]: fact["flag"]})
+            return proof.move == _change(fact, against[fact["row"]])
+
+        return not ledger.gaps and all(map(one_way, run))
 
     @staticmethod
     def _amounts(rows):
@@ -887,6 +1018,11 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), ref
             settled.update({key: way for key, (way, _) in more.items()})
             likely.update({key: beside for key, (_, beside) in more.items()})
         settled.update(several)
+        more = book.beyond(settled, first_said)
+        settled.update({key: way for key, (way, _) in more.items()})
+        if likely is not None:
+            facts = {fact["row"]: fact for fact in book.rows} if more else {}
+            likely.update({key: book._beside(facts[key[1]]) for key, (_, asks) in more.items() if asks})
         found.update(settled)
         if contradicted is not None:
             contradicted.update(book.contradicted(settled, answers))

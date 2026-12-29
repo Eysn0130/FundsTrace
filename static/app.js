@@ -104,6 +104,12 @@ function fundsCount(_funds, fallback) {
 function fundsTotal(funds, totals, fallback, currency) { return totalLabel(totals, fallback, currency); }
 function fundsTotalHtml(funds, totals, fallback, currency) { return esc(fundsTotal(funds, totals, fallback, currency)).replace(/\n/g, '<br>'); }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
+// 一笔的交易时间。没有时区的零点只证明到日：原件只写日期，或时刻没有认出、不是交易时刻（与 time_precision.day_only 同一口径）。
+const CLOCK_UNPROVED = '时刻未证';
+function provedDay(row) {
+  return row?.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row?.trade_time || '')?.[1] ?? null;
+}
+function fmtTradeTime(row) { const day = provedDay(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(utc || ''));
@@ -136,9 +142,12 @@ async function api(path, { stopOnDenial = false, ...opts } = {}) {
       let msg = await res.text();
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
-      try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
+      let code;
+      try { const body = JSON.parse(msg); code = body?.error?.code; msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope,
-        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error') });
+        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error'),
+        // The case is being calculated anew: nothing asked about has changed, and the same can be asked again.
+        waits: code === 'case_waits' || res.headers?.get?.('X-FundsTrace-Case') === 'waits' });
     }
     const ct = res.headers.get('content-type') || '';
     if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
@@ -860,8 +869,8 @@ function bindFlowTableScroll() {
   unbindFlowTableScroll = control?.destroy || (() => {});
 }
 
-function flowTimeCell(value) {
-  const text = fmtTime(value), split = /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(text);
+function flowTimeCell(row) {
+  const text = fmtTradeTime(row), split = /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(text);
   return split ? `<span class="flow-date">${esc(split[1])}</span><span class="flow-clock">${esc(split[2])}</span>` : esc(text);
 }
 
@@ -882,9 +891,9 @@ function sourceLedgerHtml(row) {
 function renderFlows(rows) {
   const tracked = new Set([...state.tracked].map(String));
   $('#flowTbody').innerHTML = rows.length ? rows.map(r => `
-    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
+    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTradeTime(r))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
-      <td title="${esc(fmtTime(r.trade_time))}">${flowTimeCell(r.trade_time)}</td>
+      <td title="${esc(fmtTradeTime(r))}">${flowTimeCell(r)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
       <td title="${esc([r.payee_name,r.payee_display_account || r.payee_account].filter(Boolean).join('\n'))}">${partyCell(r.payee_name, r.payee_display_account || r.payee_account)}</td>
       <td class="amt"><span class="flow-amount-value">${moneyHtml(r.amount, r.currency)}</span>${r.source_ledger ? sourceLedgerHtml(r) : ''}</td>
@@ -3647,10 +3656,34 @@ function resetGraphAsking() {
 function watchGraphAsking(context=caseContext()) {
   const watch=graphAsking,binding=graphAskingBinding();
   if(!isCurrentCase(context))return;
+  watchLedgers(context);
   if(watch.binding!==binding) { resetGraphAsking();watch.binding=binding; }
   if(!graphHasAskableDots()) { stopGraphAsking(true);return; }
   watch.attempts=0;watch.failures=0;watch.started=Date.now();watch.listing=0;
   clearTimeout(watch.timer);watch.timer=setTimeout(()=>pollGraphAsking(context),300);
+}
+function graphInUse() {
+  return state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
+    ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+}
+/* While the service derives a case again or compares its books, the figures drawn change by themselves: read again,
+ * in place, once they are others. */
+const LEDGER_WATCH_MS=10000;
+let ledgerWatch=0;
+function watchLedgers(context) {
+  clearTimeout(ledgerWatch);ledgerWatch=0;
+  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  ledgerWatch=setTimeout(async()=>{
+    ledgerWatch=0;
+    let status;
+    try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
+    if(!isCurrentCase(context))return;
+    if(status&&status.analysis_revision!==state.lastGraph?.analysis_revision) {
+      if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
+    } else if(status&&status.ledgers_unread!=='pending')return;
+    // The graph just drawn has begun a watch of its own.
+    if(isCurrentCase(context)&&!ledgerWatch)watchLedgers(context);
+  },LEDGER_WATCH_MS);
 }
 async function pollGraphAsking(context) {
   const watch=graphAsking,binding=graphAskingBinding();
@@ -3712,8 +3745,7 @@ async function pollGraphAsking(context) {
   // A question listed and answered between two reads was never seen here: once the list is there, a new revision tells.
   // Nor can a kept one be told from an answered one: that revision is read once.
   if(stale&&(watch.leaving.size||watch.waited&&!relisting||kept.length&&watch.read!==status.analysis_revision)) {
-    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||state.graphLoading||layoutJob||state.graphView.exportDepth||state.graphSelection?.status?.().dragging
-      ||window.FundsGraphMotion?.moving(state.graph)||window.FundsCanvasEditor?.history?.status?.().busy||state.ctx&&!state.ctx.closed;
+    const busy=watch.reloading&&Date.now()-watch.reloading.began<=ASKING_RELOAD_MS||graphInUse();
     // With more questions to come, a graph that is slow to read is not read again for each answer.
     if(busy||goOn&&Date.now()<watch.rest)return again();
     // One read of the graph per answer. The fresh graph no longer holds an answered dot and starts
@@ -5202,9 +5234,11 @@ function nodeLabel(n) {
 }
 
 /* ---------- 边标签（多选分行） ---------- */
+// 连线标签随画布进入 PNG、PDF 与 HTML。没有时区的零点只证明到日，只写日期（transaction_time.written）。
 function fmtEdgeSpan(a, b) {
   if (!a) return '';
-  a = String(a); b = String(b || '');
+  const written = value => String(value || '').replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1');
+  a = written(a); b = written(b);
   return a === b ? a : `${a} ~ ${b}`;    // 完整年月日时分秒
 }
 
@@ -6769,7 +6803,7 @@ function renderNodeWorkspace(workspace) {
     <section class="node-section"><h3>身份资料</h3><div class="node-form-grid"><div><label for="ndIdInput">身份证号</label><div class="node-field"><input id="ndIdInput" placeholder="未填写" autocomplete="off" value="${esc(draft.idValue)}"><button class="btn small primary" id="ndIdSave" data-node-action type="button">保存</button></div></div><div class="node-photo"><span class="node-field-label">节点照片</span><div class="node-field">${photo ? `<img id="ndPhotoImg" class="node-photo-thumb" src="${esc(photo)}" alt="当前节点照片">` : ''}<span class="muted">${photo ? '已设置照片' : '未设置照片'}</span><input type="file" id="ndPhotoFile" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden><button class="btn small" id="ndPhotoUp" data-node-action type="button">选择照片</button><button class="btn small icon-button" id="ndPhotoMore" data-node-action type="button" aria-label="照片操作" aria-haspopup="menu" aria-controls="nodePhotoMenu" aria-expanded="false"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></div></div></div></section>
     <section class="node-section"><h3>图谱显示</h3><div class="node-form-grid"><div><span class="node-field-label">主账号</span><div class="node-field"><span class="muted">${node.is_main === 1 ? '已标记' : '未标记'}</span><button class="btn small" id="ndToggleMain" data-node-action type="button">${node.is_main === 1 ? '取消主账号标记' : '设为主账号'}</button></div></div><div><label for="ndFocusScale">重点展示</label><div class="node-field"><select id="ndFocusScale"><option value="1">正常大小</option>${[1.5,2,2.5,3,3.5,4].map(value => `<option value="${value}" ${draft.focusValue === value ? 'selected' : ''}>放大 ${value} 倍</option>`).join('')}</select><button class="btn small primary" id="ndFocusApply" data-node-action type="button">应用</button></div></div></div></section>
     <section class="node-section node-statistics"><div class="node-section-head"><h3>交易统计</h3><div class="node-scope" role="group" aria-label="统计范围"><button id="ndScopeCase" class="btn small" type="button" aria-pressed="true">本案件</button><button id="ndScopeGraph" class="btn small" type="button" aria-pressed="false">当前图谱</button></div></div><div id="ndStats" class="node-stats"></div><p id="ndStatsScope" class="muted"></p></section>
-    ${profile.source_ledger?.count ? `<section class="node-section"><h3>来源记账 ${fmtCount(profile.source_ledger.count)} 条</h3><p>资金影响未确定 ${fmtCount(profile.source_ledger.unknown_effect_count)} 条；零额 ${fmtCount(profile.source_ledger.zero_count)} 条；有据抵销 ${fmtCount(profile.source_ledger.paired_count)} 条。可用“查看流水”逐条核对。</p>${(profile.source_ledger.records || []).map(row => `<p>${esc(fmtTime(row.trade_time))} · ${moneyHtml(row.amount, row.currency)}${row.source_ledger ? sourceLedgerHtml(row) : ''}</p>`).join('')}${profile.source_ledger.has_more ? '<p>其余记录请查看流水。</p>' : ''}</section>` : ''}
+    ${profile.source_ledger?.count ? `<section class="node-section"><h3>来源记账 ${fmtCount(profile.source_ledger.count)} 条</h3><p>资金影响未确定 ${fmtCount(profile.source_ledger.unknown_effect_count)} 条；零额 ${fmtCount(profile.source_ledger.zero_count)} 条；有据抵销 ${fmtCount(profile.source_ledger.paired_count)} 条。可用“查看流水”逐条核对。</p>${(profile.source_ledger.records || []).map(row => `<p>${esc(fmtTradeTime(row))} · ${moneyHtml(row.amount, row.currency)}${row.source_ledger ? sourceLedgerHtml(row) : ''}</p>`).join('')}${profile.source_ledger.has_more ? '<p>其余记录请查看流水。</p>' : ''}</section>` : ''}
     <section class="node-ledger" aria-labelledby="ndCounterTitle"><h3 id="ndCounterTitle">交易对手 TOP20 <span>本案件</span></h3><div id="ndCounterScroll" class="node-table-scroll" tabindex="0" role="region" aria-label="账户交易对手，可水平滚动"><table id="ndCounterTable" class="tbl"><thead><tr><th>对手</th><th>转入</th><th>转出</th><th>操作</th></tr></thead><tbody id="ndCounterTbody">${(profile.top_counterparties || []).map(counter => `<tr><td><b>${esc(counter.name || '(未知)')}</b><span class="mono">${esc(counter.display_account || counter.acct)}</span></td><td>${esc(fundsCount(counter.in_funds, counter.in_cnt))}<br><span class="amt">${fundsTotalHtml(counter.in_funds, counter.in_totals, counter.in_amt)}</span></td><td>${esc(fundsCount(counter.out_funds, counter.out_cnt))}<br><span class="amt">${fundsTotalHtml(counter.out_funds, counter.out_totals, counter.out_amt)}</span></td><td class="node-counter-action"><button class="btn small" type="button" data-node-action data-node-counter="${esc(counter.acct)}" aria-label="查看与${esc(counter.name || counter.display_account || counter.acct)}的交易流水">查看流水</button></td></tr>`).join('') || '<tr><td colspan="4" class="edge-empty">暂无交易对手</td></tr>'}</tbody></table></div><div class="flow-horizontal-scroll node-horizontal-scroll" role="group" aria-label="账户交易对手表格水平滚动"><button id="ndScrollLeft" class="btn small icon-button" type="button" aria-label="账户交易对手向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="ndHorizontalPosition" type="range" min="0" max="0" value="0" aria-label="账户交易对手水平位置"><button id="ndScrollRight" class="btn small icon-button" type="button" aria-label="账户交易对手向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div></section>
     <div class="node-status-row"><span id="ndDirty" role="status"></span><span id="ndStatus" role="status" aria-live="polite">${esc(draft.status || '')}</span></div><footer class="node-footer"><span>仅当前案件</span><button id="ndMore" class="btn small" data-node-action type="button" aria-label="账户更多操作" aria-haspopup="menu" aria-controls="nodeMenu" aria-expanded="false"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt="">更多操作</button></footer>`;
   $('#ndFocusScale').value = String(draft.focusValue);
@@ -7061,7 +7095,7 @@ function renderEdgeTraceRows(workspace, rows) {
     const key = ids.slice().sort().join(','), tr = document.createElement('tr');
     const cell = document.createElement('td'), box = document.createElement('input');
     box.type = 'checkbox'; box.checked = workspace.selected.has(key); box.traceUnavailable = !!row.source_ledger;
-    box.setAttribute('aria-label', `选择流水 ${fmtTime(row.trade_time)}，${row.payer_name || row.payer_display_account || row.payer_account || '付款方'}至${row.payee_name || row.payee_display_account || row.payee_account || '收款方'}`);
+    box.setAttribute('aria-label', `选择流水 ${fmtTradeTime(row)}，${row.payer_name || row.payer_display_account || row.payer_account || '付款方'}至${row.payee_name || row.payee_display_account || row.payee_account || '收款方'}`);
     box.onchange = () => {
       if (!edgeTraceCurrent(workspace) || workspace.phase !== 'ready' || box.traceUnavailable) return;
       if (box.checked) workspace.selected.set(key, ids); else workspace.selected.delete(key);
@@ -7069,7 +7103,7 @@ function renderEdgeTraceRows(workspace, rows) {
     };
     cell.appendChild(box); tr.appendChild(cell);
     const cells = [
-      esc(fmtTime(row.trade_time)),
+      esc(fmtTradeTime(row)),
       `${esc(row.payer_name || '未提供户名')}<span class="mono">${esc(row.payer_display_account || row.payer_account || '—')}</span>`,
       `${esc(row.payee_name || '未提供户名')}<span class="mono">${esc(row.payee_display_account || row.payee_account || '—')}</span>`,
       moneyHtml(row.amount, row.currency),
@@ -7238,7 +7272,7 @@ function renderEdgeRows(workspace) {
     $('#edgeLedgerCount').textContent = counts;
   }
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
-    const time = fmtTime(flow.trade_time).replace('T', ' ').split(' ');
+    const time = fmtTradeTime(flow).split(' ');
     const note = mirrorRowNote(flow);
     // When the relation's rows report different names, each row states its own.
     const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
@@ -7830,7 +7864,7 @@ function mirrorPairsMarkup(group) {
   const key = esc(group.group_key);
   const origin = row => row.source_file && row.source_row != null
     ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
-  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(fmtTradeTime(row) || '—')}</time>
     · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}${row.trade_no ? ` · 流水号 ${esc(row.trade_no)}` : ''}${
       row.balance != null ? ` · 余额 ${moneyHtml(row.balance, row.currency)}` : ''}${origin(row)}</span>`;
   const items = (page.items || []).map(item => {
@@ -7900,7 +7934,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
   const cells = row => (row.number_cells || []).map(cell => ` · ${esc(cell.heading)} ${esc(cell.value)}`).join('');
   const where = row => { const text = place(row.id, visible); return text ? ` · <em class="sg-place">${esc(text)}</em>` : ''; };
-  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(fmtTradeTime(row) || '—')}</time>
     · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}${where(row)}</span>`;
   const judged = { same: '已认定同一笔', separate: '已认定不是同一笔', excluded: '另一条已与编号不同的记录认定为同一笔，不能再是同一笔' };
   const items = groups.map(group => {
@@ -8845,7 +8879,8 @@ async function requestContextReview(selection, body, signal, ordinary = false) {
     { method: 'POST', ...jsonOpts(body), signal });
   const data = await response.json();
   if (!response.ok) {
-    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'), { status: response.status });
+    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'),
+      { status: response.status, waits: data.error?.code === 'case_waits' });
   }
   const value = ordinary ? { packet: data } : data;
   const facts = value.packet.facts;
@@ -9270,6 +9305,7 @@ function watchContextCheck(selection, check, detail = null) {
       }
     } catch (error) {
       if (!current()) return;
+      if (selection.phase !== 'stale' && error.waits) return schedule();
       if (selection.phase === 'stale' || error.status === 409) return stale();
       if (secondary) return showBoth(check, secondary, waiting, 'unavailable');
       show('unavailable');
@@ -9356,7 +9392,7 @@ function renderContextModelTrial(wrap, selection, detail) {
       const item = document.createElement('label'), input = document.createElement('input');
       input.type = 'checkbox'; input.name = role; input.value = String(row.id);
       input.checked = input.disabled = String(row.id) === String(selection.flowId);
-      item.append(input, ` ${row.trade_time || '时刻待核'} · ${row.currency} ${row.amount}`);
+      item.append(input, ` ${fmtTradeTime(row) || '时刻待核'} · ${row.currency} ${row.amount}`);
       if (!positive(row) && !(role === 'target' && zero(row))) unavailableOrdinary.push(item);
       fieldset.append(item);
     }
@@ -9406,7 +9442,8 @@ function renderContextModelTrial(wrap, selection, detail) {
         };
       } catch (error) {
         if (!current()) return;
-        if ([404, 409].includes(error.status)) {
+        if (error.waits) toast(error.message, 'warn', context);
+        else if ([404, 409].includes(error.status)) {
           closeContext();
           toast('原件或核对范围已更新，请重新打开核对。', 'warn', context);
         } else toast('原始记录暂不可用。', 'warn', context);
@@ -9593,7 +9630,8 @@ function renderContextModelTrial(wrap, selection, detail) {
               }
             } catch (error) {
               if (!owns()) return;
-              if ([404, 409].includes(error.status)) stale();
+              if (error.waits) output.textContent = error.message;
+              else if ([404, 409].includes(error.status)) stale();
               else output.textContent = '说明暂不可用。';
             } finally {
               if (owns()) { selection.modelTrialRequest = null; explain.disabled = false; }
@@ -9698,8 +9736,9 @@ function renderCtxRows(rows, picked) {
     const marker = anchor ? '本笔' :
       ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
     const date = fields.trade_time_source_date;
-    const stamp = !date && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
-    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
+    const day = fields.trade_time_precision === 'date_or_midnight' ? provedDay(row) : null;
+    const stamp = !date && !day && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
+    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || day || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
@@ -9711,7 +9750,7 @@ function renderCtxRows(rows, picked) {
       `<span class="context-ownership">${esc(fields.counter_column || '对手账卡号')}</span>` : '';
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
       `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
-        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
+        aria-label="选择流水 ${esc(fmtTradeTime(row))} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
     const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
@@ -9754,14 +9793,14 @@ async function openContextRecord(id, button) {
       if (index > 0) comparison.unshift(...comparison.splice(index, 1));
     }
     const fields = contextRow?.review_fields;
-    const clock = fields?.trade_time_source_date || contextRow?.trade_time;
+    const clock = fields?.trade_time_source_date || fmtTradeTime(contextRow);
     const rowDescription = contextRow ? `<p>${esc(clock || '时间待核')} ·
       ${moneyHtml(contextRow.amount, contextRow.currency)} · 该记录余额 ${contextRow.balance == null ? '—' : moneyHtml(contextRow.balance, contextRow.currency)}</p>` : '';
     const comparisonTitle = '对侧原记录';
     const candidates = comparison.length ? `<section class="context-compare"><h4>${comparisonTitle}</h4>
       ${ledger ? `<p>两侧余额可核对原第 ${ledger.witness_rows.map(rows => rows.map(esc).join('、')).join(' 行及第 ')} 行。</p>` : ''}
       ${comparison.map(row => `<button type="button" class="btn small ctx-peer-record" data-id="${esc(row.id)}">
-        ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(row.trade_time || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
+        ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(fmtTradeTime(row) || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
     const fieldOriginal = (record.originals || []).find(original => original.citation_scope && original.cells?.length);
     // A check the product already made against the original is written back to the
     // record (F32); a verified record shows it, and its original stays above for viewing.
@@ -9835,7 +9874,7 @@ function bindContextFieldReview(selection, detail, current, scope) {
       selection.fieldReceipt = receipt;
       status.textContent = contextFieldReviewLabel(receipt);
     } catch (error) {
-      if (current() && status.isConnected) status.textContent = error.status === 409
+      if (current() && status.isConnected) status.textContent = error.waits ? error.message : error.status === 409
         ? '核对范围已变化，请重新打开核对。业务判断待核。' : '原列暂无法核证，业务判断待核。';
     } finally {
       if (current() && button.isConnected) candidateSelect.disabled = columnSelect.disabled = button.disabled = false;
@@ -10100,10 +10139,11 @@ function resetBatchView({ refresh = false } = {}) {
 
 function renderBatchRows(context) {
   const nonzero = value => /^\d+$/.test(String(value)) && !/^0+$/.test(String(value));
+  const unread = batch => [[batch.files_unread, '文件'], [batch.sheets_unread, '工作表']].filter(([count]) => nonzero(count)).map(([count, name]) => `${fmtCount(count)} 个${name}`).join('、');
   $('#batchCount').textContent = `${fmtCount(batchView.rows.length)} 个批次`;
   $('#batchListScroll').hidden = !batchView.rows.length; $('#batchHorizontalScroll').hidden = !batchView.rows.length;
   $('#batchList').innerHTML = batchView.rows.map((batch, index) => `<tr data-batch-id="${esc(batch.id)}">
-    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span></div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
+    <td><div class="batch-file"><span class="batch-filename">${esc(batch.filename)}</span><span class="batch-mode">${batch.mode === 'A' ? '双边' : batch.mode === 'B' ? '单账户' : '演示'}</span>${unread(batch) ? `<span class="batch-unread">${esc(unread(batch))}未导入</span>` : ''}</div><time class="batch-time" datetime="${esc(batch.imported_at || '')}">${esc(fmtTime(batch.imported_at).slice(0, 19))}</time></td>
     <td class="batch-number${nonzero(batch.rows_imported) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_imported ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_skipped) ? ' has-skipped' : ' is-zero'}">${esc(fmtCount(batch.rows_skipped ?? 0))}</td>
     <td class="batch-number${nonzero(batch.rows_dup) ? '' : ' is-zero'}">${esc(fmtCount(batch.rows_dup ?? 0))}</td>

@@ -247,6 +247,20 @@ test('transport retries stay silent and only an uncaught current owner reports a
   assert.equal(h.run('feedbackNotices.length'), 1, 'successful retry does not repeat feedback');
 });
 
+test('an answer that the case is recalculated is told from every other refusal', async () => {
+  const h = harness('app.js');
+  h.run('state.caseId=1');
+  const text = '后台正在核对本案流水，请稍后再试。';
+  const refused = (body, waits) => ({ ...response({}), ok: false, status: 409, text: async () => JSON.stringify(body),
+    headers: { get: name => name === 'X-FundsTrace-Case' && waits ? 'waits' : null } });
+  for (const [answer, waits] of [[refused({ detail: text }, true), true], [refused({ error: { code: 'case_waits', message: text } }), true],
+    [refused({ detail: text }), false], [refused({ error: { code: 'analysis_revision_stale', message: text } }), false]]) {
+    h.network(async () => answer);
+    const error = await h.run("api('/api/synthetic-read').catch(error=>error)");
+    assert.deepEqual([error.status, error.message, error.waits], [409, text, waits]);
+  }
+});
+
 test('late network and malformed JSON errors retain their original A-B-A binding', async () => {
   for (const phase of ['network', 'json']) {
     const h = harness('app.js'), pending = deferred();
@@ -3790,4 +3804,16 @@ test('a cropped hub keeps local receiving arrows when most adjacent targets are 
   for(const leaf of ['00500','00998','00999','01000']){
     assert.equal(h.run(`typeof state.graphView.edgeItems.get("SYN-HUB=>SYN-${leaf}").getModel().style.endArrow.path`),'string',leaf);
   }
+});
+
+test('a payment without a proved clock shows its day and never midnight as a time', () => {
+  const h = harness('app.js'), shown = row => h.run(`fmtTradeTime(${JSON.stringify(row)})`);
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00' }), '2026-01-02 时刻未证');
+  assert.equal(shown({ trade_time: '2026-01-02T00:00:00' }), '2026-01-02 时刻未证');
+  assert.equal(shown({ trade_time: '2026-01-02 09:30:05' }), '2026-01-02 09:30:05');
+  assert.doesNotMatch(shown({ trade_time: '2026-01-02T00:00:00+08:00', trade_time_utc: '2026-01-01T16:00:00Z' }), /时刻未证/);
+  assert.equal(shown({ trade_time: null }), h.run('fmtTime(null)'));
+  const cell = h.run("flowTimeCell({ trade_time: '2026-01-02 00:00:00' })");
+  assert.match(cell, /2026-01-02<\/span>.*时刻未证/);
+  assert.doesNotMatch(cell, /00:00/);
 });

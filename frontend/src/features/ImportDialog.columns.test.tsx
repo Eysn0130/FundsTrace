@@ -734,6 +734,44 @@ it('shows restored locations without using the old withdrawal or confirmation', 
   expect(client.repreview).not.toHaveBeenCalled();
 });
 
+describe('a column that names the other party without a rule', () => {
+  const heading = '往来方信息', headings = [...columns, heading];
+  const open = (use: string | null, waiting: number) => {
+    const base = summary(preview.mapping);
+    return { ...preview, columns: headings, column_questions: 0, table_summary: { ...base, documents: [{ ...base.documents[0], columns: headings,
+      party_columns: [{ header_row: 1, column: 4, heading, rows: 5, waiting, use }] }] } } as unknown as ImportPreview;
+  };
+  const said = () => screen.findByRole('combobox', { name: /“往来方信息”写的是/ }) as Promise<HTMLSelectElement>;
+  it('asks once for the column, sends the answer in one preview and takes it back', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => open(null, 5));
+    client.repreview = vi.fn(async () => open('both', 0));
+    show(client);
+    const choice = await said();
+    expect([...choice.options].map(option => option.text)).toEqual(['未指定', '对方账号', '对方户名', '对方账号和户名', '不是对方']);
+    expect(row(heading).textContent).toContain('5 行');
+    expect(row(heading).textContent).toContain('对方信息待指定');
+    fireEvent.change(choice, { target: { value: 'both' } });
+    expect(row(heading).textContent).toContain('已确认');
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenCalledWith(preview.import_id, expect.objectContaining({
+      party_columns: [{ member_path: 'table.csv', header_row: 1, column: 4, use: 'both' }] }), expect.any(AbortSignal)));
+    await waitFor(async () => expect((await said()).disabled).toBe(false));
+    expect((await said()).value).toBe('both');
+    expect(row(heading).textContent).not.toMatch(/待|5 行/);
+    fireEvent.change(await said(), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
+    await waitFor(() => expect(client.repreview).toHaveBeenLastCalledWith(preview.import_id, expect.objectContaining({ party_columns: [] }), expect.any(AbortSignal)));
+  });
+  it('says how many rows the answer leaves open', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => open('account', 2));
+    show(client);
+    expect((await said()).value).toBe('account');
+    expect(row(heading).textContent).toContain('已确认 · 2 行待核');
+  });
+});
+
 describe('what the values of a direction column mean', () => {
   const headings = [...columns, 'SYN-标记'];
   const withFlags = (directions: Record<string, 'in' | 'out' | null>, waiting: number) => {

@@ -281,6 +281,7 @@ class CanvasQueries:
     def __init__(self):
         self.tasks = {}
         self.prefix = None, None  # One case's questions begin alike: (case, its scope in the model's one sequence).
+        self.spoken = {}  # The sessions in which an amount was named: a follow-up may mean it, after an import too.
         self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
         self.lock = Lock()
 
@@ -318,6 +319,7 @@ class CanvasQueries:
                 earlier = self.read.get(key)
             task = _Task(body, earlier)
             task.key = key
+            task.facts.spoken = key[:3] in self.spoken
             with self.lock:
                 if self.prefix[0] != task.case_key:
                     self.prefix = task.case_key, Scope()
@@ -359,6 +361,11 @@ class CanvasQueries:
                 task.closed.set()
                 raise HTTPException(409) from None
         result = task.call(body["params"])
+        if task.facts.question and canvas_limits.speaks(task.facts.question, {*task.facts.own, *task.facts.parties}):
+            with self.lock:
+                self.spoken[task.key[:3]] = True
+                while len(self.spoken) > 1024:
+                    self.spoken.pop(next(iter(self.spoken)))
         if task.facts.used:
             with self.lock:
                 self.read.pop(task.key, None)

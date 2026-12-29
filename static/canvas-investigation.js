@@ -25,6 +25,11 @@
   const startsInsideDay = value => bareBound(value) && !/[ T]00:00(?::00(?:\.0+)?)?$/.test(value);
   const endsInsideDay = value => bareBound(value) && !/[ T]23:59:59\.999999$/.test(value);
   const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
+  // The downloaded file states a payment whose time of day is not proved by its day alone (transaction_time.written_times).
+  const paymentTimes = new Set(['trade_time', 'trade_time_wall', 'time', 'first_time', 'last_time', 'tmin', 'tmax', 'time_min', 'time_max']);
+  const writtenTimes = value => Array.isArray(value) ? value.map(writtenTimes) : !value || typeof value !== 'object' ? value
+    : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, paymentTimes.has(key) && typeof item === 'string' && !value.trade_time_utc
+      ? item.replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1') : writtenTimes(item)]));
   const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
   const openDay = frame => { const open = frame?.summary?.time_of_day_unknown; return open?.cnt || open?.source_ledger_count ? open : null; };
   // The days of the records of unknown time a frame lists, which a later day's frame needs to name.
@@ -603,7 +608,7 @@
     }).join('');
     el('pathDownload').addEventListener('click', () => {
       if (!currentDialog()) return closeDialog();
-      const url = URL.createObjectURL(new Blob([JSON.stringify({ parameters, result },null,2)], { type:'application/json' }));
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ parameters, result: writtenTimes(result) },null,2)], { type:'application/json' }));
       const a = document.createElement('a'); a.href = url; a.download = 'FundsTrace-图内路径与依据.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url),1000);
     });
     const accountsOf = path => path.accounts || path.nodes || [(path.steps || path.edges || [])[0]?.source,...(path.steps || path.edges || []).map(h=>h.target)].filter(Boolean);

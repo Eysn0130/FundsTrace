@@ -107,6 +107,10 @@ class ImportCoverage(ContractModel):
     non_monetary_records: int
     cancelled_records: int = 0
     excluded_flows: int = 0
+    # Files and sheets that were not read. Each of ``unread_file_records``, counted in unresolved_records, stands for a whole one.
+    unread_files: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_sheets: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_file_records: int = Field(default=0, exclude_if=lambda count: not count)
     financial_interpretation_complete: bool
 
 
@@ -401,6 +405,15 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportUnreadRegion(ContractModel):
+    """The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read."""
+    member_path: str
+    source_row: int  # the first of them
+    rows: int
+    # The first and last column of a table beside the one that was read, whose own rows may count.
+    columns: list[int] = Field(default_factory=list, exclude_if=lambda columns: not columns)
+
+
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
@@ -489,6 +502,7 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    unread_regions: list[ImportUnreadRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
     member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
@@ -976,6 +990,15 @@ class DirectionValues(ContractModel):
     values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
 
 
+class PartyColumn(ContractModel):
+    """What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.
+    Only a column the preview lists as open (`documents[].party_columns`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    use: Literal["account", "name", "both", "none"]
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1024,6 +1047,8 @@ class RepreviewRequest(ContractModel):
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
     # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
+    # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
+    party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -1566,7 +1591,9 @@ class FlowSourceList(ContractModel):
     flow_id: Identifier
     items: list[FlowSource]
     # Why this record's masked, scientific-notation or differently spelled
-    # number is read on the account it is (F15/F12), one sentence each.
+    # number is read on the account it is (F15/F12), and what of its original
+    # row the payment does not use (a clock that is not its time, another own
+    # number), one sentence each.
     account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int
