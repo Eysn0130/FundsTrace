@@ -1,0 +1,124 @@
+{
+  "uncached": {
+    "runs": 2,
+    "offered": 24,
+    "correct": 24,
+    "wall_s": 535.58,
+    "service_s": 534.988,
+    "cpu_s": 1991.912,
+    "correct_per_arm_min": 2.6887,
+    "cpu_s_per_correct": 82.9963,
+    "first_ms": {
+      "p50": 18574.647,
+      "p95": 30828.401
+    },
+    "turn_ms": {
+      "p50": 19906.144,
+      "p95": 32261.715
+    },
+    "eligible": 16,
+    "eligible_first_ms": {
+      "p50": 16701.758,
+      "p95": 28735.819
+    },
+    "eligible_turn_ms": {
+      "p50": 18072.606,
+      "p95": 30483.758
+    },
+    "cold_ms": [
+      31015.501602,
+      37972.560352
+    ],
+    "queue_ms": {
+      "p50": 0.095,
+      "p95": 0.156
+    },
+    "prepare_ms": {
+      "p50": 0.032,
+      "p95": 0.039
+    },
+    "preflight_ms": {
+      "p50": 13.143,
+      "p95": 17.425
+    },
+    "max_tree_kib": 9772524,
+    "loads": 2,
+    "reloads_inside_session": 0,
+    "authority_switches": 6,
+    "switch_cache_hits": 0,
+    "stale_denied": 2,
+    "cached": 0,
+    "prompt": 9822,
+    "evaluated": 9822,
+    "prefill_ms": 464234.938,
+    "decode_ms": 34144.478,
+    "output": 144,
+    "prefill_tokens_per_s": 21.1574,
+    "decode_tokens_per_s": 3.5145,
+    "answer_diffs": [
+      [],
+      []
+    ]
+  },
+  "scoped": {
+    "runs": 2,
+    "offered": 24,
+    "correct": 24,
+    "wall_s": 233.853,
+    "service_s": 233.281,
+    "cpu_s": 817.821,
+    "correct_per_arm_min": 6.1577,
+    "cpu_s_per_correct": 34.0759,
+    "first_ms": {
+      "p50": 2322.905,
+      "p95": 29338.965
+    },
+    "turn_ms": {
+      "p50": 3675.617,
+      "p95": 30696.144
+    },
+    "eligible": 16,
+    "eligible_first_ms": {
+      "p50": 2304.409,
+      "p95": 2497.093
+    },
+    "eligible_turn_ms": {
+      "p50": 3657.533,
+      "p95": 3868.868
+    },
+    "cold_ms": [
+      33255.599655,
+      30696.144353
+    ],
+    "queue_ms": {
+      "p50": 0.087,
+      "p95": 0.127
+    },
+    "prepare_ms": {
+      "p50": 0.034,
+      "p95": 0.058
+    },
+    "preflight_ms": {
+      "p50": 13.148,
+      "p95": 15.784
+    },
+    "max_tree_kib": 10550220,
+    "loads": 2,
+    "reloads_inside_session": 0,
+    "authority_switches": 6,
+    "switch_cache_hits": 0,
+    "stale_denied": 2,
+    "cached": 6264,
+    "prompt": 9822,
+    "evaluated": 3558,
+    "prefill_ms": 165071.831,
+    "decode_ms": 32621.597,
+    "output": 144,
+    "prefill_tokens_per_s": 21.5543,
+    "decode_tokens_per_s": 3.6785,
+    "answer_diffs": [
+      [],
+      []
+    ]
+  }
+}

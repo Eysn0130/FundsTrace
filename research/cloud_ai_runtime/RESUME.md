@@ -5,22 +5,20 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M15 Meter isolated workloads and verify two CPU challenger engines
-Parent dcb13b180a8a3394524a3a57c791db475a27b1cf. Verify this candidate with git rev-parse HEAD and remote.
-Private namespace tree accounting, nested CLI probe and monitored pair
-capsule probe passed. Compare cold host and warm pair times and exact
-argv hashes. Original M7 lacks explicit slots field, verify fixed single
-slot in argv hash. New trials require both. Recheck grant before delivery.
-Initial ik and mistral results and first failures in BACKENDS.md and
-evidence/initial-challengers.json. No alternate qualified. 26 Python
-and 19 Rust tests. M14 binary. New DSH A/B/A serial baseline 9/9 page
-rank hits but missing source all three turns, six starts. Keep failures.
-Active session 21404 in wait cell 497 finishes resident comparison then
-runs isolated ABBA repeats and ik-no-cache, mrs-bf16 and mrs-f16. Do not
-modify metered modules while in use. External scratch /workspace/ft5/dev.
-Next score both, add true in-memory CLI dialogue with scoped grants and
-revocation. Then finish Qwen profiles, freeze and run independent holdout,
-revalidate and hand off. No GPU/Windows or production execution.
+### M16 Verify repeated scoped chat and preserve missing source refusals
+Parent c460fd71fa585ac50cb64588ab88860f1810bab7. Verify this candidate with git rev-parse HEAD and remote.
+M14 binary in the M15 isolated collector. Both ABBA arms 24/24 correct,
+identical answers and budgets. Native host first content P50/P95 seconds
+18.57/30.83 uncached vs 2.32/29.34 scoped. Correct per wall minute
+2.69 vs 6.16. 6264 of 9822 cached, none across scope changes. Peak up
+0.74 GiB. A/B/A DSH histories serial vs resident matched 9/9 ranks, six
+vs two starts but 0/3 grounded replies on both. Keep refusals. RESULTS.md.
+Active /workspace/ft5 session 23235 (wait cell 552 then collect returned
+session ID) ik-no-cache and mrs BF16/F16 diagnostics, then live-probe.log,
+m16-build.log, verified.json, lifetime/circuit/faults-m16 in dev. New
+Rust and experimental CLI files intentionally still in progress. Preserve
+all changes. Next check build, pilot logs and monitors, correct live CLI
+driver, run multi-session, Q profiles and frozen blind collection.
 
 ## Permanent priority · ordinary Windows laptops
 
