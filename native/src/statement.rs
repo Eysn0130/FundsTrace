@@ -64,6 +64,89 @@ fn statement_clock(value: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
     Some((year, month, day, hour, minute, second))
 }
 
+/// A written day boundary, with optional clock and microseconds. A run
+/// of digits between the month and a colon has no such boundary. The
+/// versioned caller decides whether it is unambiguous. Date and clock
+/// ranges are checked together by datetime, just as for statement_clock.
+type Calendar = (u16, u8, u8, u8, u8, u8, u32);
+
+fn calendar(value: &str) -> Option<Calendar> {
+    if !(8..=32).contains(&value.len()) {
+        return None;
+    }
+    fn digits(text: &str, least: usize, most: usize) -> Option<u32> {
+        if !(least..=most).contains(&text.len()) {
+            return None;
+        }
+        text.bytes().try_fold(0, |acc, b| {
+            b.is_ascii_digit().then(|| acc * 10 + u32::from(b - b'0'))
+        })
+    }
+    let (y, rest) = value.split_once(['年', '-', '/', '.'])?;
+    let (m, rest) = rest.split_once(['月', '-', '/', '.'])?;
+    let year = digits(y, 4, 4)? as u16;
+    let month = digits(m, 1, 2)? as u8;
+    let (d, time) = if let Some((d, clock)) = rest.split_once('日') {
+        (d, clock.strip_prefix([' ', 'T']).unwrap_or(clock))
+    } else if let Some(pair) = rest.split_once([' ', 'T']) {
+        pair
+    } else {
+        (rest, "")
+    };
+    let day = digits(d, 1, 2)? as u8;
+    if time.is_empty() {
+        return (!value.ends_with(['T', ' '])).then_some((year, month, day, 0, 0, 0, 0));
+    }
+    let (h, rest) = time.split_once(':')?;
+    let hour = digits(h, 1, 2)? as u8;
+    let (minutes, second, micros) = if let Some((minutes, tail)) = rest.split_once(':') {
+        let (seconds, micros) = if let Some((s, f)) = tail.split_once('.') {
+            (s, digits(f, 1, 6)? * 10_u32.pow(6 - f.len() as u32))
+        } else {
+            (tail, 0)
+        };
+        (minutes, digits(seconds, 2, 2)? as u8, micros)
+    } else {
+        (rest, 0, 0)
+    };
+    Some((
+        year,
+        month,
+        day,
+        hour,
+        digits(minutes, 2, 2)? as u8,
+        second,
+        micros,
+    ))
+}
+
+#[pyfunction]
+fn statement_calendar(value: &Bound<'_, PyString>) -> Option<Calendar> {
+    calendar(value.to_str().ok()?)
+}
+
+#[test]
+fn retain_day_boundary() {
+    assert_eq!(
+        calendar("2040年9月3日21:42:19"),
+        Some((2040, 9, 3, 21, 42, 19, 0))
+    );
+    assert_eq!(
+        calendar("2040.9.3T8:55:02.0178"),
+        Some((2040, 9, 3, 8, 55, 2, 17800))
+    );
+    assert_eq!(calendar("2040年3月6日"), Some((2040, 3, 6, 0, 0, 0, 0)));
+    for raw in [
+        "2040-9-112:05",
+        "2040-3-1T",
+        "2040年9月3日T",
+        "2040-9-1 2:05:03.1234567",
+        "2040-9-1 2:+2",
+    ] {
+        assert_eq!(calendar(raw), None);
+    }
+}
+
 /// Common source-account spelling. The caller retains its single
 /// placeholder vocabulary and the Unicode classification for other cells.
 #[pyfunction]
@@ -454,5 +537,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(wallet_identifier, m)?)?;
     m.add_function(wrap_pyfunction!(statement_amount, m)?)?;
     m.add_function(wrap_pyfunction!(statement_clock, m)?)?;
+    m.add_function(wrap_pyfunction!(statement_calendar, m)?)?;
     Ok(())
 }

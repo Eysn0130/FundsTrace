@@ -215,13 +215,14 @@ from .cases import ServiceError
 #  50  table-structure-62d3-v15: disambiguate the transfer's table v14 and generation 49.
 #      The family stamp belongs to this line only. The old receipt and its interpretation stay frozen.
 #  51  posting-identity-v13 (62d3): preserve a second debit after money returned.
-REREAD_GENERATION = 51
+#  52  cell-reading-62d3-v8: retain an explicit calendar boundary and hold ambiguous days.
+REREAD_GENERATION = 52
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {51: "bf9e7e6ebc5d3bcb7d4ccd1ab38134a2"}
+READINGS_PINNED = {52: "49c9e1dfef2acc4757fd38c3ddeccae4"}
 
 
 def readings_digest():

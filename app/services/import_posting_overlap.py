@@ -397,8 +397,9 @@ def _registered_readings(session):
     version = saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY))
     if type(version) is int and 1 <= version <= len(structure.POLICIES):
         readings[structure.RECEIPT_KEY] = structure.POLICIES[version - 1]
-    if saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY)) == table.CELL_READING_VERSION:
-        readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(table.CELL_READING_VERSION)
+    cell = saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY))
+    if cell in (7, table.CELL_READING_VERSION):
+        readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(cell)
     return readings
 
 
@@ -452,7 +453,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
         # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
                 structure.reading(reading, session.get("filename") or ""), \
-                table.historical_cell_reading(not table.cell_read(readings)):
+                table.recorded_cells(readings):
             for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, readings=readings,
                                                   unreadable=failed):
                 with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES

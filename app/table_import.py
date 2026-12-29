@@ -5967,10 +5967,13 @@ class _StoredResults:
 # changed under the same numbers: a ready saved under one is previewed again,
 # never compared (review of 26da7f0).
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 7
+# The 62d3 v8 spelling keeps the day apart from a following clock.
+# v7 remains replayable, including its treatment of an adjacent hour.
+CELL_READING_VERSION = 8
+_CELL_VERSION = contextvars.ContextVar("statement_cell_version", default=None)
 RETIRED_CELL_READINGS = frozenset(range(1, 7))
 # The name and version a committed source records for the cell reading it
-# actually committed under (importer.SOURCE_READINGS): {"cell_reading": "cell-reading-v7"}.
+# actually committed under (importer.SOURCE_READINGS).
 CELL_READING_RECEIPT_KEY = "cell_reading"
 
 
@@ -5980,12 +5983,14 @@ CELL_PLAN_FLAG = "_cell_reading_read"
 
 
 def cell_reading_policy(version):
-    return f"cell-reading-v{version}"
+    return "cell-reading-62d3-v8" if version == 8 else f"cell-reading-v{version}"
 
 
 def cell_reading_on():
-    """Whether cells are read by the current cell reading (not inside historical_cell_reading)."""
-    return not table_time_formats.READINGS_OFF.get()
+    """The version for this plan, or False for a parse before the cell reading."""
+    if table_time_formats.READINGS_OFF.get():
+        return False
+    return _CELL_VERSION.get() or CELL_READING_VERSION
 
 
 # The balance reading (F11, F13, D4 step 3): an unreadable balance no longer
@@ -6036,8 +6041,8 @@ def source_readings(plan):
     readings.update(long_number_reading.readings_of(plan))
     readings.update(unit_statement_reading.readings_of(plan))
     readings.update(identity_complement.readings_of(plan))
-    if plan.get(CELL_PLAN_FLAG):
-        readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
+    if cells := plan.get(CELL_PLAN_FLAG):
+        readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION if cells is True else cells)
     from .services.import_posting_overlap import NUMBER_MEMBERS, POSTING_IDENTITY_READING
     from . import importer
     if plan.get("profile") in importer.reading_profiles("posting_identity") and NUMBER_MEMBERS in plan:
@@ -6052,27 +6057,33 @@ def source_readings(plan):
     return readings
 
 
-def cell_read(readings):
-    """Whether a source's recorded readings include the current cell reading."""
-    return (readings or {}).get(CELL_READING_RECEIPT_KEY) == cell_reading_policy(CELL_READING_VERSION)
+def recorded_cells(readings):
+    """Decode an original only under the spelling rules of its own registration."""
+    label = (readings or {}).get(CELL_READING_RECEIPT_KEY)
+    version = next((v for v in (7, 8) if cell_reading_policy(v) == label), None)
+    return historical_cell_reading(version is None, version=version)
+
+
 def _read_spelling(version):
     """Whether this read applies cell reading ``version``'s new spelling or rule.
 
     ``version`` names the list the rule came from (amounts 1, currencies 2,
     times 3, formula results and joined summaries 6), all part of the cell
-    reading. False inside historical_cell_reading(), where every cell is read
+    reading. Version 8 separates day and clock. Without a version in historical_cell_reading(), cells are read
     as before the cell reading.
     """
-    return not table_time_formats.READINGS_OFF.get()
+    return cell_reading_on() >= version
 
 
 @contextlib.contextmanager
-def historical_cell_reading(off=True):
-    """Read every cell as before the cell reading (for the commit's reading gate)."""
+def historical_cell_reading(off=True, *, version=None):
+    """Replay the spelling of a registration, or the pre-cell grammar when absent."""
     token = table_time_formats.READINGS_OFF.set(bool(off))
+    previous = _CELL_VERSION.set(None if version is True else version)
     try:
         yield
     finally:
+        _CELL_VERSION.reset(previous)
         table_time_formats.READINGS_OFF.reset(token)
 
 
@@ -6211,6 +6222,18 @@ def _historical_time(value, *, compact_dated_clock=False):
         try:
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")
         except ValueError:
+            return None
+    if _read_spelling(8):
+        if native.core is not None and (stamp := native.core.statement_calendar(raw)) is not None:
+            try:
+                return dt.datetime(*stamp)
+            except ValueError:
+                return None
+        # Keep Unicode digits, uncommon spellings and the ambiguous case in
+        # the reference reader. A written 日 always terminates the day.
+        if "日" in raw:
+            raw = re.sub(r"日(?=\d)", " ", raw)
+        if ":" in raw and table_time_formats.ambiguous_day_hour(raw):
             return None
     raw = raw.replace("年", "-").replace("月", "-").replace("日", "")
     # Year-first dates have an unambiguous day/month convention. No inference.

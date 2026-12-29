@@ -139,7 +139,7 @@ def test_a_session_under_a_retired_cell_reading_is_previewed_again(client, versi
     job = _commit(client, cid, view)
     if version == 7:
         assert job["stage"] == "done", job
-        assert job["result"]["readings"]["cell_reading"] == "cell-reading-v7"
+        assert job["result"]["readings"]["cell_reading"] == "cell-reading-62d3-v8"
     else:
         assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
         assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0

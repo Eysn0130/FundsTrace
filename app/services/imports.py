@@ -521,9 +521,9 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           cell_reading=cell_reading, long_numbers=long_numbers)
-    if not cell_reading:
-        # The historical cell reading, for the reading gate's comparison.
-        with table_import.historical_cell_reading():
+    if cell_reading is not True:
+        # v7 is replayable and includes the earlier amount and currency rules.
+        with table_import.historical_cell_reading(not cell_reading, version=cell_reading):
             return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
                           reference_policy=reference_policy, verified_reference=verified_reference,
                           _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
@@ -2733,10 +2733,16 @@ def _unit_version(request):
     return unit_statement_reading.saved(_session_reading(request, unit_statement_reading.RECEIPT_KEY))
 
 
+def _saved_cells(request):
+    version = _session_reading(request, table_import.CELL_READING_RECEIPT_KEY)
+    return 7 if version == 7 else version == table_import.CELL_READING_VERSION
+
+
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
             "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
+            "cell_reading": _saved_cells(request),
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
@@ -3374,7 +3380,7 @@ def _reading_off(name, request):
     compared (_refuse_changed_readings).
     """
     if name == table_import.CELL_READING_RECEIPT_KEY:
-        return {"cell_reading": False}
+        return {"cell_reading": _saved_cells(request)}
     if name == table_amount_sign.RECEIPT_KEY:
         return {"amount_sign": False}
     if name == table_import.BALANCE_READING_RECEIPT_KEY:
@@ -4179,7 +4185,8 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
     if overrides and "currency" not in mapping:
         return False
     try:
-        with _source(session, snapshot=True) as original:
+        cells = _saved_cells(stored)
+        with _source(session, snapshot=True) as original, table_import.historical_cell_reading(not cells, version=cells):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
@@ -4335,7 +4342,9 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
                    _unit_statement=_unit_version(stored), _amount_sign=table_amount_sign.session_read(stored))
     try:
-        plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
+        cells = _saved_cells(stored)
+        with table_import.historical_cell_reading(not cells, version=cells):
+            plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
         return False
 

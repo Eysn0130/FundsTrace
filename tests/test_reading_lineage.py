@@ -21,6 +21,9 @@ LEGACY = {"table_structure": "table-structure-reading-v14", "cell_reading": "cel
     {"_interpretation_generation": 50, "_reading_family": "different"},
     {"_interpretation_generation": 50},
     {"_posting_identity_interpretation": 13},
+    {"_cell_reading_interpretation": 8},
+    {"_readings": {"cell_reading": 8}},
+    {"_reading_family": "fundstrace-62d3-v1", "_readings": {"cell_reading": 9}},
     {"_interpretation_generation": 51, "_reading_family": "fundstrace-62d3-v1",
      "_posting_identity_interpretation": 14},
 ])

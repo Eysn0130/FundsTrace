@@ -126,6 +126,25 @@ _DOTTED_CLOCK = re.compile(r"(.*\d)([ T])(\d{1,2})\.(\d{2})\.(\d{2})", re.S)
 _LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
 
 
+_JOINED_DAY_HOUR = re.compile(r"(\d{4})[-/.年](\d{1,2})[-/.月](\d{3}):")
+
+
+def ambiguous_day_hour(raw):
+    """Three adjoining digits can be DHH or DDH. Never pick by greediness."""
+    match = _JOINED_DAY_HOUR.match(raw)
+    if match is None:
+        return False
+    year, month, run = match.groups()
+    if int(run[1:]) > 23:
+        return False
+    try:
+        for width in (1, 2):
+            dt.date(int(year), int(month), int(run[:width]))
+    except ValueError:
+        return False
+    return True
+
+
 def day_month_parts(raw):
     """(first, second) number of a date written d/m/yyyy or m/d/yyyy (05/01/2024, 05.01.2024 09:05), else None."""
     match = _DAY_MONTH_YEAR.fullmatch(raw)

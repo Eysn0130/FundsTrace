@@ -1257,7 +1257,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     [table_import.SHORT_TAB_PREFIX_PROFILE]).fetchone():
                 _invalid("末行缺格 TAB 的编号原格超出已核表区")
     # The cell reading version each table source records (readings layer):
-    # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
+    # cell reading v7 and later write joined summary bindings (review of 9874ead).
     cell_readings = {}
     # A standalone table read by amount-sign reading v2 or later ran the
     # strict cancellation pairing on a copy (table_cancellations.resolve_strict):

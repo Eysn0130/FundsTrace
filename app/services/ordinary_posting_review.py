@@ -411,5 +411,5 @@ def _session_sheet(session, raw):
     from . import import_posting_overlap
     readings = import_posting_overlap._registered_readings(session)
     # Cells too are read as the import read them (the cell reading, or none).
-    with table.historical_cell_reading(not table.cell_read(readings)):
+    with table.recorded_cells(readings):
         return import_posting_overlap._decode_table(raw, ".csv", imports._table_profile(session), readings)[0]

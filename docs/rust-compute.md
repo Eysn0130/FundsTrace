@@ -126,3 +126,9 @@ out=$(mktemp -d)
 .venv/bin/python scripts/test.py tests/test_native_analysis.py tests/test_native_balance_chain.py tests/test_native_mirror.py
 .venv/bin/python scripts/test.py tests/test_native_originals.py tests/test_native_statement_cells.py
 ```
+
+### 有明确日期边界的原格
+
+第 52 代的单元格 v8 保留年月日、小时与微秒。常见定长数字继续走 `statement_clock`。带“日”、位数不齐或有小数的日历时间可由 `statement_calendar` 按原文的分隔符读取。两条路径均由同一公历构造函数校验范围。未声明小时分界的连续数字、非 ASCII 数字、长小数或罕见写法留给版本化的单元格读法。两种有效切分不会按第一种入账。单元格 v7 不调用新入口。不能用新格式重新解释旧登记的实际读法。
+
+运行 `tests/test_statement_calendar.py` 检查两个银行版式、可恢复的旧日、更改旧预览的拒绝与逐笔金额与原行核对。合成对照跨四个月份逐一检查全部三位日时组合。用 `FUNDS_TRACE_NATIVE=1` 检查实际导入对原生函数的调用，另以 `FUNDS_TRACE_NATIVE=0` 核独立读法。
