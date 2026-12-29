@@ -360,13 +360,16 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-REREAD_GENERATION = 85
+#  86  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
+#      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
+#      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
+REREAD_GENERATION = 86
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {85: "55d25ffa0a1c9311743288f86493bc99"}
+READINGS_PINNED = {86: "55d25ffa0a1c9311743288f86493bc99"}
 
 
 def readings_digest():

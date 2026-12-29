@@ -1820,7 +1820,9 @@ def _beside_table(rows, header_no, headers, candidates):
             return False
         return _states_only_currency(text) or all(map(_currency_word_kind, _currency_words(text)))
     for column, header in enumerate(headers):
-        if column not in placed and says(header):
+        # 美元 over a column of sums, or in a table that has its column of currencies, is that column's name and no more.
+        if column not in placed and says(header) and (_PREAMBLE_CURRENCY_LABEL.search(_simplified(_text(header))) or not candidates.get("currency") and not any(
+                _money_cell(row[column]) for row in rows[header_no + 1:] if row and len(row) > column)):
             return header_no + 1, _text(header)
     for number, row in enumerate(rows[header_no + 1:], header_no + 2):
         if row and (len(row) > len(headers) or len(named) < len(headers)):

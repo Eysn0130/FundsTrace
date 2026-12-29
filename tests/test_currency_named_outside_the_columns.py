@@ -100,3 +100,13 @@ def test_a_title_against_the_column(title):
 @pytest.mark.parametrize("title", ["人民币", "本外币账户", "人民币/美元账户"])
 def test_a_title_that_names_the_yuan_too_contradicts_nothing(title):
     assert read([[title], [*HEAD, "币种"], *([*row, "CNY"] for row in ROWS)])[0] == YUAN
+
+
+@pytest.mark.parametrize("extra", ["", "12.50"])
+def test_a_column_named_by_a_currency_beside_the_currency_column_says_nothing(extra):
+    """A register heads one of its many columns 美元 and writes each payment's currency in the column 币种."""
+    assert read([[*HEAD, "币种", "美元"], *([*row, "人民币", extra] for row in ROWS)])[0] == YUAN
+
+
+def test_a_column_of_sums_named_by_a_currency_says_nothing_of_the_payments():
+    assert read([[*HEAD, "美元"], *([*row, "12.50"] for row in ROWS)])[0] == YUAN
