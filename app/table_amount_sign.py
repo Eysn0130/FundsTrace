@@ -270,6 +270,7 @@ def tells_balances_aside(readings_json):
 # A counted row whose columns write different numbers for the other party: the question, its cells and the dot.
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
+OPEN_PARTY_REASON = "这一列有的行写号码，有的行写户名，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
 PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这一行写正号，已照标志按付出计入"

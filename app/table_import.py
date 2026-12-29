@@ -3055,9 +3055,13 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and region_rows is not None and table_structure_reading.plain_headings():
         if table_structure_reading.joint_counterparty_and_single_records():
             joint = _joint_counterparty(headers)
-            _late_fields(headers, profile, found, _JOINT_COUNTERPARTY if joint is not None else {})
+            _late_fields(headers, profile, found, {} if joint is None else (
+                {**_JOINT_COUNTERPARTY, **_JOINT_COUNTERPARTY_LATER, _header_parts(headers[joint], profile)[0]: "counter_account"}
+                if table_structure_reading.clocks_and_parties() else _JOINT_COUNTERPARTY))
         _late_fields(headers, profile, found, {base: field for header in headers
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
+    if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
+        _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.counted_rows():
@@ -3358,6 +3362,49 @@ def _party_account(headers, profile, found, region_rows):
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
 
 
+_BARE_PARTIES = frozenset(("对方", "对手"))
+_PARTY_NUMBER = re.compile(r"[0-9*]{6,}")
+
+
+def _bare_party(headers, profile, found, region_rows):
+    """A column headed 对方 or 对手 and nothing more: its cells say whether it numbers the party or names it (v24).
+
+    Every written cell a number is the account, none a number the name. A
+    column with both is left open: the rows count and it stays to be named.
+    """
+    names = [_norm(_text(header)) for header in headers]
+    at = [index for index, name in enumerate(names) if name in _BARE_PARTIES]
+    if len(at) != 1 or not found.get("trade_time") or any(
+            item.get("index") == at[0] for items in found.values() for item in items):
+        return
+    rows, first = region_rows[:2]
+    numbers = words = 0
+    for row in rows[first:]:
+        if not row or len(row) != len(headers):
+            continue
+        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            if _later_header(row, found, profile, checking_roles=True):
+                break
+            continue
+        text = re.sub(r"[\s\-]", "", _text(row[at[0]]))
+        if text and _states_someone(text):
+            number = bool(_PARTY_NUMBER.fullmatch(text))
+            numbers += number or "@" in text
+            words += not number
+    if not numbers and not words:
+        return
+    if numbers and words:
+        # Neither for the whole column: each row that writes it counts and asks (_interpret).
+        if not any(found.get(name) for field in ("counter_account", "counter_name") for name in _LATE_TAKEN[field]):
+            found["trade_time"][0]["open_party"] = (at[0], _text(headers[at[0]]))
+        return
+    field = "counter_account" if numbers else "counter_name"
+    if any(found.get(name) for name in _LATE_TAKEN[field]):
+        return
+    found[field] = [{"index": at[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                     "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
+
+
 _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
 # Beside 原币金额 these too may say what moved, or in which currency.
 _OTHER_MONEY = re.compile(r"币|(?:入账|记账|发生|换算|清算|结算|到账)额|^入账$|等值|折合|折算|扣款|到账|rmb|cny|usd")
@@ -3368,9 +3415,23 @@ _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔�
 # One column for the other party's account or card number, whichever the bank knows: 对方账卡号 in full.
 _JOINT_COUNTERPARTY = {_norm(side + kind): "counter_account" for side in ("对方", "对手", "交易对方", "交易对手")
                        for kind in ("账卡号", "帐卡号", "账号/卡号", "帐号/卡号", "账号卡号", "帐号卡号", "卡号账号", "卡号帐号", "卡号/账号", "卡号/帐号")}
+# The same, and the headings the administrator's templates define for it, read since table-structure-reading-v24.
+_JOINT_COUNTERPARTY_LATER = {_norm(name): "counter_account" for name in (
+    *(side + kind for side in ("对方", "对手", "交易对方", "交易对手") for kind in ("账/卡号", "帐/卡号", "卡/账号", "卡/帐号")),
+    "交易对方账卡号（对手方账号）")}
+# 转出账号 and 转入账号 name the two ends; the name beside each is that end's (v24).
+_END_NAMES = {_norm(side + who + name): field for field, side in (("payer_name", "转出"), ("payee_name", "转入"))
+              for who in ("", "方", "人", "账户") for name in ("户名", "名称", "姓名")}
+# The payer and the payee as a clearing bank reports them; read only where no column names the other party (v24).
+_REAL_PARTIES = {_norm(name): field for field, names in {
+    "payer_account": ("真实付款人账号",), "payee_account": ("真实收款人账号",),
+    "payer_name": ("真实付款人账户名称", "真实付款人名称", "真实付款人账户名称/汇款人名称", "付款人账号名称", "付款人账户名称"),
+    "payee_name": ("真实收款人账户名称", "真实收款人名称", "收款人账号名称", "收款人账户名称")}.items() for name in names}
+_DEFINED_PARTIES = {_norm("通用对方客户账号"): "counter_account", _norm("通用对方客户"): "counter_name"}
 _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
                "trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name"),
+               "payer_name": ("payer_name", "counter_name"), "payee_name": ("payee_name", "counter_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
                "currency": ("currency",),
@@ -3400,6 +3461,10 @@ def _late_headings(headers, profile, found):
     fields = {**_LATE_FIELDS, **_LATER_FIELDS} if table_structure_reading.cut_tails_and_twin_headings() else _LATE_FIELDS
     if table_structure_reading.exported_codes():
         fields = {**fields, **_ENDPOINT_ACCOUNTS}
+    if table_structure_reading.clocks_and_parties():
+        fields = {**fields, **_DEFINED_PARTIES, **_END_NAMES}
+        if not any(found.get(name) for name in ("counter_account", "counter_card", "counter_name")):
+            fields.update(_REAL_PARTIES)
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
     if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
@@ -3419,7 +3484,8 @@ def _joint_counterparty(headers):
     if not table_structure_reading.joint_counterparty_and_single_records():
         return None
     names = [_norm(_text(header)) for header in headers]
-    at = [index for index, name in enumerate(names) if name in _JOINT_COUNTERPARTY]
+    known = {**_JOINT_COUNTERPARTY, **(_JOINT_COUNTERPARTY_LATER if table_structure_reading.clocks_and_parties() else {})}
+    at = [index for index, name in enumerate(names) if name in known]
 
     def numbers_a_party(name):
         return _PARTY_HEADING.fullmatch(name) or re.search("counter.*(?:account|card)", name, re.I) or (_OTHER_PARTY_WORD.search(name) or "交易方" in name) and re.search(
@@ -3690,6 +3756,10 @@ def _same_class_roles(names, found, *, family=False, unnamed_party=False):
             if item.get("index") is not None and item["index"] not in present:
                 card = field == "self_card" or item.get("identity_kind") == "card" or names[item["index"]] in _CARD_HEADERS
                 present[item["index"]] = ("card" if card else "account", 1)
+    if table_structure_reading.clocks_and_parties() and sum(kind == "account" for kind, _tier in present.values()) > 1:
+        # 主账号 beside the account of the statement is the main account, or the customer's number, that the
+        # account belongs to (every template of the administrator's with both columns): it fills, never leads.
+        present = {index: ("account", 4) if names[index] == "主账号" else place for index, place in present.items()}
     if len({names[index] for index in present}) != len(present):
         # A heading written twice proves no owner (identity safety): the
         # former reading, which leaves such a field unmapped, decides.
@@ -8677,6 +8747,9 @@ def _sign_words(row, candidates):
                     if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
 
 
+_NUMBER_FIELDS = frozenset(("payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"))
+
+
 def _field(row, candidates, name, issues, *, normalize=None):
     values, ranks = [], []
     descriptive = _descriptive(name) and len(candidates.get(name, ())) > 1
@@ -8714,6 +8787,8 @@ def _field(row, candidates, name, issues, *, normalize=None):
                     else:
                         issues.append("unsafe_account_number")
         text = _text(value)
+        if name in _NUMBER_FIELDS and table_structure_reading.clocks_and_parties():
+            text = _whole_number_text(text) or text
         if text and candidate.get("ordinary_checks") and not _descriptive(name):
             for index, heading in candidate["ordinary_checks"]:
                 other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
@@ -8872,6 +8947,47 @@ def _rival_marks(row, candidates, taken, asked):
 def _literal_identity(text):
     """Whether an own number is written out in full (_endpoint_state 原报实值, and not scientific notation)."""
     return _endpoint_state(text) == "原报实值" and not _SCIENTIFIC.fullmatch(unicodedata.normalize("NFKC", text).strip())
+
+
+_WRITTEN_NAME = re.compile(r"[^\W\d_].*[^\W\d_]", re.S)
+
+
+def _names_under_accounts(row, candidates):
+    """(candidates of this row, {name field: name}): a name in an account column gives way to a number beside it.
+
+    账户 heads the account's number in one statement and its holder in another,
+    so 账户 with a name beside 卡号 with a number leaves the number the account,
+    on either side of the payment. Alone, the value stays in its own field
+    whatever it is: the heading fixes that.
+    """
+    if not table_structure_reading.clocks_and_parties():
+        return candidates, {}
+    names, left = {}, {}
+    for side in ("self", "counter", "payer", "payee"):
+        field = side + "_account"
+        for item in candidates.get(field, ()):
+            text = _text(_value(row, item))
+            if (not text or any(char.isdigit() for char in text) or not _WRITTEN_NAME.fullmatch(text)
+                    or not _states_someone(text)):
+                continue
+            if not any(
+                    other is not item and _writes_number(_text(_value(row, other)))
+                    for name in (field, side + "_card") for other in candidates.get(name, ())):
+                continue
+            names.setdefault(side + "_name", text)
+            left.setdefault(field, []).append(item)
+    if not left:
+        return candidates, {}
+    return {**candidates, **{field: [item for item in candidates[field] if not any(item is gone for gone in items)]
+                             for field, items in left.items()}}, names
+
+
+def _whole_number_text(text):
+    """The number of a cell a program wrote as a decimal (6200990000000001.0), or None for any other text. One that
+    may have lost digits is read as the 15 it is good for, as a workbook's long number is (long_number_reading)."""
+    from . import account_keys
+    found = account_keys.without_decimals(text)
+    return None if found is None else found[0] if found[1] else format(float(int(found[0])), ".14E")
 
 
 def _marks_only(item, row):
@@ -10245,6 +10361,35 @@ def _names_its_day(row, item):
     return clock is not None and table_financial.clock(_text(_value(row, clock))) is not None
 
 
+def _day_beside_clock(row, candidates):
+    """(the posting day, the clock) of a row whose transaction time writes a clock without a day, else (None, "").
+
+    入账日期 and 交易时间 09:30:05 state no moment together: a payment made late in
+    the evening is posted the next day. The row counts by the posting day, as a
+    row without a transaction time does (P1), and its clock stays a note.
+    """
+    if not table_structure_reading.clocks_and_parties():
+        return None, ""
+    clocks, days = [], []
+    for field in ("trade_time", "time_part"):
+        for item in candidates.get(field, ()):
+            if not (text := _text(value := _value(row, item))):
+                continue
+            if item.get("time_role") == "transaction":
+                plain = _plain_stamp(text)
+                if table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text)):
+                    return None, ""
+                clocks.append(text)
+            elif item.get("time_role") in {"posting", "receipt", "settlement"}:
+                if (stamp := _time(value)) is not None:
+                    days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
+            else:
+                return None, ""
+    if not clocks or len({day["source_component"] for day in days}) != 1:
+        return None, ""
+    return days[0], clocks[0]
+
+
 def _posting_days(row, candidates):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
@@ -10388,12 +10533,12 @@ def _hundredth_clocks(candidates, rows, header_no):
     days = [item for item in candidates.get("trade_time", ()) if _norm(item.get("source_name", "")) not in _CLOCK_HEADERS]
     for field in ("trade_time", "time_part"):
         for item in candidates.get(field, ()):
-            if table_structure_reading.both_sides() and not item.get("time_format") and "index" in item and _packed_tails(rows, header_no, item):
+            if table_structure_reading.clocks_and_parties() and not item.get("time_format") and "index" in item and _packed_tails(rows, header_no, item):
                 marked[id(item)] = "packed_tail"
                 continue
             if item in days or item.get("time_format") or "index" not in item:
                 continue
-            if days and table_structure_reading.both_sides() and _packed_column(rows, header_no, item, days):
+            if days and table_structure_reading.clocks_and_parties() and _packed_column(rows, header_no, item, days):
                 marked[id(item)] = "packed_clock"
             cells = [(text, row) for row in rows[header_no:] if row and re.fullmatch(r"\d{8}", text := _text(_value(row, item)))]
             if (days and cells and all(table_financial.clock(text[:6]) for text, _row in cells)
@@ -10421,10 +10566,10 @@ def _certain_times(row, candidates):
     for field in fields:
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)) if not item.get("time_format") else ""
-            if (table_structure_reading.both_sides() and text and (plain := _plain_stamp(text)) != text and _text_field_cell(_value(row, item))
+            if (table_structure_reading.clocks_and_parties() and text and (plain := _plain_stamp(text)) != text and _text_field_cell(_value(row, item))
                     and (table_financial.clock(plain) is not None or _time(plain) is not None and _time(text) is None)):
                 item, text = {**item, "source_component": plain}, plain
-            if packed := _DAY_PACKED.fullmatch(text) if table_structure_reading.both_sides() and _time(text) is None else None:
+            if packed := _DAY_PACKED.fullmatch(text) if table_structure_reading.clocks_and_parties() and _time(text) is None else None:
                 clock = _packed_clock(packed[2]) if item.get("packed_tail") else None
                 if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
@@ -10717,7 +10862,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         for index, heading in amount_sign.get("report_columns", ()):
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
-            if text and table_status.told_failure(heading, text):
+            if text and (table_status.told_failure(heading, text)
+                         or table_structure_reading.clocks_and_parties() and table_status.record_letter(heading, text)):
                 cells.append((heading, text, "other"))
                 status_places.append((index, heading))
         success = table_status.success_code(cells)
@@ -10848,6 +10994,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 time_candidates.update(trade_time=days, time_part=[])
             elif posting and not transaction:
                 issues.append("unsupported_time_role")
+            elif posting and (day := _day_beside_clock(row, candidates)[0]) and not any(
+                    _names_its_day(row, item) for item in candidates.get("trade_time", ())):
+                time_candidates.update(trade_time=[day], time_part=[])
             if explicit_zone and not any(item.get("zoned_time") for item in time_candidates.get("trade_time", [])):
                 issues.append("unsupported_timezone")
             time_issues = []
@@ -11102,6 +11251,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("unknown_table")
     from .services.import_posting_overlap import is_placeholder
     fields, identities = {}, {}
+    candidates, account_names = _names_under_accounts(row, candidates)
     identity_trace = {}
     has_reference_extension = False
     for field in ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "self_name", "self_account", "counter_name", "counter_account", "counter_bank"):
@@ -11118,6 +11268,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             if field == "trade_no" and table_structure_reading.counted_rows() and is_placeholder(fields[field]):
                 # A cell without a digit states no number (ruling of 2026-12-25): as a blank one, in every comparison.
                 fields[field] = ""
+    for field, name in account_names.items():
+        fields[field] = fields[field] or name
     coded_account = any(item.get("coded_bank_csv") for item in candidates.get("self_account", ()))
     card_stands_in = table_structure_reading.fixed_headings()
     if coded_account and not identities["self_account"][0] and not card_stands_in:
@@ -11183,6 +11335,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         _rival_marks(row, candidates, identities, asked) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
     if marks:
         notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
+    if not asked and (open_party := next((item["open_party"] for item in candidates.get("trade_time", ()) if "open_party" in item), None)):
+        index, heading = open_party
+        if index < len(row) and _states_someone(text := _text(row[index])):
+            notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
+                {f"column_{index + 1}"}, [{"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]}],
+                table_amount_sign.OPEN_PARTY_REASON, field="party")
     if asked := asked[:8]:
         notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
             {f"column_{cell['column']}" for cell in asked}, asked, table_amount_sign.PARTY_REASON, field="party")
@@ -11501,7 +11659,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # rules): this note keeps the way the row was read (own_transfers).
             notes[OWN_ACCOUNT_DIRECTION_FIELD] = direction
     if mode == "B" and table_structure_reading.exported_codes() and not any(
-            candidates.get(field) for field in ("counter_account", "counter_card", "counter_name")):
+            candidates.get(field) for field in ("counter_account", "counter_card", "counter_name")) and (
+            "counter_name" not in account_names):
         _fill_counter_from_side(fields, direction, identities)
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
@@ -14903,7 +15062,8 @@ def _counter_scope(candidates, headers):
         role = _instrument_role(_norm(title))
         if pair and (index in pair or _norm(title) in _COUNTER_PAIR_NAMES):
             role = "other"
-        elif (role == "possible" and _norm(title) in _JOINT_COUNTERPARTY
+        elif (role == "possible" and (_norm(title) in _JOINT_COUNTERPARTY
+                                       or table_structure_reading.clocks_and_parties() and _norm(title) in _JOINT_COUNTERPARTY_LATER)
               and table_structure_reading.joint_counterparty_and_single_records()):
             role = "mixed"  # Compared with an account column beside it; a card there may rightly be another number.
         elif role == "possible" and table_structure_reading.active():
@@ -17686,12 +17846,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if (item.get("posting_date_only") or _names_its_day(row, item)) and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
-                if (structure and table_structure_reading.both_sides() and result is not None and not result.get("trade_time_utc")
+                if (structure and table_structure_reading.clocks_and_parties() and result is not None and not result.get("trade_time_utc")
                         and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, candidates))):
                     structure_notes["clock"] = f"原表的时刻「{unread}」认不出，本行按日期计入，时刻不明"
-                elif (structure and table_structure_reading.both_sides() and result is not None and posted is not None
+                elif (structure and table_structure_reading.clocks_and_parties() and result is not None and posted is not None
                         and result["trade_time"].time() == dt.time.min and (booked := _booked_clock(row, candidates))):
                     structure_notes["clock"] = f"原表的「{booked}」是入账类时刻，不是交易时刻，本行按日期计入，时刻不明"
+                elif (structure and table_structure_reading.clocks_and_parties() and result is not None and posted is None
+                        and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, candidates))[0]):
+                    structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[beside[0]['index']], profile))}"
+                    structure_notes["clock"] = f"原表的时刻「{beside[1]}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"
                 if structure and result is not None and any(
                         "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
                     structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"

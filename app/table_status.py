@@ -251,6 +251,12 @@ def told_failure(heading, text):
     return bool(len(text) <= 5 or _HAN.search(text) or _english(text)) and _told(_heading(heading), text)
 
 
+def record_letter(heading, text):
+    """Whether 记录状态 writes the bare letter F or E, which a system may mean as failed or in error and which proves
+    neither: the row counts and is asked about, as any status without its codebook."""
+    return _heading(heading) == "记录状态" and _plain(text) in {"f", "e"}
+
+
 def _english(text):
     return _ENGLISH.search(_CAMEL.sub(" ", unicodedata.normalize("NFKC", text)))
 

@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v24).
+"""Ordinary statement structures read by rule (table-structure-reading-v25).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -121,8 +121,8 @@ import re
 import unicodedata
 
 
-VERSION = 24
-POLICY = "table-structure-reading-v24"
+VERSION = 25
+POLICY = "table-structure-reading-v25"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -172,7 +172,7 @@ PLAN_FLAG = "_table_structure_read"
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 24))
+_REPLAYED = tuple(range(2, 25))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -182,7 +182,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", "table-structure-reading-v23", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -296,6 +296,12 @@ def counted_rows():
 def both_sides():
     """Whether 存入金额 pairs with 转出金额 as well as with 支取金额, and a zero beside unread money is no zero amount."""
     return _since(24)
+
+
+def clocks_and_parties():
+    """Whether a clock is read in the spellings statements write it, or named where it is no time of the payment, and
+    the cells tell a party's number from its name where the heading leaves that open."""
+    return _since(25)
 
 
 def bare_quotes():
