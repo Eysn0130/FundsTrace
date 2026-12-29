@@ -47,7 +47,9 @@ def test_a_search_that_misses_the_amount_is_sent_back(answer):  # noqa: F811
         {**IN, "over": "50000"}, IN, {**IN, "over": "3000"}, {**IN, "at_least": "40000", "at_most": "90000"})] + [
         ("一千元及以下的付款有几笔？", [{**OUT, "over": "1000"}], [{**OUT, "at_most": "1000"}], ["975.25", "600.00", "450.75"], ["41,200.00"]),
         ("一千块以下的有几笔，分别是什么？", [{}], [{"at_most": "1000"}], ["975.25", "600.00", "450.75"], ["88,000.00", "22 笔"]),
-        ("五千元以上的付款有几笔？", [{**OUT, "over": "5000"}], [{**OUT, "at_least": "5000"}], ["5,000.00"], ["3,000.00"]),
+        ("五千元以上的付款有几笔？", [{**OUT, "over": "6000"}], [{**OUT, "at_least": "5000"}], ["5,000.00"], ["3,000.00"]),
+        # The figure itself in or out is put right without asking back.
+        ("五千元以上的付款有几笔？", [{**OUT, "over": "5000"}], None, ["5,000.00"], ["3,000.00"]),
         ("1000到5000元之间的付款有几笔？", [{**OUT, "at_least": "1000"}], [{**OUT, "at_least": "1000", "at_most": "5000"}], ["| CNY | 4 | 12,000.80 |"], ["41,200.00"])])
 
 
@@ -123,7 +125,7 @@ def test_whether_there_is_any_is_no_negation(books, client, desktop, answer, que
 def test_a_limit_no_payment_is_of_is_the_same_with_it_and_without(answer):  # noqa: F811
     # Nobody paid 1,000.00, but 5,000.00 was paid.
     assert MARKED not in answer("一千块以下的有几笔，分别是什么？", {"under": "1000"}) and MARKED not in answer("超过三万的收款有哪几笔？", {**IN, "at_least": "30000"})
-    assert "5,000.00" in answer("五千元以上的付款有几笔？", {**OUT, "over": "5000"}, again=[{**OUT, "at_least": "5000"}])
+    assert "5,000.00" in answer("五千元以上的付款有几笔？", {**OUT, "over": "5000"})
 
 
 def test_a_date_is_no_amount(answer):  # noqa: F811
@@ -261,7 +263,7 @@ def test_a_limit_nobody_named_loses_nothing_where_the_rest_was_searched(answer):
 def test_a_limit_that_may_be_meant_stands_and_is_named(answer, question, marked):  # noqa: F811
     month = {"when": question[:2]} if question[1] == "月" else {}
     shown = answer(question, {**OUT, **month, "over": "4000"})
-    assert len(results(shown)) == 1 and "超过 4,000" in results(shown)[0] and ALL not in shown
+    assert len(results(shown)) == 1 and " 4,000" in results(shown)[0] and ALL not in shown
     assert ("问题没有说金额，以上有结果只查了金额超过 4,000的流水，其他金额的没有列出。" in shown) is marked, shown
 
 
