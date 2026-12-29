@@ -18174,6 +18174,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # certified physical layout supplies only its explicitly reviewed roles.
     currency_deselected = mapping is not None and "currency" not in mapping and confirmed_layout is None
     workbook_money_issues = table_movement_units.unbound_workbook_units(sheets, profile)
+    # 单位：万元 on a sheet of its own may speak for every table beside it.
+    unit_notes = {sheet["path"]: (sheet["name"] or sheet["path"], found) for sheet in sheets
+                  if table_structure_reading.active() and table_structure_reading.clocks_and_parties() and (len(sheets) > 1 or report_currency_notes)
+                  and (found := unit_captions.of_notes(sheet["rows"]))}
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
@@ -18577,6 +18581,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             unit_names = tuple((label, said) for label, name in (
                 ("工作表名称", sheet.get("name")), ("文件名称", places[-1]), *(("所在文件夹名称", place) for place in places[-2::-1]),
                 ("压缩包名称", table_structure_reading.package_name())) if (said := unit_captions.of_name(name)))
+            unit_names += (*((f"工作表「{name}」第 {line} 行", (unit_captions.ASK, unit)) for path, (name, (line, unit)) in unit_notes.items()
+                             if path != sheet["path"]), *unit_captions.ELSEWHERE.get())
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
@@ -20293,6 +20299,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
         plan["_pinyin"] = pinyin_facts
+        plan["_unit_note"] = next((unit for _, (_, unit) in unit_notes.values()), None)
     if text_columns is not None:
         text_columns.finish(plan)
     if posting_evidence is not None:

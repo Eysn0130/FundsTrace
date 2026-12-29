@@ -485,6 +485,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
     case = int(make_case())
     with monkeypatch.context() as older:
         older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}
         older.setattr(table_import, "_money", lambda value, *rest: read_as.get(str(value)) or former(value, *rest))
