@@ -220,8 +220,24 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     if (found.error) { say('page', found.error); throw Error('page'); }
     return found.value;
   };
-  const figures = () => inPage(`const j=await (await fetch('${CASE}/stats')).json();
-    return {flows:j.flows,batches:j.batches,amount_total:j.amount_total,funds:j.funds}`, 1800000);
+  // One read of a page that may say that the case waits (in the header, under /api/v1 in the body): asked again until it
+  // is answered. ``pick`` makes the value of the body ``j``. How long the page was refused is said, not judged.
+  const read = async (name, url, pick) => {
+    const from = Date.now();
+    let refused = 0;
+    const [value] = await until(async () => {
+      const [status, waits, value] = await inPage(`const r=await fetch('${url}'),text=await r.text();if(r.status!==200)return [r.status,
+        r.status===409&&(r.headers.get('X-FundsTrace-Case')==='waits'||text.includes('"case_waits"')),text.slice(0,300)];const j=JSON.parse(text);return [200,false,${pick}]`, 1800000);
+      if (status === 200) return [value];
+      if (!waits) { say('read', { name, status, value }); throw Error('read ' + name); }
+      refused++;
+      await delay(5000);
+      return false;
+    }, 3600000);
+    if (refused) say('refused at first', { name, refused, seconds: Math.round((Date.now() - from) / 1000) });
+    return value;
+  };
+  const figures = () => read('figures', CASE + '/stats', '{flows:j.flows,batches:j.batches,amount_total:j.amount_total,funds:j.funds}');
   // Asked alone, so that no figure has to be read for it: "pending" while the case waits, null once it is derived.
   const waiting = () => evaluate(`(async()=>(await (await fetch('/api/graph/ledgers-unread?case_id=1')).json()).ledgers_unread)()`);
   const settled = async limit => {
@@ -279,31 +295,22 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     await settled(3600000);
     await resting(3600000);
     const before = await figures();
-    const flow = await inPage(`return (await (await fetch('${CASE}/flows?page_size=1')).json()).items[0].id`, 1800000);
-    const canvas = await inPage(`const c=await (await fetch('/api/canvases?case_id=1')).json();return c[0]?.id??0`, 600000);
+    const flow = await read('one payment', CASE + '/flows?page_size=1', 'j.items[0].id');
+    const canvas = await read('canvases', '/api/canvases?case_id=1', 'j[0]?.id??0');
     const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', canvas: '/api/graph?case_id=1&canvas_id=' + canvas, counts: '/api/v1/cases',
       canvases: '/api/canvases?case_id=1', filtered: CASE + '/flows?page_size=50&account=6230000000000101',
       account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
     const asking = (pause, often) => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause},${often});true`);
     // The books may still be compared after the opening. That is no rest yet: how long it lasts is said, not judged.
-    const calm = Date.now();
-    let calls = 0;
-    await until(async () => { const [status, waits] = await inPage(`const r=await fetch('${urls.records}');return [r.status,r.headers.get('X-FundsTrace-Case')==='waits']`, 600000);
-      if (!waits) { if (status !== 200) throw Error('records at rest'); return true; } calls++; await delay(5000); return false; }, 3600000);
-    say('before it rested', { refused: calls, seconds: Math.round((Date.now() - calm) / 1000) });
+    await read('records', urls.records, '1');
     await resting(3600000);
     await asking(600000, 600000);
     await until(async () => Object.values(await readsNow(false)).every(read => read.answers), 3600000);
     const rest = await readsNow(true);
     say('reads at rest', rest);
     say('figures', before);
-    const total = async url => {
-      const [status, waits, count] = await inPage(`const r=await fetch('${url}'),j=await r.json();return [r.status,r.headers.get('X-FundsTrace-Case')==='waits',j.cnt??null]`, 1800000);
-      if (!count) say('total', { status, waits, count });
-      return count;
-    };
-    const totals = { transactions: await total(urls.transactions), filtered: await total(urls.filtered) };
-    if (!totals.transactions || !totals.filtered) throw Error('no total');
+    const totals = { transactions: await read('transactions', urls.transactions, 'j.cnt??null'), filtered: await read('filtered', urls.filtered, 'j.cnt??null') };
+    if (!totals.transactions || !totals.filtered) { say('totals', totals); throw Error('no total'); }
     say('totals', totals);
     await close('present version');
     const marks = await tool('marks'), tables = await tool('digest');
@@ -378,10 +385,9 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
       if (write.status !== 200) write.repeated = (await mark(MARKED[at], true)).status;
     }
     // An answer that it was saved is not taken for it.
-    const marked = await inPage(`const g=await (await fetch('${urls.canvas}')).json();
-      return (g.focus_nodes||[]).map(one=>String(one.account??one))`, 600000);
+    const marked = await read('canvas', urls.canvas, '(j.focus_nodes||[]).map(one=>String(one.account??one))');
     writes.forEach((write, at) => { write.stands = marked.includes(MARKED[at]); });
-    canvasWrite.stands = await inPage(`return (await (await fetch('/api/canvases?case_id=1')).json()).some(one=>one.id===${saved})`, 600000);
+    canvasWrite.stands = await read('canvases', '/api/canvases?case_id=1', `j.some(one=>one.id===${saved})`);
     if (canvasWrite.stands) await inPage(`return (await fetch('/api/canvases/${saved}?case_id=1',{method:'DELETE'})).status`, 600000);
     writes.push(canvasWrite);
     say('writes in the end', writes);
