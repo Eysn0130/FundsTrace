@@ -160,7 +160,7 @@ QUESTION = "amount_sign_question"
 # What a row whose direction is open would move once it has one (balance_chain.pending_facts); it is listed with it.
 OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
-DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question its direction hangs on too
+DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question decides its direction or its account too
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)

@@ -17874,7 +17874,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
-    asked_accounts = set()  # (member, header row) of a ledger that may only name another party's account above it: asked once
+    open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -19524,12 +19524,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
-            if (disposition == "accepted" and sign_book and table_amount_sign.QUESTION not in details and result.get("self_account")
+            whose = None
+            if (disposition == "accepted" and sign_book and result.get("self_account")
                     and not result.get("counter_account") and owed_tables.another_account(sign_book)
-                    and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))
-                    and (sheet["path"], *document["header_rows"][-1:]) not in asked_accounts):
-                asked_accounts.add((sheet["path"], *document["header_rows"][-1:]))
-                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                account_table = sheet["path"], *document["header_rows"][-1:]
+                whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
                     {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account")
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
@@ -19576,6 +19576,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
+            if whose is not None:
+                open_accounts[account_table].append((record, whose))
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
@@ -19914,6 +19916,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
+    for asking in open_accounts.values():
+        # Once a table, at the first row that asks nothing else; where each row asks, once one of them is answered. A row
+        # that names the row asking for its direction is open by that, and names this one when the answer has it read again.
+        if found := next(((record, whose) for record, whose in asking if whose and record["disposition"] == "accepted"
+                          and table_amount_sign.QUESTION not in record["details"]), None):
+            for record, _ in asking:
+                if record["disposition"] == "accepted" and (record is found[0] or table_amount_sign.QUESTION not in record["details"]):
+                    details = {**record["details"], table_amount_sign.QUESTION: found[1]} if record is found[0] else {
+                        table_amount_sign.DIRECTION_ASKED_BY: str(found[0]["source_row"]), **record["details"]}
+                    record["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

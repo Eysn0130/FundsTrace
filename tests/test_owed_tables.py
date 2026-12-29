@@ -628,6 +628,29 @@ def test_a_number_above_a_ledger_may_be_the_other_partys(client, make_case, titl
     assert waits == [] and [field for field in _fields(records).values()].count("account") == asks, _fields(records)
     if not asks:
         assert _fields(records) == {}
+    # Every other row of the table names a row that asks: for its direction first, for the account where that is told.
+    askers = {field: str(row) for row, field in _fields(records).items()}
+    named = {item["details"].get(table_amount_sign.DIRECTION_ASKED_BY) for row, item in records.items()
+             if row >= 4 and str(row) not in askers.values()}
+    assert named == {askers.get("direction") or askers.get("account")}
+
+
+def test_a_case_package_keeps_the_question_whose_account_it_is(client, database, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    *_, records, case = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    package = client.get(f"/api/cases/{case}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+
+    def kept(at):
+        return [json.loads(row["details_json"]) for row in database.q_raw(
+            "select details_json from import_records where case_id=? order by source_row", [at])]
+    keys = table_amount_sign.QUESTION, table_amount_sign.DIRECTION_ASKED_BY
+    found, was = ([[details.get(key) for key in keys] for details in kept(at)] for at in (restored.json()["case_id"], case))
+    assert found == was and [json.loads(item[0])["field"] for item in found if item[0]] == ["direction", "account"]
+    database.x("update import_records set details_json=json_merge_patch(details_json,'{\"direction_asked_by\":\"x\"}') where case_id=? and source_row=6", [case])
+    broken = client.get(f"/api/cases/{case}/export")
+    assert broken.status_code != 200 or client.post("/api/cases/import", files={"file": ("b.fundcase", broken.content)}).status_code == 400
 
 
 def test_a_customers_word_for_paying_says_nothing_of_the_side(client, make_case):
@@ -659,3 +682,17 @@ def test_a_side_only_the_balance_gives_asks_in_a_banks_columns_too(client, make_
     _, waits, _, records, _ = _read(client, make_case, [[title]] if title else [], headers, rows)
     # The first row has no balance before it and waits by an older rule, whatever the table is.
     assert len(waits) == 1 and _says_money(records) == (not asks)
+
+
+def test_the_rows_name_the_account_question_once_the_direction_is_told(client, database, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    *_, records, case = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    [asks] = [row for row, field in _fields(records).items() if field == "direction"]
+    settle(client, database, int(case), "in" if Decimal(PLAIN[asks - 4][1]) > 0 else "out", row=asks)
+    [current] = database.q_raw("select import_id from import_sessions where case_id=? order by created_at desc limit 1", [case])
+    details = {row["source_row"]: json.loads(row["details_json"]) for row in database.q_raw(
+        "select source_row,details_json from import_records where case_id=? and source_id=? and disposition='imported'", [case, current["import_id"]])}
+    fields = {row: json.loads(asked)["field"] for row, item in details.items() if (asked := item.get(table_amount_sign.QUESTION))}
+    [account] = [row for row, field in fields.items() if field == "account"]
+    assert "direction" not in fields.values() and {item.get(table_amount_sign.DIRECTION_ASKED_BY)
+                                                   for row, item in details.items() if row != account} == {str(account)}
