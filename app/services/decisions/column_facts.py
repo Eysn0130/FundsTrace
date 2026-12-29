@@ -3,7 +3,8 @@
 Two questions of the import share these facts: whose number a heading names (``party``), and whether a list without
 another party holds the books themselves or the other side of one book (``listed``). Each answer names the fact that
 would be different if it were wrong, and is ``PROVED`` or ``SUPPORTED`` only where the statements show that fact.
-``SUPPORTED`` never settles anything by itself. Nothing calls this module yet: a question type has to pass its
+``SUPPORTED`` never settles anything by itself. For the heading the proof in force is ``import_party_proof``, which needs a
+shared posting number; ``party`` studies payments without one. Nothing calls this module yet: a question type has to pass its
 sealed test first.
 
 A row is (day, number, amount, way), amounts as Decimal; a statement is the same with the number of its other party,

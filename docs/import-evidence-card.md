@@ -79,6 +79,10 @@ Question A: whose number does a heading name? Question C: a list without another
 heading; are they the books, or the other side of one book? `app/services/decisions/column_facts.py` works out the
 facts. Nothing calls it yet.
 
+For question A the import already has a stricter proof, `import_party_proof`: it needs the same posting number in both
+books, names and no rival column. That proof stays the one in force; `column_facts.party` only studies tables without a
+shared posting number.
+
 | Grade | Who settles it |
 | --- | --- |
 | proved | a rule, no model |
