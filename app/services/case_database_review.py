@@ -35,10 +35,12 @@ def _case(binding):
     return case_id
 
 
-def _snapshot(case_id, facts=None):
+def _snapshot(case_id, facts=None, *, query=None):
     try:
         if facts is not None and facts.unread:
             raise case_database.SnapshotError("memory", facts.unread)  # Not tried again for the same question.
+        if query is not None:
+            return case_database.snapshot(case_id, query=query)
         return case_database.snapshot(case_id)
     except case_database.SnapshotError as error:
         if facts is not None and error.code == "memory":
@@ -258,7 +260,8 @@ def _bound(scope, active, permitted, *, canvas):
         if name != SCHEMA_TOOL and not described and not canvas:
             return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
         try:
-            snap = _snapshot(case_id, canvas.facts if canvas else None)
+            snap = _snapshot(case_id, canvas.facts if canvas else None,
+                             query=target.get("sql") if canvas and name == QUERY_TOOL else None)
         except case_database.QueryError as error:
             return evidence.Finding(f"{error}不要再查，直接结束。", {"refused": 1}, (), False)
         if snap.case_id != case_id or snap.revision != revision or snap.closed:

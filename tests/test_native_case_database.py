@@ -164,3 +164,86 @@ def test_registered_second_requires_the_matching_declaration_and_physical_column
                   dict(time, ordinary_time_role="unspecified")):
         assert native.core.transaction_second(json.dumps(proof), clock) is None
         compare(proof)
+
+
+def test_cold_ledger_copy_checks_all_rows_then_opens_the_other_tables_on_demand(cases, monkeypatch, database):
+    import duckdb
+    from app import analysis_snapshot
+    first, _ = cases
+    assert account_identity.wait_idle(60)
+    sql = "select * from ledger_rows order by flow_no"
+    monkeypatch.setattr(records, "LARGE", 0)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(native, "core", None)
+        control = records.build(first, store="file")
+    try:
+        with monkeypatch.context() as cold:
+            cold.setattr(records.canvas_sums, "load", lambda *a: pytest.fail("unasked canvas"))
+            snap = records.snapshot(first, query=sql)
+            assert snap.rows == {"ledger_rows": 3} and snap.ledger_only
+            for query in (sql, "select source_id,record_no,flow_no,amount from ledger_rows order by all",
+                          "select count(*),min(amount),max(amount) from ledger_rows",
+                          "select * from ledger_rows where own_account='OTHER-X'",
+                          "select l.flow_no,r.amount from ledger_rows l join ledger_rows r using(flow_no) order by 1"):
+                assert records.snapshot(first, query=query) is snap
+                assert records.query(snap, query, guard_totals=True) == records.query(control, query, guard_totals=True)
+            with pytest.raises(duckdb.Error):
+                snap.connection.execute("set enable_external_access=true")
+            for refused in ("select * from source_records", "select * from parties",
+                            "with sided_rows as (select * from ledger_rows) select * from sided_rows"):
+                with pytest.raises(records.QueryError):
+                    records.query(snap, refused)
+        assert not records._ledger_request("select * from source_records where file='ledger_rows'")
+        assert not records._ledger_request("select * from ledger_rows, accounts")
+        assert not records._ledger_request("select * from ledger_rows; select * from ledger_rows")
+        full = records.snapshot(first, query="select count(*) from source_records")
+        assert not full.ledger_only and records.snapshot(first, query=sql) is full
+        assert records.query(full, sql) == records.query(control, sql)
+        assert records.query(full, "select * from source_records") == records.query(control, "select * from source_records")
+        with database.transaction():
+            analysis_snapshot.invalidate(first)
+        new = records.snapshot(first, query=sql)
+        assert new.ledger_only and new.revision != snap.revision
+        assert full.closed and snap.closed
+        assert not full.path.exists() and not snap.path.exists()
+        records.release(first)
+        assert new.closed and not new.path.exists()
+    finally:
+        control.close()
+
+
+def test_a_late_full_copy_cannot_replace_or_use_a_newer_ledger_copy(cases, monkeypatch, database):
+    from app import analysis_snapshot
+    case = cases[0]
+    assert account_identity.wait_idle(60)
+    monkeypatch.setattr(records, "LARGE", 0)
+    build, copies = records.build, []
+    sql = "select * from ledger_rows"
+
+    def overtaken(case_id, **kw):
+        old = build(case_id, **kw)
+        monkeypatch.setattr(records, "build", build)
+        with database.transaction():
+            analysis_snapshot.invalidate(case_id)
+        copies.extend([old, records.snapshot(case_id, query=sql)])
+        return old
+
+    monkeypatch.setattr(records, "build", overtaken)
+    with pytest.raises(records.SnapshotError, match="案件已更新"):
+        records.snapshot(case)
+    old, new = copies
+    assert old.closed and not old.path.exists() and new.ledger_only
+    assert records.snapshot(case, query=sql) is new and not new.closed
+
+
+def test_a_ledger_only_request_cannot_omit_an_unlinked_flow(cases, database, flow_row, monkeypatch):
+    from app import analysis_snapshot
+    from test_cases import insert_flow
+    first = cases[0]
+    assert account_identity.wait_idle(60)
+    insert_flow(database, first, flow_row, trade_no="SYN-no-source")
+    analysis_snapshot.invalidate(first)
+    monkeypatch.setattr(records, "LARGE", 0)
+    with pytest.raises(records.SnapshotError) as failed:
+        records.snapshot(first, query="select amount from ledger_rows where false")
+    assert failed.value.code == "ledger_incomplete" and "1 条" in str(failed.value)
