@@ -483,3 +483,38 @@ premature reuse, exposure of partial results, vector drift and missing
 rivals. Count all 27 scheduled fault outcomes even when a failure was
 expected. An invalid position stops the complete comparison. Retain
 it separately and collect only previously unstarted positions.
+
+## M22 native dialogue readback
+
+Use the complete [streaming transcript commands](RUN.md) with new
+directories for this series. No changes to the earlier reader or
+prefix policy. Check the four retained runs first. Their
+[historical receipt](evidence/repeats.json) SHA-256 is
+`108682e452fb8d85387e69a6e0ce2df21c057e0121e19423178edeea5472bbbc`.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_dialogue_public.py"
+for n in a1 b1 b2 a2
+do
+  case "$n" in
+    a*) policy=uncached ;;
+    b*) policy=scoped ;;
+  esac
+  python3 -B "$P/isolate.py" "$R" "$R/dev/dialogue_m22_$n" dialogue "$policy" 6 8
+done
+python3 -B "$P/ft25/dialogue_public.py" "$R/dev" > "$R/dialogue.public"
+```
+
+The [observer](ft25/dialogue_public.py) checks the complete host body,
+effective request and rendered prompt separately. The scoped switch
+changes the cache permission on eligible calls. All answers and
+responses keep their own digests. Twelve generated turns and one
+stale submission are due per arm. The host checks refusal inline.
+The stale attempt has no generated tokens or credited latency.
+Compare cold, unchanged-scope and transition turns separately.
+A first-content observation means provisional text at the host.
+The cost includes every rejected submission in whole-arm time.
+Four [historical and negative controls](ft25/test_dialogue_public.py)
+pass, including byte identities, token accounting, scope withdrawal
+and missing acknowledgments. Sample P95 requires at least 20 turns.

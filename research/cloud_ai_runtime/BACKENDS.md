@@ -126,3 +126,71 @@ argument digest independently. Build identity, configured flags,
 slot count and context do not establish effective kernel selection.
 Keep missing draft counters unknown. No decision on production
 placement, calibration or tools can be made from these single trials.
+
+## CPU results · direct Harness trials
+
+[All 16 positions](evidence/ft25_qwen_profiles.json), including both
+refusals. The second series ran at
+`8414f5eef874f2bdb0bf590d952efeb091becc12`. Both use the same ten
+pinned code and binary hashes. The binary is mounted but the direct
+profile probe invokes no Rust inference. The projection reproduces
+byte for byte, SHA-256
+`07f10419049405b771d5092ba06e4dd83177dd62e99f2cc434e55a93bb6e3a32`.
+
+Units are seconds except server high-water RSS in GiB. Tool and text
+are first upstream fragments from the start of the foreground CLI.
+Foreground ends at the observed Harness return. Prefill and decode
+sum three native calls. Wall is the entire profile including model
+verification, load, blind and foreground work and process teardown.
+The final stock observation follows the second memory guard.
+
+| Requested | Verify | Load | Blind | Tool | Text | Foreground | Prefill | Decode | Wall | CPU | RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| stock | 5.73 | 17.09 | 19.13 | 19.04 | 41.02 | 43.41 | 47.54 | 13.11 | 85.63 | 253.87 | 9.16 |
+| threads2 | 5.40 | 12.28 | 21.19 | 24.04 | 51.91 | 54.14 | 60.68 | 12.75 | 93.28 | 184.34 | 9.16 |
+| threads3 | 5.47 | 12.99 | 20.32 | 23.63 | 50.95 | 53.16 | 58.44 | 12.98 | 92.21 | 237.11 | 9.16 |
+| mmap | 5.50 | 10.50 | 16.04 | 19.17 | 42.09 | 44.27 | 45.05 | 12.80 | 76.58 | 238.66 | 9.16 |
+| read | 5.45 | 14.42 | 19.50 | 22.97 | 49.31 | 51.55 | 54.93 | 13.89 | 91.19 | 281.22 | 6.61 |
+| flash | 5.74 | 10.97 | 16.35 | 20.42 | 47.12 | 49.38 | 50.21 | 13.46 | 82.71 | 260.70 | 9.16 |
+| noflash | 5.85 | 11.83 | 15.78 | 20.67 | 46.32 | 48.54 | 49.46 | 12.92 | 82.27 | 259.32 | 9.17 |
+| q8 | 5.70 | 9.23 | 15.61 | 18.46 | 39.34 | 41.47 | 42.58 | 12.56 | 72.27 | 227.58 | 8.69 |
+| q4 | 5.92 | 8.26 | 16.58 | 22.71 | 49.42 | 51.82 | 52.80 | 13.59 | 82.84 | 270.64 | 8.44 |
+| ub128 | 5.60 | 11.71 | 17.58 | 22.68 | 49.42 | 51.68 | 52.78 | 14.50 | 86.83 | 277.39 | 9.16 |
+| ub1024 | 5.55 | 9.86 | 17.80 | 26.51 | 47.64 | 49.72 | 49.46 | 15.57 | 83.20 | 261.94 | 9.17 |
+| ngram | 5.45 | 9.37 | 15.61 | 18.81 | 39.71 | 41.84 | 42.81 | 12.61 | 72.55 | 228.03 | 9.16 |
+| threads1 | 5.28 | 19.27 | 41.70 | 41.97 | 91.25 | 93.53 | 120.59 | 12.84 | 160.03 | 190.71 | 9.16 |
+| stock | 5.93 | 13.89 | 19.21 | 18.23 | 39.07 | 41.21 | 45.94 | 12.67 | 80.50 | 244.87 | 9.16 |
+
+The two memory checks took 5.054 s for slots and 5.324 s for no_cb.
+Neither launched a server. The first sweep took 1,010.766 s and
+3,074.746 CPU seconds. Peak sampled tree RSS was 9,842,248 KiB with
+4,122 cgroup max events. The second took 250.285 s and 461.322 CPU
+seconds with 9,832,712 KiB peak and no max events. No survivors,
+OOMs or timeouts. File cache state was uncontrolled. Lightweight
+offline checks and repository work overlapped.
+
+Each successful launch served a blind request and a foreground turn
+with one matching authorized tool delivery. All 14 foreground answers
+retained the correct code and citation. **Zero of 14 blind answers
+were correct.** The ub128 answer changed and required 12 generated
+tokens instead of six. No adoption. The 42 POSTs used 15,078 prompt
+tokens, no hits and 720 generated tokens. Each comparison to the
+initial stock matched the blind and first foreground request bytes.
+Each second foreground request differed. All comparisons matched
+on rendered prompt digests and the independently ID-mapped requests.
+No raw response matched the corresponding first stock response.
+
+* Reducing prefill to one thread cut CPU consumption and more than
+  doubled prefill time versus the closing stock. The two-thread run
+  also traded wall time for lower CPU use.
+* Read loading had the lowest observed server high-water mark. It
+  also had slower foreground completion than either stock run.
+  File-backed and anonymous pages have different reclaim behavior.
+* q8 took 72.27 s versus 82.71 s with explicit Flash Attention,
+  with 8.69 versus 9.16 GiB server peak. q4 reduced that peak further
+  but lost the wall advantage. The single measurements cannot
+  establish precision equivalence or isolate startup variance.
+* No draft or accepted draft counter was recorded. Attribute no gain
+  to speculation. The 5.13 s stock wall spread, different answer on
+  ub128 and one incorrect blind task on every launch rule out using
+  this sweep for a default, tail estimate or financial recommendation.
