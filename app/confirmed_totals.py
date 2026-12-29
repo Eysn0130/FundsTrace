@@ -12,6 +12,7 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 *   In one direction or one currency, a payment that may be one with a payment of the other direction or currency is open.
 *   A counted row whose own registered question is open (``source_ledger.open_questions``) is open where the answer
     changes the sum: whether money moved, or in which currency, everywhere; which way or whose, in an account's sums.
+    So is one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
 """
 from collections import defaultdict
@@ -45,7 +46,9 @@ class Questions:
                 blocks.append((members, members))
             else:
                 pairs += [((int(one),), (int(other),)) for one, other in group["open_pairs"]]
-        asked = {int(item["flow_id"]): item["field"] for item in source_ledger.open_questions(case_id) if item["state"] == "counted"}
+        questions = source_ledger.open_questions(case_id)
+        asked = dict.fromkeys(source_ledger.directions_asked_elsewhere(case_id, questions), "direction")
+        asked |= {int(item["flow_id"]): item["field"] for item in questions if item["state"] == "counted"}
         named = {flow for pair in [*pairs, *blocks] for end in pair for flow in end} | asked.keys()
         payment = _payments(case_id, named)
         rows = {row["id"]: row for row in db.q_raw("""select id,coalesce(currency,'') currency,amount,trim(payer_account) payer,

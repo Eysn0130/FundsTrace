@@ -3,13 +3,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import io
 from itertools import combinations
+import json
 import random
 import re
 
 import openpyxl
 import pytest
 
-from app import account_identity, confirmed_totals, db
+from app import account_identity, confirmed_totals, db, table_amount_sign
 from test_near_times import account, brought
 
 DAY = datetime(2025, 3, 3, 9, 17, 8)
@@ -278,6 +279,29 @@ def test_a_rows_own_question_is_open_where_its_answer_changes_the_sum():
     found = questions(equal(3), asked={0: True, 1: False})  # whether money moved; which way it moved
     assert found.open_part({0, 1, 2}) == {"CNY": (1, Decimal(100))}
     assert found.open_part({0, 1, 2}, account=True) == {"CNY": (2, Decimal(200))}
+
+
+def test_rows_that_follow_the_question_of_another_row_are_open_in_an_accounts_sums(client, make_case):
+    """A table asks once whether its flags are right: every row that names the asking row turns with the answer, and is open until
+    then. A row its own balances prove names none and stays certain (gap found on 2026-12-29)."""
+    case = make_case("one question for a table")
+    brought(client, case, {HOLDER: statement(HOLDER, "合成丁", [(DAY + timedelta(days=day), THIRD, "虚构丙", "借", 100 * day) for day in range(1, 5)])})
+    rows = db.q_raw("select f.id,l.source_id,l.source_row from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? order by f.amount", [case])
+
+    def note(row, **details):
+        db.x("update import_records set details_json=json_merge_patch(details_json,?) where case_id=? and source_id=? and record_no=?",
+             [json.dumps(details), case, row["source_id"], row["source_row"]])
+    asking = db.q_raw("select source_row from import_records where case_id=? and source_id=? and record_no=?", [case, rows[0]["source_id"], rows[0]["source_row"]])[0]
+    for row in rows[1:3]:
+        note(row, **{table_amount_sign.DIRECTION_ASKED_BY: str(asking["source_row"])})
+
+    def open_part(account):
+        found = confirmed_totals.Questions(int(case))
+        return found.open_part(set(found.money), account=account)
+    assert open_part(True) == {}  # The row they name asks nothing any more.
+    note(rows[0], **{table_amount_sign.QUESTION: json.dumps({"policy": table_amount_sign.QUESTION_POLICY, "field": "direction", "candidates": ["in", "out"],
+                                                             "cells": [], "reason": table_amount_sign.UNREACHED_REASON})})
+    assert open_part(True) == {"CNY": (3, Decimal(600))} and open_part(False) == {}
 
 
 def test_an_unknown_amount_leaves_the_sum_unknown_and_the_count_known():
