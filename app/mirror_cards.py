@@ -16,6 +16,7 @@ and days leave one book alone (``number_proof``). Both tables are derived with t
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -78,7 +79,7 @@ class _Links:
                   join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
             where said->>'$.role'='account' and coalesce(said->>'$.account','')<>''""", [case_id])
-        self.case_id, self._held = case_id, None
+        self.case_id, self._held, self._called = case_id, None, None
         self.books, self.keyed, self.own = {}, {}, set()
         self.printed, self.declared = defaultdict(set), defaultdict(set)
         self.names = defaultdict(set)
@@ -130,6 +131,34 @@ class _Links:
                 for one in books.get(row["self_account"], ()):
                     self._held[one].add(row["name"])
         return self.names[account] | self._held[account]
+
+    def called(self, account, but):
+        """The names the rest of the case gives the holder of a book that names none itself (``holders``): what any row, but for the
+        records ``but``, writes beside a number of that book or a card it alone prints, and whom the account table gives such a card to."""
+        if self._called is None:
+            self._called, numbers = defaultdict(lambda: defaultdict(set)), {}
+            self.holders("")
+            books = self.books or _books(self.case_id)
+            alone = lambda accounts: len(accounts) == 1 and not _holders(self.names[next(iter(accounts))] | self._held[next(iter(accounts))])
+            for number, accounts in [*books.items(), *((one, {one}) for held in books.values() for one in held), *self.printed.items()]:
+                if alone(accounts) and (key := re.sub(r"[\s-]", "", number)):
+                    numbers.setdefault(key, set()).update(accounts)
+            for card, accounts in self.printed.items():
+                for one in self.declared.get(card, ()) if alone(accounts) else ():
+                    for name in self.names[one]:
+                        self._called[next(iter(accounts))][name].add(None)
+            asked = sorted((number, *accounts) for number, accounts in numbers.items() if len(accounts) == 1)
+            written = " union all ".join(f"""select f.id,f.self_account,trim(f.{side}_name) as name,
+                    unnest([f.{side}_account,f.raw_{side}_account,e.endpoint_card,e.endpoint_account]) number from ledger_key_flows f
+                    left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='{side}'
+                    where f.case_id=? and trim(coalesce(f.{side}_name,''))<>''""" for side in ("payer", "payee"))
+            for row in db.q_raw(f"""with asked as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book), written as ({written})
+                    select a.book,w.name,list(distinct w.id) ids from written w join asked a on a.number={_KEY.format("w.number")}
+                    left join standing_ledger_identities i on i.case_id=? and i.member=w.self_account
+                    where coalesce(i.ledger,w.self_account,'')<>a.book group by a.book,w.name""",
+                                [*_columns(asked), self.case_id, self.case_id, self.case_id]) if asked else ():
+                self._called[row["book"]][row["name"]].update(row["ids"])
+        return _holders({name for name, ids in self._called[account].items() if ids - set(but)}) if account in self._called else set()
 
     def listings(self):
         """[(card, account)] of every card a book only lists (``listed``)."""
@@ -280,6 +309,17 @@ def _another_person(one, other):
     nothing of one in Han."""
     one, other = _unmarked(one), _unmarked(other)
     return bool(account_identity._HAN.search(one)) == bool(account_identity._HAN.search(other)) and evidence_resolution._two_people((one, other))
+
+
+def _apart(name, holders):
+    """Whether a name is certainly that of nobody among the holders, or plainly another person's than one of them."""
+    return bool(holders) and (_strange(name, holders) or any(_another_person(name, one) for one in holders))
+
+
+def _agrees(name, holders):
+    """Whether a name is one the holders bear, as far as it is written: one in Latin letters agrees with none in Han."""
+    han = lambda one: bool(account_identity._HAN.search(_unmarked(one)))
+    return not _apart(name, holders) and any(han(name) == han(one) for one in holders)
 
 
 class _Names:
@@ -777,7 +817,7 @@ class _Step:
         if row["other"] in self.links.own:
             return None
         if stated and account not in stated:
-            return True if self._printed_here(row["card"], other, stated) else None
+            return True if self._printed_here(row, other, stated) else None
         if shown and row["card"] not in shown:
             return None
         if shown:
@@ -785,18 +825,24 @@ class _Step:
         return all(holder in self.extents and self.extents[holder][0] <= row["clock"] <= self.extents[holder][1]
                    for holder in stated - {account, row["self_account"]})
 
-    def _printed_here(self, card, other, stated):
+    def _printed_here(self, row, other, stated):
         """Whether a card the account table gives to one other account is shown to be this book's all the same (v70), as _printed
         has it for rows of one bank number: a print of this very record bears it, this book alone prints it, no other lists it,
-        and the table's account has no book here. Where the table names its holder, the book must be known to be that person's: a holder nobody knows may be
-        another one, and then the card is told of two people."""
-        account = other["self_account"]
+        and the table's account has no book here. No name may speak against it: the table's holder of the card and the book's
+        holder are not two people, nor is either another than the row names. Where nobody knows the book's holder that is missing and
+        no contradiction (v73): the card then rests on the record itself, but a name the row writes must be the one the table gives,
+        and so must every name the rest of the case calls that holder by (_Links.called): then he is known after all."""
+        card, account = row["card"], other["self_account"]
         holders = _holders({name for one in stated for name in self.links.names[one]})
         ours = _holders(self.names[account] | self.links.holders(account))
+        written = row["payee_name" if _paying(row) else "payer_name"]
+        said = _holders({written})
+        called = set() if ours else said | self.links.called(account, {one for record in (row, other) for one in self.classes.of(record["id"])})
         return (card in self._prints[other["id"]] and len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
                 and self.links.listed.get(card, set()) <= {account}
-                and (not holders or bool(ours)) and not any(
-                    _strange(name, ours) or any(_another_person(name, one) for one in ours) for name in holders))
+                and not any(_apart(name, ours) or _apart(name, said) or _apart(name, holders - {name}) for name in holders)
+                and not any(_apart(name, called - {name}) or holders and not _agrees(name, holders) for name in called)
+                and bool(ours or said and holders or not counterparty.given(written, name=True)))
 
     @cached_property
     def _prints(self):
