@@ -49,6 +49,11 @@ _SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_acco
     """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
+# Direct the second page reader to the same Parquet projection where
+# the source-side memory estimate permits one combined effective scan.
+_SIDE_AND_CARDS = _SIDES_SQL.replace("select id,", "select id,self_source_card,payer_bank,payee_bank,", 1).replace(
+    "payee_name,own_transfer\n    from effective_flows",
+    "payee_name,own_transfer,self_source_card,payer_bank,payee_bank\n    from effective_flows")
 _WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
     self_name own_name,payer_account,payer_name,payee_account,payee_name,summary,channel,trade_no,trade_time from flows where case_id={case}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
@@ -67,6 +72,17 @@ _RECORDS_SQL = """select source_id,record_no,member_path sheet,source_row src_ro
     json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
     json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
     from import_records where case_id={case} and disposition<>'removed'"""
+# Extract each JSON layer once, including a missing field in its own slot.
+# The result retains the source's full time evidence, never a sampled row.
+_RECORD_CLOCKS = """select source_id,record_no,sheet,src_row,disposition,reason_code,
+        ledger[1] registered_time,precise time_evidence,limited time_evidence_limited,ledger[2] header_scope
+    from (select source_id,record_no,sheet,src_row,disposition,reason_code,
+             json_extract_string(notes[1],['$.row.trade_time','$.header_scope']) ledger,
+             notes[2] precise,notes[3] limited
+          from (select source_id,record_no,member_path sheet,source_row src_row,disposition,reason_code,
+                   json_extract_string(details_json,['$.source_ledger_evidence','$.source_time_evidence',
+                       '$.source_time_evidence_limited']) notes
+                from import_records where case_id={case} and disposition<>'removed'))"""
 _SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,s.parser_version,session.suffix is not null has_suffix,
     op.active is distinct from false standing
     from import_sources s left join import_materials mt using(case_id,source_id) left join import_source_operations op using(case_id,source_id)
@@ -389,6 +405,17 @@ def _clock_columns(entries, document, header, profile):
 def _registered_clock(locator, document, header, stamp, profile):
     """Check this support's own clock against its registered time. Never parse a loose cell as a date."""
     raw = locator["time_evidence"]
+    from .. import native
+    if native.core and type(raw) is str:
+        # Only a literal match to the complete, already parsed registered
+        # timestamp. The column, physical header and reading still need
+        # their own check. A midnight has its original uncertainty.
+        column = native.core.transaction_second(raw, str(stamp))
+        if column is not None:
+            matches = document["clocks"].get((header, str(column)), ())
+            if (len(matches) == 1 and matches[0]["field"] == "trade_time"
+                    and matches[0].get("time_format") in (None, "", "YYYY-MM-DD HH:MM:SS")):
+                return "date_or_midnight" if stamp.time() == dt.time.min else "second"
     if not table_time_formats.validate_source_time_evidence(raw):
         return
     proof = json.loads(raw)
@@ -455,15 +482,40 @@ def _source_record(row, documents):
         return  # An old or incomplete clock declaration proves no precision.
 
 
+def _combine(reader, case_id):
+    # A combined wide table must fit beside the endpoint maps even when
+    # the snapshot connection cannot spill. Larger/wider books retain the
+    # two independent ordered projections.
+    limit = db.memory_bytes(db._limit_text(reader))
+    if limit < 768 * 1024**2:
+        return False
+    count, extra = reader.execute("""select count(*),coalesce(sum(strlen(coalesce(payer_account,''))+
+        strlen(coalesce(payee_account,''))+strlen(coalesce(self_account,''))+strlen(coalesce(payer_bank,''))+
+        strlen(coalesce(payee_bank,''))+strlen(coalesce(payer_name,''))+strlen(coalesce(payee_name,''))),0)
+        from flows where case_id=?""", [case_id]).fetchone()
+    return count * 1024 + extra <= limit
+
+
 def _take(folder, case_id):
     """The parts of the case as files, in the caller's committed read: {name: how a statement reads it}."""
     # The reader of the open read, else the shared connection its lock is held for (db.read_snapshot).
     reader = getattr(db._read_state, "connection", None) or db.con()
-    parts = {}
-    for name, sql in _PARTS.items():
+    from .. import native
+    parts, queries = {}, _PARTS.copy()
+    if native.core:
+        queries["records"] = _RECORD_CLOCKS
+        if _combine(reader, case_id):
+            queries["sides"] = _SIDE_AND_CARDS
+            del queries["cards"]
+        for name in ("sides", "cards"):
+            if name in queries:
+                queries[name] = queries[name].replace("from effective_flows where", f"from {db.case_flows(case_id)} where")
+    for name, sql in queries.items():
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"
+    if "cards" not in parts:
+        parts["cards"] = parts["sides"]
     return parts
 
 
@@ -507,10 +559,15 @@ def _clocks(connection, documents, flows=None, stop=lambda: False):
     `stop` is asked between rows: interrupting the connection ends a statement, not the reading of the cells."""
     import pandas as pd
     chosen, params = ("where flow_no in (select unnest(?::bigint[]))", [flows]) if flows is not None else ("", [])
+    # Each clock is determined by its own registered primary key. A sort
+    # of the remaining original declarations for every page gains nothing:
+    # no query can observe a partial page or depend on its traversal order.
+    from .. import native
+    order = "" if native.core else "order by source_id,record_no"
     names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope"]
     while True:
         rows = [dict(zip(names, row)) for row in connection.execute(
-            f"select {','.join(names)} from record_clocks {chosen} order by source_id,record_no limit {_BATCH}", params).fetchall()]
+            f"select {','.join(names)} from record_clocks {chosen} {order} limit {_BATCH}", params).fetchall()]
         if not rows:
             return
         for row in rows:
@@ -661,8 +718,9 @@ _cache_lock = threading.Lock()
 def snapshot(case_id, *, store=None):
     """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
-    store = store or ("file" if _large(case_id) else "memory")
-    current = _now(case_id)
+    with analysis_snapshot.registration_read(case_id):
+        store = store or ("file" if _large(case_id) else "memory")
+        current = _now(case_id)
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)
@@ -671,7 +729,8 @@ def snapshot(case_id, *, store=None):
             return found
     fresh = build(case_id, store=store)
     try:
-        current = _now(case_id)
+        with analysis_snapshot.registration_read(case_id):
+            current = _now(case_id)
     except BaseException:
         fresh.close()  # Of a case deleted meanwhile nothing is kept.
         raise
@@ -693,7 +752,8 @@ def snapshot(case_id, *, store=None):
         if old is not None and old is not fresh:
             old.close()
     try:
-        analysis_snapshot.revision(case_id)
+        with analysis_snapshot.registration_read(case_id):
+            analysis_snapshot.revision(case_id)
     except BaseException:
         release(case_id)  # Deleted while it was being put there.
         raise
@@ -847,8 +907,16 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
         timer = threading.Thread(target=stop, daemon=True, name="case-query-limit")
         timer.start()
         try:
-            if "source_records" in sql.lower():
-                snap.clocks()  # Stopped, it goes on from there the next time.
+            if "source_records" in checked.tables and snap.unread:
+                # Look only at the validated tree. The original query and
+                # all the citation and total checks run unchanged. Unknown
+                # shapes still need the complete set, including unlinked rows.
+                from .. import native
+                needed = native.core.source_clocks(checked.tree) if native.core else None
+                if needed is None:
+                    snap.clocks()  # Stopped, it goes on from there the next time.
+                elif needed:
+                    snap.clocks(needed)
             yield checked
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None

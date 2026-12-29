@@ -23,6 +23,7 @@ several regions, and a count here covers one page.
 from collections import Counter, OrderedDict
 import csv
 from datetime import datetime
+from itertools import islice
 import json
 import re
 import threading
@@ -32,7 +33,7 @@ import unicodedata
 import zipfile
 import zlib
 
-from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
+from ... import account_keys, balance_chain, native, table_amount_sign, table_structure_reading as structure, \
     table_tiered_headers
 from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
@@ -220,9 +221,22 @@ def shows_column(finding, target, column):
                for member, row, col in finding.cited)
 
 
-def column_profile(region, column):
-    """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits."""
-    column = _column(region, column)
+def _batches(items):
+    while block := list(islice(items, 4096)):
+        yield block
+
+
+def _profile(region, column):
+    if native.core:
+        # NFKC is performed by this interpreter for every non-ASCII value.
+        # The dictionary always keys the original cell, not its digit form.
+        reader = native.core.ColumnCensus()
+        cells = ((row, text, None if text.isascii() else unicodedata.normalize("NFKC", text))
+                 for row, text in zip(region.rows, region.cells[column]) if text is not None)
+        for part in _batches(cells):
+            reader.extend(part)
+        counts, lengths, top = reader.report(_TOP_VALUES)
+        return (*counts, dict(lengths), top)
     seen, first, lengths = Counter(), {}, Counter()
     written = digit_only = card_like = card_valid = 0
     for row, text in zip(region.rows, region.cells[column]):
@@ -238,33 +252,53 @@ def column_profile(region, column):
             if 15 <= len(bare) <= 19:
                 card_like += 1
                 card_valid += _luhn(bare)
+    values = sorted(seen, key=lambda value: (-seen[value], first[value]))[:_TOP_VALUES]
+    return written, digit_only, card_like, card_valid, len(seen), lengths, [(v, seen[v], first[v]) for v in values]
+
+
+def column_profile(region, column):
+    """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits."""
+    column = _column(region, column)
+    written, digit_only, card_like, card_valid, distinct, lengths, top = _profile(region, column)
     total, numeric = len(region.rows), region.numeric.get(column, 0)
-    top = sorted(seen, key=lambda value: (-seen[value], first[value]))[:_TOP_VALUES]
     common = sorted(lengths, key=lambda length: (-lengths[length], length))[:3]
     other = digit_only - sum(lengths[length] for length in common)
     spread = "、".join(f"{length}位{lengths[length]}" for length in common) + (f"、其它{other}" if other else "")
     head = (f"{_name(region, column)}共{total}行：非空{written}"
             + (f"（数值格{numeric}）" if numeric else "") + f"，纯数字{digit_only}"
-            + (f"（{spread}）" if digit_only else "") + f"，不同值{len(seen)}"
+            + (f"（{spread}）" if digit_only else "") + f"，不同值{distinct}"
             + (f"，15至19位校验位合格{card_valid}/{card_like}" if card_like else ""))
-    parts = [("；高频值 " if index == 0 else "、") + f"{_show(value)}×{seen[value]}" for index, value in enumerate(top)]
+    parts = [("；高频值 " if index == 0 else "、") + f"{_show(value)}×{frequency}" for index, (value, frequency, _) in enumerate(top)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}个高频值未列）" if dropped else ""),
                             SHORT)
     numbers = {"rows": total, "nonempty": written, "numeric_cells": numeric, "digits_only": digit_only,
-               "distinct": len(seen), "card_length": card_like, "card_check_ok": card_valid,
-               "top_counts": ",".join(str(seen[value]) for value in top[:shown])}
+               "distinct": distinct, "card_length": card_like, "card_check_ok": card_valid,
+               "top_counts": ",".join(str(frequency) for _, frequency, _ in top[:shown])}
     numbers.update({f"length_{length}": lengths[length] for length in common})
     cited = ((region.member_path, region.header_row, column),) + tuple(
-        (region.member_path, first[value], column) for value in top[:shown])
-    result = _ColumnValues if any(len(value) <= _VALUE_CHARS for value in top[:shown]) else Finding
+        (region.member_path, first, column) for _, _, first in top[:shown])
+    result = _ColumnValues if any(len(value) <= _VALUE_CHARS for value, _, _ in top[:shown]) else Finding
     return result(text, numbers, cited, cut)
 
 
-def compare_columns(region, left, right):
-    """Row by row, how two columns of the region agree."""
-    left, right = _column(region, left), _column(region, right)
-    if left == right:
-        raise ArgumentError("column 与 other 须是两个不同的列号。")
+def _comparison(region, left, right):
+    if native.core:
+        totals = [0] * 6
+        first = None
+
+        def normalized(value):
+            if _blank(value):
+                return None
+            return unicodedata.normalize("NFKC", str(value))
+
+        pairs = ((row, normalized(a), normalized(b), (a or "").strip() == (b or "").strip())
+                 for row, a, b in zip(region.rows, region.cells[left], region.cells[right]))
+        for page in _batches(pairs):
+            counts, difference = native.core.compare_columns(page)
+            totals = [x + y for x, y in zip(totals, counts)]
+            if first is None:
+                first = difference
+        return (*totals, first)
     same = loose = differ = only_left = only_right = empty = 0
     first_differ = None
     for row, a, b in zip(region.rows, region.cells[left], region.cells[right]):
@@ -280,6 +314,15 @@ def compare_columns(region, left, right):
         else:
             differ += 1
             first_differ = row if first_differ is None else first_differ
+    return same, loose, differ, only_left, only_right, empty, first_differ
+
+
+def compare_columns(region, left, right):
+    """Row by row, how two columns of the region agree."""
+    left, right = _column(region, left), _column(region, right)
+    if left == right:
+        raise ArgumentError("column 与 other 须是两个不同的列号。")
+    same, loose, differ, only_left, only_right, empty, first_differ = _comparison(region, left, right)
     text = (f"{_name(region, left)}对{_name(region, right)}共{len(region.rows)}行：相同{same}"
             + (f"（其中仅写法不同{loose}，如空格、全半角、分隔符）" if loose else "")
             + f"，不同{differ}，仅列{left}有值{only_left}，仅列{right}有值{only_right}，都空{empty}"

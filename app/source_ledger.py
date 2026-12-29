@@ -332,7 +332,17 @@ def _source_record_pages(connection, case_id, source_id=None):
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         sources = connection.execute("select case_id,source_id from import_sources" + scope +
                                      " order by case_id,source_id", parameters).fetchall()
+    from . import journal_index
     for source_case, source_id in sources:
+        # Keyset paging performs a fresh ordered scan of the remaining
+        # journal on every iteration. Sort the narrow PK just once when
+        # there are many pages. Payload and link pages keep the same bounds.
+        count = connection.execute("select count(*) from import_records where case_id=? and source_id=?",
+                                   [source_case, source_id]).fetchone()[0]
+        if count >= journal_index._MIN_RECORDS:
+            for first, last, size in journal_index.ranges(connection, source_case, source_id):
+                yield source_case, source_id, journal_index.numbers(connection, source_case, source_id, first, last, size)
+            continue
         lower = None
         while True:
             record_nos = [row[0] for row in connection.execute("""select record_no from import_records
@@ -428,7 +438,16 @@ def refresh_index(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from source_ledger_index" + scope, parameters)
-    for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
+    from . import journal_index
+    if not journal_index.refresh(connection, case_id, source_id):
+        _ledger_pages(connection, _source_record_pages(connection, case_id, source_id))
+        refresh_cards(connection, case_id, source_id)
+    if whole:
+        _mark_index(connection, case_id)
+
+
+def _ledger_pages(connection, pages):
+    for source_case, record_source, record_nos in pages:
         connection.execute("""insert into source_ledger_index(case_id,flow_id,counter_account,counter_name,counter_bank)
             with _index_inputs as materialized (
                 select r.case_id,r.source_id,r.record_no,
@@ -451,9 +470,6 @@ def refresh_index(connection, case_id=None, source_id=None):
                 counter_bank=greatest(source_ledger_index.counter_bank,excluded.counter_bank)""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
-    refresh_cards(connection, case_id, source_id)
-    if whole:
-        _mark_index(connection, case_id)
 
 
 def refresh_cards(connection, case_id=None, source_id=None):
@@ -461,7 +477,11 @@ def refresh_cards(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
-    for source_case, record_source, record_nos in _source_record_pages(connection, case_id, source_id):
+    _card_pages(connection, _source_record_pages(connection, case_id, source_id))
+
+
+def _card_pages(connection, pages):
+    for source_case, record_source, record_nos in pages:
         connection.execute("""insert into flow_source_cards(case_id,flow_id,role,own_account,own_card)
             with _card_inputs as materialized (
                 select r.case_id,r.source_id,r.record_no,
@@ -485,6 +505,66 @@ def refresh_cards(connection, case_id=None, source_id=None):
             on conflict(case_id,flow_id,role,own_account,own_card) do nothing""",
             [source_case, record_source, record_nos[0], record_nos[-1], record_nos,
              source_case, record_source, record_nos[0], record_nos[-1]])
+
+
+def withdrawing(connection, case_id, batch_id):
+    """The closed set of records a withdrawal can affect, or None for full replay.
+
+    Include re-attributed flows, every link of a retiring registration and
+    all other IDs on a journal row that may change disposition. Test the
+    complete index mark *before* the caller changes a link or its activity.
+    The small-delta budget bounds memory only; overflow selects full replay.
+    """
+    if _program() is None:
+        return None
+    affected = connection.execute("""
+        with touched as materialized (
+            select id from flows where case_id=? and batch_id=?
+            union select f.flow_id from flow_sources f join import_source_operations o using(case_id,source_id)
+                  where o.case_id=? and o.batch_id=?
+        ), places as (
+            select source_id,source_row from flow_sources where case_id=? and flow_id in (select id from touched)
+        )
+        select id from touched union select f.flow_id from flow_sources f join places p using(source_id,source_row)
+            where f.case_id=? limit 4097""", [case_id, batch_id, case_id, batch_id, case_id, case_id]).fetchall()
+    if len(affected) > 4096 or not _is_marked(
+            _index_marks(connection, case_id).get(case_id), _index_facts(connection, case_id).get(case_id, ("", ""))):
+        return None
+    return [row[0] for row in affected]
+
+
+def refresh_withdrawn(connection, case_id, affected):
+    """Rebuild both projections from *all* surviving supports of touched IDs."""
+    if affected is None:
+        refresh_index(connection, case_id)
+        return
+    if affected:
+        for table in ("source_ledger_index", "flow_source_cards"):
+            connection.execute(f"delete from {table} where case_id=? and flow_id in (select unnest(?::bigint[]))",
+                               [case_id, affected])
+        # A flow can have many source rows; keep the same page bound as
+        # complete replay and never carry their JSON through an all-case join.
+        def pages():
+            lower = None
+            while True:
+                part = connection.execute("""select distinct source_id,source_row from flow_sources
+                    where case_id=? and flow_id in (select unnest(?::bigint[]))
+                      and (?::varchar is null or (source_id,source_row)>(?::varchar,?::bigint))
+                    order by source_id,source_row limit 4096""",
+                    [case_id, affected, lower[0] if lower else None, *(lower or (None, None))]).fetchall()
+                if not part:
+                    return
+                lower = part[-1]
+                by_source = defaultdict(list)
+                for source, number in part:
+                    by_source[source].append(number)
+                for source, numbers in by_source.items():
+                    yield case_id, source, numbers
+                if len(part) < 4096:
+                    return
+        _ledger_pages(connection, pages())
+        _card_pages(connection, pages())
+    _mark_index(connection, case_id)
 
 
 def install_visible_view(connection, projection_sql):
@@ -829,7 +909,54 @@ def _scope(record):
     return (record["source_id"], record["member_path"], e["header_scope"], e["source_currency"], row["self_account"], e["own_card"])
 
 
-def _balance_change(target, group, *, unlocated=False):
+class PostingOrder:
+    """One set of immutable, complete books for one projection.
+
+    Do not share an index across user decisions, imports or even successive
+    projections of the same transaction. A changed header scope, reversal
+    or newly active witness changes which preceding balance is unique.
+    """
+    def __init__(self):
+        self.books = {}
+
+    @staticmethod
+    def _instant(row):
+        stamp = datetime.fromisoformat(row["trade_time_utc"] or row["trade_time"])
+        return ((stamp.toordinal() * 86400 + stamp.hour * 3600 + stamp.minute * 60 + stamp.second)
+                * 1_000_000 + stamp.microsecond)
+
+    def _index(self, group):
+        from . import native
+        first = {}
+        times, bases = [], set()
+        for i, item in enumerate(group):
+            row = item["evidence"]["row"]
+            if item["evidence"]["kind"] == "context" or not row["trade_time"]:
+                return "unlocated_source_record", None, None
+            bases.add(bool(row["trade_time_utc"]))
+            times.append(self._instant(row))
+            first.setdefault(item["source_row"], i)
+        if len(bases) != 1:
+            return "time_basis_incomparable", None, None
+        return None, native.core.PostingOrder(times), first
+
+    def previous(self, target, group):
+        key = _scope(target)
+        if key not in self.books:
+            self.books[key] = self._index(group)
+        reason, order, _ = self.books[key]
+        if reason:
+            return None, reason
+        index = order.previous(self._instant(target["evidence"]["row"]))
+        if index < 0:
+            return None, "no_preceding_source_balance" if index == -1 else "posting_order_unknown"
+        return group[index], None
+
+    def witness(self, target, group, previous):
+        return group[self.books[_scope(target)][2][previous]]
+
+
+def _balance_change(target, group, *, unlocated=False, order=None):
     e = target["evidence"]
     row = e["row"]
     result = {"status": "unknown", "difference": None, "before": None, "after": row["balance"],
@@ -846,28 +973,35 @@ def _balance_change(target, group, *, unlocated=False):
             delta = money_decimal(row["balance"]) - money_decimal(e["balance_before"])
         return {**result, "status": "observed", "difference": format(delta, ".2f"),
                 "before": e["balance_before"], "basis": "same_entry_source_balances"}
-    if unlocated or any(item["evidence"]["kind"] == "context" for item in group):
-        return {**result, "reason": "unlocated_source_record"}
-    if not row["trade_time"] or any(not item["evidence"]["row"]["trade_time"] for item in group):
-        return {**result, "reason": "unlocated_source_record"}
-    bases = {bool(item["evidence"]["row"]["trade_time_utc"]) for item in group}
-    if len(bases) != 1:
-        return {**result, "reason": "time_basis_incomparable"}
-    def clock(item):
-        source = item["evidence"]["row"]
-        return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
-    stamp = clock(target)
-    peers = [item for item in group if clock(item) == stamp]
-    if len(peers) != 1:
-        return {**result, "reason": "posting_order_unknown"}
-    earlier = [item for item in group if clock(item) < stamp]
-    if not earlier:
-        return {**result, "reason": "no_preceding_source_balance"}
-    latest = max(map(clock, earlier))
-    previous = [item for item in earlier if clock(item) == latest]
-    if len(previous) != 1:
-        return {**result, "reason": "posting_order_unknown"}
-    previous = previous[0]
+    if order is not None:
+        if unlocated or not row["trade_time"]:
+            return {**result, "reason": "unlocated_source_record"}
+        previous, reason = order.previous(target, group)
+        if reason:
+            return {**result, "reason": reason}
+    else:
+        if unlocated or any(item["evidence"]["kind"] == "context" for item in group):
+            return {**result, "reason": "unlocated_source_record"}
+        if not row["trade_time"] or any(not item["evidence"]["row"]["trade_time"] for item in group):
+            return {**result, "reason": "unlocated_source_record"}
+        bases = {bool(item["evidence"]["row"]["trade_time_utc"]) for item in group}
+        if len(bases) != 1:
+            return {**result, "reason": "time_basis_incomparable"}
+        def clock(item):
+            source = item["evidence"]["row"]
+            return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
+        stamp = clock(target)
+        peers = [item for item in group if clock(item) == stamp]
+        if len(peers) != 1:
+            return {**result, "reason": "posting_order_unknown"}
+        earlier = [item for item in group if clock(item) < stamp]
+        if not earlier:
+            return {**result, "reason": "no_preceding_source_balance"}
+        latest = max(map(clock, earlier))
+        previous = [item for item in earlier if clock(item) == latest]
+        if len(previous) != 1:
+            return {**result, "reason": "posting_order_unknown"}
+        previous = previous[0]
     before = previous["evidence"]["row"]["balance"]
     if before is None:
         return {**result, "reason": "preceding_balance_missing"}
@@ -1012,8 +1146,11 @@ def nonpositive_count(case_id):
 
 def excluded_count(case_id):
     """How many financial rows of the case the effective view leaves out."""
+    # The effective projection only renames columns by unique left
+    # lookups. Its membership is exactly the original financial view's.
+    # Counting the latter avoids building every bank and alias lookup.
     return db.q_raw(f"""select (select count(*) from flows where case_id=?)
-        -(select count(*) from effective_flows where case_id=?)-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
+        -(select count(*) from case_source_effective_flows(?))-({_NONPOSITIVE}) n""", [case_id] * 3)[0]["n"]
 
 
 def label(info):

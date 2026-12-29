@@ -1876,6 +1876,18 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-original dt { color: var(--muted); }
 .context-compare { display: flex; flex-wrap: wrap; gap: 8px; padding-block-start: 10px; }
 .context-compare :is(h4, p) { flex-basis: 100%; margin: 0; }
+.wallet-pending { display: inline-block; margin-inline-start: 5px; font-size: 11px; font-weight: 600; color: var(--money, var(--text-primary)); }
+.wallet-pending::before { content: ""; display: inline-block; inline-size: 6px; block-size: 6px; margin-inline-end: 3px; background: #e7ac32; border-radius: 50%; vertical-align: 2px; }
+.wallet-evidence { margin-block: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); align-items: center; }
+.wallet-evidence h4 { font-weight: 600; }
+.context-compare.wallet-evidence p { flex-basis: auto; margin-inline-end: 16px; }
+.context-compare.wallet-evidence p:first-of-type { flex-basis: 100%; }
+.wallet-return { margin-block: 6px; }
+.wallet-evidence :is(p,.wallet-bank) { overflow-wrap: anywhere; min-inline-size: 0; }
+.wallet-matches { display: grid; justify-items: start; gap: 8px; flex-basis: 100%; min-inline-size: 0; }
+.wallet-matches:empty { display: none; }
+.wallet-matches nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.wallet-matches .wallet-bank { white-space: normal; text-align: start; block-size: auto; padding-block: 6px; }
 #ctxTable .context-empty { padding: 22px 16px; color: var(--muted); font-size: 13px; }
 .context-empty .btn { margin: 10px 0 0 8px; }
 .context-footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 11px 20px; border-block-start: 1px solid var(--border); }

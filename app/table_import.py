@@ -38,7 +38,7 @@ from .table_mapping import (
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import table_structure_reading
+from . import table_structure_reading, wallet_statement
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -480,7 +480,7 @@ FINANCIAL_VALIDATION_ISSUES = frozenset((
     "amount_precision", "amount_overflow", "conflicting_amount", "unknown_unit", "conflicting_unit",
     "invalid_direction", "conflicting_direction", "conflicting_income_expense", "invalid_balance",
     "currency_unit_conflict", "invalid_currency", "unknown_status", "formula_value",
-    "balance_amount_conflict", "balance_direction_conflict", "invalid_cell_type",
+    "balance_amount_conflict", "balance_direction_conflict", "invalid_cell_type", "wallet_components_pending",
 ))
 ROW_KIND = "table_record"
 TRANSACTION_REFERENCE_POLICY = "transaction-reference-v1"
@@ -584,6 +584,7 @@ REASONS = {
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
+    "wallet_components_pending": "账单另列服务费或退款汇总，需核对实际扣款与退款明细，未计入资金统计",
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
     "unsafe_account_number": "Excel数值账号可能已损失精度，未计入资金统计",
@@ -2394,6 +2395,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading:
+        if table_structure_reading.payment_statements() and 7 <= len(headers) <= 48 and (
+                wallet := wallet_statement.detect(words := tuple(_text(header) for header in headers))):
+            return wallet.candidates(found, words)
         family = _identity_family(headers, profile) or _query_feedback_header(headers)
         alone = (not family and region_rows is not None and table_structure_reading.party_accounts()
                  and _query_owner_alone(headers, found, region_rows))
@@ -2885,6 +2889,8 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
                        | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
                        | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())) if type(profile) is str else ()
+    if table_structure_reading.payment_statements() and profile in READING_PROFILES:
+        time_names += ("交易创建时间", "交易发生日期")
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
         # Keep historical profiles and unproved/custom types on the old path.
@@ -4028,7 +4034,7 @@ def _dated_money_rows(rows, header_no, profile):
 def _own_account_named(sheet_name, rows, header_no, candidates, profile, headers):
     """(own account, pending note) a sheet or file name states (F25), as _own_account_above.
 
-    A payment platform's bill never takes it (F52 reads those templates).
+    A payment bill cannot inherit a bank account from the filename.
     """
     if (candidates.get("self_account") or candidates.get("self_card")
             or _shape({**candidates, "self_account": [{}]}, profile) != "B"
@@ -4718,7 +4724,13 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                 continue
             absent_seen = True
         try:
-            feedback_import._validate_csv_quotes(text, delimiter)
+            try:
+                feedback_import._validate_csv_quotes(text, delimiter)
+            except feedback_import.FeedbackImportError:
+                if not (delimiter == "," and profile in READING_PROFILES
+                        and table_structure_reading.payment_statements()
+                        and wallet_statement.quoted_name_export(text, feedback_import._validate_csv_quotes)):
+                    raise
             rows = _collect_rows(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
         except (csv.Error, feedback_import.FeedbackImportError):
             continue
@@ -8547,9 +8559,18 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if (mode == "B" and amount == 0 and not direction and not raw_direction
                 and any(item.get("allow_unoriented") for item in candidates.get("direction", []))):
             issues.append("missing_direction")
+        journal_direction = explicit_direction
+        wallet = wallet_statement.from_columns(candidates)
+        if (wallet and wallet.kind == wallet_statement.ALI_BOOK and not issues and not raw_direction
+                and direction in ("in", "out") and direction == split_direction):
+            # Income (+) and expense (-) are separate, direction-bearing
+            # columns. Preserve their signed source value in the wallet
+            # reading and their validated posting in the ledger journal.
+            raw_direction = "收入" if direction == "in" else "支出"
+            journal_direction = direction
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
-            direction=explicit_direction, raw_direction=raw_direction,
+            direction=journal_direction, raw_direction=raw_direction,
             card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
@@ -9309,6 +9330,16 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
     candidates = _candidates(headers, profile, region_rows=region_rows)
+    if wallet_statement.from_columns(candidates):
+        labels = _columns(headers, profile)
+        current = {field: labels[items[0]["index"]] for field, items in candidates.items() if len(items) == 1}
+        # These exports have separate order, merchant and funding references.
+        # No proposed or edited map can make one of them an account.
+        conflict = (mode not in (None, "", "B") or any(
+            current.get(field) != column for field, column in (mapping or {}).items() if column))
+        if strict and conflict:
+            raise TableImportError("支付账单的账号、金额、方向和订单列须与原表一致")
+        return candidates, labels, "B", current, "region_mapping_conflict" if conflict else None, None
     paired, original_amounts = direction_alternative_columns(headers, profile, candidates) if direction_alternatives else ((), ())
     if paired:
         for field in ("income_amt", "expense_amt"):
@@ -10392,7 +10423,7 @@ def _region_evidence(headers, candidates, labels, path, header_row):
     if _ranked(candidates) and identity_complement.version() >= 2:
         accounts, cards = _identity_columns(candidates, "self_account")
         candidates = {**candidates, "self_account": accounts, "self_card": cards}
-    return [{"field": "voucher_reference" if item.get("reference_role") == "independent_voucher_reference" else item.get("source_text_role", field),
+    evidence = [{"field": "voucher_reference" if item.get("reference_role") == "independent_voucher_reference" else item.get("source_text_role", field),
              "column": labels[item["index"]], "column_index": item["index"] + 1,
              "unit": item["unit"], "unit_factor": str(item["factor"]) if item["factor"] is not None else "",
              "candidate_count": (sum(other.get("reference_role") == item["reference_role"] for other in items) if "reference_role" in item else
@@ -10405,6 +10436,13 @@ def _region_evidence(headers, candidates, labels, path, header_row):
              **({"parent_row": item["region_parent_row"], "source_role": item["region_source_role"]}
                 if "region_parent_row" in item else {})}
             for field, items in candidates.items() for item in items]
+    if wallet := wallet_statement.from_columns(candidates):
+        filled = {item["column_index"] for item in evidence}
+        evidence.extend({"member_path": path, "header_row": header_row, "column": labels[pos],
+                         "column_index": pos + 1, "field": field, "unit": "", "unit_factor": "",
+                         "candidate_count": 1, "basis": wallet_statement.VERSION}
+                        for field, pos in wallet.supplemental_columns() if pos + 1 not in filled)
+    return evidence
 
 
 def _row_field_evidence(headers, row, candidates, disposition, direction_excerpts=(), *,
@@ -12402,8 +12440,12 @@ def _with_identity_cells(row, candidates, outcome):
             or disposition in {"non_transaction", "non_monetary"}):
         return outcome
     sides = {}
+    wallet = wallet_statement.from_columns(candidates)
     for side in ("self", "counter"):
-        accounts, cards = _identity_columns(candidates, side + "_account")
+        if wallet:
+            accounts, cards = wallet.original_account(side, candidates), []
+        else:
+            accounts, cards = _identity_columns(candidates, side + "_account")
         joined = [item for item in (*accounts, *cards) if item.get("own_mixed") or item.get("mixed_identifier")]
         accounts = [item for item in accounts if item not in joined]
         cards = [item for item in cards if item not in joined]
@@ -13081,6 +13123,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
         unit_words, merged_units, merged_own = {}, {}, {}
+        wallet = wallet_statement.from_columns(candidates)
+        wallet_owner = (wallet_statement.owner(wallet, raw_rows[:header_no], sheet["sha256"], sheet["path"], _text)
+                        if wallet else None)
         if header_no is not None:
             candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers, raw_rows, profile, unit_words)
             merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, header_no + 1, candidates, suffix)
@@ -13090,7 +13135,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         own_account, own_pending = None, None
         identity_fallback, fallback_segments = None, {}
         # A summary sheet never inherits an own account (B3).
-        inherits = structure and not table_structure_reading.summary_sheet(sheet["name"])
+        inherits = structure and not wallet and not table_structure_reading.summary_sheet(sheet["name"])
         # F89: the own account from a row on, and the lines since the last entry.
         own_segments, lines_since = {}, []
 
@@ -13347,6 +13392,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             elif tier_boundary is not None:
                 document["tier_parent_rows"].append(index)
                 pending_leaf = index + 1
+                wallet = wallet_owner = None
                 headers = raw_rows[index]
                 candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy = _region(
                     headers, mode, mapping, strict=False, reference_policy=reference_policy,
@@ -13467,6 +13513,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
+                wallet = wallet_statement.from_columns(candidates)
+                wallet_owner = (wallet_statement.owner(wallet, (), sheet["sha256"], sheet["path"], _text)
+                                if wallet else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
                     merged_units = _merged_units(raw, sheets.index(sheet) + 1, raw_rows, index, candidates, suffix)
@@ -13638,6 +13687,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                              for column in _reversal_mark_columns(headers) if column < len(row))}
                                 if sign_reading else None)
 
+                wallet_issue = None
+                if wallet:
+                    row_money_candidates, payment, wallet_issue = wallet_statement.prepare(
+                        wallet, row, row_money_candidates, wallet_owner, _text)
+                    structure_notes["wallet"] = payment
+
                 def read_row(reading, chain_direction=None):
                     for column, word in merged_units.get(index, {}).items():
                         reading = _with_cell(reading, column, word)
@@ -13666,6 +13721,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if wallet_issue:
+                    failed = wallet_issue == "failed_transaction"
+                    result, disposition, reason = None, ("non_transaction" if failed else
+                        "non_monetary" if wallet_issue == "zero_amount" else "unresolved"), wallet_issue
+                    parsed_details = {"financial_effect": "not_a_flow" if failed else "undetermined",
+                                      **({"reported_status": "explicit_failure"} if failed else
+                                         {"validation_issues": reason})}
+                    adopted = None
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -13981,6 +14044,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               table_structure_reading.ROW_GROUP_REASON}:
                 details.update(source_contract.details())
             if structure_notes:
+                if payment := structure_notes.get("wallet"):
+                    payment["binding"] = wallet_statement.binding(payment, sheet["sha256"], index,
+                        details.get("flow_sha256"), details.get("source_ledger_evidence"), details.get("contract_sha256"))
                 details[table_structure_reading.DETAIL_FIELD] = table_structure_reading.detail(structure_notes)
                 structure_used.update(structure_notes)
             details.setdefault("reason", REASONS[reason])

@@ -32,7 +32,7 @@ class _Task:
         self.ticket = None
         self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
-        with db.read_lock():
+        with analysis_snapshot.registration_read(cid):
             if (not self.same_case()
                     or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
                 raise HTTPException(409)
@@ -62,8 +62,10 @@ class _Task:
         if not self.active():
             raise HTTPException(409)
         for source in self.sources:
-            imports._source(imports._source_session(self.case_id, source))
-        with db.read_lock():
+            with analysis_snapshot.registration_read(self.case_id):
+                session = imports._source_session(self.case_id, source)
+            imports._source(session)
+        with analysis_snapshot.registration_read(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
                     "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):

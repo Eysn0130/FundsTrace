@@ -1,5 +1,6 @@
 """Case-bound review of postings, candidate provenance and manual selection."""
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import time, timedelta
 from decimal import Decimal
@@ -223,9 +224,16 @@ def _recorded_counter_columns(case_id, locators):
             entry["counter_column"] = evidence.get(key)
 
 
-def _review_book_direction(row, identity, locator, marker, excerpts):
+def _review_book_direction(row, identity, locator, marker, excerpts, *, wallet=False):
     own = row.get("self_account")
-    direction = trace_group_evidence._direction(row, own) if own else None
+    observed = None
+    if wallet and locator.get("ledger_evidence"):
+        # A named merchant may have no account number. Direction still
+        # belongs to this particular payment posting, not to a bank lead.
+        stored = source_ledger.validate(locator["ledger_evidence"])
+        if stored["kind"] == "financial" and not stored["issues"]:
+            observed = stored["direction"]
+    direction = trace_group_evidence._direction(row, own, proved_direction=observed) if own else None
     if direction is None:
         return None, None
     own_side = "payer" if direction == "out" else "payee"
@@ -241,7 +249,7 @@ def _review_book_direction(row, identity, locator, marker, excerpts):
         return None, None
     source = {field: bank_posting_pairs._identifier(row.get("raw_" + field))
               for field in ("self_account", "payer_account", "payee_account")}
-    if (trace_group_evidence._direction(source, source["self_account"]) != direction
+    if (trace_group_evidence._direction(source, source["self_account"], proved_direction=observed) != direction
             or any(value != proved.get(field) for field, value in source.items())):
         return None, None
     markers = {cell["raw"] for cell in excerpts if cell.get("field") == "direction" and cell.get("raw")}
@@ -421,7 +429,7 @@ def _pair_review(case_id, anchor, *, product, limit, source_cache):
             "more": official["more"] or len(possible) > limit}
 
 
-def _outline(row, locator):
+def _outline(row, locator, *, wallet=None):
     own = row.get("self_account")
     owner = "payer" if own and own == row.get("payer_account") else "payee" if own and own == row.get("payee_account") else None
     counter = {"payer": "payee", "payee": "payer"}.get(owner)
@@ -439,6 +447,10 @@ def _outline(row, locator):
     if not counter_fields and counter and label.endswith(("账号", "帐号", "账卡号", "帐卡号")):
         counter_fields = {"account": row.get("raw_" + counter + "_account"),
                           "identifier_type": "account_or_card" if label.endswith("卡号") else "account"}
+    if wallet and counter and not counter_fields:
+        number = row.get("raw_" + counter + "_account") or ""
+        if number.startswith(wallet + "·"):
+            counter_fields = {"account": number, "identifier_type": "account"}
     card = own_fields.get("card") or row.get("self_source_card") or ledger.get("own_card")
     account = own_fields.get("account") if own_fields else row.get("raw_self_account")
     if locator.get("account_column") in {"交易卡号", "本方卡号"}:
@@ -448,7 +460,7 @@ def _outline(row, locator):
     excerpts = json.loads(locator.get("field_evidence") or "[]")
     remarks = {cell["raw"] for cell in excerpts if cell.get("role") == "remark" and cell.get("raw")}
     direction = locator.get("direction") or ledger.get("source_direction")
-    book_direction, basis = _review_book_direction(row, identity, locator, direction, excerpts)
+    book_direction, basis = _review_book_direction(row, identity, locator, direction, excerpts, wallet=bool(wallet))
     precision, source_date = _review_time_precision(row, locator)
     return {
         "card": card,
@@ -495,10 +507,15 @@ def _decorate_rows(case_id, rows, roles):
                 row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
                 row["same_side_kept_id"] = str(fold["kept_id"])
     _recorded_counter_columns(case_id, locators)
+    from . import wallet_links
+    accounts = wallet_links.review_accounts(case_id, rows.values())
     for row in rows.values():
         row["review_roles"] = roles.get(row["id"], [])
         locator = locators.get(row["id"])
-        row["review_fields"] = _outline(row, locator or {})
+        wallet = accounts.get(int(row["id"]))
+        row["review_fields"] = _outline(row, locator or {}, wallet=wallet)
+        if wallet:
+            row["review_fields"]["wallet_platform"] = wallet
         row["review_original"] = (None if locator is None else
             {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")})
 
@@ -1669,23 +1686,37 @@ def _finish_original(case_id, canvas_id, anchor_id, flow_id, token, pair, cells,
     return message
 
 
-def _original_layout(case_id, locator):
+def _source_layouts(case_id, source_id):
+    """One registered receipt per verified upload. Member-local column
+    assignments stay separate even when heading text is identical."""
     receipt = db.q_raw("select result_json,request_json from import_sessions where case_id=? and import_id=?",
-                       [case_id, locator["source_id"]])
+                       [case_id, source_id])
     summary = _review_table_summary(receipt[0]) if receipt else {}
+    documents, columns = {}, defaultdict(list)
+    for item in summary.get("documents") or ():
+        documents.setdefault(item["member_path"], item)
+    for item in summary.get("mapping_evidence") or ():
+        columns[item.get("member_path")].append(item)
+    return documents, columns
+
+
+def _original_layout(case_id, locator, *, layouts=None):
+    documents, columns = layouts if layouts is not None else _source_layouts(case_id, locator["source_id"])
     member = locator["member_path"]
-    document = next((item for item in (summary.get("documents") or []) if item["member_path"] == member), {})
+    document = documents.get(member, {})
     if not document and locator["parser_version"] in feedback_import.SUPPORTED_PROFILES:
         document = {"header_row": 1}
-    evidence = [item for item in (summary.get("mapping_evidence") or []) if item.get("member_path") == member]
-    return document, evidence
+    return document, columns.get(member, [])
 
 
-def _original_cells(stream, locator, document, evidence, positions, *, for_layout=False, physical_presence=False):
+def _original_cells(stream, locator, document, evidence, positions, *, for_layout=False, physical_presence=False,
+                    borrowed=False):
     source_roles = [entry for entry in evidence
                     if not (entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "manual_override")]
     try:
-        with stream:
+        with nullcontext(stream) if borrowed else stream:
+            if borrowed:
+                stream.seek(0)
             return import_originals.read_cells(stream, locator["suffix"], locator, document, source_roles,
                                                positions, locator["parser_version"], for_layout=for_layout,
                                                physical_presence=physical_presence)
@@ -1789,6 +1820,22 @@ def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
     """The record's original row, with the verification written back to it (F32)."""
     result = _original(case_id, canvas_id, anchor_id, flow_id, token, product=product)
     with db._lock:
+        from . import wallet_links
+        review = _require(token, case_id, canvas_id, anchor_id=anchor_id)
+        if flow_id not in review.flow_ids:
+            raise HTTPException(404, "核对窗口内不存在该流水")
+        rows = db.q_raw("select id,self_account,trade_no from flows where case_id=? and id=?", [case_id, flow_id])
+        if not rows:
+            raise HTTPException(404, "核对窗口内不存在该流水")
+        row = rows[0]
+        wallet_links.decorate(case_id, [row])
+        if payment := row.get("payment"):
+            # A review grants access to its own records only. A bank lead
+            # outside the window is shown on the case page, not opened here.
+            if not payment.get("conflict"):
+                payment["bank_candidates"] = [item for item in payment["bank_candidates"]
+                                               if int(item["id"]) in review.flow_ids]
+            result["payment"] = payment
         result["verification"] = stored_verification(case_id, flow_id)
     return result
 
@@ -2163,7 +2210,7 @@ def auto_verify(case_id, flow_ids, anchors=None):
     if not ids:
         return {}
     rows = {row["id"]: row for row in db.q(
-        "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))",
+        "select * from effective_visible_flows_among(?,?)",
         [case_id, sorted({*ids, *map(int, anchors.values())})])}
     # A step is read from the own ledger's record of its anchor, which writes the account as the destination does.
     read_from = {key: int(anchor) for key, anchor in anchors.items()}

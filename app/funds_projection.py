@@ -79,7 +79,7 @@ def undecided_by_currency(case_id, two_sided, same_side):
         if not keys:
             continue
         for row in db.q_raw(f"""select coalesce(f.currency,'') currency,count(distinct m.group_key) n
-                from {table} m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+                from {table} m join {db.case_source_flows(case_id)} f on f.case_id=m.case_id and f.id=m.flow_id
                 where m.case_id=? and m.group_key in (select unnest(?::varchar[])) group by 1""", [case_id, keys]):
             counts[row["currency"]] = counts.get(row["currency"], 0) + row["n"]
     return counts
@@ -101,12 +101,17 @@ def undecided_among(case_id, selections):
     if not wanted:
         return [0] * len(selections)
     groups = {}
-    for row in db.q_raw("""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+    # Resolve names only for members of an open group in this selection.
+    # The per-selection competition below still sees every selected row
+    # of the group, including both ledger observations of a folded fact.
+    for row in db.q_raw("""with included as materialized (
+            select m.group_key,m.side,m.flow_id
             from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
-            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[]))
-            order by m.group_key,m.flow_id""", [case_id, wanted]):
+            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[])))
+        select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+               f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from included m join effective_flows_among(?,(select list(distinct flow_id) from included)) f
+                on f.id=m.flow_id order by m.group_key,m.flow_id""", [case_id, wanted, case_id]):
         groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
     groups = [group for group in groups.values() if group["payer"] and group["payee"]]
     # Each group as its open pairs, a pair as the records either end may be.

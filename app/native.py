@@ -1,13 +1,10 @@
-"""The Rust module of native/ and the switch between it and the Python code it repeats.
+"""Load FundsTrace's Rust kernels and the original worksheet codecs.
 
-The Python code defines every result. ``module`` returns the same values faster and
-raises ``module.Declined`` for any input it does not reproduce exactly, so a caller
-tries it first and otherwise runs its own Python code.
-
-FUNDS_TRACE_NATIVE=1 uses the Rust module and fails where it is missing, 0 uses only
-Python. Unset, ENABLED decides, and a missing module (a source checkout that did not
-run scripts/build_native.py) leaves everything to Python. A module built from other
-sources than the checkout holds counts as missing.
+The packaged desktop requires the compute module, including when the
+legacy codec switch FUNDS_TRACE_NATIVE=0 is set. In a source checkout
+0 selects the independent reference path, 1 requires the current build,
+and an unset switch loads it when present. A binary built from different
+sources never qualifies in a checkout.
 """
 import os
 import sys
@@ -36,3 +33,8 @@ def _load(setting):
 
 
 module = _load(os.environ.get(SETTING))
+
+# The desktop's new compute kernels are mandatory. The legacy setting only
+# switches the older staging and worksheet codecs there. Source checkouts can
+# still run the independent reference implementation for differential tests.
+core = _load("1") if getattr(sys, "frozen", False) and module is None else module

@@ -155,6 +155,9 @@ _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易�
                        "currentbalance", "accountbalance"))
 _UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
 _CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
+# A member can itself contain a million rows. The entry-count bound
+# alone cannot bound the lifetime of all these sealed native buffers.
+_MEMBER_BYTES = 128 * 1024**2
 
 
 def eligible_heading(heading):
@@ -583,9 +586,24 @@ def _wall_span(row):
     return stamp, stamp
 
 
+def release(connection):
+    """Retire all global chain entries of the closing database."""
+    with _CACHE_LOCK:
+        for key in [key for key, value in _CACHE.items() if value[0] is connection]:
+            del _CACHE[key]
+
+
 def _cached(case_id, revision, part, compute):
     """One case's chain facts, kept for its current analysis revision only."""
     from . import db
+    # Within automatic drawing only, the outer refresh checks the
+    # committed generation on each transaction. Its isolated member
+    # cache cannot be populated by an import or survive this pass.
+    if revision is not None and (part == "statements" or isinstance(part, tuple) and part[:1] == ("native",)):
+        from . import trace_navigation
+        scope = trace_navigation.current(case_id)
+        if scope is not None and revision == scope["change"][2]:
+            return trace_navigation.remembered(scope, "members", (revision, part), compute, limit=32)
     if revision is None or getattr(db._transaction_state, "depth", 0):
         return compute()
     # The database is part of the key: case ids and revisions restart in
@@ -600,12 +618,18 @@ def _cached(case_id, revision, part, compute):
             _CACHE.move_to_end(key)
             return _CACHE[key][1]
     value = compute()
+    size = getattr(value, "retained_bytes", 0)
     with _CACHE_LOCK:
+        if db._con is not connection or db._closed:
+            return value
         for stale in [item for item in _CACHE if item[:2] == (database, case_id) and item[2] != revision]:
             del _CACHE[stale]
-        _CACHE[key] = (connection, value)
-        while len(_CACHE) > _CACHE_LIMIT:
-            _CACHE.popitem(last=False)
+        if size <= _MEMBER_BYTES:
+            _CACHE[key] = (connection, value, size)
+            held = sum(entry[2] for entry in _CACHE.values()) if size else 0
+            while len(_CACHE) > _CACHE_LIMIT or held > _MEMBER_BYTES:
+                _, expired = _CACHE.popitem(last=False)
+                held -= expired[2]
     return value
 
 
@@ -633,7 +657,7 @@ def _case_members(case_id, revision):
     return _cached(case_id, revision, None, compute)
 
 
-def _ledger_segments(case_id, flow_ids):
+def _ledger_segments(case_id, flow_ids, *, statements_only=False):
     """Read complete member chains even when a caller asks about a short interval."""
     from . import db
 
@@ -642,6 +666,10 @@ def _ledger_segments(case_id, flow_ids):
         return None, {}, set(), {}
     state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
     revision = state[0]["revision"] if state else None
+    from . import member_chain, native
+    if native.core is not None:
+        needs_points = not statements_only or bool(_cached(case_id, revision, "statements", lambda: _statements(case_id)))
+        return member_chain.selected(case_id, revision, ids, time_spans=needs_points)
     wanted = {str(value) for value in ids}
     index = _case_members(case_id, revision)
     if index is None:
@@ -670,7 +698,7 @@ def ledger_evidence(case_id, flow_ids):
     breakpoints), whatever subset the caller asked about. Results are cached
     per member and case analysis revision outside write transactions.
     """
-    revision, places, breaks, segments = _ledger_segments(case_id, flow_ids)
+    revision, places, breaks, segments = _ledger_segments(case_id, flow_ids, statements_only=True)
     withheld = (_withheld_segments(case_id, segments, statements)
                 if segments and (statements := _cached(case_id, revision, "statements", lambda: _statements(case_id)))
                 else set())
@@ -835,7 +863,8 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,
+                   ledger=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -851,6 +880,14 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     not written in, and once for all its spans."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
+    if index is None:
+        from . import balance_index, native
+        if (native.core and 0 <= TIE_ORDERS <= 8 and by_ledger
+                and all(isinstance(a, str) and isinstance(u, str) for a, u in by_ledger)
+                and all(isinstance(lo, datetime) and isinstance(hi, datetime)
+                        and lo.tzinfo is hi.tzinfo is None and lo <= hi for _, _, lo, hi in spans)):
+            return balance_index.closed(case_id, spans, by_ledger, account_claims=account_claims,
+                                        named_pairs=named_pairs, same_side=same_side, rebuilt=rebuilt, ledger=ledger)
     index = index or _movement_index(case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     timelines, intervals, undated, withheld, reach = index
     rebuilt = {} if rebuilt is None else rebuilt

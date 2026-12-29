@@ -1,18 +1,38 @@
 //! FundsTrace modules written in Rust.
 //!
-//! Every function has a Python counterpart in `app/` that defines the result. A function
-//! here either returns exactly what its counterpart returns or raises `Declined`, and the
-//! caller then runs the counterpart. Unusual or damaged input, a panic and a refused buffer
-//! are declined, so the errors a user can see stay those of the Python code.
+//! The sheet and staging codecs decline unrecognized inputs. The analysis
+//! and journal kernels own their request-local state and fail closed on
+//! invalid phases or allocation failures. No result survives that request.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use pyo3::prelude::*;
 
+mod analysis;
+mod audit;
+mod balances;
+mod bank;
+mod budget;
+mod chronology;
+mod coincidences;
+mod evidence;
+mod identity;
+mod independent;
+mod ledger_index;
+mod mirror;
+mod payment;
+mod physical;
 mod sheet;
 mod staged;
+mod texts;
+mod trace_windows;
 
-pyo3::create_exception!(_native, Declined, pyo3::exceptions::PyException, "The Python counterpart decides this input.");
+pyo3::create_exception!(
+    _native,
+    Declined,
+    pyo3::exceptions::PyException,
+    "The Python counterpart decides this input."
+);
 
 fn declined<T>() -> PyResult<T> {
     Err(Declined::new_err("outside the native subset"))
@@ -30,6 +50,21 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Declined", m.py().get_type::<Declined>())?;
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
+    analysis::register(m)?;
+    audit::register(m)?;
+    identity::register(m)?;
+    independent::register(m)?;
+    balances::register(m)?;
+    bank::register(m)?;
+    budget::register(m)?;
+    chronology::register(m)?;
+    coincidences::register(m)?;
+    evidence::register(m)?;
+    ledger_index::register(m)?;
+    mirror::register(m)?;
+    payment::register(m)?;
+    physical::register(m)?;
     staged::register(m)?;
+    trace_windows::register(m)?;
     sheet::register(m)
 }

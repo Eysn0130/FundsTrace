@@ -94,6 +94,10 @@ The desktop backend carries one module compiled from `native/`, FundsTrace's own
 | [PyO3](https://github.com/PyO3/pyo3) 0.30.1 (`pyo3`, `pyo3-ffi`, and code written by `pyo3-macros` at build time) | MIT | 2017-present and 2023-present PyO3 Project and Contributors |
 | [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT | 2014-2026 Alex Crichton |
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.10 | Zlib | 2024 Trifecta Tech Foundation |
+| [hashbrown](https://github.com/rust-lang/hashbrown) 0.17.1 | MIT | 2016 Amanieu d'Antras |
+| [Serde, serde_core and serde_derive](https://github.com/serde-rs/serde) 1.0.228, [serde_json](https://github.com/serde-rs/json) 1.0.157 | MIT | The Serde Project Developers |
+| [itoa](https://github.com/dtolnay/itoa) 1.0.19, [zmij](https://github.com/dtolnay/zmij) 1.0.23, [syn](https://github.com/dtolnay/syn) 2.0.119 (build time) | MIT | David Tolnay and contributors |
+| [memchr](https://github.com/BurntSushi/memchr) 2.8.4 | MIT | 2015 Andrew Gallant |
 | [once_cell](https://github.com/matklad/once_cell) 1.21.4 | MIT | the once_cell authors |
 | [libc](https://github.com/rust-lang/libc) 0.2.192 | MIT | The Rust Project Developers |
 | [Rust standard library](https://github.com/rust-lang/rust/tree/1.97.0/library) 1.97.0 | MIT, its Unicode tables Unicode-3.0 | The Rust Project Developers; 2014 Alex Crichton (backtrace); 2019 The Crossbeam Project Developers; 1991-2024 Unicode, Inc. |

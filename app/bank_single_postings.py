@@ -65,8 +65,6 @@ def _prepare(books, unlocated):
 
 def _reused_primary_references(case_id, candidates):
     """Find candidate primaries across bounded pages of every active source."""
-    from .bank_posting_pairs import _identifier
-    from .table_cancellation_links import active_support_sql
     with db.read_lock():
         first, reused = {}, set()
         direct = {r["member_sha256"] for r in candidates if r["position_path"] is None}
@@ -75,26 +73,36 @@ def _reused_primary_references(case_id, candidates):
             if reference not in reused and first.setdefault(reference, physical) != physical:
                 reused.add(reference)
                 del first[reference]
+        for path, digest, line, reference in primary_claims(case_id):
+            if reference in first and first[reference] != (None if digest in direct else path, digest, line):
+                reused.add(reference)
+                del first[reference]
+        return reused
+
+
+def primary_claims(case_id, *, read=frozenset(), remaining=None):
+    """Every physical use, including registered non-candidates and older sources."""
+    from .bank_posting_pairs import _identifier
+    from .table_cancellation_links import active_support_sql
+    with db.read_lock():
         sources = db.q_raw(f"""select s.source_id from import_sources s
             where s.case_id=? and {active_support_sql('s')}
               and exists(select 1 from import_members m
                   where m.case_id=s.case_id and m.source_id=s.source_id)
             order by s.source_id""", [case_id])
         for source in sources:
-            source_id, lower = source["source_id"], None
-            while True:
-                keys = db.q_raw(f"""select r.record_no from import_records r
-                    join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-                    join import_members m on m.case_id=r.case_id and m.source_id=r.source_id
-                        and m.member_path=r.member_path
-                    where r.case_id=? and r.source_id=? and r.disposition<>'removed'
-                      and {active_support_sql('s')}
-                      and (?::bigint is null or r.record_no>?::bigint)
-                    order by r.record_no limit 4096""", [case_id, source_id, lower, lower])
-                if not keys:
-                    break
-                record_nos = [row["record_no"] for row in keys]
-                lower = record_nos[-1]
+            source_id = source["source_id"]
+            if source_id in read:
+                continue
+            if remaining and source_id in remaining:
+                pages = [sorted(set(remaining[source_id]))]
+            else:
+                from . import source_ledger
+                connection = getattr(db._read_state, "connection", None)
+                if connection is None:
+                    connection = db.con()
+                pages = (ids for _, _, ids in source_ledger._source_record_pages(connection, case_id, source_id))
+            for record_nos in pages:
                 # Limit selected records before evaluating JSON. Raw details
                 # here are bounded by the selected PK page, never case-wide.
                 with db.raw_rows(f"""with selected_records as materialized (
@@ -132,11 +140,7 @@ def _reused_primary_references(case_id, candidates):
                         if not isinstance(column, str) or column.replace("\\t", "").strip() != "交易流水号":
                             continue
                         reference = _identifier(row["reference"])
-                        if reference in first and first[reference] != (
-                                None if row["sha256"] in direct else row["member_path"], row["sha256"], row["source_row"]):
-                            reused.add(reference)
-                            del first[reference]
-        return reused
+                        yield row["member_path"], row["sha256"], row["source_row"], reference
 
 
 def _ledger_amount(evidence):
@@ -166,8 +170,50 @@ def _eligible_single(row):
             and row["bank"] and _identifier(e["row"]["self_account"]))
 
 
+def _native_proofs(case_id, journal):
+    from .bank_projection import _blocks
+    unread = dict(journal.remaining_columns())
+    for batch in _blocks(primary_claims(case_id, read=frozenset(journal.complete_sources()), remaining=unread)):
+        journal.claims(batch)
+    with db.raw_rows("""select flow_id from resolved_endpoints
+            where case_id=? and (state='conflict' or card_state='conflict')""",
+            [case_id], batches=True) as stream:
+        for batch in stream:
+            journal.conflicts([item[0] for item in batch])
+    wanted = journal.single_requests()
+    _cross_index(case_id, journal, journal.unbacked, wanted)
+    del wanted
+    return journal.project(False)
+
+
+def _active_alternatives(case_id, journal, unbacked, wanted):
+    from .bank_posting_pairs import _identifier
+    from .table_cancellation_links import active_support_sql
+    from functools import lru_cache
+    journal.known_cross(wanted)
+    if not wanted:
+        return
+    # The Rust index suppresses entries already in the source books. Legacy
+    # entries are included even when they don't themselves carry a reference.
+    identifier = lru_cache(maxsize=4096)(_identifier)
+    with db.raw_rows(f"""select f.id,f.payer_account,f.payee_account,f.self_account
+        from flows f where f.case_id=? and f.amount>0 and f.self_account in (f.payer_account,f.payee_account)
+          and (not exists(select 1 from flow_sources fs where fs.case_id=f.case_id and fs.flow_id=f.id)
+           or exists(select 1 from flow_sources fs join import_sources s
+             on s.case_id=fs.case_id and s.source_id=fs.source_id
+             where fs.case_id=f.case_id and fs.flow_id=f.id and {active_support_sql('s')}))""",
+            [case_id], batches=True) as stream:
+        for batch in stream:
+            bare = unbacked([row[0] for row in batch])
+            if bare:
+                journal.legacy(wanted, [(batch[i][0], *map(identifier, batch[i][1:])) for i in bare])
+
+
 def _cross_index(case_id, books, current_rows, wanted):
     """Retain only observed owner bits that can block a wanted opposite owner."""
+    from . import native
+    if native.core and isinstance(books, native.core.Journal):
+        return _active_alternatives(case_id, books, current_rows, wanted)
     cross = {}
     def add(row, amount=None):
         from .bank_posting_pairs import _identifier
@@ -198,7 +244,14 @@ def _cross_index(case_id, books, current_rows, wanted):
     return cross
 
 
-def project(case_id, candidates, books, unlocated, effective, current_rows, memberships, excluded_ids, *, proof_bytes=False):
+def project(case_id, candidates, books=None, unlocated=None, effective=None, current_rows=None, memberships=None,
+            excluded_ids=None, *, proof_bytes=False):
+    """An indexed journal owns the same validated input as the individual
+    books. In either form, reused or already paired postings cannot request
+    a singleton proof, and only a rival owner occupies its cross index."""
+    from . import native
+    if native.core and isinstance(candidates, native.core.Journal):
+        return _native_proofs(case_id, candidates)
     from .bank_posting_pairs import _facts, _identifier, _matches_source
     reused = _reused_primary_references(case_id, candidates)
     blocked = set()

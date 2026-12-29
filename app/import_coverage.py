@@ -452,8 +452,13 @@ def import_coverage(case_id, *, known_excluded=None):
         excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
-        event_conflicts = db.q_raw("""select count(*) n from event_members m join effective_flows f
-            on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict'""", [case_id])[0]['n']
+        # Event membership needs the effective ID only. The endpoint
+        # projection adds no rows (see source_ledger.excluded_count).
+        event_conflicts = 0
+        if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
+            event_conflicts = db.q_raw("""select count(*) n from event_members m join case_source_effective_flows(?) f
+                on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict'""",
+                [case_id, case_id])[0]['n']
         if row["table_proofs"]:
             conflicts = _table_cancellation_conflicts(case_id)
             if conflicts:

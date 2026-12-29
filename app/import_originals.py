@@ -184,8 +184,67 @@ def _member(source, path, depth=0):
                 raise ValueError('无法定位已登记的原始成员')
 
 
+_CSV_BLOCK = 128 * 1024
+_CSV_MIN_POSITION = 1024
+
+
+def _picked_csv(wrapper, delimiter, positions, check_width):
+    """Return complete sparse rows or None for an ordinary full traversal.
+
+    Decoding and delimiter selection belong to the same frozen reader. Rust
+    checks the intervening record and field budgets and carries quote/CRLF
+    state across blocks. The selected originals still use csv.reader. No
+    result is returned before the complete selection is known to be valid.
+    """
+    from . import native
+    if (not native.core or not positions or len(positions) > 8192 or MAX_PAGE_BYTES > 2 * 1024**2
+            or any(type(i) is not int or not 0 < i < 2**63 for i in positions)
+            or max(positions) < max(_CSV_MIN_POSITION, 8 * len(positions))):
+        return None
+    chosen = native.core.OriginalCsv(sorted(set(positions)), delimiter, MAX_PAGE_BYTES, csv.field_size_limit(),
+                                      table_import.MAX_COLUMNS if check_width else 0)
+    found, held = [], 0
+    try:
+        while True:
+            block = wrapper.read(_CSV_BLOCK)
+            response = chosen.feed(block, not block)
+            if response is None:
+                return None
+            done, entries = response
+            for number, text in entries:
+                held += len(text)
+                if held > 4 * MAX_PAGE_BYTES:
+                    return None
+                values = list(csv.reader([text], delimiter=delimiter, strict=True))
+                if len(values) != 1:
+                    return None
+                found.append((number, values[0]))
+            if done:
+                return found
+    except (csv.Error, UnicodeError):
+        # Read-ahead may have crossed the last requested row. The streaming
+        # reader is authoritative about exactly which errors are visible.
+        return None
+
+
+def _csv_selection(wrapper, delimiter, positions, check_width):
+    chosen = _picked_csv(wrapper, delimiter, positions, check_width)
+    if chosen is not None:
+        yield from chosen
+        return
+    wrapper.seek(0)
+    last = max(positions)
+    for number, row in enumerate(_csv_records(wrapper, delimiter), 1):
+        if check_width and number < last and len(row) > table_import.MAX_COLUMNS:
+            raise ValueError("原始列数超出来源阅览范围")
+        if number in positions:
+            yield number, row
+        if number >= last:
+            break
+
+
 @contextmanager
-def csv_original_records(source, encoding, document, profile, *, for_layout=False):
+def csv_original_records(source, encoding, document, profile, *, for_layout=False, positions=None, check_width=False):
     """Reopen the frozen CSV layout and iterate its original logical rows."""
     if encoding not in {'utf-8-sig', 'utf-8', 'gb18030', 'gbk', 'utf-16'}:
         raise ValueError('来源编码未登记，无法读取原始单元格')
@@ -229,7 +288,8 @@ def csv_original_records(source, encoding, document, profile, *, for_layout=Fals
         if len(choices) != 1:
             raise ValueError('原始列结构不能与冻结表头唯一对应')
         wrapper.seek(0)
-        yield _csv_records(wrapper, choices[0])
+        yield (_csv_records(wrapper, choices[0]) if positions is None else
+               _csv_selection(wrapper, choices[0], positions, check_width))
     finally:
         wrapper.detach()
 
@@ -239,15 +299,11 @@ def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
     if books := book_scope.active:
         return books.read_positions(source, wanted)
     result = {}
-    last_wanted = max(wanted)
-    with csv_original_records(source, encoding, document, profile, for_layout=for_layout) as rows:
-        for number, row in enumerate(rows, 1):
-            if number in wanted:
-                if len(row) > table_import.MAX_COLUMNS or any(len(value) > table_import.MAX_FIELD for value in row):
-                    raise ValueError('原始单元格超出来源阅览范围')
-                result[number] = row
-            if number >= last_wanted:
-                break
+    with csv_original_records(source, encoding, document, profile, for_layout=for_layout, positions=wanted) as rows:
+        for number, row in rows:
+            if len(row) > table_import.MAX_COLUMNS or any(len(value) > table_import.MAX_FIELD for value in row):
+                raise ValueError('原始单元格超出来源阅览范围')
+            result[number] = row
     return result
 
 
@@ -731,7 +787,7 @@ def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
 
 
 def iter_region_rows(source, suffix, member, document, profile, first, last, *,
-                     shared_string_bytes=SHARED_STRING_BYTES):
+                     shared_string_bytes=SHARED_STRING_BYTES, positions=None):
     """Yield ``(row number, {column: (kind, text)})`` for every physical row ``first..last`` of one region.
 
     Read-only, in source order, with no interpretation: a CSV cell is
@@ -760,8 +816,13 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
                 yield number, {column: (kinds.get((number, column), 'text'), value)
                                for column, value in enumerate(found[number], 1)}
         else:
-            with csv_original_records(stream, member['encoding'], document, profile) as records:
-                for number, values in enumerate(records, 1):
+            # The complete iterator consumes one further logical record
+            # before noticing the end of the region. Check it in both paths.
+            selected = ({n for n in positions if first <= n <= last} | {last + 1}
+                        if first == 1 and positions is not None else None)
+            with csv_original_records(stream, member['encoding'], document, profile,
+                                      positions=selected, check_width=True) as records:
+                for number, values in (records if selected is not None else enumerate(records, 1)):
                     if number > last:
                         break
                     if number >= first:

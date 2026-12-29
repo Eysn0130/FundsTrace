@@ -1,0 +1,58 @@
+# Rust 计算与支付流水接续
+
+**状态为保全候选，未通过终审。** 本地工作树冻结，已停工、停队列，云端待接手。仅由指定云端主线程在 `codex/62d3-rust-ledger` 接续。不得重启本地施工、占用其他施工环境、向主线集成或发布。
+
+原始基准为 `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`。保全前共 143 个变更文件，另加本文。先核交接回报中的提交和根树对象，再用 `git diff --stat bdb6ea4567e3e54f00f3291c40e76a43e4cfded3 HEAD` 清点。保留原历史和验收标准。每个阶段将候选、已用输入、通过与失败及下一步记在同一接续记录。上下文切换后从末次记录继续。
+
+## 目标与判据
+
+1. 微信支付、支付宝和机构明细从预览、原行、提交、冷开到画布、撤回和案件包。保留订单、渠道、支付及处理时间等不同角色。双表有充分依据才折计。银行对应只提供可回查的线索。见[合成示例](../examples/wallet/README.md)和[读法](../automatic-import.md#微信支付和支付宝)。
+2. 百万级旧库首次打开分记数据库升级、首次可查询、同账正式生效及后台补画。中断后重开核对完整状态，不以队列空或计数相同代替完成。
+3. 特大案追加及撤回小文件，与全量重建逐项对比来源、身份、竞争范围、资金事件、折计、待核组和追踪。跨批、同批和更正均要覆盖。
+4. 全案分析以相同输入、阈值和搜索预算逐字段核对。分币种精算，保留未知量、日期精度和冲突。记录墙钟、CPU、进程峰值及数据库预算。
+5. 大案逐题分测原件、完整竞争、查证、推理及写回。保留两路首判、条件复审及[原标定门槛](../decision-acceptance.md)。只按实测卸载层数报告显卡结果。
+6. 重读期间助手应能查上次提交的修订，写入成功后旧授权失效，回滚仍可查。实测大样本完整 P5 重读及退回。
+
+交付端强制加载 Rust 计算模块。源码环境的独立参考读法用于差分。见[实现、研究来源与复测方法](../rust-compute.md)。不要用更少的样本、较松的判断或跳过未决项换速度。
+
+## 接手顺序
+
+1. 对照根目录和分区协作规则。使用 Python 3.11、Node 22.22.1、仓库锁文件及 `native/rust-toolchain.toml`。重新构建，核对模块携带的源码摘要。所有数据库和服务使用独立临时目录。云端源码交接只带公开源码与合成输入。
+2. 先重跑银行来源和首开。前一版银行成员读取函数被同名的折计结果迭代器覆盖，触发 `TypeError`。现已拆为 `_source_members` 与 `_projected_members`，局部读页复查已过，完整重跑在排队时停下。同账升级、故障回滚、稀疏缺链页和全量重建一致性仍待验。
+3. 首轮独审提出八项风险。已提交修订候选，逐项复验后再交独立技术复审。
+   - 人工判分开后撤回竞争源，单对及整组裁决都要能保留、重开、随包恢复和撤销。
+   - 同批内关联编号可在不同时间指向另一笔，金额相等与不同都要对照全算。
+   - 不明确户主的同号记录及余额缺口不能跳过。互换重复时间、机构、卡号列不得改变结论。
+   - 支付状态和方向冲突不入账。机构平台、两端账号类型、订单号与交易流水号分别核对。
+   - 合成双表 3.57 元付款路径应为 10:02:01。原发生日期、银行处理时刻均保留，撤回订单后不补造付款时分秒。
+   - 低精度环境的竞争金额必须精确到分。旧候选两档金额曾漏掉竞争，修订后两档金额在默认及低精度下均保持待核。
+4. 不放宽原超时。支付端到端有三项通过，另三项到原限时仍在导入中，同标准复测已停止。早期分析差分曾中断。最近一组 92 项在第二项期间因交接中止，仅第一项完成。全套候选未验证。
+5. 之后按下列入口复测应用启动、增量及分析，再测大案问答、桌面键盘翻页、切案和撤权。早期 160 万笔无历史登记合成分析三轮中位耗时为基准 50.48 秒、早期候选 5.87 秒，摘要相同。不可用作本候选旧库首开、完整问答或成品性能结论。
+
+## 可复现入口
+
+下列命令留给云端接手后按资源串行执行。通用基准的输入、重复次数和新输出文件遵循[性能复现](../performance.md#复现)。
+
+```sh
+.venv/bin/python scripts/build_native.py
+export FUNDS_TRACE_NATIVE=1
+.venv/bin/python -c 'from app import native, code_identity; assert native.core.SOURCES == code_identity.native_sources()'
+.venv/bin/python scripts/test.py tests/test_native_first_ledger.py tests/test_native_journal.py tests/test_native_originals.py
+.venv/bin/python scripts/test.py tests/test_wallet_statement.py tests/test_wallet_examples.py tests/test_same_side_pending.py
+.venv/bin/python scripts/test.py tests/test_native_*.py tests/test_financial_membership.py tests/test_trace_identity_priority.py
+.venv/bin/python scripts/test.py tests/test_reread_assistant.py tests/test_upgrade_reread.py tests/test_import_auto_resume.py
+FT_BENCH_JOURNAL_ROWS=1599995 .venv/bin/python scripts/test.py tests/test_registered_question_scale.py -s
+.venv/bin/python scripts/export_api_contract.py --check
+out=$(mktemp -d)
+for phase in startup lifecycle tied-ledgers reference; do
+  .venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --"$phase" --output "$out/$phase.json" || break
+done
+.venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --output "$out/native.json"
+npm --prefix frontend run build
+npm --prefix frontend test
+npm --prefix desktop test
+```
+
+`--startup` 走应用生命周期，`--lifecycle` 只重开数据库并追加、撤回，`--tied-ledgers` 增加模拟来源、余额和同刻记录。三者不能互相替代。交接前已记录原生严格 lint 和 3 个单测、29 项定向回归、前端构建、API 契约及 35 项 CI 配置用例的通过结果。前端仍有分块大小提示。各项记录来自分步候选，云端应重新绑定同一提交。
+
+原始业务输入、独立真值、私有工具、旧库与写前日志、失败现场、实机截图、权重及构建产物仅在本地保留。云端用仓库内生成器、示例、测试夹具和 `scripts/model_portability_probe.py --built-in` 重建可分享的试验。设备探测已能区分集显和独显，Windows 推理尚未实测。真实业务、GPU 卸载和安装版须各自取得适用证据。

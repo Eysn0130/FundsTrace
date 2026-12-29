@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from itertools import groupby
 
 from .money import money_decimal
-from . import counterparty, db, funds_projection, time_precision, transaction_time
+from . import analysis_book, counterparty, db, funds_projection, time_precision, transaction_time
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -115,7 +115,7 @@ def ledger_clocks(case_id, flows, *, orders=True):
         _load_posting_orders(case_id, flows)
 
 
-def _fact_members(case_id, flows, *, partial=False):
+def _fact_members(case_id, flows, *, partial=False, batch=funds_projection.CHUNK):
     """IDs of every observation joined into each multi-record fact of the case.
 
     A whole-case selection counts each fact's records; a ``partial`` one does
@@ -126,26 +126,26 @@ def _fact_members(case_id, flows, *, partial=False):
               if row.get("fact_event_id") and (row.get("fact_status") == "confirmed" if partial
                                                else row.get("observation_count", 1) > 1)}
     names = sorted(events)
-    for offset in range(0, len(names), funds_projection.CHUNK):
+    for offset in range(0, len(names), batch):
         for entry in db.q_raw("""select event_id,cast(flow_id as varchar) flow_id from event_members
                 where case_id=? and status='confirmed' and event_id in (select unnest(?::varchar[]))""",
-                [case_id, names[offset:offset + funds_projection.CHUNK]]):
+                [case_id, names[offset:offset + batch]]):
             members[events[entry["event_id"]]].append(entry["flow_id"])
     # A fold keeps one record: a two-ledger mirror's peer is the other ledger's
     # entry, and a same-side payment judged one adds its other records.
     kept = [int(row["id"]) for row in flows if (str(row["id"]) not in members if partial
                                                 else row.get("fact_rep_id") is not None)]
-    for offset in range(0, len(kept), funds_projection.CHUNK):
+    for offset in range(0, len(kept), batch):
         members.update((row["flow_id"], [row["flow_id"], *(peer for peer in row["members"] if peer != row["flow_id"])])
                        for row in db.q_raw(
             """select cast(m.flow_id as varchar) flow_id,list(cast(o.flow_id as varchar) order by o.flow_id) members
             from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
             where m.case_id=? and m.flow_id in (select unnest(?::bigint[])) group by m.flow_id""",
-            [case_id, kept[offset:offset + funds_projection.CHUNK]]))
+            [case_id, kept[offset:offset + batch]]))
     return members
 
 
-def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
+def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True, entries=None, payment_clocks=None):
     """Give each fact the time its own ledgers recorded, at the precision they wrote.
 
     A fact joining several observations shows its payer-side time whichever
@@ -156,13 +156,17 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     if members is None:
         members = _fact_members(case_id, flows)
     joined = [row for row in flows if str(row["id"]) in members]
-    entries = {}
-    ids = sorted({int(key) for values in members.values() for key in values})
-    for offset in range(0, len(ids), funds_projection.CHUNK):
-        entries.update((row["id"], row) for row in db.q_raw(
-            """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
-            from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
-            [case_id, ids[offset:offset + funds_projection.CHUNK]]))
+    if payment_clocks is None:
+        from .services import wallet_links
+        payment_clocks = wallet_links.payment_clocks(case_id, members)
+    if entries is None:
+        entries = {}
+        ids = sorted({int(key) for values in members.values() for key in values})
+        for offset in range(0, len(ids), funds_projection.CHUNK):
+            entries.update((row["id"], row) for row in db.q_raw(
+                """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
+                from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+                [case_id, ids[offset:offset + funds_projection.CHUNK]]))
     for row in joined:
         recorded = [entries[key] for key in members[str(row["id"])] if key in entries]
         if len(recorded) < 2:
@@ -174,8 +178,18 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         row["_ledger_entries"] = {account: values[0] if len(values) == 1 else None
                                   for account, values in by_account.items() if account}
         row["_entries"] = recorded
+        # In the two verified Alipay views only the order states when the
+        # transfer was paid. The book's date is not a midnight posting.
+        paid = None
+        if (len(recorded) == 2 and len(by_account) == 1 and recorded[0]["self_account"]
+                and recorded[0]["payer_account"] == recorded[1]["payer_account"]
+                and all(e["trade_time"] is not None and e["trade_time_utc"] is None for e in recorded)
+                and (order := payment_clocks.get(int(row["id"]))) is not None):
+            paid = next((e for e in recorded if int(e["id"]) == order), None)
+            if paid:
+                row["_ledger_entries"][paid["self_account"]] = paid
         if show_payer_time:
-            shown = transaction_time.display_record(recorded)
+            shown = paid or transaction_time.display_record(recorded)
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown
     bare = {str(row["id"]): row["trade_time"] for row in flows if row.get("trade_time_utc") is None}
@@ -325,13 +339,19 @@ def _read_facts(case_id):
     says nothing (no zone, no event, no alias) is left out of its row: the readers use ``get``.
     """
     source, decided = "select * from effective_flows where case_id=?", {}
-    with db.raw_rows(funds_projection.totals_cte(source) + """
+    # Ranking and confirmation use ID, source lineage and monetary
+    # fields only. Resolve the endpoints once when populating the book.
+    ranking = (f"select * from {db.case_source_flows(case_id)} where case_id=?"
+               if analysis_book.requested() else source)
+    with db.raw_rows(funds_projection.totals_cte(ranking) + """
             select id,_funds_rank,fact_status,fact_event_id,observation_count,fact_time_pending,fact_pair_pending,
                 fact_rep_id,fact_amount,fact_currency from _funds_ranked
             where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending""",
             [case_id]) as facts:
         for fact in facts:
             decided[fact.pop("id")] = fact if fact["_funds_rank"] == 1 else None
+    if analysis_book.requested():
+        return analysis_book.Book(case_id, decided, _READ_ROWS)
     entities = {row["entity_id"]: row for row in db.q_raw(
         """select entity_id,account_number,json_extract_string(details_json,'$.cards[*]') cards
         from resolution_entities where case_id=?""", [case_id])}
@@ -386,6 +406,8 @@ def _fact_row(record, fact, entities, texts):
 
 def load_flows(case_id):
     rows = _read_facts(case_id)
+    if isinstance(rows, analysis_book.Book):
+        return rows
     _load_ledger_clocks(case_id, rows)
     for row in rows:
         _clock(row)
@@ -499,6 +521,8 @@ def _grouped(flows, algorithm, result_key, **options):
     Limits and statistical baselines apply within each currency. There is no
     ranking of amounts from different currencies and no conversion to CNY.
     """
+    if isinstance(flows, analysis_book.Book):
+        return flows.run(algorithm, result_key, options)
     groups = defaultdict(list)
     for flow in flows:
         groups[(flow.get("currency") or "", transaction_time.basis(flow) if result_key in {"cycles", "pairs"} else "all")].append(flow)
@@ -527,6 +551,10 @@ def _grouped(flows, algorithm, result_key, **options):
             by_currency.append(group)
             combined.extend(group[result_key])
             combined_apart.extend(group.get(apart, []))
+    return _combined(flows, algorithm, result_key, by_currency, combined, apart, combined_apart, options)
+
+
+def _combined(flows, algorithm, result_key, by_currency, combined, apart, combined_apart, options):
     base = dict(next((group for group in by_currency if group[result_key]),
                      by_currency[0] if by_currency else algorithm([], **options)))
     base.pop("currency", None)
@@ -544,6 +572,9 @@ def _grouped(flows, algorithm, result_key, **options):
               "by_currency": by_currency, "money_contract": MONEY_CONTRACT,
               "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency),
               "date_only_observations": sum(group.get("date_only_observations", 0) for group in by_currency)}
+    if isinstance(flows, analysis_book.Book):
+        result.update(funds=flows.funds, transactions=flows.fields, time_ordering=flows.ordering)
+        return result
     if not flows or all("fact_status" in row for row in flows):
         # One group holds every row: its own summary is the whole one.
         whole = by_currency[0] if len(by_currency) == 1 and "funds" in by_currency[0] else None
@@ -611,6 +642,8 @@ def resolve_endpoints(token, flows, observed=False, terminals=False):
     token = str(token or "").strip()
     if not token:
         return set()
+    if isinstance(flows, analysis_book.Book):
+        return flows.resolve(token, observed=observed, terminals=terminals)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     if observed:
         accounts |= {account for flow in flows for edge in flow.get("observed_edges", ()) for account in edge if account}
@@ -634,21 +667,26 @@ def resolve_endpoints(token, flows, observed=False, terminals=False):
 def _path_options(flows, src, dst, order):
     """一次解析两个端点，供 trace_paths 与 run_all 共用（各币种共用同一集合）。"""
     order = order if order in PATH_ORDERS else "amount"
-    _adj, _radj, names = build_adjacency(flows, observed=True, terminals=True)
     src_token, dst_token = str(src or "").strip(), str(dst or "").strip()
+    if isinstance(flows, analysis_book.Book):
+        names = dict(zip((src_token, dst_token), flows.core.path_names([src_token, dst_token])))
+    else:
+        _adj, _radj, names = build_adjacency(flows, observed=True, terminals=True)
     return {"order": order,
             "src_accounts": sorted(resolve_endpoints(src_token, flows, observed=True, terminals=True)),
             "dst_accounts": sorted(resolve_endpoints(dst_token, flows, observed=True, terminals=True)),
             "src_name": names.get(src_token, ""), "dst_name": names.get(dst_token, "")}
 
 
+@db.read_lock()
 def trace_paths(case_id, src, dst, max_hops=4, max_paths=50, neighbor_limit=20, order="amount"):
     """枚举同币种 src 到 dst 的资金路径；两端均可写账号或户名。
 
     order="amount" 保持既有金额降序；order="time" 按首跳时间升序，时序连续的
     路径排在前面。两端解析在整个案件上完成一次，避免各币种分组解析出不同集合。
     """
-    flows = load_flows(case_id)
+    with analysis_book.capture(["paths"]):
+        flows = load_flows(case_id)
     options = _path_options(flows, src, dst, order)
     return _grouped(flows, _trace_paths, "paths", src=src, dst=dst, max_hops=max_hops,
                     max_paths=max_paths, neighbor_limit=neighbor_limit, **options)
@@ -1120,7 +1158,6 @@ def _account_outliers(flows, sigma, top, subjects):
     if len(feats) < 5:
         return {"count": 0, "sigma": sigma, "outliers": []}
 
-    import statistics
     dims = ["cnt", "total", "night", "round", "counter_size", "avg_amount"]
     data = []
     for acct, x in feats.items():
@@ -1136,6 +1173,11 @@ def _account_outliers(flows, sigma, top, subjects):
     for r in data:
         r["name"] = nm.get(r["account"], "")
 
+    return _rank_outliers(data, dims, sigma, top)
+
+
+def _rank_outliers(data, dims, sigma, top):
+    import statistics
     outliers = []
     for dim in dims:
         # Keep cent differences even at large magnitudes when establishing the
@@ -1165,6 +1207,7 @@ def _account_outliers(flows, sigma, top, subjects):
 
 # ================= 汇总 =================
 
+@db.read_lock()
 def run_all(case_id, params=None):
     p = params or {}
     algorithms = p.get("algorithms")
@@ -1175,21 +1218,23 @@ def run_all(case_id, params=None):
     subjects = p.get("subjects") or []
     if isinstance(subjects, str):
         subjects = [x.strip() for x in re.split(r"[,，;；\n\r\s]+", subjects) if x.strip()]
-    # One database read establishes the source snapshot for all algorithms and
-    # report overview counts. The pure helpers only read these row dictionaries.
-    from . import db
+    # The same committed snapshot also owns the rows rehydrated for display.
     from .import_coverage import import_coverage
     from .services.cases import undecided_groups
-    with db._lock:
+    from . import financial_membership
+    with financial_membership.fixed(case_id), analysis_book.capture(algorithms):
         flows = load_flows(case_id)
-        coverage = import_coverage(case_id)
+        coverage = (import_coverage(case_id, known_excluded=flows.excluded)
+                    if isinstance(flows, analysis_book.Book) else import_coverage(case_id))
         undecided = undecided_groups(case_id)
-    accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
-    funds = funds_projection.summarize_rows(flows)
-    # The case page's own count and money; what confirmed events establish stays in ``funds``.
-    fields = funds_projection.transaction_fields(flows)
+    if isinstance(flows, analysis_book.Book):
+        account_count, funds, fields = flows.account_count, flows.funds, flows.fields
+    else:
+        account_count = len({flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]})
+        funds = funds_projection.summarize_rows(flows)
+        fields = funds_projection.transaction_fields(flows)
     out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.SELECTION_POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
-           "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
+           "source_snapshot": {"flows": fields["cnt"], "accounts": account_count, "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
                "undecided_groups": undecided, "statistics_policy": funds_projection.SELECTION_POLICY}}
     if "cycles" in algorithms:

@@ -1,5 +1,6 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
 from bisect import bisect_left, bisect_right
+from . import trace_navigation
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -391,6 +392,15 @@ def one_reading():
 
 
 def _once(key, read):
+    if isinstance(key, tuple) and key[0] in (
+            "zones", "zone unread", "untimed", "numbers", "waiting", "spellings", "reversed", "keeps"):
+        scope = trace_navigation.current(key[1])
+        if scope is not None:
+            return trace_navigation.remembered(scope, "fixed", key, read, limit=4096)
+    if isinstance(key, tuple) and key[0] in ("movements", "own", "told"):
+        scope = trace_navigation.current(key[1])
+        if scope is not None:
+            return trace_navigation.remembered(scope, "ledgers", key, read, limit=4)
     kept = getattr(_reading, "kept", None)
     if kept is None:
         return read()
@@ -482,7 +492,9 @@ def _proven(case_id, account, anchor, direction):
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same, other = ("out", "in") if before else ("in", "out")
-    ledger = _StepLedger(case_id, account, anchor)
+    scope = trace_navigation.current(case_id, account)
+    ledger = (trace_navigation.OwnLedger(scope["book"], case_id, account, anchor)
+              if scope is not None and anchor.get("self_account") == account else _StepLedger(case_id, account, anchor))
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
     day_end = day + timedelta(days=1, microseconds=-1)
@@ -661,6 +673,10 @@ def _other_basis_between(case_id, account, zoned, low, high):
     clauses, params = [], [case_id, account, account, account]
     # Bare bounds against offset instants, or offset bounds against bare clocks.
     before, after = (_BEHIND, _AHEAD) if zoned else (_AHEAD, _BEHIND)
+    scope = trace_navigation.current(case_id, account)
+    if scope is not None:
+        return scope["book"].mixed(account, zoned, trace_navigation._us(low - before) if low is not None else None,
+                                   trace_navigation._us(high + after) if high is not None else None)
     if low is not None:
         clauses.append(f"{transaction_time.sql_clock()} >= cast(? as timestamp)")
         params.append(transaction_time.text(low - before))
@@ -681,7 +697,9 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
     clock basis is not the anchor's, anywhere when it states no time. With ``amount``, only that amount.
     A move inside the account whose way nothing states counts as one: it may have taken money out or put it back."""
     zoned = anchor.get("trade_time_utc") is not None
-    if others is None:
+    if isinstance(others, trace_navigation.OwnLedger):
+        rows = others.opposing(low, high, shown, amount)
+    elif others is None:
         rows = _other_ledger_rows(case_id, account, anchor, low, high, shown, amount)
     else:
         # Cut by date with the query's two days of margin; the exact reading follows.
@@ -689,8 +707,9 @@ def _other_ledgers_between(case_id, account, anchor, low, high, shown, amount=No
         late = "9999-12-31" if high is None else _shift(high, timedelta(days=2)).date().isoformat()
         rows = [row for row in others if row["id"] not in shown and (row["stamp"] is None or early <= row["stamp"][:10] <= late) and
                 (amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
-    rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
-                     if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
+    if not isinstance(others, trace_navigation.OwnLedger):
+        rows = [*rows, *(row for row in _unsettled_moves(case_id, account, anchor.get("currency") or "")
+                         if amount is None or row["amount"] is not None and Decimal(row["amount"]) == Decimal(str(amount)))]
     if any(row["stamp"] is None for row in rows) or _untimed(case_id, account, anchor.get("currency") or "", amount):
         return True
     return any((high is None or first <= high) and (low is None or last >= low)
@@ -1188,6 +1207,8 @@ def _source_ordered(case_id, window, before):
 
 def _unordered_groups(case_id, window):
     """Positions of each same-time group of the window whose sources state no order (B2)."""
+    if len({transaction_time.clock(row) for row in window}) == len(window):
+        return []
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
     groups = []
     for _, group in groupby(enumerate(window), key=lambda item: transaction_time.clock(item[1])):

@@ -257,6 +257,16 @@ export function createImportWorkflow(options) {
     })();
     return () => { stop(); lifetime.signal.removeEventListener('abort', stop); };
   }
+  // Upload copies, edit leases and earlier files may still be pending.
+  // A progress ID exists on the service only during a preview request,
+  // never while the queue is waiting to try that request again.
+  async function reportingPreview(item, token, previewId, read) {
+    const response = read();
+    if (!previewId) return await response;
+    const unwatch = watchPreview(item, token, previewId);
+    try { return await response; }
+    finally { unwatch(); }
+  }
   async function readCommittedColumns(item, token) {
     const job = item.job, receipt = job?.result;
     if (!item.resume || item.preview || job?.withdrawn || job?.source_available === false ||
@@ -444,25 +454,23 @@ export function createImportWorkflow(options) {
         const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
         update(item, { phase: 'uploading', rowsRead: undefined, previewNote: undefined, previewPercent: undefined });
         const previewId = !prepared && options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
-        const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
         try {
           let value;
-          try {
-            const progress = previewId ? [previewId] : [];
-            const kept = !prepared && item.entry && (item.kept || await item.copy);
-            if (!current(item, token)) return;
-            if (kept) {
-              try { value = await previewKept(item, token, previewId); item.binding = { done: true }; }
-              catch (failure) {
-                if (!current(item, token)) return;
-                // Without a file of its own in this window, or stopped by the user, it is not read another way.
-                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
-                if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
-              }
+          const progress = previewId ? [previewId] : [];
+          const kept = !prepared && item.entry && (item.kept || await item.copy);
+          if (!current(item, token)) return;
+          if (kept) {
+            try { value = await previewKept(item, token, previewId); item.binding = { done: true }; }
+            catch (failure) {
+              if (!current(item, token)) return;
+              // Without a file of its own in this window, or stopped by the user, it is not read another way.
+              if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+              if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
             }
-            value ??= prepared ?? await whenEditable(item, token, () => item.directory ? options.client.previewDirectory(selected, lifetime.signal, ...progress)
-              : options.client.preview(selected[0], lifetime.signal, ...progress));
-          } finally { unwatch(); }
+          }
+          value ??= prepared ?? await whenEditable(item, token, () => reportingPreview(item, token, previewId,
+            () => item.directory ? options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : options.client.preview(selected[0], lifetime.signal, ...progress)));
           if (!current(item, token)) return;
           accept(item, value);
           if (item.entry && !prepared && item.binding?.done) {
@@ -648,7 +656,10 @@ export function createImportWorkflow(options) {
     // The service takes the files of one case in the order they were chosen: while an earlier one is still being
     // committed (the redo after a stop included) this one waits its turn.
     for (;;) {
-      try { return await selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])); }
+      try {
+        return await reportingPreview(item, token, previewId,
+          () => selections().preview(item.entry.entry_id, lifetime.signal, ...(previewId ? [previewId] : [])));
+      }
       catch (failure) {
         if (!['import_intake_wait', 'preview_busy', 'case_not_editable'].includes(failure?.code) || !current(item, token) || item.stoppedByUser) throw failure;
         await new Promise(resolve => setTimeout(resolve, options.intakeWaitMs ?? 1000));

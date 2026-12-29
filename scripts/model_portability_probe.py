@@ -21,6 +21,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import socket
 import statistics
@@ -92,6 +93,9 @@ def _start(args, run, scratch):
     recheck, product = args.role == RECHECK, _product()
     settings = list(product["recheck" if recheck else "common"])
     settings.remove("--log-disable")
+    # b12548 can hide the layer placement at default verbosity. Collect it
+    # only in this temporary synthetic probe, never the product server.
+    settings.extend(("--verbosity", "4", "--log-colors", "off"))
     if "--threads" in settings:  # `run` names the counts
         at = settings.index("--threads")
         del settings[at:at + 2]
@@ -217,8 +221,12 @@ def main():
     parser.add_argument("--server", required=True)
     parser.add_argument("--role", required=True, choices=ROLES)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--questions", required=True, help='a JSON list of {"id", "packet"}')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--built-in", action="store_true", help="Synthetic questions from the first-model self check")
+    source.add_argument("--questions", help='a JSON list of {"id", "packet"}')
     parser.add_argument("--run", action="append", required=True, help="threads[/batch threads][:processor library][+server arguments]")
+    parser.add_argument("--rounds", type=int, choices=range(1, 21), default=1,
+                        help="Repeat the same independent question set on one loaded process")
     parser.add_argument("--first", type=int, default=0, help="ask only this many questions")
     parser.add_argument("--skip", type=int, default=0, help="leave out this many questions at the start")
     parser.add_argument("--reasoned", type=int, default=0, help="the review model: ask this many again for grounds first")
@@ -229,7 +237,13 @@ def main():
     parser.add_argument("--against", action="append", default=[], help="another machine's report")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    questions = json.loads(Path(args.questions).read_text("utf-8"))[args.skip:]
+    if args.built_in:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from app.services.answer_check import QUESTIONS
+        questions = [{"id": f"synthetic-{n}", "packet": item} for n, item in enumerate(QUESTIONS, 1)]
+    else:
+        questions = json.loads(Path(args.questions).read_text("utf-8"))
+    questions = questions[args.skip:]
     questions = questions[:args.first] if args.first else questions
     began = time.monotonic()
     report = {"role": args.role, "machine": platform.platform(), "processor": platform.processor() or platform.machine(), "runs": {}}
@@ -239,6 +253,7 @@ def main():
             if args.minutes and time.monotonic() - began > args.minutes * 60:
                 print(f"{args.role} {run.name}: not run, out of time", flush=True)
                 continue
+            launch = time.monotonic()
             process, port, loaded = _start(args, run, scratch)
             if process is None:
                 print(f"{args.role} {run.name}: did not start: {loaded[-300:]}", flush=True)
@@ -246,14 +261,32 @@ def main():
             started = time.monotonic()
             try:
                 ask = _review if args.role == RECHECK else _first
-                answers = {item["id"]: ask(port, args.role, item["packet"]) for item in questions}
-                answers |= {item["id"] + "+": _review(port, args.role, item["packet"], args.tokens)
-                            for item in questions[:args.reasoned if args.role == RECHECK else 0]}
+                answers, timings = {}, {}
+                for repeat in range(args.rounds):
+                    suffix = "" if not repeat else f"@{repeat+1}"
+                    for item in questions:
+                        key = item["id"] + suffix
+                        stamp = time.monotonic()
+                        answers[key] = ask(port, args.role, item["packet"])
+                        timings[key] = round(time.monotonic() - stamp, 6)
+                    for item in questions[:args.reasoned if args.role == RECHECK else 0]:
+                        key = item["id"] + "+" + suffix
+                        stamp = time.monotonic()
+                        answers[key] = _review(port, args.role, item["packet"], args.tokens)
+                        timings[key] = round(time.monotonic() - stamp, 6)
+                finished = time.monotonic()
             finally:
                 process.kill()
                 process.wait(30)
-            seconds = round(time.monotonic() - started, 1)
-            report["runs"][run.name] = {"loaded": loaded, "seconds": seconds, "answers": answers}
+            # Keep cold load, per-question wall time, and actual offload
+            # separate. Requesting a GPU does not demonstrate it was used.
+            seconds = round(finished - started, 3)
+            log = (Path(scratch) / "server.log").read_text("utf-8", "replace")
+            offloaded = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", log)
+            report["runs"][run.name] = {"loaded": loaded, "seconds": seconds, "answers": answers,
+                "load_seconds": round(started - launch, 6), "question_seconds": timings,
+                "requested_device": args.device or "none", "requested_layers": args.layers if args.device else 0,
+                "actual_layers": list(map(int, offloaded[-1])) if offloaded else None}
             base = base or answers
             if args.role == RECHECK:
                 read, write = (statistics.median(answer[key] or 0 for answer in answers.values())

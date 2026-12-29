@@ -334,12 +334,14 @@ _headroom_thread = None
 # A context factory that releases other local memory for one long write
 # (the local models: model_runtime.hold_for_write); it yields True once released.
 _memory_relief = None
+_reread_relief = None
 
 
-def set_memory_relief(factory):
+def set_memory_relief(factory, *, reread=None):
     """Install (or clear, with None) the release for long writes short of memory."""
-    global _memory_relief
+    global _memory_relief, _reread_relief
     _memory_relief = factory
+    _reread_relief = reread
 
 
 @contextmanager
@@ -366,6 +368,7 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     global _active_headroom, _headroom_text
     _require_writable()
     relief = ExitStack()
+    reserve = 0
     # A large write (``relieve``) short of the full loan asks the local models
     # to make way first, held until it ends. Asked before taking the lock where
     # the caller does not hold it already: stopping the models can take seconds
@@ -374,14 +377,20 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     # review would reload.
     # Only this thread's own loan makes it nested: another thread's loan, read
     # outside the lock, says nothing of the budget this write will find.
-    if (relieve and _memory_relief is not None and _headroom_thread != threading.get_ident()
+    reread = reason in ("upgrade_reread", "ledger_identity") and _reread_relief is not None
+    if (relieve and (reread or _memory_relief is not None) and _headroom_thread != threading.get_ident()
             and not getattr(_transaction_state, "depth", 0)):
         resting = _memory_limit or 0
-        if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
+        if reread or (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
                 < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
             try:
-                relief.enter_context(_memory_relief())
+                if reread:
+                    reserve = relief.enter_context(_reread_relief())
+                else:
+                    relief.enter_context(_memory_relief())
             except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
+                if reread:
+                    reserve = sys.maxsize
                 from . import diagnostics
                 diagnostics.record("memory_relief_failed", error=error, code=reason)
     try:
@@ -401,7 +410,7 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
                 # This thread's own loan: the loans lock admits no other thread's.
                 yield _active_headroom[0]
                 return
-            with _headroom(reason, wait=wait) as target:
+            with _headroom(reason, wait=wait, reserve=reserve) as target:
                 if target is None:
                     # Nothing lent (a reader's snapshot holds the admission): another borrower need not wait.
                     _loans.release()
@@ -420,7 +429,7 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
 
 
 @contextmanager
-def _headroom(reason, *, wait=True):
+def _headroom(reason, *, wait=True, reserve=0):
     """memory_headroom's loan, under the loans lock; see there."""
     global _active_headroom, _headroom_text, _headroom_thread
     with _lock:
@@ -445,6 +454,13 @@ def _headroom(reason, *, wait=True):
                     workers = 1
                 else:
                     growth = _write_growth()
+                    if reserve:
+                        # This writer does not own the foreground's memory. Either
+                        # estimate being unavailable precludes a larger budget.
+                        available = write_resources.available_bytes() or 0
+                        from . import native
+                        growth = (native.core.reread_growth(growth, available, reserve) if native.core
+                                  else min(growth, max(0, available - reserve - 1024**3)))
                     used = 0
                     if growth and previous >= 1024**3:
                         used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
@@ -1158,6 +1174,9 @@ create table if not exists same_side_decision_members (
 );
 -- Disposable event-maintenance cache. Source journals remain authoritative;
 -- case packages exclude these tables and rebuild them after restoration.
+create table if not exists bank_projection_scope (
+    case_id integer primary key, inputs varchar not null, tags blob not null, integrity varchar not null
+);
 create table if not exists event_projection_cache_state (
     case_id integer primary key, version varchar not null, sources_json varchar not null default '{}'
 );
@@ -1436,6 +1455,8 @@ def close(timeout=10):
     with _lock:
         _closed = True
         if _con is not None:
+            from . import balance_chain
+            balance_chain.release(_con)
             _con.close()
             _con = None
 
@@ -1732,14 +1753,15 @@ def con():
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
+                key_projection = f"""
                     with aliases as materialized (select * from card_account_aliases)
                     select f.* exclude(payer_account,payee_account,self_account),
                       {account_keys_sql},
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
                     from source_effective_flows f
                     {endpoint_joins}
-                    {key_joins}""")
+                    {key_joins}"""
+                candidate.execute("create or replace view ledger_key_flows as " + key_projection)
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -1753,6 +1775,8 @@ def con():
                     raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
                 candidate.execute("create or replace macro case_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, case_projection))
+                from . import financial_membership
+                financial_membership.install(candidate, scoped_flows.qualified, case_projection, key_projection)
                 # All that is seen of a case whose source-effective records the reader already has (case_book).
                 seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
                                                         effective="(select cid case_id,unnest(effective::bigint[]) id)")
@@ -1934,12 +1958,20 @@ def q(sql, params=None):
 
 def case_flows(case_id):
     """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
-    return f"case_effective_flows({int(case_id)})"
+    from . import financial_membership
+    return financial_membership.scoped(case_id, "scoped_case_rows") or f"case_effective_flows({int(case_id)})"
 
 
 def case_source_flows(case_id):
     """``source_effective_flows`` of one case, computed from that case's rows alone."""
-    return f"case_source_effective_flows({int(case_id)})"
+    from . import financial_membership
+    return financial_membership.scoped(case_id, "scoped_source_rows") or f"case_source_effective_flows({int(case_id)})"
+
+
+def ledger_keys(case_id):
+    """The keys of these financial rows, without the display joins."""
+    from . import financial_membership
+    return financial_membership.scoped(case_id, "scoped_ledger_keys") or "ledger_key_flows"
 
 
 def q_raw(sql, params=None):
@@ -1957,10 +1989,12 @@ def q_raw(sql, params=None):
 
 
 @contextmanager
-def raw_rows(sql, params=None, *, frames=False):
+def raw_rows(sql, params=None, *, frames=False, batches=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
 
-    With ``frames`` each batch is handed over as a data frame of its columns, not row by row.
+    With ``frames`` each batch is handed over as a data frame of its columns.
+    With ``batches`` hand bounded tuples straight to the native consumer. No
+    dataframe conversion (in particular, no Decimal to double conversion).
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
@@ -1979,11 +2013,11 @@ def raw_rows(sql, params=None, *, frames=False):
         def iterate():
             nonlocal exhausted
             while True:
-                batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
+                batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(8192 if batches else 1024)
                 if not len(batch):
                     exhausted = True
                     return
-                if frames:
+                if frames or batches:
                     yield batch
                     del batch
                     continue

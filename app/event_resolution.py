@@ -13,7 +13,7 @@ import json
 import re
 import unicodedata
 
-from . import db, transaction_time
+from . import db, financial_membership, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
@@ -175,6 +175,9 @@ def resolve(observations, *, scope_restrictions=()):
 def _observations(case_id, source_ids=None):
     # An endpoint is resolved only where its row states the institution; the entity's own bank is blank
     # when its rows write the institution in several ways.
+    cache = financial_membership.source_cache(case_id)
+    if cache is not None and cache.get("no_explicit_event"):
+        return []
     profiles = sorted(PROFILES)
     placeholders = ",".join("?" for _ in profiles)
     selected = "" if source_ids is None else " and s.source_id in (select unnest(?::varchar[]))"
@@ -187,6 +190,8 @@ def _observations(case_id, source_ids=None):
         where s.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
           and contains(r.details_json, '"{DETAIL_FIELD}"') limit 1""", params)
     if not present:
+        if source_ids is None and cache is not None:
+            cache["no_explicit_event"] = True
         return []
     # Only the two explicit-contract profiles can supply event declarations.
     # All other bank fields remain ordinary observations, without JSON replay.
@@ -225,7 +230,8 @@ def declared_references(case_id, flow_ids):
     unique by the explicit contract. Only active sources of the contract's
     profiles count; ordinary serial numbers and free text never appear here."""
     found = defaultdict(lambda: defaultdict(set))
-    if not flow_ids:
+    cache = financial_membership.source_cache(case_id)
+    if not flow_ids or cache is not None and cache.get("no_explicit_event"):
         return found
     profiles = sorted(PROFILES)
     rows = db.q_raw(f"""select fs.flow_id,json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence
@@ -245,28 +251,58 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
+class FirstLedgerFailed(Exception):
+    """Roll back the joint upgrade and retry with the independent background reader."""
+
+
+@financial_membership.during_rebuild
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False,
+            independent=None, first_ledger=False):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
-    Mirror pairs depend on the final event membership (confirmed and conflict
-    members never fold), so they are recomputed after every return path.
+    Mirror pairs depend on final event membership. Both folds can stand only
+    for an isolated ledger after the entire complement is checked.
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
     again under the identities it has just read.
     """
     from . import account_identity, account_keys, mirror_pairs, same_side_pairs
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
+    ordinary = (independent is not None and changed_sources == [independent.source] and not first_ledger
+                and not force_full and pair_decision is None and not ledgers_read)
+    # A complete negative proof can establish the new ledger interpretation
+    # here. Do not queue a second identical reading or clear an existing
+    # pending one. A mismatch still runs the entire ordinary path.
+    if ordinary and independent.standing(case_id):
+        if (result := independent.apply(case_id)) is not None and independent.keep_folds:
+            return result
+        ordinary = False
+        force_full = True
     # Which keys are one ledger is read from the whole case after this transaction, which it cannot
     # fail: until then no identity stands and everything below counts each record as written. An
     # answer about a pair changes no record, and the identities stand through it.
-    if not ledgers_read and pair_decision is None:
+    if not ledgers_read and pair_decision is None and not first_ledger:
         account_identity.read_later(case_id)
-    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
-                             pair_decision=pair_decision)
+    result = None
+    if ordinary:
+        result = independent.apply(case_id)
+        if result is not None and independent.keep_folds:
+            return result
+    if result is None:
+        result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+                                 pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
+    if first_ledger:
+        try:
+            if account_identity.first_read(case_id):
+                return summary(case_id)
+        except Exception as error:
+            raise FirstLedgerFailed from error
     mirror_pairs.rebuild(case_id)
+    from . import journal_delta
+    journal_delta.after_fold_rebuild(case_id)
     return result
 
 
@@ -295,6 +331,8 @@ def _rebuild_events(case_id, *, changed_sources=None, force_full=False, pair_dec
 
 
 def _full_rebuild(case_id, *, pair_decision=None):
+    from . import journal_delta
+    journal_delta.clear(case_id)
     observations = _observations(case_id)
     cacheable = all(all(key in row for key in ("source_id", "record_no", "source_typed")) for row in observations)
     _replace_cache(case_id, observations if cacheable else None)
@@ -310,11 +348,27 @@ def _full_rebuild(case_id, *, pair_decision=None):
         events, memberships = resolve(observations, scope_restrictions=restrictions)
     else:
         events, memberships = resolve(observations)
-    bank_events, bank_members, bank_observations = (bank_posting_pairs.project(case_id,
-        excluded_ids=[member["flow_id"] for member in memberships], single_proof_bytes=True)
-        if bank_sources else ([], [], []))
+    from . import bank_projection, native
+    blocked = [member["flow_id"] for member in memberships]
+    bank_observations = []
+    banking = (0, 0, (), ())
+    if bank_sources and native.core and getattr(db._transaction_state, "depth", 0):
+        interests = {row["flow_id"] for row in observations if row.get("flow_id") is not None}
+        bank_events, bank_members, banking = bank_projection.project(case_id, blocked, interests)
+    elif bank_sources:
+        bank_events, bank_members, bank_observations = bank_posting_pairs.project(
+            case_id, excluded_ids=blocked, single_proof_bytes=True)
+    else:
+        bank_events, bank_members = [], []
     events.extend(bank_events)
-    memberships.extend(bank_members)
+    has_adoption = pair_decision is not None or trial_delayed_pair.has_projection(case_id)
+    deferred = None
+    if isinstance(bank_members, bank_projection.Memberships) and not (bridge_sources or has_adoption):
+        # No user adjudication is going to edit any of these members.
+        # Only confirmed/unknown verdicts are possible in the bank kernel.
+        deferred = bank_members
+    else:
+        memberships.extend(bank_members)
     if bridge_sources:
         settled, decisions = trial_delayed_pair.project(case_id, observations, memberships)
         by_flow = {row["flow_id"]: row for row in memberships}
@@ -325,29 +379,37 @@ def _full_rebuild(case_id, *, pair_decision=None):
         by_flow.update((row["flow_id"], row) for row in decisions)
         memberships = list(by_flow.values())
     adopted, adopted_members = (trial_pair_decision.project(case_id, memberships, pair_decision)
-                                if pair_decision is not None or trial_delayed_pair.has_projection(case_id) else ([], []))
+                                if has_adoption else ([], []))
     if adopted:
         events.extend(adopted)
         by_flow = {row["flow_id"]: row for row in memberships}
         by_flow.update((row["flow_id"], row) for row in adopted_members)
         memberships = list(by_flow.values())
+    independent = (deferred.index if deferred and not observations
+                   and not trial_delayed_pair.has_sources(case_id) else None)
     observations.extend(bank_observations)
-    has_bank_observations = bool(bank_observations)
+    has_bank_observations = bool(bank_observations or banking[0])
     del bank_events, bank_members, bank_observations
     effective_ids = {str(row["flow_id"]) for row in observations if row.get("effective") and row.get("flow_id") is not None}
     excluded_ids = {str(row["flow_id"]) for row in observations if not row.get("effective") and row.get("flow_id") is not None}
+    effective_ids.update(map(str, banking[2]))
+    excluded_ids.update(map(str, banking[3]))
     excluded_ids.difference_update(effective_ids)
-    reference_count = len(observations)
-    unresolved_count = sum(row.get("flow_id") is None for row in observations)
+    reference_count = len(observations) + banking[0]
+    unresolved_count = sum(row.get("flow_id") is None for row in observations) + banking[1]
     # Projection writes need only events and memberships. Release the book
     # evidence before constructing database batches.
     del observations
     # Source exclusions determine membership. Rejoining every account and
     # display projection just to count can exhaust the upgrade transaction.
-    counts = db.q_raw("select count(*) n from source_effective_flows where case_id=?", [case_id])[0]["n"]
+    counts = db.q_raw(f"select count(*) n from {db.case_source_flows(case_id)} where case_id=?", [case_id])[0]["n"]
     confirmed = sum(row["status"] == "confirmed" for row in memberships)
     conflicted = sum(row["status"] == "conflict" and row["flow_id"] in effective_ids for row in memberships)
     del effective_ids
+    if deferred is not None:
+        from itertools import chain
+        confirmed += deferred.confirmed
+        memberships = chain(memberships, deferred)
     with localcontext() as context:
         context.prec = 50
         totals = defaultdict(lambda: Decimal(0))
@@ -366,7 +428,11 @@ def _full_rebuild(case_id, *, pair_decision=None):
     db.x("delete from event_members where case_id=?", [case_id])
     db.x("delete from resolved_events where case_id=?", [case_id])
     _write_projection(case_id, events, memberships)
-    return _store_summary(case_id, result)
+    del events, memberships, deferred
+    summary = _store_summary(case_id, result)
+    if independent:
+        journal_delta.remember(case_id, independent, summary)
+    return summary
 
 
 def _write_projection(case_id, events, memberships):
@@ -412,10 +478,20 @@ def _store_summary(case_id, result):
     digest.update(b"],[")
     separator = ""
     pending = ",pending_group" if result["policy"] == BANK_SUMMARY_POLICY else ""
-    for member in _query_rows("select cast(flow_id as varchar) flow_id,event_id,status,reason" + pending + " from event_members "
-                              "where case_id=? order by cast(flow_id as varchar)", [case_id]):
-        digest.update((separator + _json(member)).encode())
-        separator = ","
+    from . import native
+    prefix = "select cast(flow_id as varchar) flow_id,event_id,status,reason"
+    ordered = " from event_members where case_id=? order by cast(flow_id as varchar)"
+    if native.core:
+        cursor = db.con().execute(prefix + (pending or ",null") + ordered, [case_id])
+        while page := cursor.fetchmany(4096):
+            if separator:
+                digest.update(b",")
+            digest.update(native.core.membership_bytes(page, bool(pending)))
+            separator = ","
+    else:
+        for member in _query_rows(prefix + pending + ordered, [case_id]):
+            digest.update((separator + _json(member)).encode())
+            separator = ","
     digest.update(b"]]")
     revision = digest.hexdigest()
     result["revision"] = revision
@@ -805,16 +881,18 @@ def _explicit_metadata(case_id, flow_ids):
     has no meaning. Replays preserve common scopes without adding authority.
     A flow none of whose sources declares anything is marked ``undeclared``.
     """
-    if len(flow_ids) > 4096:
+    if len(flow_ids) > 32_768:
         result = {}
-        for offset in range(0, len(flow_ids), 4096):
-            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
+        for offset in range(0, len(flow_ids), 32_768):
+            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 32_768]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
-    marks = ",".join("?" for _ in flow_ids)
+    # Bind one typed vector per lookup. The large declaration fields
+    # below still enter Python at most 4096 source rows at a time.
+    marks = "select unnest(?::bigint[])"
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
                coalesce(o.entity_id,f.self_account) own_account,f.currency
@@ -829,7 +907,7 @@ def _explicit_metadata(case_id, flow_ids):
         where fs.case_id=? and fs.flow_id in ({marks})
           and s.parser_version in ({','.join('?' for _ in profiles)})"""
     sources = defaultdict(dict)
-    for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
+    for link in db.q_raw(query, [case_id, list(flow_ids)] * 3 + profiles):
         sources[link["source_id"]][link["source_row"]] = link
     for source, links in sources.items():
         # A flow can have several registrations. source_row here is the

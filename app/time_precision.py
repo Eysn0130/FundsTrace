@@ -78,31 +78,45 @@ def evidence(case_id, ids):
     The window ranks compact keys only. A join carrying all journal JSON
     can exhaust memory during an upgrade even for a handful of selected IDs.
     """
+    from . import trace_navigation
+    scope = trace_navigation.current(case_id)
+    if scope is not None:
+        return trace_navigation.time_evidence(scope, case_id, ids, _evidence)
+    return _evidence(case_id, ids)
+
+
+def _evidence(case_id, ids):
     found = {}
     ids = sorted(set(map(int, ids)))
     for offset in range(0, len(ids), CHUNK):
         chosen = db.q_raw("""
+            with selected as materialized (
+                select case_id,flow_id,source_id,source_row from flow_sources
+                where case_id=? and flow_id in (select unnest(?::bigint[]))
+            ), matching as materialized (
+                select fs.*,r.disposition,r.member_path
+                from import_records r join selected fs
+                  on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+                where r.disposition<>'removed'
+            )
             select fs.flow_id,fs.source_id,fs.source_row
-            from flow_sources fs
+            from matching fs
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            join import_members m on m.case_id=fs.case_id and m.source_id=fs.source_id and m.member_path=fs.member_path
             left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
             qualify row_number() over (partition by fs.flow_id order by
-                (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
+                (session.suffix is not null) desc,(fs.disposition='imported') desc,s.source_id,fs.source_row)=1""",
             [case_id, ids[offset:offset + CHUNK]])
         by_source = {}
         for link in chosen:
             by_source.setdefault(link["source_id"], {})[link["source_row"]] = link["flow_id"]
         for source, positions in by_source.items():
             for row in db.q_raw("""
-                    select record_no,
-                        json_extract_string(details_json,'$.source_time_evidence') time_evidence,
-                        json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
-                        json_extract_string(details_json,'$.sheet') sheet
-                    from import_records where case_id=? and source_id=? and record_no between ? and ?
-                      and record_no in (select unnest(?::bigint[]))""",
+                    select record_no,fields[1] time_evidence,fields[2] time_evidence_limited,fields[3] sheet
+                    from (select record_no,json_extract_string(details_json,
+                          ['$.source_time_evidence','$.source_time_evidence_limited','$.sheet']) fields
+                          from import_records where case_id=? and source_id=? and record_no between ? and ?
+                          and record_no in (select unnest(?::bigint[])))""",
                     [case_id, source, min(positions), max(positions), list(positions)]):
                 key = positions[row.pop("record_no")]
                 found[key] = {"flow_id": key, **row}

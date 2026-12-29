@@ -244,6 +244,9 @@ def _two_ledger_rows(case_id, books, *, cross_basis):
     Ordinary rule keys require one basis and exclude conflicts. Neither path
     filters out same-side copies before deciding which ledgers meet.
     """
+    from .mirror_candidates import Roster
+    if isinstance(books, Roster):
+        return books.observations(cross_basis)
     source, params = mirror_relations.comparison_source(books, case_id)
     key = "payer_account,payee_account,amount,currency"
     excluded = "m.status='confirmed'" if cross_basis else "m.status in ('confirmed','conflict')"
@@ -334,9 +337,12 @@ def _precision(case_id, rows):
     return dated
 
 
-def _coverage(case_id, accounts):
+def _coverage(case_id, accounts, ledger=None):
     if not accounts:
         return {}
+    if ledger is not None:
+        from . import mirror_candidates
+        return mirror_candidates.coverage(ledger, accounts)
     return {row["self_account"]: (row["first_day"], row["last_day"]) for row in db.q_raw(f"""
         select self_account,min(cast(trade_time as date)) first_day,max(cast(trade_time as date)) last_day
         from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
@@ -1815,11 +1821,15 @@ def _reciprocal_gaps(case_id, found, references, classes):
 
     wanted = {row["id"] for pair in pairs for row in pair}
     accounts = sorted({row["self_account"] for pair in pairs for row in pair})
-    rows = db.q_raw(f"""select id, self_account, payer_account, payee_account, amount, currency,
-        balance, trade_time, trade_time_utc,
-        case when trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
-        order by coalesce(trade_time_utc,trade_time)""", [case_id, accounts])
+    if classes.ledger is not None:
+        from . import mirror_candidates
+        rows = mirror_candidates.movements(classes.ledger, accounts)
+    else:
+        rows = db.q_raw(f"""select id, self_account, payer_account, payee_account, amount, currency,
+            balance, trade_time, trade_time_utc,
+            case when trade_time_utc is null then 'unqualified' else 'utc' end basis
+            from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
+            order by coalesce(trade_time_utc,trade_time)""", [case_id, accounts])
     # Count each payment once, including same-side judgments already in force.
     rows = [r for r in rows if r["id"] not in classes.kept]
     stamps = {r["id"]: r["trade_time"] for r in rows}
@@ -1944,9 +1954,60 @@ def _card_basis(rows, cards, unresolved, occurrences):
     if (not _plain_serial({"trade_no": value}) or not _matching_reference(value, value)
             or value == _plain_serial(a) or re.search(r"[xX]{3,}", value)):
         return None
-    if occurrences[_plain_serial(a), column, value] != 2:
+    if occurrences(_plain_serial(a), column, value) != 2:
         return False
     return "同表同额、双方卡号互指且独立凭证号相同"
+
+
+def _card_inputs(case_id, source, links=None):
+    """Bound each wide read to 512 *selected* physical positions.
+
+    For a card proof, all unresolved rows of the common source remain in
+    scope, even those without links or a header. The voucher test below
+    additionally requests every admitted row, including unrelated IDs.
+    """
+    if links is None:
+        where, wanted = "disposition in ('imported','duplicate')", []
+    else:
+        where = """(disposition in ('unresolved','review') or (
+                   disposition in ('imported','duplicate') and record_no in (select unnest(?::bigint[]))))"""
+        wanted = [sorted(links)]
+    pages = db.q_raw(f"""select min(record_no) lo,max(record_no) hi from (
+            select record_no,row_number() over(order by record_no) n from import_records
+            where case_id=? and source_id=? and {where})
+        group by (n-1)//512 order by lo""", [case_id, source, *wanted])
+    for page in pages:
+        lo, hi = page["lo"], page["hi"]
+        selected = [] if links is None else [wanted[0][bisect_left(wanted[0], lo):bisect_right(wanted[0], hi)]]
+        with db.raw_rows(f"""select member_path,record_no,source_row,disposition,
+                fields[1] evidence,fields[2] numbered,fields[3] time_evidence,fields[4] time_evidence_limited
+            from (select member_path,record_no,source_row,disposition,
+                json_extract_string(details_json,['$.source_ledger_evidence','$.source_field_evidence',
+                    '$.source_time_evidence','$.source_time_evidence_limited']) fields
+                from import_records where case_id=? and source_id=? and record_no between ? and ?
+                  and {where})""", [case_id, source, lo, hi, *selected]) as records:
+            yield from records
+
+
+class _VoucherCounts:
+    """Do not read an entire source to count an independent voucher unless
+    the two original records actually rely on the voucher for proof."""
+    def __init__(self, case_id, source):
+        self.case_id, self.source = case_id, source
+
+    @cached_property
+    def numbers(self):
+        counts = defaultdict(Counter)
+        for row in _card_inputs(self.case_id, self.source):
+            posting = json.loads(row["evidence"] or "{}")
+            if serial := _plain_serial(posting.get("row") or {}):
+                region = row["member_path"], posting.get("header_scope")
+                for column, value in _voucher_cells(row):
+                    counts[region][serial, column, value] += 1
+        return counts
+
+    def in_region(self, region):
+        return lambda serial, column, value: self.numbers[region][serial, column, value]
 
 
 def _card_proofs(case_id, pairs):
@@ -1973,41 +2034,27 @@ def _card_proofs(case_id, pairs):
         present = set(links.values())
         if not any(peers[key] in present for key in present):
             continue
-        regions, open_rows, numbers = defaultdict(lambda: defaultdict(list)), defaultdict(list), defaultdict(Counter)
+        regions, open_rows = defaultdict(lambda: defaultdict(list)), defaultdict(list)
+        numbers = _VoucherCounts(case_id, source)
         headers = defaultdict(list)
         for row in db.q_raw("""select member_path,source_row from import_records
                 where case_id=? and source_id=? and reason_code='repeated_header'
                 order by member_path,source_row""", [case_id, source]):
             headers[row["member_path"]].append(row["source_row"])
-        # fetchmany limits only the Python side. Bound the SQL projection
-        # itself, even when withdrawn rows leave large gaps in record_no.
-        pages = db.q_raw("""select min(record_no) lo,max(record_no) hi from import_records
-            where case_id=? and source_id=? group by record_no // 512 order by lo""", [case_id, source])
-        for page in pages:
-            with db.raw_rows("""select member_path,record_no,source_row,disposition,
-                    json_extract_string(details_json,'$.source_ledger_evidence') evidence,
-                    json_extract_string(details_json,'$.source_field_evidence') numbered,
-                    json_extract_string(details_json,'$.source_time_evidence') time_evidence,
-                    json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited
-                from import_records where case_id=? and source_id=? and record_no between ? and ?
-                  and disposition in ('imported','duplicate','unresolved','review')""", [case_id, source, page["lo"], page["hi"]]) as records:
-                for row in records:
-                    e = json.loads(row["evidence"] or "{}")
-                    region = row["member_path"], e.get("header_scope")
-                    if row["disposition"] in ("unresolved", "review"):
-                        if not region[1] and row["source_row"]:
-                            starts = headers[region[0]]
-                            index = bisect_right(starts, row["source_row"])
-                            if index:
-                                region = region[0], starts[index - 1]
-                        open_rows[region].append((row["source_row"], e))
-                        continue
-                    if serial := _plain_serial(e.get("row") or {}):
-                        for column, value in _voucher_cells(row):
-                            numbers[region][serial, column, value] += 1
-                    flow = links.get(row["record_no"])
-                    if flow is not None and region[1]:
-                        regions[region][flow].append(dict(row, posting=e, flow_id=flow))
+        for row in _card_inputs(case_id, source, links):
+            e = json.loads(row["evidence"] or "{}")
+            region = row["member_path"], e.get("header_scope")
+            if row["disposition"] in ("unresolved", "review"):
+                if not region[1] and row["source_row"]:
+                    starts = headers[region[0]]
+                    index = bisect_right(starts, row["source_row"])
+                    if index:
+                        region = region[0], starts[index - 1]
+                open_rows[region].append((row["source_row"], e))
+                continue
+            flow = links.get(row["record_no"])
+            if flow is not None and region[1]:
+                regions[region][flow].append(dict(row, posting=e, flow_id=flow))
         for region, rows in regions.items():
             for first, left in rows.items():
                 second = peers[first]
@@ -2017,7 +2064,7 @@ def _card_proofs(case_id, pairs):
                 potential = [e for _, e in open_rows[region]]
                 potential.extend(e for number, e in open_rows[region[0], None]
                                  if number is None or number > int(region[1]))
-                basis = _card_basis(left + right, cards, potential, numbers[region])
+                basis = _card_basis(left + right, cards, potential, numbers.in_region(region))
                 if basis is False:
                     contradicted.update((first, second))
                 elif basis:
@@ -2245,7 +2292,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
                   _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated,
-                                  account_claims=classes.ledger_claims[1])}
+                                  account_claims=classes.ledger_claims[1], ledger=classes.ledger)}
         for chosen, proposed, rest in unclosed:
             found.extend(chosen)
             if all((payer["id"], payee["id"]) in closed for payer, payee in proposed):
@@ -2278,7 +2325,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
         # An isolated pair with both ledgers closed needs no shared number.
-        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
+        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1], ledger=classes.ledger):
             weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
@@ -2522,6 +2569,13 @@ def _pending_candidates(case_id, used, classes=None):
     own accounts (F15/F12) is ambiguous: the record and every opposite record
     on those accounts come back with ``ambiguous_partners`` (the ambiguous
     records each opposite record may answer), for one group with no pairing."""
+    from .mirror_candidates import Roster
+    if classes and isinstance(classes.books, Roster):
+        reversals, paired = classes.reversals
+        rows = classes.books.pending()
+        for row in rows:
+            row["reversal"] = row["id"] in reversals
+        return [row for row in rows if row["id"] not in used and row["id"] not in paired]
     # Read narrow first, wide last (RR investigation, 2026-12-11): the keys are found on a
     # narrow projection of effective_flows read once, and only the chosen records' display
     # columns are read whole (a large case has some thousand candidates among 10^5 flows;
@@ -2876,7 +2930,7 @@ def _movement_counts(spans):
     return count
 
 
-def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
+def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False, ledger=None):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
     the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
     its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
@@ -2886,7 +2940,7 @@ def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
     identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
     closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
-                                          same_side=same_side_representatives(case_id)) if spans else []
+                                          same_side=same_side_representatives(case_id), ledger=ledger) if spans else []
     if any(closed):
         overlaps = _unresolved_movements(case_id)
         for index, (row, (low, high)) in enumerate(windows):
@@ -3432,7 +3486,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
+    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], ledger=classes.ledger, named=True)
     if proof_order is not None:
         for payer, payee in pairs:
             _record_order(proof_order, payer, payee, dated)
@@ -3722,18 +3776,22 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
     posting (every known fact alike; a fact one copy leaves blank differs from nothing) are no reuse, nor
     are records of one same-side payment (``rep``). With ``flow_ids``, only the numbers these write."""
     rep = rep or (lambda flow_id: flow_id)
-    source, params = mirror_relations.comparison_source(books, case_id)
-    only = """ and (self_account,paying,serial) in (select (self_account,paying,serial) from numbered
-                    where id in (select unnest(?::bigint[])))""" if flow_ids is not None else ""
-    rows = db.q_raw(f"""with numbered as materialized (
-            select f.id,f.self_account,f.self_account=f.payer_account paying,trim(f.trade_no) serial,
-                   f.trade_time,f.trade_time_utc,f.amount,f.balance,f.payer_account,f.payee_account
-            from {source} f where f.case_id=? and f.self_account in (f.payer_account,f.payee_account)
-              and f.trade_no is not null and trim(f.trade_no)<>''
-        ), repeated as (
-            select self_account,paying,serial from numbered group by all having count(*)>1
-        ) select n.* from numbered n join repeated using (self_account,paying,serial)
-        where true{only}""", [*params, case_id, *([sorted(flow_ids)] if flow_ids is not None else [])])
+    from .mirror_candidates import Roster
+    if flow_ids is None and isinstance(books, Roster):
+        return books.repeated(rep)
+    else:
+        source, params = mirror_relations.comparison_source(books, case_id)
+        only = """ and (self_account,paying,serial) in (select (self_account,paying,serial) from numbered
+                        where id in (select unnest(?::bigint[])))""" if flow_ids is not None else ""
+        rows = db.q_raw(f"""with numbered as materialized (
+                select f.id,f.self_account,f.self_account=f.payer_account paying,trim(f.trade_no) serial,
+                       f.trade_time,f.trade_time_utc,f.amount,f.balance,f.payer_account,f.payee_account
+                from {source} f where f.case_id=? and f.self_account in (f.payer_account,f.payee_account)
+                  and f.trade_no is not null and trim(f.trade_no)<>''
+            ), repeated as (
+                select self_account,paying,serial from numbered group by all having count(*)>1
+            ) select n.* from numbered n join repeated using (self_account,paying,serial)
+            where true{only}""", [*params, case_id, *([sorted(flow_ids)] if flow_ids is not None else [])])
     observations = defaultdict(lambda: defaultdict(list))
     for row in rows:
         if _plain_serial({"trade_no": row["serial"]}) is None:
@@ -3765,8 +3823,9 @@ class _Classes:
     read through one of them: the kept record, else the first by original
     row. Recomputed from the folds as they are now, never stored."""
 
-    def __init__(self, case_id):
+    def __init__(self, case_id, *, indexed=False):
         self.case_id = case_id
+        self._indexed = indexed
         self.retired = set()
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
@@ -3789,12 +3848,17 @@ class _Classes:
         # are fixed; each pass selects its own rows and recomputes their order.
         return self.distinct(_pending_candidates(self.case_id, set(), self), _pending_key)
 
+    @property
+    def ledger(self):
+        from .mirror_candidates import Roster
+        return self.books.retained(self.case_id) if isinstance(self.books, Roster) else None
+
     @cached_property
     def pending_coverage(self):
         # Each own ledger is one of the two endpoints. Include both ends
         # even for records the first pass holds out of a date-only check.
         return _coverage(self.case_id, {row[side] for row in self.pending_rows
-                                       for side in ("payer_account", "payee_account")})
+                                       for side in ("payer_account", "payee_account")}, self.ledger)
 
     @cached_property
     @db.read_lock()
@@ -3876,8 +3940,11 @@ class _Classes:
     def serial_reused(self, payer, payee):
         return any(row["id"] in self.reused_serial_rows or row["id"] in self.reused_numbers for row in (payer, payee))
 
-    @property
+    @cached_property
     def books(self):
+        if self._indexed:
+            from .mirror_candidates import Roster
+            return Roster(self.case_id, self.ledger_claims[0])
         return self.ledger_claims[0]
 
     def stable(self, flow_ids):
@@ -4205,7 +4272,10 @@ def rebuild(case_id):
     # rules and of other groups; "separate" keeps the two from pairing with
     # each other under any rule, while each may still pair with other records.
     # Pairs without a fact follow the rules, or are registered for judgment.
-    classes = _Classes(case_id)
+    # No source, alias or decision changes between the first question and
+    # the publication below. Nothing escapes the caller's write transaction.
+    from . import native
+    classes = _Classes(case_id, indexed=bool(native.core and getattr(db._transaction_state, "depth", 0)))
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
     locked, judged, held, apart, same = [], [], set(), set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):

@@ -4,8 +4,8 @@ the whole case. Every answer is the one a reading for that pair alone gives: row
 from collections import defaultdict
 from functools import cached_property
 
-from ... import balance_chain, db, mirror_pairs
-from . import counterparty_numbers, evidence_pair, unread_postings
+from ... import balance_chain, db, mirror_pairs, native
+from . import counterparty_numbers, evidence_pair, evidence_rows, unread_postings
 
 # What the check asks of a ledger's row beside what `balance_chain` reads for itself.
 _COLUMNS = ("payer_name", "payee_name")
@@ -49,7 +49,7 @@ class Case:
 
     @cached_property
     def records(self):
-        rows = [row for row in db.q_raw(evidence_pair._ROW_SQL, [self.case_id, self.ids])
+        rows = [row for row in evidence_rows.by_id(self.case_id, evidence_pair._ROW_SQL, self.ids)
                 if row["trade_time"] is not None or row["trade_time_utc"] is not None]
         return {int(record.id): record for record in evidence_pair._records(self.case_id, rows, evidence_pair._ENDS)}
 
@@ -107,15 +107,38 @@ class Books:
         accounts = {rows[flow_id]["self_account"] for pair in self._pairs for flow_id in pair if flow_id in rows}
         return balance_chain.movement_rows(self.case_id, sorted(accounts - {None}), _COLUMNS)
 
+    @cached_property
+    def _positions(self):
+        # Keep original row order, unknown clocks and cross-ledger
+        # witnesses. The index is strictly local to this revision/share.
+        if not native.core or len(self._pairs) < 2:
+            return None
+        table = native.core.BookRows()
+        for start in range(0, len(self._rows), 4096):
+            table.extend([None if r["id"] is None else (
+                r["self_account"], r["payer_account"], r["payee_account"],
+                r["raw_self_account"], r["raw_payer_account"], r["raw_payee_account"])
+                for r in self._rows[start:start + 4096]])
+        return table
+
+    def _selected(self, accounts, *, written):
+        if self._positions is None or None in accounts:
+            if written:
+                return balance_chain.rows_about(self._rows, accounts)
+            return (row for row in self._rows if row["id"] is not None
+                    and not accounts.isdisjoint((row["self_account"], row["payer_account"], row["payee_account"])))
+        positions = self._positions.selected(list(accounts), written)
+        if written:
+            return [dict(self._rows[i]) for i in positions]
+        return (self._rows[i] for i in positions)
+
     def ledgers(self, pair):
         """{own account: its records} of both ledgers, and under None what other ledgers book to or from either."""
         accounts = {row["self_account"] for row in pair}
         if self._ledgers[0] != accounts:
             found = {account: [] for account in accounts}
-            for row in self._rows:
-                if row["id"] is not None and not accounts.isdisjoint(
-                        (row["self_account"], row["payer_account"], row["payee_account"])):
-                    found.setdefault(row["self_account"] if row["self_account"] in accounts else None, []).append(row)
+            for row in self._selected(accounts, written=False):
+                found.setdefault(row["self_account"] if row["self_account"] in accounts else None, []).append(row)
             self._ledgers = accounts, found
         return self._ledgers[1]
 
@@ -123,5 +146,5 @@ class Books:
         """`balance_chain._movement_index` of these (account, currency)."""
         if self._index[0] != ledgers:
             self._index = ledgers, balance_chain._movement_index(
-                self.case_id, ledgers, records=balance_chain.rows_about(self._rows, {account for account, _ in ledgers}))
+                self.case_id, ledgers, records=self._selected({account for account, _ in ledgers}, written=True))
         return self._index[1]

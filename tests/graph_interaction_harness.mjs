@@ -4281,3 +4281,22 @@ test('large graph pooling shares only identical immutable values within one resp
   assert.notEqual(separate.funds,relation.funds);
   assert.notEqual(separate.summaries,relation.summaries);
 });
+
+test('a short new vertical transfer avoids the account caption without leaving the path midpoint', () => {
+  const f=contractScene({ids:'ABCDEF',pairs:['AB','CD','EF']});
+  f.state.positions={A:{x:35,y:70},B:{x:280,y:76},C:{x:240,y:480},D:{x:510,y:490},E:{x:730,y:171},F:{x:730,y:66}};
+  for(const node of f.state.lastGraph.nodes)node.name='合成账户 '+node.account;
+  for(const edge of f.state.lastGraph.edges)edge.total=edge.amount_totals[0].amount='108.03';
+  f.h.run('renderGraph();savePositions()');
+  const original=f.coords(),facts=JSON.stringify(f.state.lastGraph);
+  const count=()=>f.h.run('graphActualRouteQuality()').counts;
+  const before=count();
+  f.h.run("improveOpeningLabelRoutes(new Set(['E','F']))");
+  const after=count();
+  assert.ok(before.labelOverlap+before.edgeNodeLabel>0);
+  assert.ok(after.labelOverlap+after.edgeNodeLabel<before.labelOverlap+before.edgeNodeLabel);
+  assert.deepEqual(f.coords(),original);
+  assert.equal(JSON.stringify(f.state.lastGraph),facts);
+  assert.deepEqual(Object.keys(f.state.edgeLabelPos),[]);
+  f.anchored();
+});

@@ -13,7 +13,7 @@ from ... import account_keys, counterparty, db, source_ledger, table_import, tra
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
-from . import investigate, registry, trace_route
+from . import evidence_rows, investigate, registry, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
@@ -172,10 +172,10 @@ def _competition(case_id, record, text, own):
         witness = (entry["sha256"], entry["member_sha256"], entry["source_row"], mirror.id)
     # Other ledgers may name our card or another spelling outside the strict balance window.
     days = max(span for _, span in evidence_trace._SPANS.values())
-    rivals = db.q_raw("""select id,raw_payer_account,raw_payee_account,payer_account,payee_account,self_account
+    rivals = evidence_rows.amount(case_id, """select id,raw_payer_account,raw_payee_account,payer_account,payee_account,self_account
         from effective_flows where case_id=? and currency=? and amount=cast(? as decimal(18,2))
           and id<>? and (trade_time is null or abs(datediff('day',trade_time,cast(? as date)))<=?)""",
-        [case_id, record.currency, record.amount, int(record.id), record.wall.date(), days])
+        [case_id, record.currency, record.amount, int(record.id), record.wall.date(), days], record.currency, record.amount)
     peer = "payer_account" if record.way == "out" else "payee_account"
     for rival in rivals:
         if mirrors and str(rival["id"]) == mirrors[0].id:

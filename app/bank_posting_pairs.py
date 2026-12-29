@@ -228,10 +228,17 @@ def validate(value):
 
 
 def has_sources(case_id):
-    return bool(db.q_raw("""select 1 from import_sources s join import_records r
+    from .financial_membership import source_cache
+    cache = source_cache(case_id)
+    if cache is not None and "bank_sources" in cache:
+        return cache["bank_sources"]
+    present = bool(db.q_raw("""select 1 from import_sources s join import_records r
         on r.case_id=s.case_id and r.source_id=s.source_id where s.case_id=?
         and s.parser_version in (select unnest(?::varchar[]))
         and contains(r.details_json,?) limit 1""", [case_id, sorted(PROFILES), '"' + FIELD + '"']))
+    if cache is not None:
+        cache["bank_sources"] = present
+    return present
 
 
 @contextmanager
@@ -687,6 +694,8 @@ def balance_correspondences(case_id, pairs):
                 independent.add(row["flow_id"])
             elif _eligible_posting(row):
                 lookup[row["flow_id"]].append(row)
+    from . import native
+    order = source_ledger.PostingOrder() if native.core else None
     proposed = set()
     for a, b in wanted:
         if a in independent or b in independent:
@@ -697,7 +706,7 @@ def balance_correspondences(case_id, pairs):
                         or left["evidence"]["header_scope"] != right["evidence"]["header_scope"]):
                     continue
                 witnesses = []
-                proof, _ = _prove([left, right], books, unlocated, effective, current, witnesses=witnesses)
+                proof, _ = _prove([left, right], books, unlocated, effective, current, witnesses=witnesses, order=order)
                 if proof:
                     proposed.add(tuple(witnesses))
     if not proposed:
@@ -803,6 +812,8 @@ def _reused_member_references(candidates):
 
 def _pair_projection(candidates, books, unlocated, effective, current_rows, excluded_ids, *, source_roles):
     """Own pair-only indexes so they die before single-posting projection."""
+    from . import native
+    order = source_ledger.PostingOrder() if native.core else None
     reused_members = _reused_member_references(candidates)
     unscoped = set()
     for row in candidates:
@@ -844,7 +855,7 @@ def _pair_projection(candidates, books, unlocated, effective, current_rows, excl
                              and (row["source_id"], row["member_path"], row["evidence"]["header_scope"]) == scope)
                         for side in sides]
                 proof, reason = _prove(pair, books, unlocated, effective, current_rows,
-                                       require_projected_roles=not source_roles)
+                                       require_projected_roles=not source_roles, order=order)
         elif len(positions) > 2:
             reason = "bank_pair_reference_reused"
         flow_ids = sorted({str(row["flow_id"]) for row in rows if row["effective"]} - excluded_ids)
@@ -897,6 +908,9 @@ def source_role_pairs(case_id):
         limit 1""", [case_id, sorted(table_import.NATIVE31_PROFILES), case_id])
     if not present:
         return []
+    from . import bank_projection, native
+    if native.core and getattr(db._transaction_state, "depth", 0):
+        return bank_projection.source_roles(case_id)
     # The general project() also returns one-sided memberships and observations.
     candidates, books, unlocated = _inputs(case_id, role_pairs_only=True)
     if not candidates:
@@ -923,7 +937,7 @@ def _matches_source(source, current):
         and all(current[key] == (datetime.fromisoformat(source[key]) if source[key] else None) for key in ("trade_time", "trade_time_utc")))
 
 
-def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True, witnesses=None):
+def _prove(pair, books, unlocated, effective, current_rows, *, require_projected_roles=True, witnesses=None, order=None):
     a, b = pair
     ea, eb = a["evidence"], b["evidence"]
     ra, rb = ea["row"], eb["row"]
@@ -948,7 +962,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
     sides = []
     for row in pair:
         evidence = row["evidence"]
-        change = source_ledger._balance_change(row, books[source_ledger._scope(row)],
+        book = books[source_ledger._scope(row)]
+        change = source_ledger._balance_change(row, book, order=order,
             unlocated=(row["source_id"], row["member_path"]) in unlocated)
         # A booked row read by its sign keeps its negative original: the
         # balance moves by its magnitude in its direction.
@@ -957,7 +972,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         if (change["status"] != "observed" or change["basis"] != "unique_preceding_source_time"
                 or money_decimal(change["difference"]) != expected):
             return None, "bank_pair_independent_balance_witness_missing"
-        witness = next(item for item in books[source_ledger._scope(row)] if item["source_row"] == change["previous_source_row"])
+        witness = (order.witness(row, book, change["previous_source_row"]) if order is not None else
+                   next(item for item in book if item["source_row"] == change["previous_source_row"]))
         if not _matches_source(witness["evidence"]["row"], current_rows.get(str(witness["flow_id"]))):
             return None, "bank_pair_current_balance_witness_changed"
         if witnesses is not None:

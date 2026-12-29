@@ -825,8 +825,48 @@ async function doSearch(page = 1) {
   $('#resultInfo').textContent = ''; $('#resultInfo').title = ''; $('#resultInfo').hidden = true;
 }
 
-function partyCell(name, acct) {
-  return `<span class="party-name" title="${esc(name || '')}">${esc(name || '')}</span><span class="mono" title="${esc(acct)}">${esc(acct)}</span>`;
+function partyCell(name, acct, payment) {
+  const subject = name || payment?.platform || '';
+  const lead = payment?.candidate_count ? `银行待核 ${payment.candidate_count} 条` : '';
+  const line = [subject, lead].filter(Boolean).join(' · ');
+  const badge = lead ? `<span class="wallet-pending" aria-label="${esc(lead)}">待核 ${payment.candidate_count}</span>` : '';
+  return `<span class="party-name" title="${esc(line)}">${esc(subject)}${badge}</span><span class="mono" title="${esc(acct)}">${esc(acct)}</span>`;
+}
+
+function paymentLines(payment, summary = true) {
+  if (!payment) return [];
+  if (payment.conflict) return [`${payment.platform} · 多份来源的支付信息不一致，请核对原行`];
+  const facts = [payment.platform, payment.status, payment.funds_state, payment.instrument].filter(Boolean);
+  if (payment.packaged) facts.push('来自案件包，未随包附带原件');
+  if (payment.order_precision === 'lost') facts.push('原表以数值保存长单号，精度不足，不用于关联');
+  if (payment.internal_transfer) {
+    facts.push(payment.transfer_from && payment.transfer_to
+      ? `本人划转 · ${payment.transfer_from} → ${payment.transfer_to}`
+      : '钱包与银行卡之间的划转，需核对两侧记录');
+  }
+  if (payment.owner_basis === 'statement') facts.push('仅本份账单，户主待核');
+  const lines = [facts.join(' · ')];
+  if (payment.candidate_count) lines.unshift(`有 ${payment.candidate_count} 条银行记录可能对应这笔支付，仍分开计数`);
+  for (const [title, value] of [['支付单号', payment.order], ['交易流水号', payment.transaction_no], ['商户单号', payment.merchant_reference],
+    ['银行渠道流水号', payment.bank_reference], ['清算流水号', payment.clearing_reference],
+    ['交易创建时间', payment.created], ['付款时间', payment.paid], ['交易发生日期', payment.transaction_date],
+    ['银行处理时间', payment.processing_time]]) {
+    if (value && value !== '/') lines.push(`${title} ${value}`);
+  }
+  if (payment.remark && payment.remark !== '/') lines.push(`支付备注 ${payment.remark}`);
+  if (!summary) return lines;
+  for (const item of payment.bank_candidates || []) {
+    lines.push(`银行账本 ${item.account} · 记录 ${item.id} · ${item.basis.join('、')}相符`);
+  }
+  if (payment.candidate_count > (payment.bank_candidates || []).length) lines.push('打开支付记录，选择“在本案中核对银行记录”可逐页查看。');
+  return lines;
+}
+
+function flowSummaryCell(row) {
+  const lines = paymentLines(row.payment);
+  const value = [row.summary, ...lines].filter(Boolean).join('\n');
+  const summary = lines.length ? [...lines, row.summary].filter(Boolean).join(' · ') : row.summary;
+  return `<td class="sum" title="${esc(value)}"><span class="flow-summary"${lines.length ? ` aria-label="${esc(value)}"` : ''}>${esc(summary || '')}</span></td>`;
 }
 
 let syncFlowTableScroll = () => {};
@@ -882,10 +922,12 @@ function renderFlows(rows) {
     <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
       <td title="${esc(fmtTime(r.trade_time))}">${flowTimeCell(r.trade_time)}</td>
-      <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
-      <td title="${esc([r.payee_name,r.payee_display_account || r.payee_account].filter(Boolean).join('\n'))}">${partyCell(r.payee_name, r.payee_display_account || r.payee_account)}</td>
+      <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account,
+          r.self_account && r.self_account === r.payer_account ? r.payment : null)}</td>
+      <td title="${esc([r.payee_name,r.payee_display_account || r.payee_account].filter(Boolean).join('\n'))}">${partyCell(r.payee_name, r.payee_display_account || r.payee_account,
+          r.self_account && r.self_account === r.payee_account ? r.payment : null)}</td>
       <td class="amt"><span class="flow-amount-value">${moneyHtml(r.amount, r.currency)}</span>${r.source_ledger ? sourceLedgerHtml(r) : ''}</td>
-      <td class="sum" title="${esc(r.summary)}"><span class="flow-summary">${esc(r.summary || '')}</span></td>
+      ${flowSummaryCell(r)}
       <td class="acts"><span class="flow-row-actions">
         <button class="btn tiny${flowObservationIds(r).some(id => tracked.has(String(id))) ? '' : ' primary'} act-track">${flowObservationIds(r).some(id => tracked.has(String(id))) ? '移出' : '上图'}</button>
         <button class="btn tiny act-ctx" title="查看前后 X 条记录" aria-label="查看前后 X 条记录">前后</button>
@@ -3190,19 +3232,29 @@ function graphRouteQualityImproves(before,after,changedKeys) {
   return Number.isFinite(beforeLength)&&Number.isFinite(afterLength)
     &&beforeLength-afterLength>=Math.max(8,beforeLength*.03);
 }
-// Saved positions bypass the first layout. Revisit only overlapping automatic
-// labels, using the text boxes already measured for this render. A manual label
-// fixes its curve too, so the chosen point stays put.
-function improveOpeningLabelRoutes() {
+// A new component or a saved layout can put a centered amount under
+// one endpoint's account label. Let the ordinary route planner move
+// the curve, never the label off its midpoint or a hand-edited route.
+function improveOpeningLabelRoutes(arriving = null) {
   const { lastGraph: full, graphView: view } = state;
   if (!graphWithinSmallGeometryBudget(full) || view.visibleIds || graphViewIsFiltered()
     || view.nodeItems.size !== full.nodes.length || view.edgeItems.size !== full.edges.length) return;
-  const labels = [...view.edgeLabelGeometry], eligibleKeys = new Set();
+  const labels = [...view.edgeLabelGeometry], eligibleKeys = new Set(), unproject = graphUnprojector();
   for (const [key, {bounds}] of labels) {
-    if (!bounds || !view.edgeItems.get(key).getModel().curvePolicy
+    const model = view.edgeItems.get(key)?.getModel();
+    if (!bounds || !model?.curvePolicy || model.routeManual || state.edgeBendPos[key]?.length
       || state.edgeLabelPos[key] != null || state.edgeSnapshotLabels[key]?.manual) continue;
-    if (labels.some(([other, {bounds:b}]) => key !== other && b && bounds.minX < b.maxX && b.minX < bounds.maxX
-      && bounds.minY < b.maxY && b.minY < bounds.maxY)) eligibleKeys.add(key);
+    const overlaps = b => b && bounds.minX < b.maxX && b.minX < bounds.maxX
+      && bounds.minY < b.maxY && b.minY < bounds.maxY;
+    if (!arriving && labels.some(([other, box]) => key !== other && overlaps(box.bounds))) eligibleKeys.add(key);
+    if (arriving && !arriving.has(model.source) && !arriving.has(model.target)) continue;
+    // A completely new component also needs the line checked against
+    // its own endpoint text. Keep all existing edges fixed on append.
+    if (arriving?.has(model.source) && arriving.has(model.target)) eligibleKeys.add(key);
+    if ([model.source, model.target].some(id => {
+      const node = view.nodeItems.get(id);
+      return node && overlaps(graphRouteWorldBounds(graphLabelBounds(node,'node'), unproject));
+    })) eligibleKeys.add(key);
   }
   if (!eligibleKeys.size) return;
   // A planner failure must not turn a readable snapshot into a failed open.
@@ -5136,7 +5188,8 @@ function nodeRenderSize(n) {
 
 function nodeLabel(n) {
   const star = n.is_main === 1 ? '★ ' : (n.is_same_name === 1 ? '◆ ' : '');
-  const name = n.name || '(未知)';
+  const wallet = /^(微信支付|支付宝|支付机构)·/.exec(n.account || '');
+  const name = n.name || (wallet ? `${wallet[1]} · 户名待核` : '(未知)');
   const number = n.display_account || n.account_number || (String(n.account || '').startsWith('fte_') ? '—' : n.account || '');
   // A name leaf has no number; its key is a display key only (F37).
   let t = n.name_leaf ? `${star}${name}` : `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
@@ -5646,6 +5699,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   }
   rebuildGraphViewport({ labelsReady: true, retained, changed });
   if (restoringCanvas && hasSavedPositions) improveOpeningLabelRoutes();
+  else if (!restoringCanvas && !view.exportDepth && additions.length && additions.length < nodes.length
+      && graphWithinSmallGeometryBudget(full)) improveOpeningLabelRoutes(new Set(additions.map(n => n.id)));
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
@@ -8019,6 +8074,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
 function closeContext() {
   const previous = state.ctx;
   previous?.checkWatch?.abort();
+  previous?.detail?.walletRequest?.abort();
   previous?.modelTrialRequest?.abort();
   stopContextExplanations(previous);
   if (previous) state.ctx = { ...previous, closed: true, phase: 'closed', data: null, detail: null,
@@ -8121,6 +8177,7 @@ function beginContextRead(request, context, graph) {
   const previous = request.context, previousToken = request.data?.review?.token;
   request.modelTrialRequest?.abort();
   request.checkWatch?.abort();
+  request.detail?.walletRequest?.abort();
   $('#ctxPairCheck')?.remove?.();
   stopContextExplanations(request);
   Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null, reloadingDecision: false });
@@ -8139,6 +8196,7 @@ async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding
   if (state.screenFailed || state.firstScreen || state.graphLoading || window.FundsInvestigation?.projectionReady?.() === false) return;
   const previous = state.ctx;
   previous?.checkWatch?.abort();
+  previous?.detail?.walletRequest?.abort();
   const x = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
   state.ctx = { flowId, edge, parentEdge, ledgerBinding, x, mode: 'all', start: '', end: '', cards: { payer: new Set(), payee: new Set() },
     lineOptions: { dual: true, time: false, remark: false, summary: false, format: 'short' },
@@ -8266,6 +8324,7 @@ function renderContextRelation(value) {
   selection.lineFunds = value.review.directional_funds;
   const side = role => {
     const cards = value.review.cards?.[role] || [];
+    const wallet = /^(微信支付|支付宝|支付机构)·/.exec(a[role + '_account'] || '');
     const accounts = new Map();
     for (const card of cards) {
       if (!accounts.has(card.account)) accounts.set(card.account, []);
@@ -8276,8 +8335,8 @@ function renderContextRelation(value) {
       ${members.map(card => `<label><input type="checkbox" data-context-card value="${esc(card.id)}" data-label="${esc(card.card || card.account)}">
         <span>${esc(card.card || card.account)}${card.card && card.account ? `<small>${esc(card.account)}</small>` : ''}</span></label>`).join('')}</div>`).join('');
     return `<div class="context-party ${role}"><span class="context-avatar" aria-hidden="true"></span>
-      <b>${esc(a[role + '_name'] || '未提供户名')}</b>
-      ${cards.length ? `<details class="context-cardset" data-side="${role}"><summary>卡号（合集）</summary>
+      <b>${esc(a[role + '_name'] || (wallet ? `${wallet[1]} · 户名待核` : '未提供户名'))}</b>
+      ${cards.length ? `<details class="context-cardset" data-side="${role}"><summary>${wallet ? '支付账户' : '卡号（合集）'}</summary>
         <div class="context-cardset-panel"><div class="context-card-tools">
           <button type="button" class="context-card-action" data-action="all">全选</button>
           <button type="button" class="context-card-action" data-action="clear">清除</button></div>
@@ -9516,6 +9575,7 @@ async function openContextRecord(id, button) {
   if (pairCheck) pairCheck.hidden = true;
   selection.modelTrialRequest?.abort();
   stopContextExplanations(selection);
+  selection.detail?.walletRequest?.abort();
   const detail = { button, id };
   selection.detail = detail;
   $('#ctxBody').hidden = true; $('#ctxDetail').hidden = false;
@@ -9561,9 +9621,23 @@ async function openContextRecord(id, button) {
       <button type="button" class="btn small" id="ctxVerifyField" disabled>核证所引原列</button>
       <p id="ctxFieldStatus" role="status"></p></section>` : '';
     const check = record.model_check?.domain === 'trace' ? record.model_check : null;
-    $('#ctxDetailContent').innerHTML = rowDescription
+    const payment = record.payment ? `<section class="context-compare wallet-evidence" aria-label="支付记录核对">
+      <h4>支付记录核对</h4>${paymentLines(record.payment, false).map(line => `<p>${esc(line)}</p>`).join('')}
+      ${record.payment.candidate_count ? `<button class="btn small" type="button" data-wallet-lookup
+      aria-controls="walletMatches" aria-expanded="false">在本案中核对银行记录</button>
+      <div id="walletMatches" class="wallet-matches" role="status"></div>` : ''}</section>` : '';
+    const fromWallet = selection.walletOrigin && String(selection.flowId) === String(id)
+      ? '<button type="button" class="btn small wallet-return" data-wallet-return>返回支付记录</button>' : '';
+    $('#ctxDetailContent').innerHTML = rowDescription + fromWallet + payment
       + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
       + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+    if (record.payment?.candidate_count) bindPaymentLookup(selection, detail, current);
+    if (fromWallet) {
+      const back = $('#ctxDetailContent [data-wallet-return]');
+      back.onclick = () => {
+        if (back.isConnected && current()) return openLinkedRecord(selection, selection.walletOrigin);
+      };
+    }
     if (check) watchContextCheck(selection, check, detail);
     if (fieldOriginal && !written) bindContextFieldReview(selection, detail, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
@@ -9573,6 +9647,117 @@ async function openContextRecord(id, button) {
   } catch (error) {
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
   }
+}
+
+// Only an ID crosses between the two detail windows. Reacquire a
+// fresh review ticket in both directions, including a keyboard return.
+async function openLinkedRecord(selection, id, walletOrigin = null) {
+  const context = selection.context, revision = selection.data.analysis_revision;
+  const membership = selection.data.membership_digest;
+  const live = () => isCurrentCase(context) && revision === state.lastGraph?.analysis_revision
+    && membership === state.lastGraph?.membership_digest;
+  if (!live() || state.ctx !== selection || selection.closed || !/^[1-9][0-9]*$/.test(id)) return;
+  const loading = openContext(id), next = state.ctx;
+  await loading;
+  if (!live() || !next || next === selection || state.ctx !== next || next.closed || next.phase !== 'ready'
+      || next.data?.analysis_revision !== revision || next.data?.membership_digest !== membership
+      || String(next.flowId) !== id || !next.data?.review?.token) return;
+  next.walletOrigin = walletOrigin;
+  await openContextRecord(id, null);
+}
+
+// The review permission covers its original window only. A deliberate
+// case lookup reads the current wallet entry again through the case table.
+// The bank record opens its own review, never reusing the wallet ticket.
+function bindPaymentLookup(selection, detail, current) {
+  const trigger = $('#ctxDetailContent [data-wallet-lookup]'), list = $('#walletMatches');
+  const context = selection.context, revision = selection.data.analysis_revision;
+  const membership = selection.data.membership_digest, id = String(detail.id);
+  const live = () => current() && trigger.isConnected && isCurrentCase(context)
+    && revision === state.lastGraph?.analysis_revision && membership === state.lastGraph?.membership_digest;
+  let request;
+  const close = () => {
+    request?.abort();
+    request = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    list.removeAttribute('aria-busy');
+    list.replaceChildren();
+  };
+  const show = async page => {
+    if (!live() || request) return;
+    const controller = new AbortController();
+    request = detail.walletRequest = controller;
+    const active = () => live() && !controller.signal.aborted && request === controller;
+    trigger.setAttribute('aria-expanded', 'true');
+    list.setAttribute('aria-busy', 'true');
+    list.textContent = '正在核对本案银行流水…';
+    try {
+      const value = await api('/api/flows/payment-candidates', { method: 'POST', signal: controller.signal, stopOnDenial: true,
+        ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0, flow_id: id,
+          analysis_revision: revision, membership_digest: membership, page }) });
+      if (!active()) return;
+      if (value.analysis_revision !== revision || value.membership_digest !== membership || value.flow_id !== id
+          || String(value.case_id) !== String(context.caseId) || String(value.canvas_id) !== String(context.canvasId || 0)
+          || value.page !== page) {
+        closeContext();
+        await refreshChangedScreen({ retry: true });
+        return;
+      }
+      const { candidates: banks, count, page_size: size } = value;
+      const pages = Math.ceil(count / size);
+      list.textContent = !banks.length ? '本案当前没有可对应的银行记录。' :
+        `共 ${count} 条${pages > 1 ? `，第 ${page} / ${pages} 页` : ''}。分别查回两份原件，核对前各自保留。`;
+      for (const candidate of banks) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'btn small wallet-bank';
+        button.textContent = `查看银行记录 ${candidate.id} · ${candidate.account} · ${candidate.basis.join('、')}相符`;
+        button.onclick = async () => {
+          if (!live() || request || !button.isConnected || !/^[1-9][0-9]*$/.test(candidate.id)) return;
+          await openLinkedRecord(selection, candidate.id, id);
+        };
+        list.append(button);
+      }
+      if (pages > 1) {
+        const navigation = document.createElement('nav');
+        navigation.setAttribute('aria-label', '银行候选翻页');
+        for (const [text, target] of [['上一页', page - 1], ['下一页', page + 1]]) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'btn small'; button.textContent = text;
+          button.disabled = target < 1 || target > pages;
+          button.onclick = () => {
+            if (live() && button.isConnected && !button.disabled) {
+              trigger.focus({preventScroll:true});
+              void show(target);
+            }
+          };
+          navigation.append(button);
+        }
+        list.append(navigation);
+        if (document.activeElement === trigger) list.querySelector('.wallet-bank')?.focus();
+      }
+    } catch (error) {
+      if (active() && [401, 403, 404, 409].includes(error.status)) {
+        closeContext();
+        if ([404, 409].includes(error.status)) await reconcileCanvasError(error, context);
+        return;
+      }
+      if (active()) {
+        list.textContent = error.message || '银行记录暂不可读，请重试。';
+        trigger.setAttribute('aria-expanded', 'false');
+      }
+    } finally {
+      if (detail.walletRequest === controller) detail.walletRequest = null;
+      if (active()) {
+        list.removeAttribute('aria-busy');
+        request = null;
+      }
+    }
+  };
+  trigger.onclick = () => {
+    if (!live()) return;
+    if (trigger.getAttribute('aria-expanded') === 'true') close();
+    else void show(1);
+  };
 }
 
 function contextFieldReviewLabel(receipt) {
@@ -9729,6 +9914,7 @@ function bindContextUI() {
     if (!detail || !editable()) return;
     state.ctx.modelTrialRequest?.abort();
     state.ctx.checkWatch?.abort();
+    detail.walletRequest?.abort();
     state.ctx.detail = null;
     if ($('#ctxPairCheck')) {
       $('#ctxPairCheck').hidden = false;
@@ -9739,7 +9925,12 @@ function bindContextUI() {
     }
     $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true;
     $('#ctxDetailContent').innerHTML = ''; renderSuggestions(visibleContextRows(state.ctx)); syncContextSelection();
-    detail.button.focus({ preventScroll: true });
+    // A bank lead opened a new review directly, without a button in the
+    // preceding table. Restore focus on its own row or the review's close.
+    const original = detail.button?.isConnected && !detail.button.disabled ? detail.button : null;
+    const fresh = /^[1-9][0-9]*$/.test(detail.id)
+      && $('#ctxTbody').querySelector(`.ctx-record[data-id="${detail.id}"]`);
+    (original || fresh || $('#ctxClose')).focus({ preventScroll: true });
   };
   $('#ctxTraceThis').onclick = () => {
     if (state.ctx?.detail && editable()) return openContext(state.ctx.detail.id, null, state.ctx.edge || state.ctx.parentEdge);

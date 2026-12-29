@@ -441,6 +441,24 @@ fn leaf<'a>(xml: &mut Xml<'a>, open: &Tag<'a>) -> Read<&'a [u8]> {
     if close.kind == Kind::Close && close.name == open.name { Ok(text) } else { outside() }
 }
 
+/// Walk the children of a row or cell. An empty tag needs no closing
+/// token, an open one must end with a close of exactly the same name.
+fn child<'a>(xml: &mut Xml<'a>, parent: &Tag<'a>) -> Read<Option<(usize, Tag<'a>)>> {
+    if parent.kind != Kind::Open {
+        return Ok(None);
+    }
+    entities(xml.text()?, |_, _, _| {})?;
+    let start = xml.at;
+    let tag = xml.tag()?;
+    if tag.kind != Kind::Close {
+        return Ok(Some((start, tag)));
+    }
+    if tag.name != parent.name {
+        return outside();
+    }
+    Ok(None)
+}
+
 /// The cell whose start tag begins at this position; ``previous`` is the column before it.
 fn cell<'a>(xml: &mut Xml<'a>, names: &Names, open: &Tag<'a>, start: usize, previous: usize) -> Read<Cell<'a>> {
     let column = open.attribute(b"r").map_or(Ok(previous + 1), column_of)?;
@@ -450,15 +468,7 @@ fn cell<'a>(xml: &mut Xml<'a>, names: &Names, open: &Tag<'a>, start: usize, prev
     let kind = open.attribute(b"t").unwrap_or(b"n");
     let style = open.attribute(b"s").map_or(Ok(0), digits)?;
     let mut body = Body::Blank;
-    while open.kind == Kind::Open {
-        entities(xml.text()?, |_, _, _| {})?;
-        let tag = xml.tag()?;
-        if tag.kind == Kind::Close {
-            if tag.name != open.name {
-                return outside();
-            }
-            break;
-        }
+    while let Some((_, tag)) = child(xml, open)? {
         let first = matches!(body, Body::Blank);
         let found = match names.main(&tag)? {
             b"v" => {
@@ -513,16 +523,7 @@ fn row<'a>(data: &'a [u8], from: usize, names: &Names, previous: usize) -> Read<
         return outside();
     }
     let (mut cells, mut last): (Vec<Cell<'_>>, usize) = (Vec::new(), 0);
-    while open.kind == Kind::Open {
-        entities(xml.text()?, |_, _, _| {})?;
-        let start = xml.at;
-        let tag = xml.tag()?;
-        if tag.kind == Kind::Close {
-            if tag.name != open.name {
-                return outside();
-            }
-            break;
-        }
+    while let Some((start, tag)) = child(&mut xml, &open)? {
         names.check(&tag, false)?;
         if names.main(&tag)? != b"c" {
             return outside();
@@ -869,7 +870,7 @@ fn entry(data: &[u8], from: usize, names: &Names) -> Read<(Entry, usize)> {
         (b"si", Kind::Open) => {
             names.check(&tag, false)?;
             match joined_text(&mut xml, names, &tag)? {
-                Some(text) if text.is_empty() => Entry::Plain(0..0),
+                Some([]) => Entry::Plain(0..0),
                 Some(text) => {
                     let at = text.as_ptr() as usize - data.as_ptr() as usize;
                     Entry::Plain(at..at + text.len())

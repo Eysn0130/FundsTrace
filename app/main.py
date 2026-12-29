@@ -187,6 +187,15 @@ class TrackIn(BaseModel):
     canvas_id: int = 0   # 目标画布（0 = 默认）
 
 
+class PaymentLookupIn(BaseModel):
+    case_id: int
+    canvas_id: int = 0
+    flow_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    page: int = Field(1, ge=1, le=2**31 - 1, strict=True)
+
+
 class FlowSelectionIn(BaseModel):
     case_id: int
     canvas_id: int = 0
@@ -646,6 +655,8 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
         events = event_resolution.summary(case_id)
         source_ledger.decorate(case_id, rows)
+        from .services import wallet_links
+        wallet_links.decorate(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
@@ -662,6 +673,33 @@ def selected_flow_rows(body: FlowSelectionIn):
         row["id"] = str(row["id"])
         row["observation_ids"] = [str(value) for value in row["observation_ids"]]
     return result
+
+
+@app.post("/api/flows/payment-candidates")
+def payment_candidates(body: PaymentLookupIn):
+    """Reopen a visible payment in this case. The separate bank record
+    still needs its own review token before its original can be viewed."""
+    from . import analysis_snapshot
+    from .services import book_scope, wallet_links
+    cid, canvas = body.case_id, body.canvas_id
+    with analysis_snapshot.case_read_snapshot(cid):
+        if book_scope.active:
+            book_scope.active.require_projection(cid, canvas)
+        _require_canvas(cid, canvas)
+        revision = analysis_snapshot.revision(cid, body.analysis_revision)
+        membership = trace_review.canvas_membership(cid, canvas)
+        if membership != body.membership_digest:
+            raise HTTPException(409, "图谱上的关系成员已更新，请刷新后核对",
+                                headers={"X-FundsTrace-Canvas-Error": "membership"})
+        ids = _require_flows(cid, [body.flow_id], effective=True)
+        rows = db.q_raw("select id,raw_self_account,trade_no from effective_flows_among(?,?)", [cid, ids])
+        wallet_links.decorate(cid, rows, page=body.page)
+        payment = rows[0].get("payment") if rows else None
+        if not payment or payment.get("conflict") or (body.page > 1 and not payment["bank_candidates"]):
+            raise HTTPException(404, "未找到当前支付记录或候选页")
+        return {"case_id": cid, "canvas_id": canvas, "analysis_revision": revision, "membership_digest": membership,
+                "flow_id": body.flow_id, "page": body.page, "page_size": wallet_links.PAGE_SIZE,
+                "count": payment["candidate_count"], "candidates": payment["bank_candidates"]}
 
 
 @app.get("/api/accounts/{account}/profile")

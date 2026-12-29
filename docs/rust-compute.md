@@ -1,0 +1,66 @@
+# 大案计算与支付账单核对
+
+本页说明开发分支的实现、证据边界和复测办法。安装版需要 [Rust 扩展](../native/README.md)。每次更新原生源码，先按锁定工具链构建，再核对模块返回的源码摘要。源码下可关掉原生实现，用独立的 Python 和 SQL 读法复验。
+
+## 怎样比较结果
+
+| 日常操作 | 计时起止 | 同时检查 |
+| --- | --- | --- |
+| 第一次打开 | 连接旧库到升级事务提交，另记同账核对、自动补画与用户第一次查询 | 再次启动、原观察、金额、方向、有效来源、原有认定、剩余待核和画布 |
+| 追加一个文件 | 预览、提交、回执及同账完成分开记录 | 原件、行号、竞争记录、前后余额、跨案拒绝和任务恢复 |
+| 撤回一个文件 | 删除接口、同账完成、重新查询分开记录 | 保留其他来源和操作历史，金额与计数回到追加前，仍需重判的追踪项可查 |
+| 全案分析 | 从普通分析入口请求到完整响应 | 同一阈值、路径与次序，逐币种对金额、笔数、未知、区间和排序。忽略每次分配的新修订令牌 |
+| 模型核对 | 原件定位、原格复读、竞争范围、推理、规则核证、写回各自计时 | 模型、启动参数、题面、答案、采用门槛、原始证据与写回修订 |
+| 重读时提问 | 前台第一次授权到工具回查和模型响应 | 忙时返回码、已提交修订、回滚、失效授权、进程关闭及内存预算复位 |
+
+进程最大常驻内存是累计高水位。数据库预算、进程内存、显存、桌面总内存分开记录。合成库可重复做对照。人工加入的流水、合成回放和旧版本真实材料升级的负载不同。未完成的后台任务仍计未完成。
+
+## 数据怎样流经 Rust
+
+1. 导入保留每份原件、成员、物理行和原始观察。支付状态、主动方向、单位与日期由已识别的表头决定。交易单号、商户订单号、清算流水号和卡号分别保留。见[微信支付和支付宝](automatic-import.md#微信支付和支付宝)。
+2. 来源索引以有序的登记键切页。Rust 解码同一页的记账声明与卡号。超出支持范围回到原始版本视图，整页核对。证据重放只在同一不可变计算里保留有界字典。后续每遍仍核对完整 gzip 内容和条数，返回新对象。存储不足时从完整登记重读，重放损坏使事务回滚。
+3. 同账比较先按账户、币种、收支、精确金额、余额及两种时钟找候选。每次恢复短事务时核对连接、案件、修订和同账状态。并发写入改变解释时丢弃旧结果。自动补画在事务之间让同案比较先行。停机可退出等待，其他案件不受此队列限制。
+4. 首次升级旧库时，只有从无同账结果、无既有折计裁决和卡号别名的大案可以把首次同账核对放到同侧关系重建之后，避免先建一份随即失效的镜像关系。所需第二轮按新账本重读所有相关事件。若该次联合读取失败，先回滚这一案件，再走独立读取路径。普通导入的提交条件保持不变。
+5. 追加和撤回的增量范围由来源、键、有效行、投影、交易引用和金额竞争共同约束。小批次必须独占每条新增或移除的来源，且无更正、取消或身份重读。只有核过其余部分不变，才能沿用已有证明。失配、歧义、旧程序或预算不足时执行完整计算。银行卡别名、用户认定、同侧组、镜像核对、旧欠画和撤回追踪各有自己的依赖，不能因事件索引命中而省略。
+6. 镜像核对把候选比较所用号码和实际入账两端分别交给 Rust。同一写事务内可共享余额窗口的基础记录，每次仍对所问账簿补齐所有原账、两端涉及其号码的账簿、未列时刻与余额声明。没有余额、只有日期、混合时钟及同刻多解都可能阻止证明成立。
+7. 全案分析用定标整数保存金额，按币种分别统计。先读影响折计的记录，再顺序读取窄列。多条观察保留各自的时刻和本方账簿。同刻比较必须有共同的、由原始记录证明的顺序。Rust 计算路径、回路、快进快出和离群候选，展示时再取完整字段。完整结果按原分析契约比较。
+8. 模型查证按原件分组。同一次读取只核验和制作一份上传副本，分别核对每个成员、表头与行号。CSV 稀疏取证依登记的编码解码，Rust 逐字符检查引号、换行与字段上限，选中的原行仍经原 CSV 阅读器解析。不符合条件时回到完整遍历。未决行再次使用前，还要验证原件当前可读且摘要相同。
+9. 模型查证先按不受账号解释影响的原始条件找到可能记录，再用当前修订的有效视图执行原判据。选择过宽时重读完整范围。不能拿原卡号直接排除别名、未读行或第三方竞争记录。完整账本的结果只能在有效授权和当前修订下读取。
+
+## 本地推理与助手
+
+Windows 交付使用项目固定的 [llama.cpp b12548](https://github.com/ggml-org/llama.cpp/releases/tag/b12548)。前台问答和复审共用 Qwen 进程。Rust 选择 CPU、24 层或 33 层。启动前再核验设备和内存，只对未接收问题的启动失败逐级退让。层数与参数纳入运行修订。显卡档没有适用标定时，保留已测 CPU 复核路径。首判和嵌入模型的产品设置保持不变。[采用条件](decision-acceptance.md#21-的采用条件)和[交付要求](desktop-delivery.md#本地模型运行时windows-安装版)均适用。
+
+后台重读和同账检查触及大写入门槛时，暂停后台核对，给对话模型、前台检索和上下文保留启动空间，只从剩余可用内存中增加数据库预算。查案只读上一次提交的版本。登记、查回原行、调用模型和后续轮次都要重验授权。提交推进修订后旧票失效，回滚后原修订仍可查。内存不足、权重缺失、桌面未授权和用户取消仍按原规则处理。
+
+## 复测
+
+以下命令从独立 checkout 根目录运行。使用新的输出目录，确保没有其他占用资源的计时任务。完整通用基准见[性能复现步骤](performance.md#复现)。
+
+```sh
+.venv/bin/python scripts/build_native.py
+FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_native_*.py tests/test_wallet_statement.py tests/test_wallet_examples.py
+FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_reread_assistant.py tests/test_trace_identity_priority.py tests/test_financial_membership.py
+FT_BENCH_JOURNAL_ROWS=1599995 FUNDS_TRACE_NATIVE=1 .venv/bin/python scripts/test.py tests/test_registered_question_scale.py -s
+out=$(mktemp -d)
+.venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --output "$out/native.json"
+.venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --reference --output "$out/reference.json"
+.venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --lifecycle --output "$out/lifecycle.json"
+.venv/bin/python -B -m benchmarks.large_ledger --rows 1600000 --threads 1 --tied-ledgers --output "$out/tied.json"
+```
+
+`large_ledger` 的底库用 SQL 生成，初始行没有历史来源日志。生命周期试验通过真实上传入口追加三行，再撤回并比较完整分析。另用 `--tied-ledgers` 给底库逐笔加上生成的来源、原始行位置和滚动余额。160 万笔中有 650,013 笔与另一笔在同一时刻发生，必须读取实际的记账顺序。带来源的核对试验先导入五行原件，再用 SQL 增加其余有登记的旁证。核证结果必须与扩容前相同。重读试验覆盖 420,001 条合成旁证和独立导入的原始记录，使用本机回环合成应答。它们均不构成未见题标定。
+
+用 [model_portability_probe.py](../scripts/model_portability_probe.py) 的 `--built-in` 测三道合成题，可加 `--rounds 2` 检查同进程再次提问。对同一权重、固定启动参数分别测 CPU 以及指定设备和层数。报告中有加载用时、逐题用时、请求和实际层数。只有服务日志确认卸载才记录实测层数。不同机器的 Metal 与 Vulkan 结果分开报告。不得用真实案件题目生成可分享的报告。
+
+## 研究资料与取舍
+
+| 问题 | 对照资料 | 在循迹中的取舍 |
+| --- | --- | --- |
+| 微信、支付宝表头和收支 | [微信公开样例](https://github.com/deb-sig/double-entry-generator/blob/97a4f653347dcacfc383580ab00d78d7e8eeda8f/example/wechat/example-wechat-records.csv)、[支付宝样例](https://github.com/deb-sig/double-entry-generator/blob/97a4f653347dcacfc383580ab00d78d7e8eeda8f/example/alipay/example-alipay-records.csv)、[账单导入测试](https://github.com/tu1918/auto_billing/blob/HEAD/test/domain/alipay_csv_test.dart)、[旧版网页导出](https://github.com/jiegec/china_bean_importers/blob/0c69ec90f2b48f044481d14492ed90e5449ac315/china_bean_importers/alipay_web/__init__.py)、[旧表头对照](https://github.com/curiselven/mio-money/blob/HEAD/internal/billimport/parse_test.go)、[对账说明](https://help.alipay.com/enterprise/knowledgeDetail.htm?knowledgeId=201603401913) | 用样例找格式、退款和内部划转反例。业务证据仍以实际原件、声明和余额为准，保留其他记账工具可能过滤的行 |
+| 竞争记录与先后关系 | [实体消歧的分组与过滤综述](https://arxiv.org/abs/1905.06167)、[时序网络局部结构](https://arxiv.org/abs/1612.09259)、[资金轨迹算法实现](https://github.com/carolinamattsson/follow-the-money/blob/3c5205fbf1ed78d2ba8ecd2aa8d8f6fd9d820711/follow.py) | 只在能保持完整竞争范围的条件下缩小检索。并列时刻不能以导入顺序代替过账顺序。按比例、先进先出或后进先出分配属于假设，需要与银行原记录可直接证明的事实区分 |
+| 更新与撤回 | [DBSP 论文](https://arxiv.org/abs/2203.16684)、[Feldera 的增量连接](https://github.com/feldera/feldera/blob/main/crates/dbsp/src/operator/dynamic/join.rs) | 增删都要看另一侧依赖。无法证明其余部分不变时重建，索引与业务表同事务 |
+| 内存、排序和联表 | [DuckDB 外存聚合](https://duckdb.org/pdf/ICDE2024-kuiper-boncz-muehleisen-out-of-core.pdf)、[Saving Private Hash Join](https://duckdb.org/library/saving-private-hash-join-vldb/)、[排序实现](https://duckdb.org/2025/09/24/sorting-again)、[谓词传递](https://duckdb.org/library/robust-predicate-transfer/) | 优先切分窄键、削减哈希表宽度和重复投影。保留项目的临时文件及内存边界，不把所有原文带进连接 |
+| 文本和语言边界 | [Arrow 字符串视图](https://datafusion.apache.org/blog/2024/09/13/string-view-german-style-strings-part-1/)、[hashbrown](https://github.com/rust-lang/hashbrown/blob/v0.17.1/Cargo.toml)、[PyO3 性能](https://pyo3.rs/main/performance) | 每次操作维护一份 UTF-8 字典，以整数位置保存索引。哈希只定位候选，再逐字比较。按页跨 Python 边界 |
+| 推理启动和负载 | [llama-server](https://github.com/ggml-org/llama.cpp/blob/b12548/tools/server/README.md)、[llama-bench](https://github.com/ggml-org/llama.cpp/blob/b12548/tools/llama-bench/README.md)、[FlexGen](https://arxiv.org/abs/2303.06865)、[PowerInfer](https://arxiv.org/abs/2312.12456) | 区分加载、读题和逐字生成。按实际可用显存放置权重，不能直接把另一个模型、稀疏算法或吞吐基准的倍数当作本机收益 |
+| 前台与后台争用 | [ConServe](https://arxiv.org/abs/2410.01228)、[HyGen](https://arxiv.org/abs/2501.14808)、[Sarathi-Serve](https://arxiv.org/abs/2403.02310) | 让后台任务分段交还资源。坚持同案、同授权、单槽和答复不重发，未引入跨案合批 |

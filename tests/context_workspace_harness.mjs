@@ -189,6 +189,7 @@ function harness() {
   vm.runInContext(section('let pendingCanvasId = 0;', 'async function loadCases()'), context);
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
   vm.runInContext(section('async function reconcileCanvasError(', 'function bindCanvases('), context);
+  vm.runInContext(section('function paymentLines(', 'function flowSummaryCell('), context);
   vm.runInContext(section('let contextTableScroll = null;', 'async function loadBatches()'), context);
   vm.runInContext('bindContextUI()', context);
   vm.runInContext(workflow, context);
@@ -1474,4 +1475,52 @@ test('a dual check keeps the known outcome when the other status or card cannot 
     assert.equal(h.state.ctx.data.review.token, 'a'.repeat(32));
     assert.equal(h.trackCalls.length, 0);
   }
+});
+
+test('bank lookup enumerates beyond eight, checks the live revision, and cancels the outstanding page on back',async()=>{
+  const h=harness(), initial=result();
+  initial.membership_digest='b'.repeat(64);
+  await opened(h,initial);
+  const late=deferred();
+  h.network(async(path,options)=>{
+    if (path.includes('/record/')) return { originals:[],payment:{
+      platform:'微信支付', candidate_count:9, bank_candidates:[], status:'支付成功', order:'000000000000000001' } };
+    assert.equal(path,'/api/flows/payment-candidates');
+    const args=JSON.parse(options.body);
+    assert.equal(args.flow_id,'11');
+    assert.equal(args.analysis_revision,'b'.repeat(32));
+    assert.equal(args.membership_digest,'b'.repeat(64));
+    if (args.page===1) return {...args, count:9, page_size:8,
+      candidates:Array.from({length:8},(_,i)=>({id:String(9007199254740994n+BigInt(i)),account:'SYN-'+i,basis:['支付订单号']}))};
+    return late.promise;
+  });
+  await h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]').click();
+  const trigger=h.element('ctxDetailContent').querySelector('[data-wallet-lookup]');
+  assert.ok(trigger);
+  await trigger.click(); await flush();
+  const list=h.element('walletMatches');
+  assert.equal(list.querySelectorAll('.wallet-bank').length,8);
+  const next=list.querySelectorAll('button').find(item=>item.textContent==='下一页');
+  assert.ok(next && !next.disabled);
+  await next.click(); await flush();
+  const request=h.requests.at(-1);
+  assert.equal(JSON.parse(request.options.body).page,2);
+  assert.equal(request.options.signal.aborted,false);
+  await h.element('ctxDetailBack').click();
+  assert.equal(request.options.signal.aborted,true);
+  late.resolve({...JSON.parse(request.options.body),count:9,page_size:8,
+    candidates:[{id:'90071992547409999',account:'SYN-LATE',basis:['渠道流水号']}]});
+  await flush();
+  assert.equal(h.element('ctxDetailContent').textContent,'');
+});
+
+test('returning from a directly opened linked record restores focus without a previous button',async()=>{
+  const h=harness();
+  await opened(h);
+  h.network(async()=>({originals:[]}));
+  await h.run("openContextRecord('11', null)");
+  assert.equal(h.element('ctxDetail').hidden,false);
+  await h.element('ctxDetailBack').click();
+  assert.equal(h.element('ctxDetail').hidden,true);
+  assert.equal(h.document.activeElement,h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]'));
 });

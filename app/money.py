@@ -39,6 +39,15 @@ def money_string(value):
     return format(money_decimal(value), ".2f")
 
 
+def money_cents(value):
+    """An exact integer at the computation boundary, independent of caller precision."""
+    numerator, denominator = money_decimal(value).as_integer_ratio()
+    cents, rest = divmod(numerator * 100, denominator)
+    if rest:
+        raise ValueError("金额最多两位小数，不自动舍入筛选边界")
+    return cents
+
+
 def money_display(value):
     return format(money_decimal(value), ",.2f")
 

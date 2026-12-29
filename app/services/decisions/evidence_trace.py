@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import timedelta
 from typing import Mapping, NamedTuple
 
-from . import evidence
+from . import evidence, evidence_rows
 from .evidence import Finding, Tool, Unavailable, render
 from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _records, _revision, _show, _span,
                             _tied, _valid_id, _when, _written, ordered)
@@ -250,15 +250,18 @@ def mirrors(case_id, record, days=COUNTER_HORIZON):
 
     if not record.counterpart or not record.currency or record.amount is None:
         return None, ()
-    found = db.q_raw(_ROW_SQL + """and f.self_account=? and f.currency=? and f.amount=cast(? as decimal(18,2))
+    found = evidence_rows.amount(case_id, _ROW_SQL + """and f.self_account=? and f.currency=? and f.amount=cast(? as decimal(18,2))
         and abs(datediff('day', cast(coalesce(f.trade_time,f.trade_time_utc) as date), cast(? as date))) <= ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit ?""",
                      [case_id, record.counterpart, record.currency, record.amount, record.wall.date(), days,
-                      _MOST_ROWS + 1])
+                      _MOST_ROWS + 1], record.currency, record.amount)
     if len(found) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    [count] = db.q_raw("select count(*) n from effective_flows where case_id=? and self_account=?",
-                       [case_id, record.counterpart])
+    from ... import scoped_flows
+    with db.read_lock():
+        ledgers = scoped_flows.of(case_id, [record.counterpart])
+        [count] = db.q_raw(f"select count(*) n from {ledgers} where case_id=? and self_account=?",
+                           [case_id, record.counterpart])
     opposite = {"out": "in", "in": "out"}.get(record.way)
     rows = [row for row in ordered(case_id, _records(case_id, found, _ENDS)) if row.way == opposite]
     return int(count["n"]), tuple(rows)
@@ -342,10 +345,10 @@ def same_amount(case_id, own, name, shown, window):
     label, days = _SPANS[window]
     if not own.currency or own.amount is None:
         raise Unavailable("source_unavailable")
-    found = db.q_raw(_ROW_SQL + """and f.currency=? and f.amount=cast(? as decimal(18,2)) and f.id<>?
+    found = evidence_rows.amount(case_id, _ROW_SQL + """and f.currency=? and f.amount=cast(? as decimal(18,2)) and f.id<>?
         and abs(datediff('day', cast(coalesce(f.trade_time,f.trade_time_utc) as date), cast(? as date))) <= ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit ?""",
-                     [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
+                     [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1], own.currency, own.amount)
     if len(found) > _MOST_ROWS:
         raise Unavailable("outside_limits")
     rows = ordered(case_id, _records(case_id, found, _ENDS))
@@ -820,7 +823,8 @@ def load(case_id, anchor_id):
     """The arrival and its own ledger's rows from its day to the widest window's end."""
     from ... import db
 
-    found = db.q_raw(_ROW_SQL + "and f.id=?", [case_id, int(anchor_id)])
+    found = evidence_rows.selected(case_id, _ROW_SQL + "and f.id=?", [case_id, int(anchor_id)],
+                                   ids=[int(anchor_id)])
     if not found or found[0]["trade_time"] is None and found[0]["trade_time_utc"] is None:
         raise Unavailable("stale")
     arrival, = _records(case_id, found, _ENDS)
@@ -831,10 +835,12 @@ def load(case_id, anchor_id):
     from ...mirror_pairs import _clamped
     first = _clamped(arrival.wall, -timedelta(days=2)).date()
     last = _clamped(arrival.wall, max(span for _label, span in WINDOWS.values()) + timedelta(days=2)).date()
-    rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
+    rows = evidence_rows.selected(case_id, _ROW_SQL + f"""and f.self_account=? and f.currency=?
         and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit {_MOST_ROWS + 1}""",
-                    [case_id, arrival.account, arrival.currency, first, last])
+                    [case_id, arrival.account, arrival.currency, first, last],
+                    predicate="currency=? and cast(coalesce(trade_time,trade_time_utc) as date) between ? and ?",
+                    values=(arrival.currency, first, last))
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
     rows = ordered(case_id, _records(case_id, rows, _ENDS))

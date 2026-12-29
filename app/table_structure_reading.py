@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v13).
+"""Ordinary statement structures read by rule (table-structure-reading-v14).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -89,8 +89,8 @@ import re
 import unicodedata
 
 
-VERSION = 13
-POLICY = "table-structure-reading-v13"
+VERSION = 14
+POLICY = "table-structure-reading-v14"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -115,14 +115,14 @@ PLAN_FLAG = "_table_structure_read"
 # sheet takes its own account (F89), and a total that names a kind is told by balance and sum (F90).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
             "table-structure-reading-v7", "table-structure-reading-v8", "table-structure-reading-v9",
             "table-structure-reading-v10", "table-structure-reading-v11", "table-structure-reading-v12",
-            POLICY)
+            "table-structure-reading-v13", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -168,6 +168,11 @@ def role_headers():
     return _since(3)
 
 
+def payment_statements():
+    """Closed WeChat, Alipay and payment-institution headers, including their status and ID roles."""
+    return _since(14)
+
+
 def holder_names():
     return _since(4)
 
@@ -205,7 +210,7 @@ def fixed_headings():
 
 def fixes_headings(version):
     """Whether a parse asked for ``version`` (True for the current one) reads F84 and F85."""
-    return version is True or version == 12
+    return version is True or version in (12, 13)
 
 
 def dated_totals():
@@ -296,7 +301,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-12 on replay (including archive members)."""
+    """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -797,7 +802,7 @@ def named_accounts(name):
 
 
 def third_party_bill(headings, name=""):
-    """Whether a table is a payment platform's bill (F52 reads those templates later)."""
+    """Also guard payment layouts that do not match a complete registered header."""
     names = {plain(heading) for heading in headings}
     return bool(_THIRD_PARTY_NAMES.search(name or "")) or ("收/支" in names and len(names & _THIRD_PARTY_FIELDS) >= 2)
 

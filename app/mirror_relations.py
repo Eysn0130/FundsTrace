@@ -134,12 +134,12 @@ def ledger_claims(case_id):
 
     # The ends as the account keys read them: a move inside one account (own_transfers)
     # still writes that account's number, though it counts there without a counterparty.
-    rows = db.q_raw("""with lines as (
+    rows = db.q_raw(f"""with lines as (
         select f.id,f.payer_account,f.payee_account,f.self_account,
                f.raw_payer_account p,f.raw_payee_account q,f.raw_self_account own_number,
                f.payer_name,f.payee_name,f.self_name,
                t.flow_id is not null typed
-        from ledger_key_flows f left join (select distinct flow_id from resolved_endpoints
+        from {db.ledger_keys(case_id)} f left join (select distinct flow_id from resolved_endpoints
             where case_id=? and role in ('payer','payee') and entity_id is not null) t on t.flow_id=f.id
         where f.case_id=?
     ), candidates as (
@@ -209,17 +209,20 @@ def ledger_claims(case_id):
     return pairs, accounts
 
 
-def comparison_source(books, case_id):
+def comparison_source(books, case_id, *, ids=None, originals=False):
     """SQL and parameters for candidate selection only; never write a node alias. Reads one case's
     effective flows (``db.case_flows``)."""
     from . import db
-    flows = db.case_flows(case_id)
+    flows, params = ((db.case_flows(case_id), []) if ids is None
+                     else ("effective_flows_among(?,?::bigint[])", [int(case_id), ids]))
     if not books:
-        return flows, []
+        return flows, params
     records = [(*numbers, *ledgers) for numbers, ledgers in books.items()]
+    retain = (",case when b.payer is not null or b.payee is not null then "
+              "row(f.payer_account,f.payee_account) end original_sides" if originals else "")
     return """(select f.* replace(coalesce(b.payer,f.payer_account) as payer_account,
-                                  coalesce(b.payee,f.payee_account) as payee_account)
+                                  coalesce(b.payee,f.payee_account) as payee_account)""" + retain + """
                from """ + flows + """ f left join (
                    select unnest(?::varchar[]) p,unnest(?::varchar[]) q,
                           unnest(?::varchar[]) payer,unnest(?::varchar[]) payee
-               ) b on b.p=f.raw_payer_account and b.q=f.raw_payee_account)""", list(map(list, zip(*records)))
+               ) b on b.p=f.raw_payer_account and b.q=f.raw_payee_account)""", [*params, *map(list, zip(*records))]

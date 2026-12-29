@@ -18,6 +18,7 @@ import re
 import unicodedata
 from typing import Mapping, NamedTuple
 
+from . import evidence_rows
 from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
 
@@ -403,7 +404,7 @@ def at_place(case_id, place):
     found = [flow for flow in ids if sources.get(flow, ())[:2] == tuple(place)]
     if len(found) != 1:
         raise Unavailable("stale")
-    rows = db.q_raw(_ROW_SQL, [case_id, found])
+    rows = evidence_rows.by_id(case_id, _ROW_SQL, found)
     if len(rows) != 1:
         raise Unavailable("stale")
     return _records(case_id, rows, _ENDS)[0]
@@ -496,7 +497,7 @@ def load(case_id, member_ids, *, neighbours=True):
     """The group of these stored records, with each record's same-instant rows in its own ledger."""
     from ... import db
 
-    rows = db.q_raw(_ROW_SQL, [case_id, sorted(int(item) for item in member_ids)])
+    rows = evidence_rows.by_id(case_id, _ROW_SQL, sorted(int(item) for item in member_ids))
     if len(rows) != len(set(member_ids)) or any(row["trade_time"] is None and row["trade_time_utc"] is None
                                                for row in rows):
         raise Unavailable("stale")
@@ -507,7 +508,10 @@ def load(case_id, member_ids, *, neighbours=True):
     for index, own in enumerate(records):
         key = (own.account, own.time.date(), own.wall.date())
         if key not in read:
-            read[key] = ordered(case_id, _records(case_id, db.q_raw(_AROUND_SQL, [case_id, *key]), _ENDS))
+            neighbours_on_day = evidence_rows.selected(case_id, _AROUND_SQL, [case_id, *key],
+                predicate="cast(coalesce(trade_time_utc,trade_time) as date)=? or cast(trade_time as date)=?",
+                values=key[1:])
+            read[key] = ordered(case_id, _records(case_id, neighbours_on_day, _ENDS))
         ledger = [item for item in read[key] if item.id != own.id]
         low, high = _span(own)
         around[index] = tuple(item for item in ledger if item.utc == own.utc
@@ -539,31 +543,44 @@ def originals(case_id, records, *, allow_document_header=False):
                 or requested[entry["flow_id"]] != (entry["source_id"], entry["record_no"])):
             return None
         members.setdefault((entry["source_id"], entry["member_path"]), []).append(entry)
-    for (source_id, _), entries in members.items():
-        first = entries[0]
-        document, evidence = trace_review._original_layout(case_id, first)
-        if allow_document_header:
-            for item in entries:
-                header = trace_review._physical_header(item, document)
-                if not header:
-                    return None
-                item["header_scope"] = header
-        positions = {n for item in entries for n in (int(item["header_scope"]), item["source_row"])}
+    grouped = {}
+    for (source, _), entries in members.items():
+        grouped.setdefault(source, []).append(entries)
+    for source, groups in grouped.items():
+        # Resolve paths, header scopes and admission independently. Each
+        # call reopens and hashes the upload. Only its anonymous, verified
+        # snapshot may be shared within this one set of requested rows.
         try:
-            stream, _ = imports.get_source_file(case_id, source_id)
+            stream, _ = imports.get_source_file(case_id, source)
         except ServiceError as error:
             if error.status in (404, 409):
                 return None
             raise
-        rows = trace_review._original_cells(stream, first, document, evidence, positions, physical_presence=True)
-        for item in entries:
-            head = rows.get(int(item["header_scope"]))
-            cells = rows.get(item["source_row"])
-            if not head or not cells:
-                return None
-            raw = [[i + 1, value(head, i), value(cells, i)] for i in range(max(len(head), len(cells)))]
-            result[item["flow_id"]] = (item, cells, raw)
-    return result if result.keys() == requested.keys() else None
+        with stream:
+            layouts = trace_review._source_layouts(case_id, source)
+            for entries in groups:
+                first = entries[0]
+                document, evidence = trace_review._original_layout(case_id, first, layouts=layouts)
+                if allow_document_header:
+                    for item in entries:
+                        header = trace_review._physical_header(item, document)
+                        if not header:
+                            return None
+                        item["header_scope"] = header
+                positions = {n for item in entries for n in (int(item["header_scope"]), item["source_row"])}
+                rows = trace_review._original_cells(stream, first, document, evidence, positions,
+                                                    physical_presence=True, borrowed=True)
+                for item in entries:
+                    head = rows.get(int(item["header_scope"]))
+                    cells = rows.get(item["source_row"])
+                    if not head or not cells:
+                        return None
+                    raw = [[i + 1, value(head, i), value(cells, i)] for i in range(max(len(head), len(cells)))]
+                    result[item["flow_id"]] = (item, cells, raw)
+    if result.keys() != requested.keys():
+        return None
+    # Keep citation order stable even when two archives were interleaved.
+    return {row["flow_id"]: result[row["flow_id"]] for group in members.values() for row in group}
 
 
 def _valid_id(value):

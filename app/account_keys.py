@@ -99,6 +99,11 @@ def _clusters(spellings):
 def _spelling_readings(case_id):
     """``({spelling: account}, {(spelling, account it may be)})``: the spellings read as another, and the
     spellings of one key that do not join, each with the accounts of the others."""
+    from .financial_membership import source_cache
+    cache = source_cache(case_id)
+    if cache is not None and "spelling_forms" in cache:
+        known, open_pairs = cache["spelling_forms"]
+        return dict(known), set(open_pairs)
     spellings = _spellings(case_id)
     groups = defaultdict(dict)
     for raw, names in spellings.items():
@@ -118,6 +123,8 @@ def _spelling_readings(case_id):
             accounts.append(account)
         for cluster, account in zip(clusters, accounts):
             maybe.update((raw, other) for raw in cluster for other in accounts if other != account)
+    if cache is not None and len(found) + len(maybe) <= 16_384:
+        cache["spelling_forms"] = dict(found), set(maybe)
     return found, maybe
 
 

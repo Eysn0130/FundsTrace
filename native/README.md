@@ -5,7 +5,11 @@
 - `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。
 - `src/sheet.rs`：读取 XLSX 的单元格和共享字符串，对应 `app/xlsx_cells.py`。只办结文本、空格和不带日期格式的普通数字；日期、公式、错误值、布尔和带格式的文本把原 XML 交给 openpyxl 解析。工作簿结构、样式和行以外的内容始终由 openpyxl 读。注释、CDATA、非 UTF-8、行列次序颠倒等少见写法，以及单行、单条字符串或表头表尾超过 16 MB 的，整张表改由 openpyxl 重读。
 
-**结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入、内部崩溃、大块内存申请失败，都交回 Python，用户看到的报错因此不变。
+- `src/analysis/`、`balances/`、`physical.rs`、`mirror.rs`、`coincidences.rs` 和 `trace_windows/` 负责资金分组、路径、账本、同笔候选和追踪窗口。
+- `bank/`、`ledger_index.rs`、`audit.rs` 与 `identity.rs` 读取来源证据、压缩同一事务内的重复内容，并按原口径生成审核摘要。
+- `payment.rs`、`chronology.rs`、`evidence/` 和 `budget.rs` 分别负责支付判断、精确次序、模型取证及资源分配。契约和测试见[大案计算说明](../docs/rust-compute.md)。
+
+安装版要求计算内核可用。导入暂存与工作簿解码保留原来的 `Declined` 路径。精算、原始字段校验、事务、回滚、竞争范围和标定口径均须与既有业务契约一致。源码可以用独立的 Python 和 SQL 读法作差分对照。
 
 已知差异：
 
@@ -21,17 +25,17 @@
 .venv/bin/python scripts/build_native.py
 ```
 
-源码开发可以不编译，缺模块时程序走 Python。改过 `native/` 或拉了新代码要重新编译：源码运行时模块与 `native/` 的摘要不符按缺模块处理，设为 `1` 时不启动。桌面打包（`scripts/build_desktop_backend.py`）会自动编译，包里缺模块则构建失败。
+源码可以不编译，用来运行独立的 Python 参照读法。改过 `native/` 或拉了新代码要重新编译：源码运行时模块与 `native/` 的摘要不符按缺模块处理，设为 `1` 时不启动。桌面打包（`scripts/build_desktop_backend.py`）会自动编译，包里缺模块则构建失败。
 
 ## 开关
 
-环境变量 `FUNDS_TRACE_NATIVE` 在启动时读一次，安装版同样认：
+环境变量 `FUNDS_TRACE_NATIVE` 在启动时读一次。
 
-| 值 | 行为 |
-| --- | --- |
-| `1` | 用 Rust，模块缺失或加载不了就不启动 |
-| `0` | 只用 Python |
-| 不设 | 按 `app/native.py` 的 `ENABLED`，现为开；模块缺失或加载不了就用 Python |
+| 值 | 源码 | 已打包桌面 |
+| --- | --- | --- |
+| `1` | 要求匹配源码摘要的 Rust 模块 | 要求 Rust 模块 |
+| `0` | 运行 Python 参照读法 | 暂存与工作簿解码可用 Python，计算内核仍要求 Rust |
+| 不设 | 优先加载匹配的 Rust 模块，缺少时用 Python | 计算内核仍要求 Rust |
 
 2026-12-24 改为开：Windows 验收机上用安装包以 `1` 和 `0` 各导入一遍合成材料，查回的流水逐笔比，不同 0 条；上面的已知差异裁定可以接受。改动两种实现的任何一边后重做这一对照。读取 XLSX 还要在存有真件的授权主机上逐格比过，零差异才算通过，输出只有计数、位置和类型，不含文件名和内容。交回 openpyxl 的工作表和字符串表另有计数，不为零说明这些没有真正比到 Rust：
 

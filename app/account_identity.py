@@ -38,7 +38,7 @@ from time import monotonic
 from typing import NamedTuple
 import unicodedata
 
-from . import balance_chain, counterparty
+from . import balance_chain, comparison_keys, counterparty, native
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
@@ -1088,16 +1088,16 @@ def _query(sql, params=None):
     statement alone, and writers and readers go between two (``_read``)."""
     from . import db
     if getattr(db._transaction_state, "depth", 0):
-        return db.q_raw(sql, params)
+        return db.q_raw(comparison_keys.statement(sql, params), params)
     with db.import_transaction(single_thread=True):
-        return db.q_raw(sql, params)
+        return db.q_raw(comparison_keys.statement(sql, params), params)
 
 
 def _run(sql, params=None):
     """``_query`` for a statement that returns no rows."""
     from . import db
     with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True):
-        db.x(sql, params)
+        db.x(comparison_keys.statement(sql, params), params)
 
 
 # Source rows whose original cells ``_references`` reads in one statement.
@@ -1105,6 +1105,39 @@ REFERENCE_STRETCH = 32768
 
 
 def _coinciding(case_id):
+    """One narrow pass over all books, including records lacking a balance.
+
+    Matching by a movement without the balance is weaker. Such a movement
+    never adds to a pair that satisfied the stronger rule. Unicode missing
+    numbers use the very same predicate as the original comparison.
+    """
+    if native.core is None:
+        return _reference_coinciding(case_id)
+    from . import db
+    book = native.core.Coincidences(PAIR_FAN, FAINTLY_COMPARED)
+    transaction = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True)
+    with transaction, comparison_keys.rows(f"""select epoch_us(trade_time),epoch_us(trade_time_utc),
+            cast(amount::decimal(20,2)*100 as bigint),currency,dir,
+            cast(balance::decimal(20,2)*100 as bigint),k,serial,counter from ({_OWN})
+            where trade_time is not null and amount>0 and dir is not null""", [case_id], batches=True) as rows:
+        for page in rows:
+            _step()
+            book.extend(page)
+    unknown = []
+    for offset in range(0, book.seal(), 8192):
+        _step()
+        unknown.extend(key for key, value in book.counterparties(offset, 8192) if not counterparty.given(value))
+    pairs, faint, bare = Counter(), set(), set()
+    for left, right, count, weak, both in book.compare(unknown):
+        pairs[left, right] = count
+        if weak:
+            faint.add((left, right))
+        if both:
+            bare.add((left, right))
+    return pairs, faint, bare
+
+
+def _reference_coinciding(case_id):
     """``({(left, right): records}, faint, bare)``: the pairs of ledger keys that state a leg alike, those of
     them that number every such leg otherwise or state it without a balance, and those of these where
     neither writes a balance.
@@ -1549,7 +1582,7 @@ def _joined(case_id, withheld):
     minutes = time_precision.whole_minutes(case_id, whole)
     del whole
     # One pass reads the records of every coinciding key, a component at a time.
-    with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
+    with comparison_keys.rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
             order by c.part""",
                      [case_id, keys, [parts[find(key)] for key in keys]]) as rows:
@@ -1747,7 +1780,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     minutes = time_precision.whole_minutes(case_id, whole)
     ambiguous = set()
     written, stands, peers, holders = {}, {}, {}, {}
-    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
+    with comparison_keys.rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
             serial,trade_time_utc as utc,own_name,
             case when hit or tied then counter_name end counter_name,
             case when hit then raw_k end raw_k,case when hit or tied then counter end counter,
@@ -2132,9 +2165,10 @@ def _compared(case_id):
         _, places, _, segments = balance_chain._ledger_segments(case_id, withheld)
         for segment in {scope for pairs, _ in places.values() for scope, _ in pairs}:
             withheld.update(flow for _, _, flow in segments[segment][2])
-    found, held, links = _joined(case_id, withheld)
-    _step()
-    return found, held, _leg_folds(case_id, found, links, withheld=withheld)
+    with comparison_keys.reading(case_id):
+        found, held, links = _joined(case_id, withheld)
+        _step()
+        return found, held, _leg_folds(case_id, found, links, withheld=withheld)
 
 
 def refresh(case_id, compared=None):
@@ -2176,7 +2210,7 @@ def _print(case_id):
                     [case_id, case_id]):
         # Nothing joined or counted as one leg: no record names such a number (the digest of none).
         return _NOTHING
-    rows = db.q_raw("""with marked as (
+    rows = db.q_raw(f"""with marked as (
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
             union select ledger from ledger_leg_folds where case_id=? and ledger is not null
@@ -2190,7 +2224,7 @@ def _print(case_id):
                  f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name,
                  f.trade_time_utc,fs.source_id,fs.source_row,
                  f.id in (select unnest(?::bigint[])))::hugeint) digest
-        from ledger_key_flows f
+        from {db.ledger_keys(case_id)} f
         left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
@@ -2244,7 +2278,38 @@ def _step():
         raise _Cancelled
 
 
+# Both a reporting writer and the worker may enter _read for the same
+# case. A background canvas refresh yields until the last one lets go;
+# the database remains available to unrelated cases and user requests.
+_comparing = Counter()
+_finished = threading.Condition(_guard)
+
+
+def before_drawing(case_id, end):
+    """Give the ledger comparison its short transactions between chunks.
+
+    Do not keep redrawing under provisional identities. A failed reading
+    releases the queue too, with the same visible pending or failed mark.
+    """
+    with _finished:
+        while _comparing[case_id] and not end.is_set():
+            _finished.wait(timeout=0.1)
+
+
 def _read(case_id):
+    with _finished:
+        _comparing[case_id] += 1
+    try:
+        return _read_case(case_id)
+    finally:
+        with _finished:
+            _comparing[case_id] -= 1
+            if not _comparing[case_id]:
+                del _comparing[case_id]
+                _finished.notify_all()
+
+
+def _read_case(case_id):
     """Read one case where it was last read under another policy or never.
 
     Two transactions where the write hid the identities: the first stores
@@ -2357,6 +2422,47 @@ def _retrace(case_id):
     if db.q_raw("""select 1 from trace_requests where case_id=?
             union all select 1 from trace_pending where case_id=? limit 1""", [case_id, case_id]):
         tracing.mark_stale(case_id)
+
+
+_FIRST_ROWS = 32_768
+
+
+def first_upgrade(case_id):
+    """Opening an earlier case with no prior ledger authority or mirror judgments.
+
+    This is only for the startup card upgrade. A normal import must finish
+    independently of the subsequent ledger reading. Where a decision can
+    change card aliases the ordinary first mirror pass is required too.
+    """
+    from . import db
+    if (not native.core or mode() != "on" or getattr(db._transaction_state, "depth", 0)
+            or db.in_read_snapshot() or not db._lock._is_owned()):
+        return False
+    if db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] < _FIRST_ROWS:
+        return False
+    for table in ("ledger_identity_state", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds",
+                  "mirror_card_aliases", "mirror_decisions", "same_side_decisions"):
+        if db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id]):
+            return False
+    return True
+
+
+def first_read(case_id):
+    """The first same-side groups have been calculated. Read them before
+    publishing the first set of mirror pairs. Only the groups and original
+    number cells constrain leg folding. An earlier provisional mirror
+    projection would not change either input. Return True when taking up
+    the keys already rebuilt the mirrors, including every competition.
+    """
+    from . import account_keys
+    account_keys.refresh(case_id)
+    refresh(case_id, _compared(case_id))
+    if not _taking_up(case_id):
+        raise RuntimeError("Initial ledger reading did not take effect")
+    if _marked(case_id):
+        _take_up(case_id)
+        return True
+    return False
 
 
 def _take_up(case_id, former=frozenset()):

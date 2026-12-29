@@ -231,6 +231,10 @@ def _bound(scope, active, permitted, *, canvas):
                         by_number=bool(canvas))
 
     def current(binding):
+        with analysis_snapshot.registration_read(case_id):
+            registered(binding)
+
+    def registered(binding):
         nonlocal revoked
         if _case(binding) != case_id or {k: v for k, v in binding.items() if k != "seen"} != expected:
             raise evidence.Unavailable("stale")

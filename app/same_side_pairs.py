@@ -593,6 +593,9 @@ class _Classes:
         # Pairs a related number links (F47): two materials' own numbers
         # differ by nature, so their numbers never tell such a pair apart.
         self.linked = set()
+        # Automatically resolved wallet pairs have no pending group. Any
+        # pair affected by a person's verdict stays visible for withdrawal.
+        self.wallet = set()
 
     def find(self, item):
         if item not in self.parent:
@@ -627,7 +630,17 @@ def _groups(case_id):
     summary_scope = {}
     candidates = _candidates(case_id, summary_scope)
     full, partial, link_rows = _links(case_id)
+    from .services import wallet_links
+    proved, waiting, wallet_rows = wallet_links.ledger_pairs(case_id)
+    # An order and its ledger receipt first form a question. Unlike an
+    # F47 number link, this proof can arise after the user already answered
+    # the question (e.g. by withdrawing a competing statement).
+    involved = {key for pair in full | partial for key in pair} if proved else set()
+    partial = (partial | waiting | proved) - full
+    link_rows.update(wallet_rows)
     shared, shared_rows = _shared_numbers(case_id)
+    if proved:
+        involved.update(key for pair in shared for key in pair)
     partial = {**dict.fromkeys(shared, "shared"), **dict.fromkeys(partial, "related")}
     link_rows = {**shared_rows, **link_rows}
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
@@ -688,6 +701,11 @@ def _groups(case_id):
                            "links": {}, "rule": set()})
     if full or partial:
         groups = _with_links(groups, full, partial, rows)
+        if proved:
+            for group in groups:
+                pair = tuple(group["members"])
+                if len(pair) == 2 and pair in proved and involved.isdisjoint(pair):
+                    group["wallet"] = pair
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
@@ -941,6 +959,15 @@ def _resolve(case_id, groups, rows):
             classes.union(left, right)
             classes.joined.append((decision_id, left, right))
             applied.add(decision_id)
+    # _standing has rebound both pair and whole-group judgments by original
+    # identity. An existing judgment, exclusion or prior union takes priority.
+    for group in groups:
+        if pair := group.get("wallet"):
+            left, right = pair
+            if (confirmed.isdisjoint(pair)
+                    and _judged(rows, classes, left, right, apart) is None):
+                classes.union(left, right)
+                classes.wallet.add(group["key"])
     # A verdict read on several copies of its rows that applies to one of them is in effect.
     return classes, apart, standing, {key: value for key, value in notes.items() if key not in applied}
 
@@ -1127,6 +1154,8 @@ def rebuild(case_id):
                 # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
                 kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
+        if group["key"] in classes.wallet:
+            continue
         if not group["relation"] and not group["links"]:
             # Only observations a related number links by rule (F47): counted
             # once, nothing to ask, no group stored.

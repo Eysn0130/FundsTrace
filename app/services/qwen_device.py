@@ -4,12 +4,15 @@ from hashlib import file_digest, sha256
 import re
 import subprocess
 
+from .. import native
+
 
 LIBRARY = "funds-trace-vulkan.dll"
 DIGEST = "22d0933e7a1b7f03cad2e3f9992b437b8af611a9fc12f1b98bb61fe4dc7247c4"
 # The tested 24/33 split takes ~4.8 GiB including the 32k context.
 # Keep space for the desktop, driver and transient graph allocations.
 LAYERS = 24
+ALL_LAYERS = 33
 _DEVICE = re.compile(r"\s*(Vulkan[0-9]+): (.+) \(([0-9]+) MiB, ([0-9]+) MiB free\)\s*")
 
 
@@ -17,12 +20,24 @@ _DEVICE = re.compile(r"\s*(Vulkan[0-9]+): (.+) \(([0-9]+) MiB, ([0-9]+) MiB free
 class Device:
     name: str
     identity: str
+    layers: int = LAYERS
 
     def parameters(self, defaults):
         result = list(defaults)
         result[result.index("--device") + 1] = self.name
-        result[result.index("--gpu-layers") + 1] = str(LAYERS)
+        result[result.index("--gpu-layers") + 1] = str(self.layers)
         return tuple(result)
+
+    def supports(self, request):
+        return (self.name, self.identity) == (request.name, request.identity) and self.layers >= request.layers
+
+
+def _placement(total, available):
+    # Retain the measured 8 GiB split. The larger class leaves >3 GiB
+    # beyond the 24-layer footprint for the tail, output and transients.
+    if available < 6400 or available > total or total < 7500:
+        return 0
+    return ALL_LAYERS if total >= 11264 and available >= 10240 else LAYERS
 
 
 def select(output):
@@ -37,12 +52,16 @@ def select(output):
         device, description, total, available = match.groups()
         if not re.search(r"\b(?:NVIDIA (?:GeForce|RTX|Quadro|TITAN)|Radeon (?:RX|PRO W)|Intel\(R\) Arc\(TM\) (?:Pro )?(?:A\d|B[5-9]))", description, re.I):
             continue
-        if 6400 <= int(available) <= int(total) and int(total) >= 7500:
+        if len(total) > 9 or len(available) > 9:
+            continue
+        place = native.core.qwen_layers if native.core else _placement
+        layers = place(int(total), int(available))
+        if layers:
             identity = sha256(f"{description}/{total}/{DIGEST}".encode()).hexdigest()
-            choices.append((int(available), device, identity))
+            choices.append((layers, int(available), device, identity))
     if choices:
-        _, name, identity = max(choices)
-        return Device(name, identity)
+        layers, _, name, identity = max(choices)
+        return Device(name, identity, layers)
     return None
 
 

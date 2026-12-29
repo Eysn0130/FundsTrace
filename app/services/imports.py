@@ -3946,17 +3946,30 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     journal_records = None
                 _close_staging(parsed)
             if not pdf_source_only:
-                phase("核对账户")
-                receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
-                if defer_events:
-                    from .. import account_keys
-                    account_keys.refresh(session["case_id"])
-                else:
-                    from .. import event_resolution
-                    phase("核对同笔")
-                    # A former import whose link this import moved changed too.
-                    event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
-                        {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+                from .. import bank_projection, journal_delta
+                with bank_projection.reuse(session["case_id"]):
+                    phase("核对账户")
+                    independent = None
+                    if not (defer_events or request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY) or receipt.get("source_corrections")):
+                        independent = journal_delta.inspect(session["case_id"], import_id, receipt["batch_id"])
+                    if independent and independent.preserved():
+                        receipt["resolution"] = independent.stamp["accounts"]
+                    else:
+                        independent = None
+                        receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
+                    if defer_events:
+                        from .. import account_keys
+                        account_keys.refresh(session["case_id"])
+                    else:
+                        from .. import event_resolution
+                        phase("核对同笔")
+                        # A former import whose link this import moved changed too.
+                        changed = [import_id, *sorted(
+                            {correction["source_id"] for correction in receipt.get("source_corrections", ())})]
+                        if independent:
+                            event_resolution.rebuild(session["case_id"], changed_sources=changed, independent=independent)
+                        else:
+                            event_resolution.rebuild(session["case_id"], changed_sources=changed)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
@@ -5007,16 +5020,21 @@ def withdraw_batch(case_id, batch_id, *, operation_id=None):
 
 
 def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
+    from .. import source_ledger
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
         from . import tracing
+        from .. import journal_delta
         watched = tracing.watch(case_id)
+        affected = source_ledger.withdrawing(db.con(), case_id, batch_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
             union select source_id from import_source_operations where case_id=? and batch_id=?
             """, [case_id, batch_id, case_id, batch_id])]
+        independent = (journal_delta.inspect(case_id, changed_sources[0], batch_id, withdrawal=True)
+                       if len(changed_sources) == 1 and affected is not None else None)
     # A flow written by this operation's row and still supported by another
     # ledger's row (stored before each ledger kept its own observation) takes
     # the own account that the remaining originals state, or none. It reads
@@ -5042,7 +5060,6 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
-    from app import source_ledger
     db.x("""update import_records set disposition='removed',reason_code='flow_deleted'
              where case_id=? and not (
                 disposition in ('unresolved','non_monetary','cancelled')
@@ -5061,10 +5078,15 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
     if defer_projection:
         return 0
-    evidence_resolution.rebuild(case_id)
-    from app import event_resolution, analysis_snapshot
-    event_resolution.rebuild(case_id, changed_sources=changed_sources)
-    analysis_snapshot.invalidate(case_id)
+    from app import event_resolution, analysis_snapshot, bank_projection
+    source_ledger.refresh_withdrawn(db.con(), case_id, affected)
+    with bank_projection.reuse(case_id):
+        if independent and independent.preserved():
+            event_resolution.rebuild(case_id, changed_sources=changed_sources, independent=independent)
+        else:
+            evidence_resolution.rebuild(case_id)
+            event_resolution.rebuild(case_id, changed_sources=changed_sources)
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)

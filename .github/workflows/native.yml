@@ -7,11 +7,10 @@ on:
     branches: [main]
     paths:
       - native/**
-      - app/native.py
-      - app/code_identity.py
-      - app/import_staging.py
-      - app/table_import.py
-      - app/xlsx_cells.py
+      - app/**/*.py
+      - desktop_backend.py
+      - benchmarks/large_ledger.py
+      - scripts/model_portability_probe.py
       - scripts/build_native.py
       - scripts/build_desktop_backend.py
       - desktop/host-policy.cjs
@@ -19,6 +18,13 @@ on:
       - requirements-desktop.lock
       - requirements-dev.lock
       - tests/test_native_*.py
+      - tests/test_wallet_statement.py
+      - tests/test_wallet_examples.py
+      - tests/test_registered_question_scale.py
+      - docs/examples/wallet/**
+      - tests/test_reread_assistant.py
+      - tests/test_trace_identity_priority.py
+      - tests/test_financial_membership.py
       - tests/test_import_staging*.py
       - tests/test_import_plan_staging.py
       - tests/test_details_pool_memory_policy.py
@@ -64,7 +70,10 @@ jobs:
         run: python scripts/build_native.py
       # FUNDS_TRACE_NATIVE=1 turns a missing module into a failure instead of skipped comparisons.
       - name: Compare it with the Python code
-        run: python -m pytest tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
+        run: >-
+          python -m pytest tests/test_native_*.py tests/test_wallet_statement.py tests/test_reread_assistant.py
+          tests/test_trace_identity_priority.py tests/test_financial_membership.py
+          tests/test_registered_question_scale.py tests/test_wallet_examples.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
       - name: Run the import staging and workbook tests on it

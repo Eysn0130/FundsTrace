@@ -1,0 +1,125 @@
+"""Reuse source admission inside one uninterrupted, single-case operation.
+
+The registered journals, raw records, links and cancellations stay fixed in
+these phases. Endpoints, aliases, identities and folds can change. Never
+cache a projected value or stamp: each query applies the live view again.
+The writers' lock or a single private reader must cover the entire scope.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from functools import wraps
+from threading import get_ident
+
+from . import native
+
+_MIN_ROWS = 32_768
+_MAX_EXCLUDED = 65_536
+_SCOPE = ContextVar("frozen_financial_membership", default=None)
+
+
+def install(connection, qualified, case_projection, key_projection):
+    """Use the same readers for the keys and the final endpoints."""
+    connection.execute("""create or replace macro scoped_source_rows(cid,excluded_ids) as table
+        select f.* from main.flows f anti join (select unnest(excluded_ids::bigint[]) id) missing
+            on f.id=missing.id where f.case_id=cid""")
+    for name, sql, text in (("scoped_case_rows", case_projection, "case_source_effective_flows(cid)"),
+                            ("scoped_ledger_keys", key_projection, "source_effective_flows")):
+        original = "from " + text + " f"
+        if sql.count(original) != 1:
+            raise RuntimeError("The scoped projection must have one source reader")
+        sql = sql.replace(original, "from scoped_source_rows(cid,excluded_ids) f")
+        connection.execute(f"create or replace macro {name}(cid,excluded_ids) as table " + qualified(connection, sql))
+
+
+def _connection():
+    from . import db
+    if db.in_read_snapshot():
+        return db._read_state.connection
+    if db._lock._is_owned():
+        return db._con
+    return None
+
+
+@dataclass
+class _Selection:
+    thread: int
+    case: int
+    connection: object
+    omitted: str
+    transaction: object
+    cache: dict = field(default_factory=dict)
+    active: bool = True
+
+
+def _transaction():
+    from . import db
+    state = db._transaction_state
+    return state.after if getattr(state, "depth", 0) else None
+
+
+def _binding(case_id):
+    snapshot = _SCOPE.get()
+    if (snapshot and snapshot.active and case_id is not None and snapshot.case == int(case_id)
+            and snapshot.thread == get_ident() and snapshot.connection is _connection()
+            and snapshot.transaction is _transaction()):
+        return snapshot
+
+
+def scoped(case_id, name):
+    if snapshot := _binding(case_id):
+        return f"{name}({snapshot.case},'{snapshot.omitted}'::bigint[])"
+
+
+def source_cache(case_id):
+    """Only immutable journal facts of the current write. In particular,
+    never hold resolved keys, event or mirror membership or a user decision."""
+    snapshot = _binding(case_id)
+    if snapshot and snapshot.transaction is not None:
+        return snapshot.cache
+
+
+@contextmanager
+def fixed(case_id):
+    """Take the complement of the complete, unfiltered financial view.
+
+    The ceiling is a planning choice only. If rejection is dense the caller
+    uses the public view throughout. A new request cannot reuse an old set.
+    """
+    from . import db
+    connection = _connection()
+    if (not native.core or connection is None or scoped(case_id, "scoped_source_rows")
+            or db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] < _MIN_ROWS):
+        yield
+        return
+    cancelled = db.q_raw("select 1 from import_records where case_id=? and disposition='cancelled' limit 1", [case_id])
+    if cancelled:
+        rows = db.q_raw(f"""select f.id from flows f anti join case_source_effective_flows(?) x
+            on x.id=f.id where f.case_id=? limit {_MAX_EXCLUDED + 1}""", [case_id, case_id])
+    else:
+        # No cancellation CTE can start without a cancelled record.
+        rows = db.q_raw(f"""select f.id from flows f join source_ledger_index i on i.case_id=f.case_id and i.flow_id=f.id
+            where f.case_id=? and (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='')
+            limit {_MAX_EXCLUDED + 1}""", [case_id])
+    if len(rows) > _MAX_EXCLUDED:
+        yield
+        return
+    # Only signed integer IDs from this transaction enter the typed
+    # literal. No user text, and no long series of bound scalar parameters.
+    omitted = "[" + ",".join(str(int(item["id"])) for item in rows) + "]"
+    selection = _Selection(get_ident(), int(case_id), connection, omitted, _transaction())
+    token = _SCOPE.set(selection)
+    try:
+        yield
+    finally:
+        selection.active = False
+        selection.cache.clear()
+        _SCOPE.reset(token)
+
+
+def during_rebuild(operation):
+    @wraps(operation)
+    def run(case_id, *args, **kw):
+        with fixed(case_id):
+            return operation(case_id, *args, **kw)
+    return run

@@ -341,11 +341,21 @@ def _aliases(case_id):
         apart = {row["ledger"] for row in held if {_key(row["member"]), _key(row["ledger"])} & answered}
         linked += [{"card": row["member"], "account": row["ledger"], "original": row["ledger"] not in apart}
                    for row in held]
-    return linked
+    from ... import native
+    if not native.core:
+        return linked
+    index = native.core.Relations()
+    for start in range(0, len(linked), 4096):
+        index.link([(_key(row["card"]) or row["card"], _key(row["account"]) or row["account"],
+                     bool(row["original"])) for row in linked[start:start + 4096] if row["card"] and row["account"]])
+    return index
 
 
 def _related(written, aliases, originals_only=False):
     """Follow every link, including through opaque entity IDs, independent of database row order."""
+    from ... import native
+    if native.core and isinstance(aliases, native.core.Relations):
+        return set(aliases.related([_key(value) or value for value in written if value], originals_only))
     links = defaultdict(set)
     for row in aliases:
         if originals_only and not row["original"]:
@@ -365,11 +375,12 @@ def _related(written, aliases, originals_only=False):
 
 def own_rows(case_id, flow_ids):
     """{record: how it writes its own book}."""
-    from ... import db
+    from . import evidence_rows
 
-    return {row["id"]: row for row in db.q_raw("""select id,self_account,raw_self_account,self_source_account,
-                self_source_card,self_card,self_card_state from effective_flows
-            where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, list(flow_ids)])}
+    return {row["id"]: row for row in evidence_rows.by_id(case_id,
+            """select id,self_account,raw_self_account,self_source_account,
+                self_source_card,self_card,self_card_state from effective_flows where case_id=?
+              and id in (select unnest(?::bigint[]))""", list(flow_ids))}
 
 
 def own_numbers(case_id, record, *, originals_only=False, rows=None, aliases=None):

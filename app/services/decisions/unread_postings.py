@@ -22,6 +22,8 @@ from contextlib import closing
 import csv
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
+from itertools import groupby
+from threading import Lock
 import json
 import re
 from time import monotonic
@@ -74,6 +76,7 @@ _MOVED = re.compile("额|借方|贷方|收入|支出|存入|支取|发生|付款
 _SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
 _CENT = Decimal("0.01")
 _CASES, _MEMBERS = OrderedDict(), OrderedDict()
+_GUARD = Lock()
 
 
 class Unread(Exception):
@@ -237,11 +240,24 @@ def _days(cells, written):
     return tuple(stamp.date() for stamp in stamps) if stamps and all(stamps) else ()
 
 
-def _members(case_id):
+def _binding(case_id):
+    with db.read_lock():
+        state = db.q_raw("""select c.created_at,a.revision from cases c left join analysis_state a
+                on a.case_id=c.id where c.id=?""", [case_id])
+        if not state:
+            raise Unread
+        return (str(db.DB_PATH), case_id, state[0]["created_at"], state[0]["revision"],
+                mirror_pairs._model_revision(case_id))
+
+
+def _members(case_id, key):
     """{(source, member): ((row, issues, date cells, whether a note), ...)} of every active unread row."""
-    key = case_id, mirror_pairs._model_revision(case_id)
-    if key not in _CASES:
-        members = defaultdict(list)
+    with _GUARD:
+        if key in _CASES:
+            _CASES.move_to_end(key)
+            return _CASES[key]
+    members = defaultdict(list)
+    with db.read_lock():
         with db.raw_rows("""select r.source_id,r.member_path,r.source_row,r.reason_code,r.disposition,
                 json_extract_string(r.details_json,'$.validation_issues') issues,
                 json_extract_string(r.details_json,'$.source_time_evidence') times,
@@ -251,44 +267,28 @@ def _members(case_id):
                 or r.disposition='non_transaction' and r.reason_code in ('footer_note','feedback_only')
                 or r.disposition='auxiliary' and r.reason_code not in (select unnest(?::varchar[])))
             order by r.source_id,r.member_path,r.source_row""", [case_id, list(_KNOWN)]) as records:
-            for record in records:
+            for count, record in enumerate(records, 1):
+                if count > MAX_ROWS:
+                    raise Unread
                 issues = frozenset({record["reason_code"], *filter(None, (record["issues"] or "").split(","))})
                 members[record["source_id"], record["member_path"]].append(
                     (int(record["source_row"]), issues, _written(record),
                      record["disposition"] in ("auxiliary", "non_transaction")))
-        _CASES[key] = {member: tuple(rows) for member, rows in members.items()}
-    _CASES.move_to_end(key)
-    while len(_CASES) > 2:
-        _CASES.popitem(last=False)
-    return _CASES[key]
-
-
-def _member(case_id, source_id, member_path, rows):
-    """The `Reading` of each row, from the original."""
-    found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix
-        from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
-        where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
-    if len(found) != 1 or not found[0]["suffix"]:
+    if len(members) > MAX_MEMBERS:
         raise Unread
-    [member] = found
-    key = case_id, source_id, member_path, member["member_sha256"], member["parser_version"], hash(rows)
-    held, failed = _MEMBERS.get(key, (None, float("-inf")))
-    if held is None and monotonic() - failed > RETRY:
-        # A failure is kept a while: the check under the lock must not read a large file again to fail again.
-        held = _reread(case_id, source_id, member, rows)
-        _MEMBERS[key] = held, monotonic()
-        while len(_MEMBERS) > 2 * MAX_MEMBERS:
-            _MEMBERS.popitem(last=False)
-    _MEMBERS.move_to_end(key)
-    if held is None:
-        raise Unread
-    return held
+    groups = {member: tuple(rows) for member, rows in members.items()}
+    with _GUARD:
+        _CASES[key] = groups
+        _CASES.move_to_end(key)
+        while len(_CASES) > 2:
+            expired, _ = _CASES.popitem(last=False)
+            for entry in [entry for entry in _MEMBERS if entry[0] == expired]:
+                del _MEMBERS[entry]
+    return groups
 
 
-def _reread(case_id, source_id, member, rows):
+def _reread(stream, member, rows, document):
     """The readings, or None when the original cannot be read as registered."""
-    document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
     headers = sorted({n for n in (document.get("header_row"), *document.get("header_rows", ()))
                       if type(n) is int and n > 0})
     wanted, heads, result = {row: rest for row, *rest in rows}, {}, []
@@ -296,10 +296,10 @@ def _reread(case_id, source_id, member, rows):
     if len(wanted) != len(rows) or not wanted.keys().isdisjoint(headers):
         return None
     try:
-        stream, _ = imports.get_source_file(case_id, source_id)
-        with stream, closing(import_originals.iter_region_rows(
+        stream.seek(0)
+        with closing(import_originals.iter_region_rows(
                 stream, member["suffix"], member, document, member["parser_version"], 1,
-                max(wanted))) as physical:
+                max(wanted), positions=set(wanted) | set(headers))) as physical:
             for number, cells in physical:
                 if number in headers:
                     heads[number] = cells
@@ -326,19 +326,70 @@ def _reread(case_id, source_id, member, rows):
     return [reading._replace(scaled=True) for reading in result] if declared else result
 
 
-def readings(case_id):
-    """The `Reading` of every unread row of the case. Raises Unread.
+def _source_readings(case_id, binding, source, entries, members):
+    # A cached declaration can explain only exactly these rows and
+    # original cells. Never use its hash as the row comparison itself.
+    plans = []
+    for member in entries:
+        rows = members[source, member["member_path"]]
+        key = (binding, source, member["member_path"], member["member_sha256"],
+               member["parser_version"], member["suffix"], member["encoding"], member["role"], rows)
+        with _GUARD:
+            held, failed = _MEMBERS.get(key, (None, float("-inf")))
+        if held is None and monotonic() - failed <= RETRY:
+            raise Unread
+        plans.append((member, rows, key, held))
+    try:
+        if all(held is not None for _, _, _, held in plans):
+            # Even a hit needs a current retained original, byte for byte.
+            imports._source(imports._source_session(case_id, source))
+            return [item for _, _, _, held in plans for item in held]
+        stream, _ = imports.get_source_file(case_id, source)
+    except ServiceError as error:
+        if error.status in (404, 409):
+            raise Unread from None
+        raise
+    found = []
+    with stream:
+        layouts = trace_review._source_layouts(case_id, source)
+        for member, rows, key, held in plans:
+            if held is None:
+                document, _ = trace_review._original_layout(case_id, member, layouts=layouts)
+                held = _reread(stream, member, rows, document)
+                with _GUARD:
+                    if binding in _CASES:
+                        _MEMBERS[key] = held, monotonic()
+                        while len(_MEMBERS) > 2 * MAX_MEMBERS:
+                            _MEMBERS.popitem(last=False)
+            if held is None:
+                raise Unread
+            found.extend(held)
+    return found
 
-    A first call for a case reads the originals: make it outside db._lock."""
-    members = _members(case_id)
-    if not members:
-        return []
-    [size] = db.q_raw("""select coalesce(sum(m.size_bytes),0) n from import_members m
-        join (select unnest(?::varchar[]) s,unnest(?::varchar[]) p) w on m.source_id=w.s and m.member_path=w.p
-        where m.case_id=?""", [[source for source, _ in members], [path for _, path in members], case_id])
-    if len(members) > MAX_MEMBERS or size["n"] > MAX_BYTES or sum(map(len, members.values())) > MAX_ROWS:
+
+def readings(case_id):
+    """All active unread rows under one binding, one verified file at a time."""
+    binding = _binding(case_id)
+    members = _members(case_id, binding)
+    found = []
+    if members:
+        if len(members) > MAX_MEMBERS or sum(map(len, members.values())) > MAX_ROWS:
+            raise Unread
+        entries = db.q_raw("""select m.source_id,m.member_path,m.encoding,m.role,m.sha256 member_sha256,
+                m.size_bytes,s.parser_version,t.suffix
+            from import_members m join import_sources s using(case_id,source_id)
+            join (select unnest(?::varchar[]) s,unnest(?::varchar[]) p) w on m.source_id=w.s and m.member_path=w.p
+            left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+            where m.case_id=? order by m.source_id,m.member_path""",
+            [[source for source, _ in members], [path for _, path in members], case_id])
+        if (len(entries) != len(members) or any(not item["suffix"] for item in entries)
+                or sum(item["size_bytes"] for item in entries) > MAX_BYTES):
+            raise Unread
+        for source, items in groupby(entries, key=lambda item: item["source_id"]):
+            found.extend(_source_readings(case_id, binding, source, items, members))
+    if _binding(case_id) != binding:
         raise Unread
-    return [reading for member, rows in members.items() for reading in _member(case_id, *member, rows)]
+    return found
 
 
 def open_rows(read, amount, low, high):

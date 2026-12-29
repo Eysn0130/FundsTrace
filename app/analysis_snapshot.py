@@ -117,3 +117,19 @@ def case_read_snapshot(case_id, *, book=False):
         with db.transaction():
             revision(case_id)
         yield
+
+
+@contextmanager
+def registration_read(case_id):
+    """A short, committed check of case/registry/revision while a writer works.
+
+    Never hold a registration snapshot across a model call, a filesystem
+    read, or a second snapshot build. A transaction/reader already admitted
+    by this thread supplies its own view. New uninitialized cases keep the
+    existing serialized initialization path.
+    """
+    if db.in_read_snapshot() or db._lock._is_owned():
+        yield
+    else:
+        with case_read_snapshot(case_id):
+            yield

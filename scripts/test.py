@@ -31,7 +31,7 @@ ALONE = frozenset(f"tests/test_{name}.py" for name in (
     "intake_markup_safety", "knowledge_desktop", "knowledge_service", "legacy_money",
     "legacy_navigation", "mirror_pending_groups", "model_runtime", "official_review_archive",
     "official_review_runtime", "official_review_tools", "reread_memory_headroom",
-    "reread_probe_cents", "reread_revision_guard", "shared_funds_page",
+    "reread_probe_cents", "reread_revision_guard", "reread_assistant", "shared_funds_page",
     "table_cancellation_container", "table_container_identity", "table_workspace",
     "trace_anchor_ui", "unit_suspicion", "upgrade_case_retention", "validation_guard",
 ))

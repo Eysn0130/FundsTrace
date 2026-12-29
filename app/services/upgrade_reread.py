@@ -210,13 +210,15 @@ from .cases import ServiceError
 #      or sheet name is every row's own.
 #      An own account in a cell merged down is every row's of the merge. F89: of statements one below the other
 #      each takes the account its own first lines state. F90: a total that names a kind (转账合计) is one by the balance and the sum.
-REREAD_GENERATION = 48
+#  49  table-structure-reading-v14: payment statements distinguish the
+#      payment account, funding card, status, direction and order identifiers.
+REREAD_GENERATION = 49
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {48: "ee3fb1bfb7292bc363eb7f7b5f04972e"}
+READINGS_PINNED = {49: "263d23f33a4ec1231ba45dba58b9033b"}
 
 
 def readings_digest():

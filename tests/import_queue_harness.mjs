@@ -357,3 +357,31 @@ test('a preview waiting behind a startup redo says why it has not started', asyn
   gate.resolve(); await pending;
   assert.equal(h.queue.snapshot().items[0].phase, 'done');
 });
+
+test('a host that has not admitted preview yet receives no status calls for that attempt', async () => {
+  const active=deferred(), blocked=deferred(), reads=[];
+  let first=true, currentId;
+  const h=harness({reportsPreviewProgress:true,
+    preview: async (file, _signal, id) => {
+      if(first) {
+        first=false;
+        blocked.resolve();
+        throw Object.assign(new Error('previous file refreshing'), {code:'case_not_editable'});
+      }
+      currentId=id;
+      active.resolve();
+      return preview(file.name);
+    },
+    job: async id => { reads.push(id); return complete(id); },
+  });
+  const done=h.queue.upload(()=>files().slice(0,1));
+  await blocked.promise;
+  await new Promise(resolve=>setTimeout(resolve,550));
+  const premature=[...reads];
+  await active.promise;
+  await done;
+  assert.match(currentId,/^[0-9a-f]{32}$/);
+  assert.deepEqual(premature,[]);
+  assert.deepEqual(reads,['first.zip']);
+  assert.equal(h.queue.snapshot().items[0].phase,'done');
+});

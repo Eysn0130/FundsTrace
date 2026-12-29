@@ -1,0 +1,116 @@
+"""Compare every selected input of the Rust two-ledger scan with the
+independent grouping queries. Names can only create pending comparisons.
+"""
+from random import Random
+
+import pytest
+
+from app import mirror_candidates, mirror_pairs as pairs, native
+
+pytestmark = pytest.mark.skipif(native.core is None, reason="build the Rust mirror roster for differential tests")
+
+
+def _equal(cid, database, books, used=()):
+    groups = pairs._Classes(cid)
+    groups.books = books
+    groups.reversals = ({7}, {4})
+    with database.transaction():
+        expected_world = pairs._two_ledger_rows(cid, books, cross_basis=True)
+        expected_rules = pairs._two_ledger_rows(cid, books, cross_basis=False)
+        expected_pending = pairs._pending_candidates(cid, set(used), groups)
+        expected_reuse = pairs.reused_numbers(cid, books)
+        scope = groups.books = mirror_candidates.Roster(cid, books)
+        assert pairs._two_ledger_rows(cid, scope, cross_basis=True) == expected_world
+        assert pairs._two_ledger_rows(cid, scope, cross_basis=False) == expected_rules
+        assert pairs._pending_candidates(cid, set(used), groups) == expected_pending
+        assert pairs.reused_numbers(cid, scope) == expected_reuse
+        return scope
+
+
+def _insert(database, rows):
+    database.executemany("""insert into flows(case_id,id,payer_account,payee_account,self_account,
+        payer_name,payee_name,self_name,amount,balance,currency,trade_time,trade_time_utc,trade_no)
+        values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+
+
+@pytest.mark.parametrize("seed", [3, 18, 61, 527, 1319])
+def test_competition_all_roles_including_unknown_utc_and_partial_sources(database, make_case, monkeypatch, seed):
+    cid, foreign = make_case("SYN complete mirror domain"), make_case("SYN foreign")
+    rng = Random(seed)
+    ids = ["A", "B", "C", "D", "B-2", "B**", "777", "SYN-A", "SYN-0", "", None]
+    labels = ["同名", "另一个", "合成甲", "合成乙", "商户", " 空 ", " ", None]
+    unit = ["USD", "CNY", "CNY", "ABC", "EUR", None, ""]
+    cents = ["5.40", "5.40", "13.45", "0.00", None, "-10.00", "9999999999999999.99"]
+    wall = ["2044-02-29 00:00:00", "2044-03-01 11:21:20.023456", None]
+    rows, conflicts, partials = [], [], []
+    for i in range(515):
+        p, q = rng.sample(ids, 2)
+        own = rng.choice([p, p, q, q, rng.choice(ids)])
+        value, payer, payee = rng.choice(cents), rng.choice(labels), rng.choice(labels)
+        flow = 9007199254740995 + i
+        current = cid if i != 142 else foreign
+        rows.append((current, flow, p, q, own, payer, payee, rng.choice(labels),
+                     value, rng.choice(cents), rng.choice(unit), rng.choice(wall), rng.choice(wall),
+                     rng.choice(["000000042", "000000003", "", " SYN-TEST ", None])))
+        if i % 7 == 3:
+            state = rng.choice(["conflict", "confirmed", "unknown"])
+            conflicts.append((current, flow, state, rng.choice(["conflicting_event_facts", "SYN-other"])))
+        if "B**" in (p, q):
+            for other in rng.sample(["A", "B", "C", "B**"], rng.randrange(1, 4)):
+                partials.append((current, flow, "B**", other))
+    with database.transaction():
+        _insert(database, rows)
+        database.executemany("insert into event_members(case_id,flow_id,status,reason) values(?,?,?,?)", conflicts)
+        database.executemany("insert into account_partial_matches values (?,?,?,?)", partials)
+        database.executemany("insert into account_spelling_matches values (?,?,?)", [(cid, "B-2", "B"), (cid, "B-2", "C")])
+    monkeypatch.setattr(mirror_candidates, "_eligible", lambda case_id: True)
+    monkeypatch.setattr(mirror_candidates, "_PAGE", 7)
+    _equal(cid, database, {("C", "777"): ("C", "D"), ("SYN-A", "B"): ("A", "B")}, {rows[1][1]})
+
+
+def test_a_name_is_only_a_link_and_two_masked_alternatives_both_remain(database, make_case, monkeypatch):
+    monkeypatch.setattr(mirror_candidates, "_eligible", lambda case_id: True)
+    cid = make_case("SYN ambiguity")
+    now = "2042-01-01 11:11:11"
+    rows = []
+    for i, who, counter, name, amount in [
+            (9, "A", "B**", "匿名", "65.01"), (10, "B", "B", "甲", "65.01"),
+            (11, "B", "B", "甲", "65.01"), (12, "C", "C", "甲", "65.01"),
+            (13, "A", "CARD", "乙", "78.02"), (14, "B", "B", "乙", "78.02")]:
+        rows.append((cid, i, "A", counter, who, "合成", name, {"A": "合成", "B": "乙", "C": "丙"}[who],
+                     amount, None, "CNY", now, None, "SYN-REFERENCE-1"))
+    _insert(database, rows)
+    database.executemany("insert into account_partial_matches values (?,?,?,?)",
+                         [(cid, 9, "B**", "B"), (cid, 9, "B**", "C")])
+    scope = _equal(cid, database, {})
+    world, rules, pending, repeated = scope.selection
+    assert not world and not rules
+    assert set(repeated) == {9, 10, 11, 13, 14}
+    linked = {key: (a, b, matches, ambiguous) for key, a, b, matches, ambiguous in pending}
+    assert linked[9] == (None, None, None, True)
+    assert all(linked[i][2] == [9] for i in (10, 11, 12))
+    assert linked[13] == (None, "B", None, False)
+
+
+@pytest.mark.parametrize("seed", [1319, 274, 888])
+def test_repeated_serials_treat_missing_facts_and_supports_of_one_posting_exactly(database, make_case, seed):
+    case = make_case("SYN competing serials")
+    rng = Random(seed)
+    stamps = [None, "1969-12-31 00:00:00", "1969-12-31 23:59:00", "1969-12-31 23:59:58",
+              "1969-12-31 23:59:58.7", "1970-01-01 00:00:00"]
+    rows, reps = [], {}
+    for serial in range(104):
+        number = rng.choice([f"SYN-{serial}", f"  000123{serial}  ", " N/A ", "000", "短", "X/Y", "ＡＢＣ９８０"])
+        for i in range(rng.randrange(1, 14)):
+            key = 2**53 + 300 + len(rows)
+            peer = rng.choice(["BANK-A", "BANK-A", "BANK-B", "", None])
+            p, q = ("A", peer) if i%4 else (peer, "A")
+            rows.append((case, key, p, q, "A", "", "", "",
+                         rng.choice([None, "100.01", "100.02", "0.00"]),
+                         rng.choice([None, "5.05", "-1.00", "0.00"]), rng.choice(["CNY", None, "EUR"]),
+                         rng.choice(stamps), rng.choice(stamps+[None]*12), number))
+            reps[key] = serial * 10 + rng.choice([0, 1, 2])
+    _insert(database, rows)
+    roster = mirror_candidates.Roster(case, {})
+    for rep in (lambda k: k, reps.get, lambda _: 17):
+        assert pairs.reused_numbers(case, roster, rep) == pairs.reused_numbers(case, {}, rep)

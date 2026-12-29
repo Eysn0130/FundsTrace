@@ -401,6 +401,12 @@ _EVIDENCE_QUERY = f"""select m.sha256,r.source_row,r.details_json,f.flow_id,r.me
         and r.source_id=$source_id and r.record_no between $first and $last"""
 
 
+def _replay_memory():
+    # Derived scratch never grows to a share of an unbounded database.
+    # Reserve most of a write loan for DuckDB and the existing projections.
+    return (db._active_headroom or (512 * 1024**2, 1))[0]
+
+
 class _ResolutionStaging:
     """Operation-local indexes for flow-sized replay state, never case state."""
     def __init__(self):
@@ -421,6 +427,8 @@ class _ResolutionStaging:
             self.owner.close()
             raise
         self._namespace = 0
+        from . import native
+        self.presence = native.core.Presence() if native.core else None
         self.pending = OrderedDict()
         self.peak_pending = 0
         self.seen_inserts = 0
@@ -476,11 +484,18 @@ class _ResolutionStaging:
         self._namespace += 1
         namespace = self._namespace
         staging = self
+        from . import native
+        recent = native.core.Occurrences(_replay_memory() // 8192) if native.core else None
+
         class Seen:
             def admit(self, identity):
                 scope, position, flow_id, digest = identity
-                key = _json([scope, position, flow_id, digest.hex()]).encode()
                 staging.seen_inserts += 1
+                if recent is not None:
+                    admitted = recent.admit(scope, position, flow_id, digest)
+                    if admitted is not None:
+                        return admitted
+                key = _json([scope, position, flow_id, digest.hex()]).encode()
                 return bool(staging.connection.execute(
                     "insert or ignore into resolution_seen values (?,?)", [namespace, key]).rowcount)
         try:
@@ -492,6 +507,8 @@ class _ResolutionStaging:
     def get(self, key):
         if key in self.pending:
             return self.pending[key]
+        if self.presence is not None and not self.presence.marked(*key):
+            return None
         return self.connection.execute("select entity_id,state,reason,endpoint_account,endpoint_card,card_state from resolution_endpoints where flow_id=? and role=?", key).fetchone()
 
     def __setitem__(self, key, value):
@@ -510,6 +527,8 @@ class _ResolutionStaging:
 
     def flush(self):
         if self.pending:
+            if self.presence is not None:
+                self.presence.mark(list(self.pending))
             self.connection.executemany("insert or replace into resolution_endpoints values (?,?,?,?,?,?,?,?)",
                 ((*key, *value) for key, value in self.pending.items()))
             self.pending.clear()
@@ -534,16 +553,21 @@ class _EndpointRows(list):
     def __len__(self):
         return self.count
 
-    def __iter__(self):
+    def pages(self):
         cursor = self.staging.connection.execute(
             "select flow_id,role,entity_id,state,reason,endpoint_account,endpoint_card,card_state from resolution_endpoints order by flow_id,role")
         try:
-            for flow_id, role, entity_id, state, reason, account, card, card_state in cursor:
-                yield {"flow_id": flow_id, "role": role, "entity_id": entity_id, "state": state, "reason": reason,
-                       "endpoint_account": account, "endpoint_card": card, "card_state": card_state}
+            while rows := cursor.fetchmany(2048):
+                yield rows
         finally:
             if not self.staging.owner._closed:
                 cursor.close()
+
+    def __iter__(self):
+        for rows in self.pages():
+            for flow_id, role, entity_id, state, reason, account, card, card_state in rows:
+                yield {"flow_id": flow_id, "role": role, "entity_id": entity_id, "state": state, "reason": reason,
+                       "endpoint_account": account, "endpoint_card": card, "card_state": card_state}
 
     def clear(self):
         self.staging.connection.execute("delete from resolution_endpoints")
@@ -559,9 +583,12 @@ class _EvidenceReplay:
         self.encoder = zlib.compressobj(level=1, wbits=31)  # gzip, read incrementally below
         self.digest = hashlib.sha256()
         self.count = None
+        self.length = 0
+        from . import native
+        self.tape = native.core.IdentityTape(_replay_memory() // 14) if native.core else None
 
     def close(self):
-        self.encoder = None
+        self.encoder = self.tape = None
         if self.stream is not None:
             self.stream.close()
 
@@ -584,7 +611,7 @@ class _EvidenceReplay:
                 raise
             self.close()
 
-    def append(self, scope, position, flow_id, path, family, value):
+    def append(self, scope, position, flow_id, path, family, value, data):
         if self.encoder is None:
             return
         encoded = (_json([scope, position, flow_id, path, family, value]) + "\n").encode()
@@ -592,7 +619,12 @@ class _EvidenceReplay:
             self.close()
             return
         self.digest.update(encoded)
+        self.length += len(encoded)
         self._write(self.encoder.compress(encoded))
+        if self.tape is not None and not self.tape.append(scope, position, flow_id, data):
+            # A large/exceptional object leaves all subsequent reads on
+            # the same validated, complete, private file. No partial tape.
+            self.tape = None
 
     def finish(self, count):
         if count and self.encoder is not None:
@@ -608,6 +640,25 @@ class _EvidenceReplay:
         digest, count = hashlib.sha256(), 0
         self.stream.seek(0)
         with gzip.GzipFile(fileobj=self.stream, mode="rb") as reader:
+            if self.tape is not None:
+                # Compare the entire file to the bytes captured after the
+                # per-record size and schema checks. Detect replacement,
+                # extension, truncation and count damage before reusing it.
+                size = 0
+                while block := reader.read(256 * 1024):
+                    size += len(block)
+                    if size > self.length:
+                        raise ValueError("invalid resolution replay")
+                    digest.update(block)
+                    count += block.count(b"\n")
+                if (size != self.length or digest.digest() != self.digest.digest()
+                        or count != self.count or count != len(self.tape)):
+                    raise ValueError("incomplete resolution replay")
+                from .import_staging import PLAN_CHUNK
+                page = min(PLAN_CHUNK, 4096)
+                for offset in range(0, count, page):
+                    yield from self.tape.page(offset, page)
+                return
             while encoded := reader.readline(self.max_record + 1):
                 count += 1
                 if count > self.count or len(encoded) > self.max_record:
@@ -715,7 +766,7 @@ class _CaseEvidence:
                             continue
                         seen.add(identity)
                     if replay is not None:
-                        replay.append(scope, position, flow_id, member_path, data["_family"], value)
+                        replay.append(scope, position, flow_id, member_path, data["_family"], value, data)
                     records += 1
                     auxiliary += data["role"] != "transaction"
                     yield scope, position, flow_id, data
@@ -1126,6 +1177,30 @@ def _rebuild(case_id, evidence, staging):
 
 def _json_chunks(value):
     """The existing canonical UTF-8 JSON protocol, without a whole-case str."""
+    from . import native
+    revision = type(value) is list and len(value) == 3 and isinstance(value[-1], _EndpointRows)
+    snapshot = type(value) is dict and value.keys() == {"endpoints", "entities"} and isinstance(value["endpoints"], _EndpointRows)
+    if native.core and (revision or snapshot):
+        endpoints = value[-1] if revision else value["endpoints"]
+        if revision:
+            yield b"["
+            yield from _json_chunks(value[0])
+            yield b","
+            yield from _json_chunks(value[1])
+            yield b",["
+        else:
+            yield b'{"endpoints":['
+        for index, page in enumerate(endpoints.pages()):
+            if index:
+                yield b","
+            yield native.core.endpoint_bytes(page)
+        if revision:
+            yield b"]]"
+        else:
+            yield b'],"entities":'
+            yield from _json_chunks(value["entities"])
+            yield b"}"
+        return
     pieces, characters = [], 0
     encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     for piece in encoder.iterencode(value):
@@ -1349,33 +1424,46 @@ def ensure_card_projection():
         [_FORMER_INSTITUTION_REASON, *_FORMER_INSTITUTION_STATUSES])}
     cases = sorted({row["case_id"] for row in stale} | former)
     if cases:
-        from . import analysis_snapshot, event_resolution, mirror_pairs, same_side_pairs
-        # One case per transaction: a startup stopped midway keeps the cases
-        # already done (their version mark commits with them).
+        from . import account_identity, diagnostics, event_resolution
+        # The lock spans the eligibility check and the transaction. A
+        # stopped upgrade keeps every earlier case's own committed version.
         for case_id in cases:
-            with db.case_headroom("card_projection_policy", case_id), db.transaction():
-                if case_id in former:
-                    # The rebuild below replaces every projection row of a case
-                    # with typed sources and leaves any other case untouched.
-                    db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, _FORMER_INSTITUTION_REASON])
-                    db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status') in (?,?)",
-                         [case_id, *_FORMER_INSTITUTION_STATUSES])
-                marks = _marked_nodes(case_id)
-                before = db.q_raw("select revision from resolution_state where case_id=?", [case_id])
-                rebuilt = rebuild(case_id)
-                renamed = bool(rebuilt) and before != [{"revision": rebuilt["revision"]}]
-                _carry_marks(case_id, marks)
-                if renamed:
-                    event_resolution.rebuild(case_id, force_full=True)
-                # Endpoints changed: two-ledger folds depend on them, and a
-                # changed fold changes the counts, so the revision moves too.
-                # So do other nodes for the same records (a repaired split, one number now one account).
-                # The event rebuild has already replayed both folds.
-                same_side = not renamed and same_side_pairs.rebuild(case_id)
-                if renamed or mirror_pairs.rebuild(case_id) or same_side or case_id in former:
-                    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+            with db.case_headroom("card_projection_policy", case_id), db._lock:
+                first_ledger = account_identity.first_upgrade(case_id)
+                try:
+                    _upgrade_case(case_id, case_id in former, first_ledger)
+                except event_resolution.FirstLedgerFailed as error:
+                    # Never impede opening or suppress the original reader's
+                    # failure mark. Retry only after rolling back this case.
+                    diagnostics.record("ledger_identity_upgrade_retry", error=error.__cause__, case_id=case_id)
+                    _upgrade_case(case_id, case_id in former, False)
         with db._lock:
             db.con().execute("checkpoint")
+
+
+def _upgrade_case(case_id, former, first_ledger):
+    from . import bank_projection, event_resolution, mirror_pairs, same_side_pairs
+    with db.transaction(), bank_projection.reuse(case_id, first_ledger=first_ledger):
+        if former:
+            # The rebuild below replaces every projection row of a case
+            # with typed sources and leaves any other case untouched.
+            db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, _FORMER_INSTITUTION_REASON])
+            db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status') in (?,?)",
+                 [case_id, *_FORMER_INSTITUTION_STATUSES])
+        marks = _marked_nodes(case_id)
+        before = db.q_raw("select revision from resolution_state where case_id=?", [case_id])
+        rebuilt = rebuild(case_id)
+        renamed = bool(rebuilt) and before != [{"revision": rebuilt["revision"]}]
+        _carry_marks(case_id, marks)
+        if renamed:
+            event_resolution.rebuild(case_id, force_full=True, first_ledger=first_ledger)
+        # Endpoints changed: two-ledger folds depend on them, and a
+        # changed fold changes the counts, so the revision moves too.
+        # So do other nodes for the same records (a repaired split, one number now one account).
+        # The event rebuild has already replayed both folds.
+        same_side = not renamed and same_side_pairs.rebuild(case_id)
+        if renamed or mirror_pairs.rebuild(case_id) or same_side or former:
+            analysis_snapshot.invalidate(case_id, refresh_source_index=False)
 
 
 def summary(case_id):
