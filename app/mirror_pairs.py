@@ -6262,7 +6262,8 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,g.oversize,m.flow_id,m.side,
             t.flow_id is not null and f.id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown,
             f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.trade_time,f.trade_time_utc,
-            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+            exists(select 1 from mirror_waiting w where w.case_id=g.case_id) waits
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
         left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
         left join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
@@ -6294,7 +6295,7 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
                            "payer_ids": item["payer_ids"], "payee_ids": item["payee_ids"],
                            "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int),
                            "open_pairs": None if len(found) > OPEN_PAIR_LIMIT else [[str(payer), str(payee)] for payer, payee in found]})
-    return _with_behind(case_id, canvas_id, shown, result)
+    return _with_behind(case_id, canvas_id, shown, result) if rows[0]["waits"] else result
 
 
 def _with_behind(case_id, canvas_id, shown, result):
