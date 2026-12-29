@@ -13,6 +13,18 @@
 | 三维造型与镜头 | [原始提示与材质](production.md)、[机位](motion.md) | ImageGen 只供概念和材质参考。图谱、文字、账户与产品窗口直接取自相应实物、排印或界面。 |
 | 社区与语言 | [观测点与归属](community.md) | 不代入虚构的排行榜名次、推荐或贡献者账号。 |
 
+## 离线核对影片和预览包
+
+在仓库根目录用 Python 3.11 或更新版本运行 [媒体校验](../checks/verify_media.py)。它只读取本地文件。先核对八语介绍、分镜文字和网站的影片入口，再比对封面、逐句时间、字幕内容和 Windows 下载去向。下载页上当前提供的版本需另行查证。
+
+```sh
+python3 .github/showcase-021/checks/verify_media.py
+python3 .github/showcase-021/checks/verify_media.py --only citations --probe
+python3 .github/showcase-021/checks/verify_media.py --archive FundsTrace-site.zip
+```
+
+第二行只复核笔记短片，另需可用的 `ffprobe` 来查验时长、画面、声轨和标签。第三行用于同一修订的离线包，无需解压。程序逐项比较八个页面、所用素材、中文许可、第三方声明和旗帜说明，检查条目范围与校验清单。包内的 `START.txt` 只核对清单所载摘要。
+
 ## 先前方案的溯源记录
 
 以下记录保留早期素材和准确的生成提示。局部裁切、字段映射和第一套网页截图已退出读者路径。下列尺寸和窗口条件只适用于这一轮。
