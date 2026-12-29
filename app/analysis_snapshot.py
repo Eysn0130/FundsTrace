@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 
-from . import db
+from . import db, foreground, pages_beside
 
 # Bump when interpretation changes without a source write. Keep the persisted
 # case generation and existing 32-hex wire format; old exports must be refreshed.
@@ -63,7 +63,8 @@ def beside_writes(reason, *, whole_case=True, book=False):
       read takes the write would miss (it cannot spill, and would roll back hours of work). Even one
       flow's sources can take a table of the case then: an import turns the join order off for everyone.
       Only a read that joins none of the case's records passes ``whole_case=False``. A loan starts
-      between snapshots (``db.memory_headroom``), so none starts during a read.
+      between snapshots (``db.memory_headroom``), so none starts during a read. Beside background work it does
+      not wait, but is answered with what was read before the work, or refused (``pages_beside``).
     With ``book``, a small case's flows are resolved once for the whole read, as in ``case_read_snapshot``.
     """
     def waits(case_id):
@@ -76,13 +77,20 @@ def beside_writes(reason, *, whole_case=True, book=False):
         from .services.upgrade_reread import large_write
         return large_write(found[0]["id"])
 
+    def known(case_id):
+        found = db.q_raw("select id from cases where cast(id as varchar)=?", [str(case_id)])
+        return found[0]["id"] if found else None
+
     def decorate(read):
+        @pages_beside.served(reason)
         @functools.wraps(read)
         def reading(case_id, *args, **options):
             if db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
                 return read(case_id, *args, **options)
             try:
                 with db.read_snapshot():
+                    if whole_case and (cid := known(case_id)) is not None:
+                        pages_beside.refuse(cid)
                     if not waits(case_id):
                         if book and db.q_raw("select 1 from cases where cast(id as varchar)=?", [str(case_id)]):
                             from . import case_book
@@ -97,7 +105,7 @@ def beside_writes(reason, *, whole_case=True, book=False):
 
 
 @contextmanager
-def case_read_snapshot(case_id, *, book=False):
+def case_read_snapshot(case_id, *, book=False, whole_case=True):
     """Keep the entire case analysis read in one committed view.
 
     A new/old case without a generation must initialize under the writer lock,
@@ -107,6 +115,8 @@ def case_read_snapshot(case_id, *, book=False):
 
     With ``book``, a small case's flows are resolved once for the whole read (case_book): for a page
     that reads them many times, and no other case's.
+
+    A read of a large case's records is refused beside the derivation of a case (``pages_beside``); one that reads none of them passes ``whole_case=False``.
     """
     db._require_snapshot_entry()
     with db.read_snapshot() as active:
@@ -115,6 +125,8 @@ def case_read_snapshot(case_id, *, book=False):
                 revision(case_id)
             yield
             return
+        if whole_case and foreground.work is not None and foreground.work.whole:
+            pages_beside.refuse(case_id)
         if db.q_raw("select 1 from analysis_state where case_id=?", [case_id]):
             if book:
                 from . import case_book

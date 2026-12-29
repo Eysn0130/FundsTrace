@@ -67,6 +67,14 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
     const named = [...new Set(words)];
     return { label: `收支含义待指定：${named.slice(0, 3).join('、')}${named.length > 3 ? ' 等' : ''}`, icon: 'import-clock', tone: 'warning', active: false };
   }
+  const parties = item.phase !== 'ready' ? [] : (item.preview?.table_summary?.documents ?? [])
+    .filter(document => !node?.memberPaths.length || node.memberPaths.includes(String(document.member_path)))
+    .flatMap(document => (document.party_columns ?? []) as { heading: string; waiting: number; use: string | null }[])
+    .filter(column => column.waiting > 0 && !column.use).map(column => column.heading);
+  if (parties.length) {
+    const named = [...new Set(parties)];
+    return { label: `对方信息待指定：${named.slice(0, 3).join('、')}${named.length > 3 ? ' 等' : ''}`, icon: 'import-clock', tone: 'warning', active: false };
+  }
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
   if (item.job?.stage === 'importing' && (!node || node.id === item.id)) {

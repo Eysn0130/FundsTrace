@@ -1624,7 +1624,11 @@ def refresh(case_id, wait=None, *, end=None):
 
 
 def _refresh(case_id, end):
-    """``_pass``, or False where the program ends, or an import begins during a request, before it is through."""
+    """``_pass``, or False where the program ends, or an import begins during a request, before it is through.
+    Nothing is decided on a case that waits to be derived: its steps are, once it is (``case_derivation.settle``)."""
+    from app import case_derivation
+    if case_derivation.waits(case_id):
+        return False
     try:
         return _pass(case_id, end)
     except _Ending:

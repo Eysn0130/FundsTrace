@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   // A larger canvas is written too often for its size; its arrangement is computed again on opening.
-  const LIMIT = 2000, DELAY = 600;
+  const LIMIT = 2000, DELAY = 600, AGAIN = 30000;
   const LAYOUTS = ['auto', 'force', 'structural', 'dagre', 'partition'], TYPES = ['line', 'polyline', 'quadratic', 'loop'];
   const finite = value => typeof value === 'number' && Number.isFinite(value);
   const point = value => finite(value?.x) && finite(value?.y);
@@ -54,6 +54,13 @@
         try {
           const response = await fetch('/api/canvases/default-layout', { method: 'POST',
             headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 20000 });
+          if (response.status === 409) {
+            // The service is busy with a case for longer: sent again without another change.
+            stored.delete(caseId);
+            if (!waiting.has(caseId)) waiting.set(caseId, value);
+            setTimeout(send, AGAIN);
+            return;
+          }
           if (!response.ok) throw new Error(String(response.status));
           stored.set(caseId, value);
         } catch (_) {

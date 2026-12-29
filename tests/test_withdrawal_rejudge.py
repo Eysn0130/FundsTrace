@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import funds_projection, source_ledger
+from app import account_identity, funds_projection, source_ledger
 from app.services import imports, upgrade_reread, withdrawal_rejudge
 from test_cross_source_support import register
 from test_mirror_pending_groups import decide
@@ -71,7 +71,9 @@ def shown(client, database, case):
 
 
 def unjudged(client, case):
-    """How many files the case statistics name as not judged again, and which ones the import records list."""
+    """How many files the case statistics name as not judged again, and which ones the import records list, once the books
+    of the case are compared: until then every file waits (tests/test_ledger_identity.py)."""
+    assert account_identity.wait_idle(60)
     return (client.get(f"/api/v1/cases/{case}/stats").json().get("unjudged_files", 0),
             [(item["filename"], item["reason"]) for item in client.get(f"/api/v1/cases/{case}/reread").json()["needs_review"]])
 

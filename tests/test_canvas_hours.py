@@ -104,7 +104,6 @@ def test_a_full_search_after_a_short_one_takes_its_place(answer):
 @pytest.mark.parametrize("question, searches", [
     (NIGHT, [{"when": "晚上十点以后到凌晨一点之间"}]),
     (NIGHT, [{"clock_from": "22:00", "clock_to": "23:59"}, {"clock_from": "00:00", "clock_to": "01:00"}]),
-    (NIGHT, [{"clock_from": "21:00", "clock_to": "02:00"}]), (NIGHT, [{}]),
     ("晚上十点到凌晨一点转过钱吗？其中十一点以后有几笔？", [{"clock_from": "22:00", "clock_to": "01:00"}, {"clock_from": "23:00", "clock_to": "23:59"}]),
     ("早上八点到九点和晚上十点到凌晨一点各有几笔？", [{"clock_from": "08:00", "clock_to": "09:00"}, {"clock_from": "22:00", "clock_to": "01:00"}]),
     ("只看晚上十一点以后的", [{"clock_from": "23:00", "clock_to": "23:59"}]),
@@ -119,6 +118,11 @@ def test_hours_searched_in_full_are_left_as_they_are(answer, question, searches)
     shown = answer(question, *searches)
     assert len(results(shown)) + shown.count("没有查到流水：") == len(searches), shown
     assert "没有确认查全" not in shown
+
+
+def test_hours_beside_the_named_ones_are_sent_back(answer):
+    shown = answer(NIGHT, {"clock_from": "21:00", "clock_to": "02:00"}, again=[WHOLE])
+    assert not judged(shown) and len(results(shown)) == 1
 
 
 TWO = "早上八点到九点给测试周二转过多少，晚上十点到凌晨一点给测试吴三转过多少？"

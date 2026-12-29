@@ -654,7 +654,7 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
       payee_account: incoming ? account : 'SYN-COUNTER' });
   }
   h.run('window.FundsDesktopPreferences = {}');
-  const explainRequests = [], firstExplanation = deferred();
+  const explainRequests = [], firstExplanation = deferred(); let waits = false;
   const sourceId = '3'.repeat(32), file = `/api/v1/cases/1/sources/${sourceId}/file`;
   h.network(async (path, options) => {
     if (path.endsWith('/model-trial/status')) return { enabled: true, configured };
@@ -671,6 +671,7 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
     if (body.explain) explainRequests.push(options.signal);
     const sequence = explainRequests.length;
     if (body.explain && sequence === 1) await firstExplanation.promise;
+    if (body.explain && waits) throw caseWaits();
     return { state: 'pending', reason: 'ledger_evidence_missing',
       ...(body.explain ? { explanation: '已核证的条件上界和限制。', explanation_calls: 1, explanation_model: 'qwen35-9b' } : {}),
       receipt: { status: 'pending', proposition: 'conditional_range' },
@@ -722,8 +723,11 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
     await action.click();
     assert.equal(explainRequests.length, 2);
     assert.equal(actions.querySelector('[aria-label="条件上界说明"]').textContent, '已核证的条件上界和限制。');
+    waits = true; await action.click(); waits = false;
+    assert.equal(actions.querySelector('[aria-label="条件上界说明"]').textContent, caseWaits().message);
+    assert.equal(action.disabled, false);
     await action.click();
-    assert.equal(explainRequests.length, 3);
+    assert.equal(explainRequests.length, 4);
     assert.equal(actions.querySelector('[aria-label="条件上界说明"]'), null);
     assert.match(actions.textContent, /原件或所选流水已更新/);
   }
@@ -818,6 +822,34 @@ for (const mode of ['withdrawn', 'case changed', 'unavailable']) test(`the cited
   await clicked;
   assert.doesNotMatch(h.element('ctxDetailContent').textContent, /合成目标原格/);
   assert.equal(h.element('ctxModal').style.display, 'none');
+});
+
+const caseWaits = () => Object.assign(new Error('后台正在核对本案流水，请稍后再试。'), { status: 409, waits: true });
+
+test('an original refused while the case is recalculated leaves the card open and can be opened again', async () => {
+  const h = harness(); let waits = true;
+  const { actions, button } = await citedUpperBound(h, original => {
+    if (waits) throw caseWaits();
+    return { originals: [original] };
+  });
+  await button.click();
+  assert.notEqual(h.element('ctxModal').style.display, 'none');
+  assert.equal(h.notices.at(-1).message, caseWaits().message);
+  assert.match(actions.textContent, /至多承接 CNY 3\.35/);
+  waits = false; await button.click();
+  assert.match(actions.textContent, /合成目标原格/);
+});
+
+test('a check of a column refused while the case is recalculated says so and can be sent again', async () => {
+  const h = harness(); await opened(h);
+  h.network(async path => {
+    if (path.endsWith('/verify')) throw caseWaits();
+    return { originals: [fieldOriginal] };
+  });
+  await selectField(h, '8'); await h.element('ctxVerifyField').click();
+  assert.equal(h.element('ctxFieldStatus').textContent, caseWaits().message);
+  assert.equal(h.element('ctxFieldColumn').value, '8');
+  assert.equal(h.element('ctxVerifyField').disabled, false);
 });
 
 test('closing the review aborts an in-place model request and discards its late citation', async () => {
@@ -1018,6 +1050,23 @@ test('the same-pair check reads only its own result and keeps the original ticke
   assert.deepEqual(h.requests.filter(call => call.options?.method === 'DELETE')
     .map(call => call.options.headers['X-FundsTrace-Review']), ['c'.repeat(32)]);
   assert.equal(h.trackCalls.length, 0);
+});
+
+test('a check whose card is refused while the case is recalculated is read again', async () => {
+  const h = harness(), data = result();
+  data.review.model_check = pairCheck;
+  let reads = 0;
+  h.network(async path => {
+    if (path === checksPath) return checkStatus([], [{ ...pairCheck, reason_class: 'undecidable' }]);
+    if (++reads === 1) return data;
+    if (reads === 2) throw caseWaits();
+    return { ...data, review: { ...data.review, model_check: { ...pairCheck, state: 'unresolved' } } };
+  });
+  await h.open(); await flush(); await flush(); await flush();
+  assert.equal(reads, 3);
+  assert.match(h.element('ctxAnchor').textContent, /同笔.*待核/);
+  assert.doesNotMatch(h.element('ctxAnchor').textContent, /已更新/);
+  assert.equal(h.box(11).disabled, false);
 });
 
 test('a changed analysis revision preserves the selections and blocks stale writes without inferring a same pair', async () => {
@@ -1440,6 +1489,24 @@ test('a dual check shares one polling budget and names the check still running',
     assert.equal(h.requests.filter(call => call.path.startsWith('/api/context/')).length, 1);
     assert.ok(h.box(11).checked);
     assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('a check that read the originals to the end says so, never that it is unfinished', async () => {
+  for (const [reason, reason_class, said] of [['review_abstained', 'unfinished', /同笔待核 · 已核对完，原件写的内容不足以判定/],
+    ['pair_nothing_written', 'undecidable', /两行都没写对方是谁，也没有流水号/],
+    ['pair_reopened', 'undecidable', /同笔待核 · 已撤回认定，由你判定$/], ['review_timeout', 'unfinished', /尚未查完/]]) {
+    const h = harness(), data = result(), card = result();
+    data.review.model_check = pairCheck; card.review.model_check = { ...pairCheck, state: 'unresolved' };
+    let reads = 0;
+    h.network(async path => path === checksPath ? checkStatus([], [{ ...pairCheck, reason, reason_class }]) : ++reads === 1 ? data : card);
+    await h.open(); await flush(); await flush();
+    assert.match(h.element('ctxPairCheck').textContent, said);
+    const again = harness(), settled = result();
+    settled.review.model_check = { ...pairCheck, state: 'unresolved', reason, reason_class };
+    again.network(async () => settled);
+    await again.open(); await flush();
+    assert.match(again.element('ctxPairCheck').textContent, said);
   }
 });
 

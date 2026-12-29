@@ -700,6 +700,20 @@ test('main-account preflight preserves an unsaved account draft and refuses the 
   assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ORIGINAL'); assert.equal(writes(h).length, 0);
 });
 
+test('a number refused while a case is recalculated stays entered and can be saved again', async () => {
+  const h = harness(); await ready(h);
+  const busy = '后台正在核对流水，请稍后再试。'; let refuse = true;
+  h.network((path, options) => path === '/api/account-ids/set'
+    ? refuse ? response({ detail: busy }, 409) : response({ ok: true, id_no: JSON.parse(options.body).id_no }) : []);
+  h.element('ndIdInput').value = 'SYN-ENTERED';
+  await h.run('writeNodeWorkspace(nodeWorkspace, "id")');
+  assert.equal(h.element('ndStatus').textContent, '保存未完成：' + busy);
+  assert.equal(h.element('ndIdInput').value, 'SYN-ENTERED'); assert.equal(h.element('ndIdInput').disabled, false);
+  assert.equal(h.run('nodeWorkspace.draft.idValue'), 'SYN-ENTERED'); assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ORIGINAL');
+  refuse = false; await h.run('writeNodeWorkspace(nodeWorkspace, "id")');
+  assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ENTERED'); assert.equal(writes(h).length, 2);
+});
+
 test('a main-account write blocks stale account saves, canvas commands and identity import until its response settles', async () => {
   const h = harness(); await ready(h);
   const manager = h.run('window.FundsMainAccountsActions = installMainAccounts()');

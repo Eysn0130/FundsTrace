@@ -485,6 +485,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
     case = int(make_case())
     with monkeypatch.context() as older:
         older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}
         older.setattr(table_import, "_money", lambda value, *rest: read_as.get(str(value)) or former(value, *rest))
@@ -542,7 +543,7 @@ def test_a_payment_whose_amount_is_in_words_waits_alone(cell):
 @pytest.mark.parametrize("unit", ["万元", "美元", "USD"])
 def test_a_unit_on_a_line_without_a_payment_still_makes_the_rows_below_wait(unit):
     lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
-    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == 3
+    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == (0 if unit == "万元" else 3)  # 万元 may speak for the whole table
 
 
 @pytest.mark.parametrize("line, goes_on", [
@@ -553,7 +554,7 @@ def test_a_block_s_title_without_values_and_a_plain_sum_hold_nothing(line, goes_
     another unit is asked about."""
     lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "余额" in name)
     lines = [[*row[:at], "", *row[at + 1:]] for row in lines]
-    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 3)
+    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 0)
 
 
 SIGNED = ["账号", "交易时间", "交易金额", "对方账号", "对方户名", "摘要"]
@@ -633,8 +634,8 @@ def test_a_block_that_states_the_second_account_in_full_starts_its_rows():
     for rest in (("户名", "虚构甲"), ("户名", "虚构甲", "币种", "人民币"), ("户名", "虚构甲", "账户类型", "活期")):
         found = read(["账号", OWN, *rest], head, *bare(OWN), ["账号", LATER, *rest], *bare(LATER))[0]
         assert len(found) == 2 * len(ledger(OWN)), rest
-    # A unit in the block is not passed over.
-    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == len(ledger(OWN))
+    # A unit in the block is not passed over: it may speak for the whole table, so all rows ask.
+    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == 0
 
 
 @pytest.mark.parametrize("figure,clock", [("090000", "09:00:00"), ("90000", "09:00:00"), ("000000", "00:00:00"), ("990000", "00:00:00")])
