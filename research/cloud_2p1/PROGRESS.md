@@ -766,3 +766,11 @@ Verified 96f2e1f86b651962d95be67d2535bc74bee8a230. See CENSUS.md. Ran applicatio
 Rechecked two existing stores with application_census --store and the original fourth-open verifier. The 36-position import receipt matched f70cf0bdea22b8c0832bc43a8316d3161ea0a4cf14977ebdb86531c91bd10301. Fourteen supported and completed, 22 withheld. The earlier 44-position payment campaign matched 32d64c8a87ad08a17e0a8219a2dae3c47c5f23166a756c31fd7d6acff9d74242. Eighteen completed, 26 withheld. No incorrect adoptions or missed supported cases. Await final-code payment and tracing closures. All 24 transfer applications entered the cold stage. The six locked controls are enrolled. Continue application work as earlier load clears.
 
 Public runtime report 27a590176b61fb890c1c2e7b51bfdc37aff0c823 records a different mixed workload window cutoff and an issuer stream refusal. Keep both separate from the pinned and reference joins. Zero new acceptance or model-write claims.
+
+### Same-payment final receipt · 19:26 UTC
+
+Verified b6f8092b97c28ecc5d42146152bfc67f041e334a. Ran last_reopen on the second independent issuer store and application_census --record --store. Unchanged census and settlement checks passed. Both canonical receipts match 32d64c8a87ad08a17e0a8219a2dae3c47c5f23166a756c31fd7d6acff9d74242. Reviewed every field and checked the public member lists against positions.json. No application handles or raw logs included.
+
+The product admitted 18 of 44, up 16 from 2, exactly all 18 supported cases. The remaining 26 were withheld. No supported omissions or wrong adoptions. The fourth read found 44 empty graphs, all eight checked tables empty and no active grants after 86 withdrawals. This verifies isolated synthetic rules only. No model credit or formal acceptance.
+
+The transfer and new business campaigns remain active. Tracing reached the retirement pass. The blind scorer requires a public raw observation file, which conflicts with the current publication limits. Keep that file private and the key locked. A separate label-free receipt is in public-control testing. Next verify the tracing closure, assemble the unchanged regression and continue the blind and transfer studies.

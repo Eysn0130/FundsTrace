@@ -1,0 +1,1699 @@
+{
+  "issuer": {
+    "082a7704ba99297e": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "1142.90",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "31f682578a696e992a377db6f1520b888834ea1a9618f573f9f8016d1dee9069",
+        "286928cb9ea1ae5c46d901567701f10ac31256ac22f34066296d4ad47efed899"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1714.35",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "08ffd84ec4e9dc97": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "454.91",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "8924d6f52c361213c9d0f478fcc85794628a371fca4b03c23e0a51cc25b28607",
+        "2b1f035da057e49002bf4012e0397fdedf55509b36da13979e26d79ff8c8bc48"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "909.82",
+          "currency": "USD"
+        }
+      ]
+    },
+    "09c13f400903250f": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "454.91",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "d3bd3e5c61c309093adbdd877d70d7a3649a63fc7b8b32ae6f8b68244e5c9b34",
+        "2b1f035da057e49002bf4012e0397fdedf55509b36da13979e26d79ff8c8bc48"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1364.73",
+          "currency": "USD"
+        }
+      ]
+    },
+    "199cb9d025f92c43": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "105.59",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "52d07e6190dcd6267ccffa3ef9682475d47b85e9953deab0ef60b57018236ad0",
+        "1ba796d2ffd552827b34fa001c3292bab01639125f814781cb245c8bcf732b92"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "316.77",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "1a981573a1414f79": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1142.90",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "31f682578a696e992a377db6f1520b888834ea1a9618f573f9f8016d1dee9069",
+        "8bd4e36bc2fed42b60f752f16f432837f5ba8d46249f4f6c4fb3f9b210336519"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1142.90",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "21459069eb3b896a": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "210.98",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "6b8a72e8329a36cb5c2839e54c8f7043bfda0b073b5bd2c7cf52b126849dbb52",
+        "49aab6fc12026520620046417f0ef1e1afef1da5068aa6a77c11183b1478e219"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "421.96",
+          "currency": "USD"
+        }
+      ]
+    },
+    "308d3adae136e09f": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1295.24",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "ae18b81d37676c7102656d7c951857c908ebbd5ee00c523af24564853e805fac",
+        "db2293c63537be7c6e6efbca90f39dab76034cf1c1d6be681b8add24b92c5a83"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1295.24",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "3eb6932206569440": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "517.41",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "5085bcba0208ef9d77e8f98c4ffb16504b70ddbba21f23ffe00234bf1fad714d",
+        "c8b642f0aa1d407e1af1aedc500426f700a61880e99c5a40c803eb5189ce6d2a"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1552.23",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "41ec4853f2fdabb4": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "746.30",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "a1af7147372986b714319732c7ca8f970779e2796372440d71ea581bb9019d20",
+        "96c54cf83651005b2cd66812defd70158452c0ca47e0b5d5d69881ba43839be6"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "2238.90",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "479fcd38729f84a5": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "1271.56",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "fc44ccb57046f584e8100ae7a1a5f7a9bac4c73a019b8bfff129511fe86faa0e",
+        "3318f7ced3bb0cf465b7e2049499100bc4c8f6d6544ad98dc2d4f70ddcb98c8f"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1907.34",
+          "currency": "USD"
+        }
+      ]
+    },
+    "4c14811e589fbbb5": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1427.16",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "91d9c782c7bcdd7b6d293a2030e28f3d357d759f73d8989364361e9a1101b7d8",
+        "23b9c5306c209cfc7d056d10fd0abc55dd4a9cb65b862f94f33bbcdd44668ab5"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1427.16",
+          "currency": "USD"
+        }
+      ]
+    },
+    "587f0293d305b0de": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1719.28",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "085d8c48625f6589f50e6e0660e73d7a895f38b54ff65ac49c113d639d8f72f8",
+        "2fa1a273e91dbf7daab8a7a43496601516ad582dc6865f67cc38da724dd55af2"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1719.28",
+          "currency": "USD"
+        }
+      ]
+    },
+    "5a2baff4764e18b9": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "1736.22",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "a2090c28b74453879c31b7e6f38463630aff1a06d900b120187aebde9c63cb0d",
+        "3ffa67bffb6b4ed0d8add99b441c1ef48dbe9f386053ef0fe501f22773a7add5"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "2604.33",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "5a371c9daa587c29": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "1719.28",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "085d8c48625f6589f50e6e0660e73d7a895f38b54ff65ac49c113d639d8f72f8",
+        "26f8366402f4ac34839afe49b95034041a646964561e87d746569136acebe632"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "2578.92",
+          "currency": "USD"
+        }
+      ]
+    },
+    "5ccc8ee9d1c3aabc": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "488.06",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "9842f332b94df7293091bc0b1bc58151028d4ffd5de35b700be52ec1a62bcafe",
+        "a3b0e19afa58775e54d1ddce4661f5d2ec56452b0d7aa72f847d91b3c766f4d6"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "488.06",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "753569b26346a12b": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "713.58",
+          "currency": "CNY"
+        },
+        {
+          "amount": "713.58",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "91d9c782c7bcdd7b6d293a2030e28f3d357d759f73d8989364361e9a1101b7d8",
+        "f0d28550f721de77c13c49649125502e608e51a51f52b2612b64a6181912341a"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "713.58",
+          "currency": "CNY"
+        },
+        {
+          "amount": "1427.16",
+          "currency": "USD"
+        }
+      ]
+    },
+    "769b06475e940b66": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "746.30",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "2d98f15502393790d7d77edc505fc32384c9f1cdc6b5486aa07c7e8ff83f526e",
+        "96c54cf83651005b2cd66812defd70158452c0ca47e0b5d5d69881ba43839be6"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1492.60",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "a0ce502b5d2ba7ab": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1271.56",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "fc44ccb57046f584e8100ae7a1a5f7a9bac4c73a019b8bfff129511fe86faa0e",
+        "9ecb9983d79e424cdae14a7354d3be805647ca44870094a25c7fac5ae1342020"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1271.56",
+          "currency": "USD"
+        }
+      ]
+    },
+    "a2862f207121b1cd": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "589.82",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "63a6d90f3dd4fcbaf89affbfefef18a7618a8830d4d9842ac5b8e73431646934",
+        "9bf432f40f70f9c108fd4850d726adc3e35519cd327c8157ec41468acb7cb87c"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1179.64",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "b0099f5658bb67c1": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "517.41",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "f512cdd26e45f37e835efce376211f0dbbd3bc08793a42393df37e081fb5981b",
+        "c8b642f0aa1d407e1af1aedc500426f700a61880e99c5a40c803eb5189ce6d2a"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1034.82",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "b1792c60b9c42ec7": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "527.46",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "09bd4017320125029c7b466737459986c19cf6c1b9c1efabb8dcf1b8287620db",
+        "9b1a2a226ae46b8dc2b4deadc55fef9544d90b72b7f7be252880f45f0c951a49"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "527.46",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "b5ceaa73ea4416a0": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "724.82",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "be95b0651558fa4709af3b9c4e217db8f624063ac4f15c9c84e119f0a1851437",
+        "2627552712e7f53284524e78ac63a2a5b0ee07c204afc92f79bb34c15aa1f78f"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "2174.46",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "b8be8a8b9cb1e95b": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "488.06",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "9842f332b94df7293091bc0b1bc58151028d4ffd5de35b700be52ec1a62bcafe",
+        "b2bb9d0e8615f21ccc4ab51cf2dec6eef06817be1b7b243c9cf6390eb2871252"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "732.09",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "c0902bb1ba5effaa": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          1,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "1736.22",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "a2090c28b74453879c31b7e6f38463630aff1a06d900b120187aebde9c63cb0d",
+        "a559b9b8c80f294c9e7b2e7b2d2b8c8e704d7095206ef2043ba516196564c856"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1736.22",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "cb61bb5ce28e55d7": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "793.72",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "507db71cc78e2d8acd2ab66bd4f8c8fb09545b9b17e80ef680a113549865b2d6",
+        "a0272b310d39a0070c0083cc7eb1cebc27b9b4f4c70507c00382bd1d6a3c1f05"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "2381.16",
+          "currency": "USD"
+        }
+      ]
+    },
+    "cf6f5c0ff487a179": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            2
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          3
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "105.59",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "43a5e66b3516b7592ff75115b7878af20729f0c7147f86bca8896e1370446cbf",
+        "1ba796d2ffd552827b34fa001c3292bab01639125f814781cb245c8bcf732b92"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "211.18",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "d5102958d128dd2c": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "210.98",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "ca7813bcd05c6a721a859f549942600ab853407cf6a28f4f0822289dcacbc507",
+        "49aab6fc12026520620046417f0ef1e1afef1da5068aa6a77c11183b1478e219"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "210.98",
+          "currency": "CNY"
+        },
+        {
+          "amount": "421.96",
+          "currency": "USD"
+        }
+      ]
+    },
+    "d86951118f20d3a5": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "724.82",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "16bcc47a985891c9e2ea0ab060898d636ea8456953040b0f74ca427237299f10",
+        "2627552712e7f53284524e78ac63a2a5b0ee07c204afc92f79bb34c15aa1f78f"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1449.64",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "e6a4beff65bbfc1b": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all",
+        "rollback",
+        "stale",
+        "rebuild",
+        "complete_census"
+      ],
+      "extension": true,
+      "folds": [
+        [
+          [
+            1,
+            2
+          ],
+          [
+            0,
+            3
+          ]
+        ]
+      ],
+      "other": [
+        [
+          0,
+          2
+        ]
+      ],
+      "remaining": [
+        {
+          "amount": "793.72",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "ed7c8f2638b32bc794520a03add2f73056e4d3bf156c3ff788c1a0e2cde416d2",
+        "a0272b310d39a0070c0083cc7eb1cebc27b9b4f4c70507c00382bd1d6a3c1f05"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "1587.44",
+          "currency": "USD"
+        }
+      ]
+    },
+    "edbb4172a959d523": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "1295.24",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "ae18b81d37676c7102656d7c951857c908ebbd5ee00c523af24564853e805fac",
+        "4d3a29d02796c130230c56125e4747d988028903df64f20c5e7314b09c6104f4"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1942.86",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "eed7d72dbfc48eb7": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "589.82",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "3fe1a7bf06da3ec41be969c7d9471e1cf2412e5265d16d01a741082b01ec58a3",
+        "9bf432f40f70f9c108fd4850d726adc3e35519cd327c8157ec41468acb7cb87c"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "1769.46",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "f4c63047078eeed6": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "527.46",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "09bd4017320125029c7b466737459986c19cf6c1b9c1efabb8dcf1b8287620db",
+        "fee48960e383665a3ff4de5b84b11e8d9a2f814e3541f6fe398faebf933d088b"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "791.19",
+          "currency": "CNY"
+        }
+      ]
+    }
+  },
+  "pair": {
+    "p01": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ac108dfd352341b93c3ff4ed99e60b9c8bdd15626571f7042621856d53f9893a",
+        "20c31e27896d8c75204a1db9d975d5596a5bfe8f5fd2888ea3e3930708446d71"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p02": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "028263f5aec6d6ec236e8f84e66e15b9237da0ad189162dbb5b9ec76c0b818cb",
+        "dcafd260952e296e9cb9b1cc4ff205e503a59ccf46f8942cd8df35bc80894eae"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "37.02",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p03": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ac108dfd352341b93c3ff4ed99e60b9c8bdd15626571f7042621856d53f9893a",
+        "a9f687cb68427da35b17c54c24023d0a0854a92da26e02a6a4bc4c931c33ce8f"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p04": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          3
+        ]
+      ],
+      "rows": 2,
+      "sources": [
+        "1d9556a383496ef03b8a457ca2414de93b740b8bd2a8fa072569d76519a84abc",
+        "0b7ef1cd203c1e5849ae3e24e2009314231ae25ef1b335bbc91ed1a249b18624"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p05": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ce730645c7c6695349d69c1e69aec465bfe499bd1999bf3e73dfbe9eee355258"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p06": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "23d1453181b041e84dc8c62991b7b268d53de6681b3b3024b49e802c229d9897"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p07": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "USD"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ac108dfd352341b93c3ff4ed99e60b9c8bdd15626571f7042621856d53f9893a",
+        "2de1044044ec4d4a94be667ccb5f8733f02873029dbf09c3ca234cf8ed962b33"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        },
+        {
+          "amount": "12.34",
+          "currency": "USD"
+        }
+      ]
+    },
+    "p08": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "028263f5aec6d6ec236e8f84e66e15b9237da0ad189162dbb5b9ec76c0b818cb",
+        "0b7ef1cd203c1e5849ae3e24e2009314231ae25ef1b335bbc91ed1a249b18624"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p09": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ac108dfd352341b93c3ff4ed99e60b9c8bdd15626571f7042621856d53f9893a",
+        "6bf99bddaeaa570fc6fd6a8ebca01f220a890a016e11e471456907d22979540b"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p10": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 3,
+      "sources": [
+        "02d4faacf4faf0b845929c277ab0010a395752d4467a477147bb273a15cabc81",
+        "20c31e27896d8c75204a1db9d975d5596a5bfe8f5fd2888ea3e3930708446d71"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "37.02",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p11": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "ac108dfd352341b93c3ff4ed99e60b9c8bdd15626571f7042621856d53f9893a",
+        "8c12db4558427eeced78137eae8e07b17d3321f66c115cc4b988088722957769"
+      ],
+      "status": "withheld",
+      "totals": [
+        {
+          "amount": "24.68",
+          "currency": "CNY"
+        }
+      ]
+    },
+    "p12": {
+      "checks": [
+        "cold",
+        "stale_withdraw",
+        "withdraw",
+        "cold_remaining",
+        "withdraw_all"
+      ],
+      "extension": false,
+      "folds": [
+        [
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      ],
+      "other": [],
+      "remaining": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ],
+      "reversed": [],
+      "rows": 2,
+      "sources": [
+        "789fd90fd7423b4e3c3a847c0733869d0ce6647aa908b35c08b47bb8488e49ec",
+        "bf97772259dc01890a3b68981a615c37f737031bcc29c8f4484fb7c4d409d289"
+      ],
+      "status": "supported",
+      "totals": [
+        {
+          "amount": "12.34",
+          "currency": "CNY"
+        }
+      ]
+    }
+  }
+}
