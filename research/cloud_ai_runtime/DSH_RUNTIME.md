@@ -919,3 +919,16 @@ separately with the M32 Linux toolchain and an approved private store.
 python3 -B "$build" build batch "$batch" "$R" first
 python3 -B "$build" build device "$device" "$R" first
 ```
+
+### V4 spread AB · second measured refusal
+
+The [second placement receipt](evidence/ft25_topo_spread_ab.json)
+and [timings](ft25/TOPOLOGY.md#spread-ab--second-position) show a
+second complete issuer stream rejected at line 721. This time the
+last decode alone took 73.693 s and the rejecting parse took 1.797 ms.
+Window spent 196.127 s in final uncached prefill. A matching terminal
+left the vote unmeasured. All first-judge bytes agreed. The last
+chat requests differed from packed AB and both case times increased.
+Keep these attempts separate and do not promote a layout on the
+matched initial prefill alone. Peer `da01526841a7256e99ea59ceef7342cc9da0ed5e`
+confirms the earlier packed observation only.

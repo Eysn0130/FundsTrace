@@ -201,3 +201,49 @@ output, including its final newline, hashes to
 `9c80813a171e1a1e411f21a9a6a522a1bf73eab9549693cb35d5114f9d7053bc`.
 Four [public controls](test_placement_receipt.py) check event order,
 identity, measured source sites and independence of proof from parsing.
+
+## Spread AB · second position
+
+The [public observation](../evidence/ft25_topo_spread_ab.json)
+has SHA-256 `83d948768ea0fb7736655ce909c5253a53a9ebfaeaacd1be46e7ce436155785e`.
+The capture checkout was `ad7782611e8e934cb5e2385852a095fbdb557bc7`.
+The M43 launcher applied CPU set 0, 1, 2, 4 before any worker input.
+M44 probe and M27 reference controller matched. Two starts each of
+D1, D3 and Qwen. All six first responses matched their archive, with
+zero generated tokens. Every delivered tool result was forwarded.
+
+| Case | Case s | Paired s | Chats | Delivered reads | Final HTTP s | Budget left s | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Window | 607.391 | 592.26 | 10 | 8 | 200.944 | 1,209.145 | Terminal matched, review vote unmeasured |
+| Issuer | 522.839 | 500.69 | 7 | 5 | 94.273 | 1,299.715 | Non-submission mixed reply rejected |
+
+Window's uncached final prefill accounted for 196.127 s on 4,821
+new tokens. First text took 196.140 s. The worker generated 17 tokens
+in 4.804 s. The 4,971-byte reply took 272,006 ns to parse. All ten
+reads returned in 3.228 ms combined. The paired tail lasted 1.428 s
+and post-lease readback 0.030 s. A terminal match does not verify
+the review outcome.
+
+Issuer reused 6,027 prompt tokens, processed 447 in 20.559 s, then
+generated 219 in 73.693 s. First text took 20.579 s. The complete
+44,063-byte response included 170 text and six tool deltas, a tool
+finish and a terminator. After six native returns, the final reader
+raised `TerminalFailure` at line 721 in 1,797,433 ns. The combined
+parser time was 3.662 ms. Paired tail was 0.426 s and post-lease
+readback 0.032 s. Neither case had a gateway-generated close.
+
+For each case, both AB layouts shared seven initial paired POSTs.
+That includes two chat inputs. Packed and spread prefill on these
+inputs took 113.719 and 110.954 s on window, 200.833 and 196.153 s
+on issuer. Raw chat response hashes already differed on the first
+exchange. The first result agreed by tool name, arguments and
+result bytes, with a different call identity. The second differed
+even without the call identity. Final requests and replies differed.
+The shorter common prefill did not translate into shorter end-to-end
+times on either case in this order.
+
+Launcher wall time was 1,161.258 s, CPU cost 4,175.686 s, peak
+sampled tree RSS 10,745,300 KiB and total loading 40.106 s. No
+memory maximum event, OOM or survivor. Use `name=topo_spread_ab`
+for the cost reader. Its output SHA-256 including the newline is
+`912a5da9a0fb8d85d1041da496e2a11a6e4e569785916ed380008a56b1c42fb3`.

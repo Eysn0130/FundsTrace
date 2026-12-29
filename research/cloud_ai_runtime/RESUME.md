@@ -25,20 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M57 Verify clean-build inputs without competing with V4
-Verified parent 877183171a14c60c2d9fcbab887d58d3bb682dfa.
-M43 spread AB active. Window reader returned ten times. Issuer ongoing.
-Next verify the sealed position and ordered tools before comparison.
-Then spread BA and packed BA. M55 packed AB unchanged, peer
-da01526841a7256e99ea59ceef7342cc9da0ed5e acknowledges the measured
-denial. Preserve the two original timeouts, all cuts and observer errors.
-See DSH_RUNTIME.md for ft25/offline_release.py. Four controls passed.
-M53 batch and M56 device input fingerprints verified. No builds yet.
-After V4 closes, run V5 and the normalized clean pairs with no competing
-work. Preserve build failures and new labels. Keep original binaries.
-Linux Lite, M22 reverse mixed, Q profiles, faults, pilot and frozen
-published commitment before fresh scoring remain. V6 after earlier
-campaigns with a separately approved binary digest.
+### M58 Preserve the second measured issuer refusal
+Verified parent 62ee6a128aaa22ef119694981fad16413af6150f.
+M43 spread AB closed, six first responses exact. Issuer reader
+raised TerminalFailure at 721 in 1797433 ns, window terminal left
+a vote unmeasured. See ft25/TOPOLOGY.md. Nine focused controls passed.
+M52 report unchanged. First local comparison invocation had a
+working-directory import error, corrected outside the experiment.
+Peer da01526841a7256e99ea59ceef7342cc9da0ed5e retains M55 limits.
+M43 spread BA live, packed BA follows. Verify each seal, measured
+site and cost. Retain every earlier failure, bounded prefix and
+timeout. Close both orders before comparing. No competing model,
+build or probe. Next V5 relay and M57 offline pairs after V4 exit.
+M53 and M56 not compiled yet. Preserve M22, M27 and M43 binaries.
+Linux Lite, M22 mixed reverse, profiles, faults, public pilot, fresh
+published commitment before scoring and V6 remain.
 
 ## Permanent priority · ordinary Windows laptops
 
