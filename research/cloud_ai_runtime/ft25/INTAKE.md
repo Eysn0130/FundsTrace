@@ -160,3 +160,45 @@ do
   python3 -B "$P/ft25/intake_box.py" "$R" "$name" "$approved" || break
 done
 ```
+
+## Reproducing the intake controller
+
+The [isolated builder](intake_build.py) validates the complete
+[M69 lookup closure](../evidence/ft25_batch_build.json) including the
+shared process observer. V7 adds five pinned inputs from
+`d1da9c4c51f65902b0e00567db9ec4c484190e49`. Its lock SHA-256 is
+`ea84ca4368713806cc86c598608dd4e249465e2bc86dbca52e9ef70a606e2a01`.
+Removing the local intake package leaves the ordered M53 package
+records identical. All 24 external archive hashes must match.
+
+Use the same M57 offline release environment, compiler and normalized
+paths recorded in [the build procedure](../DSH_RUNTIME.md#clean-offline-builds-for-the-separate-lookup-and-device-experiments).
+This driver makes no change to the original kind registry, build
+scripts or mounted binaries. It uses two new source copies, registries
+and targets and a separate read-only executable. The private reader
+also checks the filesystem identities, seven Rust tests per build
+and the three executable copies. A public-only read leaves local
+test counts unknown. Do not infer inference or delivery from either
+build verification.
+
+```sh
+set -e
+revision=d1da9c4c51f65902b0e00567db9ec4c484190e49
+build="$P/ft25/intake_build.py"
+python3 -B "$P/ft25/test_intake_build.py"
+python3 -B "$build" inspect "$revision"
+```
+
+The initial specification hashes to
+`b7cacc6730ced4ebddb48fb8999627ddbf6deabdd3ce01086ed711f5b2caa3bf`.
+Five pre-build checks passed. Use a new private store with the
+verified toolchain and registry and no existing V7 target.
+Only start a build when the earlier resource-consuming job has exited.
+Keep the first failure. Any source change needs a new revision and
+build pair before use.
+
+```sh
+python3 -B "$build" build "$revision" "$R" first
+receipt="$R/ft25/clean_intake_first/verified"
+python3 -B "$build" verify "$revision" "$receipt" "$expected" "$R" first
+```

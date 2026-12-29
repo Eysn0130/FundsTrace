@@ -25,19 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M70 Verify Linux simulation across allocation and recovery
-Verified parent 2843af7841f9413c332fb3d3018e2687f8fdda60.
-M69 normalized device build 2843af7841f9413c332fb3d3018e2687f8fdda60.
-M56 and M60 schedules unchanged. 624 simulations, 70 independent
-traces and 20 stream checks matched. See WINDOWS.md. No GPU or
-Windows run, dispatch or qualification. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
-Linux Lite build1 compiling with original offline verification
-restored after fetch1 failure. Preserve original logs and binaries.
-Next inspect compilation, module and license result and disk guards.
-Publish checked build before use. No live inference. M22 reverse
-mixed, profiles, faults, pilot and published fresh commitment before
-blind work. V6 with M69 binary then V7. Independent V7 build and
-reader pending. Retain all earlier DSH refusals, cuts and timeouts.
+### M71 Bind V7 builds and preserve Lite first failure
+Verified parent 366d47c0f708dd6a633c513b4f03bdac134d6431.
+V7 d1da9c4c51f65902b0e00567db9ec4c484190e49, 32 inputs and M69
+dependencies verified, five new pre-build checks pass. Build pair
+and public observation still pending. See ft25/INTAKE.md.
+M68 graph1 fixed module metadata. Linux Lite build1 passed offline
+module checks then stopped on 4 GiB disk reserve during linking.
+No binary approval. No OOM. Preserve error and temporary link data.
+Only an isolated compiler archive is active or recently finished.
+Next verify temporary objects losslessly before reclaiming space.
+Retry the same guarded build with a fresh label and verify licenses.
+Then publish any verified build before use. No live inference.
+M22 reverse mixed, profiles, faults, pilot, published commitment
+before blind scoring, V6 and V7 follow. Keep timeouts and cuts and
+M70 simulation only. Peer 8755e2e152d35dcb75d79411c78e241449f4a3c7.
 
 ## Permanent priority · ordinary Windows laptops
 
