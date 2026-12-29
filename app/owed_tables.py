@@ -70,11 +70,11 @@ _HELD_CARDS = re.compile(r"借记|储蓄|存款|活期|工资|代发|社保|还�
 _CREDIT_CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|运通|visa|master\s?card|\bjcb\b|amex|american express|(?:credit|platinum|titanium|signature)\s?card", re.I)
 # 银行存款 behind a bank's name (中国银行存款明细账) is that bank's book of a deposit.
 _BANK_DEPOSIT = r"(?:(?<![一-龥])|(?<=[司厂店社所院校局部处户行的]))银行存款"
-_OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总)(?:分类)?{_ACCOUNT}(?!户)|(?:库存)?现金日记{_ACCOUNT}|出纳日记{_ACCOUNT}"
+_OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总)(?:分类)?{_ACCOUNT}(?!户)|(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
                        r"|科目.{0,14}银行存款|(?<!\d)1002\d{0,8}[\s\-_:.]*银行存款")
 _ANY_BOOK = re.compile(rf"明细{_ACCOUNT}(?!户)")
 _DIARY = re.compile(rf"日记{_ACCOUNT}")
-_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水|回单|储蓄|活期|银行存款|银行往来|\b(?:bank|account|card) statement|\bcard\b", re.I)
+_BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水|回单|储蓄|活期|银行存款|\b(?:bank|account|card) statement|\bcard\b", re.I)
 # The signs that the balance is money held, as the import's question on whole tables reads them (PR 910, table_question.money_held).
 HOLDING = re.compile(r"活期|储蓄|儲蓄|存折|存款(?:账户|帐户|户)|(?:结算|結算|基本存款|一般存款|专用存款|备付金|监管|托管|资金|第三方存管)(?:账户|帐户|賬戶|专户|户(?![名口]))|借记卡|一卡通"
                      r"|savings|(?:current|checking|chequing|deposit) account|debit card", re.I)

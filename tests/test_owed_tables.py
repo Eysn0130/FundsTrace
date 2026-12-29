@@ -219,7 +219,7 @@ def test_titles():
     assert [owed_tables.title([text]) for text in other] == [None] * len(other)
     assert owed_tables.title(["往来款", "应收账款"], ["往来款", "应收账款"]) is None
     assert owed_tables.title(["借记白金卡明细"]) is None and owed_tables.title(["Platinum Card Statement"]) == owed_tables.CARD
-    own = ["银行存款日记账", "合成贸易有限公司 银行存款明细账", "合成贸易有限公司银行存款日记账", "科目：1002 银行存款", "现金日记账", "银行存款明细帐"]
+    own = ["银行存款日记账", "合成贸易有限公司 银行存款明细账", "合成贸易有限公司银行存款日记账", "科目：1002 银行存款", "现金日记账", "银行存款明细帐", "银行日记账", "存款日记账", "中国银行日记账"]
     assert [owed_tables.title([text]) for text in own] == [owed_tables.OWN] * len(own)
     bank = ["中国银行存款明细账", "对公账户明细账", "招商银行银行存款账户明细账", "银行存款对账单", "分户账"]
     assert not {owed_tables.title([text]) for text in bank} & {owed_tables.OWN, owed_tables.DIARY, owed_tables.BOOK}
@@ -245,7 +245,7 @@ def _split(moves, received="借方", headings=SIDES, extra=(), **options):
     ("合成贸易有限公司 银行存款明细账", "借方", {"newest": True}),
     ("银行存款日记账", "借方", {"headings": ("借方发生额", "贷方发生额")}),
     ("银行存款日记账", "借方", {"extra": ("借",)}),
-    ("银行存款日记账", "借方", {"balance": False}),
+    ("银行存款日记账", "借方", {"balance": False}), ("银行日记账", "借方", {"balance": False}),
     ("科目：1002 银行存款", "借方", {"balance": False}),
     ("日记账", "借方", {}), ("银行日记账", "借方", {}), ("基本存款账户", "借方", {}),
     ("分户账", "贷方", {}), ("对公账户明细账", "贷方", {}), ("中国银行存款明细账", "贷方", {}), ("银行存款对账单", "贷方", {"newest": True}),
@@ -255,6 +255,22 @@ def _split(moves, received="借方", headings=SIDES, extra=(), **options):
 def test_the_balance_or_the_title_tells_which_side_is_money_received(client, make_case, title, received, options):
     ways, waits, *_ = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, received, **options))
     assert waits == [] and ways == _truth(PLAIN)
+
+
+@pytest.mark.parametrize("line", ["公司：临溪纺织有限公司", "编制单位：临溪纺织有限公司", "单位：临溪纺织有限公司"])
+@pytest.mark.parametrize("title,own", [("银行日记账", True), ("明细账", False)])
+def test_a_cash_book_under_its_companys_line(client, make_case, title, own, line):
+    """Without a balance the title proves the side, or one question covers the table. Where the line is still taken for a
+    unit of the amounts, the rows wait; they are never counted the wrong way in silence."""
+    headers, rows = _split(PLAIN, balance=False)
+    headers, rows = [*headers, "对手方名称", "对手方账号"], [[*row, "北屿纺织有限公司", "8203612129589877"] for row in rows]
+    ways, waits, _, records, _ = _read(client, make_case, [[title], [line, f"银行账号：{OWN}"]], headers, rows)
+    if waits:
+        assert ways == {} and not line.startswith("公司")
+    elif own:
+        assert ways == _truth(PLAIN) and not any(table_amount_sign.QUESTION in item["details"] for item in records.values())
+    else:
+        _counted_with_one_question(ways, waits, records, _truth(PLAIN), owed_tables.WAITS[owed_tables.BOOK])
 
 
 def test_a_turned_ledger_says_why(client, make_case):
@@ -368,6 +384,22 @@ def test_a_sign_of_money_held_leaves_nothing_to_ask(client, make_case, titles, h
         rows = [[*row[:2], OWN, f"95588012345678901{number:02d}" if "对方账号" in headers else "合成贸易有限公司", *row[2:]] for number, row in enumerate(rows)]
     ways, waits, _, records, _ = _read(client, make_case, titles, headers or ["日期", "摘要", "金额", "余额"], rows)
     assert _says_money(records) and len(waits) <= 1 and ways.items() <= _truth(PLAIN).items()
+
+
+@pytest.mark.parametrize("title", ["", "银行往来", "银行往来账"])
+@pytest.mark.parametrize("received", SIDES)
+def test_money_drawn_shows_money_held_and_the_steps_whose_word_借_is(client, make_case, title, received):
+    """取现 lowers money held in a bank's statement and in a company's book alike; only the steps tell the two apart."""
+    moves = [({1: "取现", 3: "取现", 6: "提取现金"}.get(number, word), money) for number, (word, money) in enumerate(PLAIN)]
+    ways, waits, *_ = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(moves, received))
+    assert waits == [] and ways == _truth(moves)
+
+
+@pytest.mark.parametrize("received", SIDES)
+def test_a_ledger_named_银行往来_may_be_a_companys(client, make_case, received):
+    ways, waits, _, records, _ = _read(client, make_case, [["银行往来"], [f"账号：{OWN}"]], *_split(PLAIN, received))
+    assert waits == []
+    _names_the_row_that_asks(records)
 
 
 @pytest.mark.parametrize("title", ["银行日记账", "存款日记账"])
