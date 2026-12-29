@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from app import table_printed_party, table_unseen_headings
+from app import case_packages, db, table_printed_party, table_unseen_headings
 from test_statements_of_unseen_banks import ABOVE, OWN, upload, workbook  # noqa: F401
 
 COMPANY, ITS_NUMBER = "财付通支付科技有限公司", "2088000000000000019"
@@ -308,7 +308,7 @@ def books():
 @pytest.fixture
 def commit(client, make_case):
     """The (name, number) of the other party of every payment that counts once these files are in one case."""
-    def load(*files):
+    def load(*files, done=lambda cid: None):
         cid = make_case()
         for at, lines in enumerate(files):
             preview = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (f"{at}.xlsx", workbook(*ABOVE, *lines))}).json()
@@ -324,6 +324,7 @@ def commit(client, make_case):
         rows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 50, "sort": "time_asc"}).json()["items"]
         rows = [row for row in rows if row.get("same_side_role") != "folded"]
         assert len(rows) == int(client.get(f"/api/v1/cases/{cid}/stats").json()["flows"])
+        done(cid)
         ends = [(row, "payee" if row["payer_account"] == row["self_account"] else "payer") for row in rows]
         return [(row[end + "_name"] or "", row[end + "_account"] or "") for row, end in ends]
     return load
@@ -353,3 +354,46 @@ def test_two_shops_stay_two_payments(commit):
 def test_another_balance_beside_the_company_is_another_payment(commit):
     other = [HEAD, *([*row[:4], f"{float(row[4]) + 5000:.2f}", *row[5:]] for row in books()["shop"][1:])]
     assert len(commit(books()["company"], other)) == 16
+
+
+@pytest.mark.parametrize("lines, line, said", [
+    ([line[:-1] for line in books()["numbered"][:3]] + [[*books()["company"][3], "合成甲"]] + [line[:-1] for line in books()["numbered"][4:]], 3, "「实际收付方名称」写有「合成甲」，未读作对方"),
+    ([[*HEAD, "商户名称"], *book(lambda n: [COMPANY, ITS_NUMBER, "消费", "虚构小店"])], 2, "「商户名称」写有「虚构小店」，未读作对方"),
+    ([[*BARE, "缴存人", "收款受益人"], *book(lambda n: ["货款", "虚构甲", "虚构乙"])], 1, "「缴存人」写有「虚构甲」、「收款受益人」写有「虚构乙」，未读作对方"),
+    ([BARE, *book(lambda n: [f"对方:虚构乙{n} 对方:虚构丙{n}"])], 4, "「摘要」里写有对方的标签，未能读出对方"),
+    ([BARE, *book(lambda n: [f"房租 虚{'甲乙丙丁戊己庚辛'[n - 1]}"])], 2, "「摘要」末尾写有「虚乙」，没有标明是对方，未读作对方")])
+def test_a_party_that_is_not_read_is_named_on_its_payment(printed, lines, line, said):
+    """The list of a table's unread columns stays with its import; a case that is exported takes only its records along."""
+    parties, unread, notes = printed(*lines)
+    assert said in notes[line] and unread and said.split("」")[0][1:] in unread
+    assert parties[line][0] in ("", COMPANY)
+
+
+@pytest.mark.parametrize("again", ["the program is closed and started", "the case is exported and opened"])
+def test_party_note_and_unread_column_are_still_there_after(commit, client, again):
+    def shown(cid):
+        rows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 50, "sort": "time_asc"}).json()["items"]
+        printed, sources = [], set()
+        for row in rows:
+            origin = client.get(f"/api/v1/cases/{cid}/flows/{row['id']}/sources").json()
+            sources |= {source["source_id"] for source in origin["items"]}
+            printed.append((row["trade_time"], row["payee_name"], row["payee_account"], row["amount"], origin["account_readings"]))
+        [source] = sources
+        result = client.get(f"/api/v1/cases/{cid}/imports/{source}").json().get("result") or {"table_summary": {"documents": []}}
+        return printed, [column["heading"] for document in result["table_summary"]["documents"] for column in document.get("unread_columns", ())]
+
+    def check(cid):
+        before = shown(cid)
+        assert before[1] == ["实际收付方名称"] and sum("财付通" in str(row[-1]) for row in before[0]) == 7
+        assert "「实际收付方名称」写有「合成甲」，未读作对方" in str(before[0][2])
+        if again == "the case is exported and opened":
+            cid = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+            before = before[0], []  # The list by columns stays with the import, as for every table.
+        else:
+            db.close(5)
+            db._closed = False
+        assert shown(cid) == before
+
+    lines = [line[:-1] for line in books()["numbered"]]
+    lines[3][-1] = "合成甲"  # The holder's own name is no other party: the column is named beside it.
+    commit(lines, done=check)

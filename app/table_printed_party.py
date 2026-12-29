@@ -41,20 +41,21 @@ _NUMBER_FIELDS = ("counter_account", "counter_card", "payer_account", "payee_acc
 
 class Reading:
     """What one table prints of its other parties: ``rows`` {line: {"name", "number": (column, text), "company"}},
-    ``parts`` {line below: its payment}, ``unread`` {column: heading}, ``used`` columns."""
+    ``parts`` {line below: its payment}, ``unread`` {column: heading}, ``used`` columns, ``aside`` {line: what it prints that was
+    not read as its party}: said on the payment itself, because the list of a table's columns stays with its import."""
 
     def __init__(self):
-        self.rows, self.parts, self.unread, self.used = {}, {}, {}, set()
+        self.rows, self.parts, self.unread, self.used, self.aside = {}, {}, {}, set(), {}
 
     def candidates(self, line, candidates):
         """The candidates of one row with the party printed for it, and what is to be said of the row, or None."""
         if not (told := self.rows.get(line)):
-            return candidates, None
+            return candidates, self.aside.get(line)
         changed = {field: list(candidates.get(field, ())) for field in ("counter_name", "counter_account", "counter_card")}
         changed["counter_name"] = [_item(*told["name"])]
         if "company" in told or "number" in told:
             changed["counter_account"], changed["counter_card"] = [_item(*told["number"])] if "number" in told else [], []
-        return {**candidates, **{field: items for field, items in changed.items() if items or field in candidates}}, told.get("company")
+        return {**candidates, **{field: items for field, items in changed.items() if items or field in candidates}}, told.get("company") or self.aside.get(line)
 
 
 def _item(column, text):
@@ -250,6 +251,7 @@ def _further_columns(table, reading):
                 or len({table.parser._party_name_key(entry[1]) for entry in first}) > 1 or company and clearer(name)
                 or table.own(name, first[0][2]) or line not in trusted[first[0][0]]):
             left |= {entry[0] for entry in differ}
+            reading.aside[line] = "、".join(f"「{table.heading(entry[0])}」写有「{entry[1][:40]}」" for entry in differ) + "，未读作对方"
             continue
         column, name, own_number = first[0]
         told = {"name": (column, name)}
@@ -305,19 +307,26 @@ def _payer_and_payee(table, reading):
                     sides[side].append(column)
     if [len(columns) for columns in sides.values()] != [1, 1]:
         return
-    ways, told = table.ways(), {}
-    for line in table.payments:
-        written = [(side, column, text) for side, [column] in sides.items() if table.parser._states_someone(text := table.cell(line, column))]
+    ways, told, refused = table.ways(), {}, False
+    named = {line: [(side, column, text) for side, [column] in sides.items() if table.parser._states_someone(text := table.cell(line, column))]
+             for line in table.payments}
+    for line, written in named.items():
         if not written:
             continue
         side, column, text = written[0]
         parts = table.parts(text)
         if len(written) > 1 or not parts or ways.get(line, side) != side or table.own(*parts):
-            return
+            refused = True
+            break
         told[line] = {"name": (column, parts[0]), **({"number": (column, parts[1])} if parts[1] else {})}
-    if sum(line in ways for line in told) >= 2:
+    if not refused and sum(line in ways for line in told) >= 2:
         reading.rows.update(told)
         reading.used |= {column for columns in sides.values() for column in columns}
+        return
+    for line, written in named.items():
+        reading.unread.update((column, table.heading(column)) for _side, column, _text in written)
+        if written := [entry for entry in written if not table.own(entry[2])]:
+            reading.aside[line] = "、".join(f"「{table.heading(column)}」写有「{text[:40]}」" for _side, column, text in written) + "，未读作对方"
 
 
 def _party_line(table, line):
@@ -365,6 +374,7 @@ def _lines_below(table, reading):
         return
     for column, _name, _number in lines.values():
         reading.unread[column] = table.heading(column)
+    reading.aside.update((line, f"下一行写有「{lines[below][1][:40]}」和一个号码，未能确认属于本行，未读作对方") for line, below in told.items())
 
 
 def labelled(table, text, way):
@@ -416,7 +426,7 @@ def _in_the_text(table, reading):
                 if (party := labelled(table, text, ways.get(line))) is not None:
                     found[column] = party
             elif not parties and (tail := re.fullmatch(r"[一-鿿]{2,6}[\s\-/|,，、]+([一-鿿·]{2,}(?:[(（][一-鿿]+[)）][一-鿿]*)?|.*(?:ltd\.?|limited|inc\.?|llc))", text, re.I)):
-                loose.setdefault(column, []).append(tail[1])
+                loose.setdefault(column, {})[line] = tail[1]
         if not found:
             continue
         number = table.any(row, _NUMBER_FIELDS)
@@ -426,11 +436,14 @@ def _in_the_text(table, reading):
             reading.rows[line] = {"name": (column, party[0]), **({"number": (column, party[1])} if party[1] and not number else {})}
         else:
             reading.unread.update((column, table.heading(column)) for column in found)
+            reading.aside[line] = "、".join(f"「{table.heading(column)}」" for column in found) + "里写有对方的标签，未能读出对方"
     if not reading.rows:
-        for column, tails in loose.items():
+        for column, ends in loose.items():
+            tails = list(ends.values())
             if len(tails) >= 2 and 3 * len(tails) >= len(table.payments) and 2 * len(set(tails)) >= len(tails) and (
                     any(map(_COMPANY_END.search, tails)) or len(set(tails)) > 2):
                 reading.unread[column] = table.heading(column)
+                reading.aside.update((line, f"「{table.heading(column)}」末尾写有「{tail[:40]}」，没有标明是对方，未读作对方") for line, tail in ends.items())
 
 
 def told(parser, rows, header, headers, candidates, own=None):
