@@ -205,7 +205,7 @@ def test_two_different_values_of_one_tier_count_by_the_first_heading_and_are_mar
 
 
 def test_a_lower_tier_that_differs_only_marks_the_row(client, make_case):
-    rows = [row(5, "SYN-OWN-1", "SYN-OTHER", "SYN-PEER-1", "收", "100.00", "1100.00")]
+    rows = [row(5, "SYN-OWN-1", "SYN-OTHER-1", "SYN-PEER-1", "收", "100.00", "1100.00")]
     case = make_case()
     view = preview(client, case, lines(HEAD, *rows))
     assert view["table_summary"]["accepted"] == 1
@@ -616,11 +616,11 @@ def test_a_wallet_account_heading_never_takes_the_bound_query_card_for_its_own(c
 
 def test_a_first_tier_card_beside_a_query_account_is_no_alias(client, make_case):
     head = ["交易时间", "本方账号", "本方卡号", "查询账号", "对方账号", "收付标志", "交易金额", "币种"]
-    rows = [["2024-01-05 09:00:00", "", "SYN-C1", "SYN-A", "SYN-PEER-1", "收", "10.00", "CNY"]]
+    rows = [["2024-01-05 09:00:00", "", "SYN-C1", "SYN-A1", "SYN-PEER-1", "收", "10.00", "CNY"]]
     case = make_case()
     view = preview(client, case, lines(head, *rows))
     _job, flows, _stats = committed(client, case, view)
-    assert edges(flows) == [("SYN-PEER-1", "SYN-A", "10.00")]
+    assert edges(flows) == [("SYN-PEER-1", "SYN-A1", "10.00")]
     assert db.q("select card,account from card_account_bindings where case_id=?", [case]) == []
     # The account from the query column is the node key; the row is marked.
     [record] = records(client, case, view)
@@ -795,7 +795,7 @@ def test_after_a_remap_a_blank_query_account_is_not_filled_from_the_query_card(c
 
 
 def test_identity_marks_are_counted_alike_in_every_carrier(client, make_case):
-    rows = [row(5, "SYN-OWN-1", "SYN-OTHER", "SYN-PEER-1", "收", "100.00", "1100.00"),
+    rows = [row(5, "SYN-OWN-1", "SYN-OTHER-1", "SYN-PEER-1", "收", "100.00", "1100.00"),
             row(6, "SYN-OWN-1", "SYN-OWN-1", "SYN-PEER-2", "付", "20.00", "1080.00")]
     payload = lines(HEAD, *rows)
     zipped = io.BytesIO()

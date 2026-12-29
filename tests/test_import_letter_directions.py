@@ -325,3 +325,110 @@ def test_a_table_with_d_alone_is_judged_by_itself_beside_other_words(client, mak
     first, d_alone = flagged(ways * 2, balances=False), flagged(["D"] * 3, balances=False)
     before, both = result(first), result(first, d_alone)
     assert tuple(after - was for was, after in zip(before, both)) == ((3, 0, 60.0) if ways == ["C", "D"] else (0, 3, 0.0))
+
+
+FOOTS = ["本页小计,无,无,无,无", "制表人,张三,复核人,李四", "以下,空白,制表,复核", "制表人,张三,复核人,李四,经办人,王五"]
+SMALL = [[",,项目,等级", ",,丙,D", ",,丙,J"], [",,,等级", ",,,D", ",,,J"], ["姓名,客户级别2,网点1,等级", "虚构甲,一,二,D", "虚构甲,一,二,J"],
+         ["项目1,说明,值,等级", "甲,乙,丙,D", "甲,乙,丙,J"]]
+
+
+@pytest.mark.parametrize("foot", FOOTS)
+def test_a_foot_within_a_ledger_hides_no_letter_below_it(client, make_case, foot):
+    ledger = flagged(["D", "D", "J", "J"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger[:3], foot, *ledger[3:]]) == {"in": "90.00", "out": "70.00"}
+
+
+@pytest.mark.parametrize("small", SMALL)
+def test_a_small_list_below_a_ledger_says_nothing_of_the_letters_elsewhere(client, make_case, small):
+    ledger = flagged(["借", "贷"], balances=False)
+    assert _two_sheets(client, make_case, [*ledger, "", *small]) == {"in": "20.00", "out": "70.00"}
+
+
+@pytest.mark.parametrize("above, summed", [(["借", "贷"], {"in": "20.00", "out": "70.00"}), (["D", "D"], {"in": "0.00", "out": "60.00"}), (["D", "J"], {"in": "110.00", "out": "70.00"})])
+def test_a_row_that_may_head_another_table_or_be_a_foot_lends_no_letter_either_way(client, make_case, above, summed):
+    """甲, 乙, blank, 类别: D and J below it are no pair with a D above it, nor letters of 借 and 贷. They wait, and turn no other sheet."""
+    below = ["甲,乙,,类别", "虚构,2024-03-05,40.00,D", "虚构,2024-03-06,50.00,J"]
+    assert _two_sheets(client, make_case, [*flagged(above, balances=False), "", *below], waits=above != ["D", "J"]) == summed
+
+
+def _two_sheets(client, make_case, first, waits=False):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, lines in ((sheets.active, first), (sheets.create_sheet(), flagged(["D"] * 3, balances=False))):
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
+    assert bool(summary["reason_counts"].get("missing_direction")) is waits
+    return summary["currency_direction_totals"]["CNY"]
+
+
+# --- one letter alone is proved by the balances of its own table and by nothing else ----------------------
+
+LONE = ["D", "d", "Ｄ", "J", "j", "Ｊ"]
+
+
+@pytest.mark.parametrize("letter", LONE)
+def test_a_letter_that_stands_alone_waits_without_balances(letter):
+    assert sides(flagged([letter] * 3, balances=False)) == ("0.00", "0.00", 3)
+
+
+def _alone(letter, moved, rows):
+    """A ledger with one letter whose balances rise ("in") or fall ("out"); an opening balance is not written."""
+    balance, lines = 1000, ["账号,交易日期,交易金额,借贷标志,对方账号,对方户名,账户余额"]
+    for n in range(rows):
+        balance += (n + 1) * (10 if moved == "in" else -10)
+        lines.append(f"6200990000000000001,2024-03-{n + 1:02},{(n + 1) * 10}.00,{letter},600099000000000001{n},虚构{n},{balance}.00")
+    return lines
+
+
+@pytest.mark.parametrize("letter", LONE)
+@pytest.mark.parametrize("moved", ["in", "out"])
+def test_the_balances_of_its_own_table_prove_a_letter_that_stands_alone(letter, moved):
+    assert sides(_alone(letter, moved, 4)) == (("100.00", "0.00", 0) if moved == "in" else ("0.00", "100.00", 0))
+
+
+@pytest.mark.parametrize("letter", LONE)
+def test_one_payment_with_a_balance_proves_no_letter(letter):
+    assert sides(_alone(letter, "out", 1)) == ("0.00", "0.00", 1)
+
+
+def test_a_d_beside_cr_in_its_own_column_is_debit():
+    assert sides(flagged(["D", "CR", "D"], balances=False)) == ("20.00", "40.00", 0)
+
+
+@pytest.mark.parametrize("letter", ["D", "J"])
+@pytest.mark.parametrize("others", [["D", "J"] * 2, ["C", "D"] * 2, ["借", "贷"] * 2], ids="/".join)
+@pytest.mark.parametrize("placed", ["below", "sheet", "archive", "below without its own sheet line"])
+def test_no_other_table_lends_a_lone_letter_its_direction(client, make_case, letter, others, placed):
+    """Below another table, in another sheet, in another file of the archive, and right below a table with both letters."""
+    import zipfile
+
+    import openpyxl
+
+    from test_automatic_table_import import preview
+
+    def result(*tables):
+        raw = io.BytesIO()
+        if placed == "archive":
+            with zipfile.ZipFile(raw, "w") as bundle:
+                for n, lines in enumerate(tables):
+                    bundle.writestr(f"{n}.csv", "\n".join(lines) + "\n")
+        else:
+            book = openpyxl.Workbook()
+            for n, lines in enumerate(tables):
+                sheet = book.active if placed.startswith("below") or n == 0 else book.create_sheet(f"表{n}")
+                for line in ["", *lines] if placed == "below" and n else lines:
+                    sheet.append(line.split(","))
+            book.save(raw)
+        found = preview(client, make_case(f"Synthetic {len(tables)}"), raw.getvalue(),
+                        "tables.zip" if placed == "archive" else "tables.xlsx")["table_summary"]
+        return found["accepted"], found["unresolved"], found["currency_direction_totals"]["CNY"]
+
+    first, alone = flagged(others, balances=False), flagged([letter] * 3, balances=False)
+    accepted, waiting, totals = result(first)
+    assert result(first, alone) == (accepted, waiting + 3, totals)
