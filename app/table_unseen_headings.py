@@ -452,6 +452,15 @@ _PLACE = re.compile(r"网点|網點|机构|機構|[支分银总]行|銀行|行[�
 _NO_NOTE = re.compile(r"[账帐卡]号|户名|余额|金额|日期|时间|币种|状态|标[志识记]|是否|流水|网点|柜员|机构|编号|代码", re.I)
 
 
+# 柜员备注, 网点附言, 商户说明: a remark, whoever or whatever it is about.
+_NOTE_END = re.compile(r"(?:备注|備註|附言|附注|附註|附记|说明|說明|摘要|用途|留言|批注|注释|註釋|事由|意见|remarks?|notes?|memo|comments?)[)\]]?\s*[0-9一二三]?$", re.I)
+
+
+def _own_words(heading):
+    """The heading of a remark without the place, shop or bank's staff it names; any other heading as it is."""
+    return _PLACE.sub("", heading) if _NOTE_END.search(heading) else heading
+
+
 def read_reversing_note(parser, headers, found, dated):
     """Read a second column of text as a remark where it writes a reversal of a payment that the rows would hide."""
     from .sheet_statements import names_someone
@@ -463,7 +472,7 @@ def read_reversing_note(parser, headers, found, dated):
         *parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers))))}
     sign = parser.table_amount_sign
     for index, header in enumerate(headers):
-        name = parser._norm(parser._text(header))
+        name = _own_words(parser._norm(parser._text(header)))
         if index in placed or index in named or not name or _NO_NOTE.search(name) or _PLACE.search(name) or _TAKEN_BACK.search(name) or names_someone(name):
             continue
         if any(sign.reversal(text) or sign.offset(text) for row in dated() if (text := parser._text(row[index]).strip())):
@@ -617,7 +626,7 @@ class Unsaid:
             item["index"] for field in ("summary", "remarks") for item in candidates.get(field, ()) if "index" in item}
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [], "lost": (), "told": [],
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "rows": [], "lost": (), "told": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
@@ -627,17 +636,23 @@ class Unsaid:
             placed |= {*parser._reversal_mark_columns(headers)}
             asked = {index for index, *_rest in parser._open_parties(candidates)}
             open_columns = [index for index in range(len(headers)) if index not in placed]
+            payments = [row for row in rows if row and len(row) == len(headers) and any(
+                parser._posted_day(parser._value(row, item)) is not None for item in candidates["trade_time"])]
+            # A remark that is read tells of 冲正 and 撤销 to the rules, and of 取消, 撤单 and 作废 to nobody.
+            for item in candidates.get("summary", ()):
+                says = _taken_back if item.get("remark") else _called_off
+                if "index" in item and any(says(parser._text(row[item["index"]])) for row in payments):
+                    found["words"].append(item["index"])
+                    found["read"][item["index"]] = says, key[1][item["index"]]
             if not open_columns:
                 return found
             found["lost"] = former.intersection(open_columns)
-            payments = [row for row in rows if row and len(row) == len(headers) and any(
-                parser._posted_day(parser._value(row, item)) is not None for item in candidates["trade_time"])]
             for index in open_columns:
                 heading, cells = key[1][index], [(parser._text(row[index]).strip(), row) for row in payments]
                 cells = [(text, row) for text, row in cells if text and not parser._no_entry(text)]
                 if not cells:
                     continue
-                worded = not _PLACE.search(heading) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells)
+                worded = not _PLACE.search(_own_words(heading)) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells)
                 if worded or not _HARMLESS.search(heading) and index not in stated and index not in kinds:
                     found["left"][index] = heading
                 if worded:
@@ -668,7 +683,7 @@ class Unsaid:
                 {"role": "own", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": self.parser._text(self.parser._value(row, item))[:80]}
                 for side in ("payer", "payee") for item in [*candidates.get(side + "_account", ()), *candidates.get(side + "_name", ())][:1] if "index" in item])
         if region["words"]:
-            told = next(((index, text) for index in region["words"] if index < len(row) and _taken_back(text := self.parser._text(row[index]).strip())), None)
+            told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (_taken_back,))[0](text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
                                    payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
             if told and told[0] in region["lost"]:
@@ -700,7 +715,8 @@ class Unsaid:
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
             for record, told, other in _returns(region["rows"]):
                 index, text = told
-                cell = {"role": "status", "column": index + 1, "heading": region["left"].get(index, "")[:40], "raw": text[:80]}
+                heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
+                cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
                 for asks, beside in ((record, other), (other, record)):
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
                         word=record["source_row"], other=beside["source_row"]), field="status"))
@@ -711,6 +727,15 @@ class Unsaid:
 
 def _taken_back(text):
     return bool(_TAKEN_BACK.search(text) and not _NOT_TAKEN_BACK.search(text))
+
+
+# In a remark the rules read: what they don't know there. Goods sent back or an order cancelled and paid back (订单取消退款)
+# and a transfer the other bank returned (退汇) are payments of their own.
+_CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|作廢|cancel|(?<![a-z])void|revok|storno", re.I)
+
+
+def _called_off(text):
+    return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
 
 
 def _names_a_party(heading):

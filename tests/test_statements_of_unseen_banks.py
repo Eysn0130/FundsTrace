@@ -564,6 +564,22 @@ def test_a_reversal_in_a_column_of_any_name_is_asked_about_but_no_place(upload):
         assert (sums(counted), waits, asked(records)) == (whole, {}, []), heading
 
 
+def test_a_cancellation_in_a_remark_is_asked_about_whoever_the_remark_belongs_to(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for heading in ("柜员备注", "经办行附言", "操作员说明", "网点备注", "机构附言", "商户说明", "柜员批注", "备注", "附言", "交易描述", "客户附言"):
+        for said in ("该笔2025030100001已取消", "客户撤单", "作废", "cancelled"):
+            counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
+            assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (heading, said)
+    # The words the rules know take a proven pair out there too.
+    for heading in ("柜员说明", "网点备注", "商户附言"):
+        assert upload(*reversed_book("转账", "冲正", heading=heading))[0].keys() == {1, 4}, heading
+    # Who or where alone; money that really came back; a cancellation that did not happen; no payment that fits it.
+    for heading, said, back in (("柜员", "已取消", None), ("网点名称", "已取消", None), ("商户名称", "取消", None), ("备注", "订单取消退款", None),
+                                ("备注", "退汇", None), ("柜员备注", "未取消", None), ("备注", "取消失败", None), ("备注", "已取消", ("", "10.01", "1000.01"))):
+        counted, waits, records = upload(*reversed_book("转账", said, heading=heading, **({"back": back} if back else {})))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), (heading, said)
+
+
 # Accounts, clocks and days written in fewer words --------------------------
 
 def bare_clocks(clocks, days=("记账日期",), heading="时间"):
