@@ -20,6 +20,17 @@
 
 <p><a href="../../docs/case-database-tools.md">사건 조회 권한</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent 권한</a></p>
 
+<details>
+<summary>운임 지급 내역 두 건 대조하기</summary>
+
+거래 명세서의 8행과 11행을 더해 보세요. 12,430.86위안과 1,860.79위안의 합계는 최종 청구액 14,291.65위안과 일치합니다.
+
+<p><a href="samples/北仓运费.csv?raw=1">거래 22건(CSV)</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">검토 의견서(Word)</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">대조 근거(Canvas)</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">슬라이드 3장(PPT)</a></p>
+
+예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.
+
+</details>
+
 ## Wiki 인용에서 원문까지
 
 지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.

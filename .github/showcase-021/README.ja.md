@@ -20,6 +20,17 @@
 
 <p><a href="../../docs/case-database-tools.md">案件照会の権限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent の権限</a></p>
 
+<details>
+<summary>運賃の振込 2 件を照合する</summary>
+
+明細の 8 行目と 11 行目を足します。12,430.86 元と 1,860.79 元の合計は、請求確定額の 14,291.65 元と一致します。
+
+<p><a href="samples/北仓运费.csv?raw=1">取引 22 件（CSV）</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">照合報告書（Word）</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">照合の根拠（Canvas）</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">スライド 3 枚（PPT）</a></p>
+
+サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。
+
+</details>
+
 ## Wiki の引用から原文へ
 
 ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。

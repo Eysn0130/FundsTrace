@@ -20,6 +20,17 @@
 
 <p><a href="../../docs/case-database-tools.md">案件查詢權限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">助手權限</a></p>
 
+<details>
+<summary>用這兩筆運費對一次帳</summary>
+
+開啟帳單，把第 8 列和第 11 列加起來。人民幣 12,430.86 元加上 1,860.79 元，正好是定稿上的 14,291.65 元。
+
+<p><a href="samples/北仓运费.csv?raw=1">22 筆交易（CSV）</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">複核意見（Word）</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">核對依據（Canvas）</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">三張投影片（PPT）</a></p>
+
+簡體中文模擬資料。複核意見、白板和投影片都依同一份帳單預先編製。
+
+</details>
+
 ## 沿 Wiki 引文查回原文
 
 安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。

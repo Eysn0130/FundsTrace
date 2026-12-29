@@ -1,0 +1,168 @@
+{
+  "nodes": [
+    {
+      "id": "contract",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 203,
+      "height": 87,
+      "text": "运价约定  ·  附件二\n22:00 至次日 05:00\n每车次 745 元，含装卸",
+      "color": "#5789B2"
+    },
+    {
+      "id": "dispatch",
+      "type": "text",
+      "x": 0,
+      "y": 145,
+      "width": 203,
+      "height": 87,
+      "text": "两张夜班派车单\n04-22    22:18   发车\n04-27    22:43   发车",
+      "color": "#5789B2"
+    },
+    {
+      "id": "revise",
+      "type": "text",
+      "x": 288,
+      "y": 74,
+      "width": 204,
+      "height": 87,
+      "text": "复核单  ·  05-06\n两次装卸已含在运价内\n160 × 2 = 320.00 元",
+      "color": "#CE955A"
+    },
+    {
+      "id": "draft",
+      "type": "text",
+      "x": 288,
+      "y": 276,
+      "width": 204,
+      "height": 87,
+      "text": "初稿  ·  05-04\n14,611.65 元\n另列两次夜间装卸",
+      "color": "#CE955A"
+    },
+    {
+      "id": "final",
+      "type": "text",
+      "x": 580,
+      "y": 171,
+      "width": 207,
+      "height": 87,
+      "text": "定稿  ·  05-07\n调减 320.00 元\n应付 14,291.65 元",
+      "color": "#379B92"
+    },
+    {
+      "id": "line8",
+      "type": "text",
+      "x": 875,
+      "y": 239,
+      "width": 192,
+      "height": 87,
+      "text": "第 8 行  ·  固定班次\n05-07    17:34\n12,430.86 元",
+      "color": "#5789B2"
+    },
+    {
+      "id": "line11",
+      "type": "text",
+      "x": 875,
+      "y": 382,
+      "width": 192,
+      "height": 87,
+      "text": "第 11 行  ·  临时夜班\n05-08    15:43\n1,860.79 元",
+      "color": "#5789B2"
+    },
+    {
+      "id": "sum",
+      "type": "text",
+      "x": 580,
+      "y": 382,
+      "width": 207,
+      "height": 87,
+      "text": "汐桥冷运  ·  实收\n两笔合计 14,291.65 元\n与定稿一致",
+      "color": "#379B92"
+    },
+    {
+      "id": "about",
+      "type": "text",
+      "x": 0,
+      "y": 382,
+      "width": 246,
+      "height": 87,
+      "text": "北仓四月运费  ·  合成材料\n岚汀食品 → 汐桥冷运\n对账单号  DZ-2604-17",
+      "color": "#5789B2"
+    }
+  ],
+  "edges": [
+    {
+      "id": "r0",
+      "fromNode": "contract",
+      "toNode": "revise",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#6289AE"
+    },
+    {
+      "id": "r1",
+      "fromNode": "dispatch",
+      "toNode": "revise",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#6289AE"
+    },
+    {
+      "id": "r2",
+      "fromNode": "draft",
+      "toNode": "revise",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "toEnd": "arrow",
+      "color": "#CE955A"
+    },
+    {
+      "id": "r3",
+      "fromNode": "about",
+      "toNode": "draft",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#5789B2"
+    },
+    {
+      "id": "r4",
+      "fromNode": "revise",
+      "toNode": "final",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#CE955A"
+    },
+    {
+      "id": "r5",
+      "fromNode": "final",
+      "toNode": "sum",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "arrow",
+      "color": "#379B92"
+    },
+    {
+      "id": "r6",
+      "fromNode": "line8",
+      "toNode": "sum",
+      "fromSide": "left",
+      "toSide": "right",
+      "toEnd": "arrow",
+      "color": "#5789B2"
+    },
+    {
+      "id": "r7",
+      "fromNode": "line11",
+      "toNode": "sum",
+      "fromSide": "left",
+      "toSide": "right",
+      "toEnd": "arrow",
+      "color": "#5789B2"
+    }
+  ]
+}

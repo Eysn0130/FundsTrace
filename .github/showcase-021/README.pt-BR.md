@@ -20,6 +20,17 @@ O modelo escolhe a consulta. O programa calcula os valores. Só modelos locais a
 
 <p><a href="../../docs/case-database-tools.md">Permissões de consulta ao caso</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Permissões do Agent</a></p>
 
+<details>
+<summary>Conferir os dois pagamentos de frete</summary>
+
+Some os valores das linhas 8 e 11 do extrato. Os pagamentos de 12.430,86 e 1.860,79 yuans correspondem aos 14.291,65 yuans da fatura final.
+
+<p><a href="samples/北仓运费.csv?raw=1">22 transações (CSV)</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">Parecer (Word)</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">Documentos de apoio (Canvas)</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">Três slides (PPT)</a></p>
+
+Os exemplos estão em chinês. O parecer, o quadro e os slides foram preparados com base no mesmo extrato fictício.
+
+</details>
+
 ## Da citação na Wiki ao original
 
 Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.

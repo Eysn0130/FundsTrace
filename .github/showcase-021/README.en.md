@@ -20,6 +20,17 @@ The model selects a query. The software calculates the amounts. The canvas query
 
 <p><a href="../../docs/case-database-tools.md">Case query permissions</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Assistant permissions</a></p>
 
+<details>
+<summary>Reconcile the two freight payments</summary>
+
+Add rows 8 and 11 in the statement. CNY 12,430.86 plus CNY 1,860.79 matches the final bill of CNY 14,291.65.
+
+<p><a href="samples/北仓运费.csv?raw=1">22 transactions (CSV)</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">Review (Word)</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">Supporting records (Canvas)</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">Three slides (PPT)</a></p>
+
+These samples are in Chinese. We prepared the review, board and slides from the same synthetic statement.
+
+</details>
+
 ## From a Wiki citation to the original
 
 With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.

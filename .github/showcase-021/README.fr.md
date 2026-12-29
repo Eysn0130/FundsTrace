@@ -20,6 +20,17 @@ Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seu
 
 <p><a href="../../docs/case-database-tools.md">Accès aux données du dossier</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Autorisations de l’Agent</a></p>
 
+<details>
+<summary>Vérifier les deux règlements du transport</summary>
+
+Additionnez les lignes 8 et 11 du relevé. Les versements de 12 430,86 et de 1 860,79 CNY correspondent aux 14 291,65 CNY de la facture définitive.
+
+<p><a href="samples/北仓运费.csv?raw=1">22 opérations (CSV)</a> &nbsp;·&nbsp; <a href="samples/review.docx?raw=1">Note de contrôle (Word)</a> &nbsp;·&nbsp; <a href="samples/review.canvas?raw=1">Justificatifs (Canvas)</a> &nbsp;·&nbsp; <a href="samples/briefing.pptx?raw=1">Trois diapositives (PPT)</a></p>
+
+Ces exemples sont en chinois. La note, le tableau et les diapositives ont été préparés à partir du même relevé fictif.
+
+</details>
+
 ## Du Wiki au document d’origine
 
 Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.

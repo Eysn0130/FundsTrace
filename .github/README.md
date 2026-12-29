@@ -20,6 +20,17 @@
 
 <p><a href="../docs/case-database-tools.md">案件查询权限</a> &nbsp;·&nbsp; <a href="../desktop/harness/policy/README.md">助手权限</a></p>
 
+<details>
+<summary>拿这两笔运费对一次账</summary>
+
+打开账单，把第 8 行和第 11 行相加。12,430.86 元加 1,860.79 元，正好是定稿的 14,291.65 元。
+
+<p><a href="showcase-021/samples/北仓运费.csv?raw=1">22 笔账单（CSV）</a> &nbsp;·&nbsp; <a href="showcase-021/samples/review.docx?raw=1">复核意见（Word）</a> &nbsp;·&nbsp; <a href="showcase-021/samples/review.canvas?raw=1">核对依据（Canvas）</a> &nbsp;·&nbsp; <a href="showcase-021/samples/briefing.pptx?raw=1">三页简报（PPT）</a></p>
+
+中文合成样张。复核意见、白板和幻灯片按同一份账单预先编制。
+
+</details>
+
 ## 读完 Wiki，回到原文
 
 安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
