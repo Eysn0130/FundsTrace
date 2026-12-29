@@ -3412,7 +3412,7 @@ _MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|�
 # Beside 原币金额 these too may say what moved, or in which currency.
 _OTHER_MONEY = re.compile(r"币|(?:入账|记账|发生|换算|清算|结算|到账)额|^入账$|等值|折合|折算|扣款|到账|rmb|cny|usd")
 _NO_MONEY = re.compile(r"余额|日期|时间|[账帐卡]号|行$|汇率|牌价|方式")
-_LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间"),
+_LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", _norm("交易时间/APSTRTM"), "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间"),
                                     "transaction"),
                     **dict.fromkeys(("发生日", "业务日期时间"), "unspecified")}
 # One column for the other party's account or card number, whichever the bank knows: 对方账卡号 in full.
@@ -3480,7 +3480,7 @@ def _late_headings(headers, profile, found):
     if table_structure_reading.main_holder() and (found.get("self_account") or found.get("self_card")):
         fields = {**fields, _MAIN_HOLDER: "self_name"}
     if table_structure_reading.main_holder():
-        fields = {**fields, **_DEFINED_DIRECTIONS}
+        fields = {**fields, **_DEFINED_DIRECTIONS, _norm("交易时间/APSTRTM"): "trade_time"}
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
     if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
@@ -3533,7 +3533,11 @@ def _late_fields(headers, profile, found, fields, near=False):
             # One side alone is not guessed, nor which of two such readings or sums states the posting.
             late = {field: columns for field, columns in late.items() if field not in _LATE_TAKEN["amount"]}
     for field, columns in sorted(late.items(), key=lambda entry: entry[0] != "currency"):  # 原币金额 needs the currency column found
-        if (len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field])
+        # The time of the payment is read beside its posting day (交易时间戳 beside 记账日期), as 交易时间 is.
+        beside = (field == "trade_time" and table_structure_reading.main_holder() and len(columns) == 1
+                  and _LATE_TIME_ROLES.get(columns[0][1]) == "transaction"
+                  and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in found.get("trade_time", ())))
+        if (len(columns) != 1 or not beside and any(found.get(name) for name in _LATE_TAKEN[field])
                 or field == "balance" and not table_structure_reading.fixed_headings()):
             continue
         [(index, base, factor, unit)] = columns
@@ -3544,7 +3548,7 @@ def _late_fields(headers, profile, found, fields, near=False):
         if (base == "实付金额" or base in _ONLY_ORIGINAL_FIELDS) and any(place != index and _MONEY_WORD.search(_text(header))
                                   for place, header in enumerate(headers)):
             continue
-        found[field] = [{"index": index, "factor": factor, "unit": unit, "signed": False,
+        found[field] = [*(found.get(field, ()) if beside else ()), {"index": index, "factor": factor, "unit": unit, "signed": False,
                          "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
                          "basis": table_structure_reading.SYNONYM_BASIS,
                          **({"time_role": _LATE_TIME_ROLES.get(base, "posting"),
@@ -4178,6 +4182,21 @@ def _closing_note(row):
     return "note", False
 
 
+_NOTHING_FOUND = re.compile(
+    r"(?:查询结果[:为]?|该?(?:账户|客户|卡号)|本期|期间内?)*(?:未|没有|没|无|查无)(?:查询?到|找到|发生)?(?:任何|相关|符合条件的?|满足条件的?)*"
+    r"(?:查询)?(?:数据|记录|结果|交易|流水|明细|信息)+[。.!]?|查询无结果[。.!]?|no (?:data|records?|results?|transactions?)(?: found)?[.!]?", re.I)
+
+
+def _says_nothing(row):
+    """Whether a line below a header holds no word of a payment: every filled cell is a dash or says 无, or one says that
+    the query found nothing. Masked cells (***) may hide a payment and are not among them."""
+    cells = [_text(cell).strip() for cell in row or () if _cell_present(cell)]
+    if cells and all(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)) for text in cells):
+        return True
+    return (0 < len(cells) <= 2 and any(_NOTHING_FOUND.fullmatch(text) for text in cells)
+            and not any(_time(text) is not None or re.search(r"\d\.\d", text) for text in cells))
+
+
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
 
 
@@ -4191,6 +4210,8 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
+    if table_structure_reading.main_holder() and _says_nothing(row):
+        return "note"
     found = _closing_note(row)
     timed = any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()))
     if found is None or found == ("total", True) and timed:
