@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
 
-<p align="center"><sub>Une flèche regroupe deux règlements de transport. L’Agent indique les lignes du relevé, puis examine les 320 CNY en trop sur le projet de facture.<br>Séquence enregistrée dans l’application en chinois avec des données fictives. Les trois échanges écrits à l’avance s’affichent progressivement. Les durées ne mesurent pas la vitesse du modèle.<br><a href="assets/north.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Voir les trois échanges · 42 s</a></sub></p>
+<p align="center"><sub>Une flèche regroupe deux règlements de transport. L’Agent indique les lignes du relevé, puis examine les 320 CNY en trop sur le projet de facture.<br>Séquence enregistrée dans l’application en chinois avec des données fictives. Les trois échanges écrits à l’avance s’affichent progressivement. Les durées ne mesurent pas la vitesse du modèle.<br><a href="assets/north.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Voir les trois échanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#fr">Lire la description des scènes</a></sub></p>
 
 ## L’Agent à côté du graphe
 
@@ -118,7 +118,7 @@ Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configur
 
 Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 
-Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur.
+Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur. <a href="film.md#fr">Toutes les vidéos et leurs descriptions</a>
 
 ## Utiliser FundsTrace sous Windows
 

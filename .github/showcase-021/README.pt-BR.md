@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
-<p align="center"><sub>Uma seta reúne dois pagamentos de frete. O Agente aponta as linhas no extrato e verifica os 320 CNY a mais no rascunho da cobrança.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a></sub></p>
+<p align="center"><sub>Uma seta reúne dois pagamentos de frete. O Agente aponta as linhas no extrato e verifica os 320 CNY a mais no rascunho da cobrança.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a> &nbsp;·&nbsp; <a href="film.md#pt-br">Ler a descrição das cenas</a></sub></p>
 
 ## O Agent ao lado do grafo
 
@@ -118,7 +118,7 @@ O 2+1 depende da compilação para Windows, dos modelos locais e das configuraç
 
 Antes de compartilhar uma exportação, confira os campos sensíveis e as transações ligadas às conexões ocultas. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 
-As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub.
+As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub. <a href="film.md#pt-br">Todos os vídeos e descrições</a>
 
 ## Usar no Windows
 

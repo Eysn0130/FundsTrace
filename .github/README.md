@@ -8,7 +8,7 @@
 
 <p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
-<p align="center"><sub>一条连线，两笔运费。Agent 列出原始行号，再核对初稿多出的 320 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答，42 秒</a></sub></p>
+<p align="center"><sub>一条连线，两笔运费。Agent 列出原始行号，再核对初稿多出的 320 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答，42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#zh-cn">分镜文字说明</a></sub></p>
 
 ## 图谱旁的 Agent
 
@@ -118,7 +118,7 @@
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 
-中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。
+中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。 <a href="showcase-021/film.md#zh-cn">全部影片与说明</a>
 
 ## 在 Windows 上使用
 

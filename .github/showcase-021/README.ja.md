@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
-<p align="center"><sub>1 本の矢印に運賃の支払いが 2 件。Agent が明細の行番号を示し、請求書の初稿で 320 元多かった理由を確認します。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a></sub></p>
+<p align="center"><sub>1 本の矢印に運賃の支払いが 2 件。Agent が明細の行番号を示し、請求書の初稿で 320 元多かった理由を確認します。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a> &nbsp;·&nbsp; <a href="film.md#ja">映像の内容を読む</a></sub></p>
 
 ## グラフの横で Agent に質問
 
@@ -118,7 +118,7 @@
 
 書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 
-中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。
+中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。 <a href="film.md#ja">すべての映像と説明</a>
 
 ## Windows で使う
 

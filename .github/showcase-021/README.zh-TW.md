@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
-<p align="center"><sub>一條連線，兩筆運費。Agent 列出原始列號，再核對初稿多出的 320 元人民幣。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答，42 秒</a></sub></p>
+<p align="center"><sub>一條連線，兩筆運費。Agent 列出原始列號，再核對初稿多出的 320 元人民幣。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答，42 秒</a> &nbsp;·&nbsp; <a href="film.md#zh-tw">閱讀分鏡說明</a></sub></p>
 
 ## 關係圖旁的 Agent
 
@@ -118,7 +118,7 @@
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 
-簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。
+簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。 <a href="film.md#zh-tw">所有影片與說明</a>
 
 ## 在 Windows 上使用循迹
 

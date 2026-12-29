@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
-<p align="center"><sub>One arrow covers two freight payments. The Agent lists the source rows, then checks a CNY 320 difference in the draft bill.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a></sub></p>
+<p align="center"><sub>One arrow covers two freight payments. The Agent lists the source rows, then checks a CNY 320 difference in the draft bill.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#en">Read the visual transcript</a></sub></p>
 
 ## Ask the Agent
 
@@ -118,7 +118,7 @@ FundsTrace must reread and verify the source before accepting a result. Anything
 
 Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 
-The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version.
+The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version. <a href="film.md#en">All videos and transcripts</a>
 
 ## Using FundsTrace on Windows
 

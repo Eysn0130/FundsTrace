@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
 
-<p align="center"><sub>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 원본 행 번호를 짚고 청구서 초안에 320위안이 더 적힌 이유를 살펴봅니다.<br>중국어 앱에서 가상 거래 내역으로 녹화했습니다. 미리 작성한 세 차례의 문답을 순차적으로 재생하며, 화면의 시간은 모델 응답 속도와 무관합니다.<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a></sub></p>
+<p align="center"><sub>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 원본 행 번호를 짚고 청구서 초안에 320위안이 더 적힌 이유를 살펴봅니다.<br>중국어 앱에서 가상 거래 내역으로 녹화했습니다. 미리 작성한 세 차례의 문답을 순차적으로 재생하며, 화면의 시간은 모델 응답 속도와 무관합니다.<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.md#ko">장면 설명 읽기</a></sub></p>
 
 ## 그래프 옆에서 Agent에 질문하기
 
@@ -118,7 +118,7 @@
 
 내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 
-중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요.
+중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요. <a href="film.md#ko">모든 영상과 장면 설명</a>
 
 ## Windows에서 사용하기
 
