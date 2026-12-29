@@ -3430,8 +3430,12 @@ _REAL_PARTIES = {_norm(name): field for field, names in {
     "payer_account": ("真实付款人账号",), "payee_account": ("真实收款人账号",),
     "payer_name": ("真实付款人账户名称", "真实付款人名称", "真实付款人账户名称/汇款人名称", "付款人账号名称", "付款人账户名称"),
     "payee_name": ("真实收款人账户名称", "真实收款人名称", "收款人账号名称", "收款人账户名称")}.items() for name in names}
-# The holder of the own account of the row, beside that account (v26).
+# The holder of the own account of the row, beside that account (v27).
 _MAIN_HOLDER = "主户名"
+# The amount of a payment under the headings the administrator's templates and booking ledgers give it, read only where
+# no other column speaks of a sum (v27); 原币交易金额 only beside the currency it is in.
+_DEFINED_AMOUNTS = dict.fromkeys(("打印交易金额", "记账金额", "入账金额"), "amount")
+_DEFINED_ORIGINALS = {"原币交易金额": "amount"}
 _DEFINED_PARTIES = {_norm("通用对方客户账号"): "counter_account", _norm("通用对方客户"): "counter_name"}
 _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
                "trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
@@ -3485,6 +3489,8 @@ def _late_headings(headers, profile, found):
     _late_fields(headers, profile, found, fields | _ONLY_ORIGINAL_FIELDS if currency else fields)
     if table_structure_reading.near_headings():
         _late_fields(headers, profile, found, fields | _NEAR_FIELDS, near=True)
+    if table_structure_reading.main_holder():
+        _late_fields(headers, profile, found, {**_DEFINED_AMOUNTS, **(_DEFINED_ORIGINALS if found.get("currency") else {})}, near=True)
 
 
 def _joint_counterparty(headers):

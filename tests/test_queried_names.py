@@ -1,4 +1,4 @@
-"""The holder of an account and the subject of a bank's query: 主户名 is the one, 姓名(查询条件) only the other (v26)."""
+"""The holder of an account and the subject of a bank's query: 主户名 is the one, 姓名(查询条件) only the other (v27)."""
 
 import pytest
 
@@ -79,3 +79,18 @@ def test_the_subject_of_a_query_neither_folds_nor_parts_a_payment(client, make_c
         return (len(items), sorted((str(item["amount"]), str(item["mirror_role"]), str(item["same_side_role"]), item["event_state"]) for item in items),
                 client.get(f"/api/v1/cases/{case}/stats").json().get("funds"))
     assert read("姓名(查询条件)", asked) == read("某栏", "")
+
+
+@pytest.mark.parametrize("cell", ("-", "不详", "", "/"))
+def test_an_unreadable_main_holder_names_nobody_and_loses_no_row(client, make_case, cell):
+    items = imported(client, make_case(), table([row(cell, n + 1, *item) for n, item in enumerate(ROWS)], "主户名"))
+    assert ends(items) == {("合成乙", "", "", ""), ("", "合成乙", "", "")} and len(items) == 4
+
+
+def test_the_subject_of_a_query_finds_its_account_in_the_suggestions(client, make_case):
+    from app.services import account_suggestions
+
+    case = make_case()
+    imported(client, case, table([row("合成甲", n + 1, *item) for n, item in enumerate(ROWS)]))
+    found = account_suggestions.suggest_accounts(int(case), "合成甲", "all")
+    assert [item["account"] for item in found["items"]] == [OWN]
