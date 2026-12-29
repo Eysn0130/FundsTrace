@@ -2994,6 +2994,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         if (not fields and reading and base in table_structure_reading.SUMMARY_NAMES
                 and table_structure_reading.summary_names()):
             fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
+        remark = (not fields and reading and table_structure_reading.remark_columns()
+                  and table_structure_reading.remark_heading(base))
+        if remark:
+            fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"
@@ -3001,7 +3005,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         if payer_role:
             fields, basis = ["payer_account"], "role_qualified_header"
         for field in fields:
-            found.setdefault(field, []).append({**({"own_mixed": True} if own_mixed else {}),
+            found.setdefault(field, []).append({**({"own_mixed": True} if own_mixed else {}), **({"remark": True} if remark else {}),
                                                 "index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": basis, **({"same_entry_after": field == "balance" and base in _AFTER_HEADERS,
                                   "same_entry_before": field == "balance_before" and base in _BEFORE_HEADERS}
                                  if profile in CONTRACT_PROFILES else {}),
@@ -9320,10 +9324,26 @@ def _flag_mark(row, candidates):
 
 def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
-    cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
-             for field in ("summary", "channel") for item in candidates.get(field, ()))
+    cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
+             if _told_by_remark(item, text := _text(_value(row, item)))]
+    if _remarks_disagree(row, candidates):
+        cells = [cell for cell in cells if not table_amount_sign.reversal(cell[1])]
     return "；".join(text for heading, cell in cells
                     if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
+
+
+def _told_by_remark(item, text):
+    """Whether a text cell speaks of its posting. A remark column read for its reversals alone (remark_columns) says
+    nothing else: no way, no hold, no refund."""
+    return not item.get("remark") or table_amount_sign.reversal(text) or table_amount_sign.offset(text)
+
+
+def _remarks_disagree(row, candidates):
+    """Whether one remark of the row says 冲正 and another that it is none (未冲正, 非冲正): neither settles it."""
+    if not table_structure_reading.remark_columns():
+        return False
+    cells = [_text(_value(row, item)) for item in candidates.get("summary", ())]
+    return len(cells) > 1 and any(map(table_amount_sign.reversal, cells)) and any(map(table_amount_sign.denies_reversal, cells))
 
 
 _NUMBER_FIELDS = frozenset(("payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"))
@@ -11695,7 +11715,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             success = None  # A balance column not read (欠款余额) may show that the row moved money: it is asked about.
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                                for item in candidates.get(field, ()) if _text(_value(row, item)))
+                                for item in candidates.get(field, ()) if not item.get("remark") and _text(_value(row, item)))
         action_reading = table_status.action(action_text)
         # A word for a hold, or a status that cannot be read, leaves a doubt
         # (user ruling of 2026-12-24): the row counts, unless the balances
@@ -12558,6 +12578,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes.update(_asked_currency(row, candidates))
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
+    if amount_sign is not None and not reversal_role and _remarks_disagree(row, candidates):
+        reversal_role = {"role": None, "why": table_amount_sign.REMARKS_DISAGREE}
     if reversal_role and reversal_role.get("why"):
         # A row counted by its flag, which may be money back: it has a dot and no reversal role.
         notes[table_amount_sign.SUSPECT_FIELD] = ""

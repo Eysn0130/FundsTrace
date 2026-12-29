@@ -116,6 +116,7 @@ for a new preview when the reading changes its rows (``AFFECTED``).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import functools
 import json
 import re
 import unicodedata
@@ -395,10 +396,39 @@ SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
 _DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 
 
+# A heading that plainly names a remark, by whose or what it is (客户附言, 业务摘要, 资金来源和用途, 备注1). Not one of a
+# party, an account or a code (对方备注, 交易账户备注, 摘要代码): those say something of their own.
+_REMARK = re.compile(
+    "(?:本笔|本次|交易|业务|转账|汇款|支付|付款|资金来源|资金|客户|用户|银行|行内|柜员|柜面|网银|零售|对公|存取款|存款|取款|技术|系统|"
+    "扩充|扩展|附加|补充|其他|其它|详细|原始|中文|长)*"
+    "(?:(?:摘要|附言|附注|附记|备注|用途|留言|事由)+(?:(?:附加|详细|长)?(?:信息|内容|说明|描述|文字|栏))?|(?<=交易)(?:描述|内容|说明))[0-9一二三]{0,2}|"
+    "(?:transaction|trans|trade|txn|payment|customer|bank)?(?:remarks?|memo|narrative|description|particulars)[0-9]?")
+
+
+def remark_columns():
+    """Whether every column whose heading plainly names a remark is read, so that no 冲正 stands there unseen."""
+    return _since(25)
+
+
+@functools.lru_cache(4096)
+def remark_heading(name):
+    """Whether a heading (_norm) plainly names a remark of the payment."""
+    return bool(_REMARK.fullmatch(re.sub("[/、,，()（）和与及_ -]", "", name)))
+
+
+def _described_since(name):
+    return _DESCRIBED_SINCE.get(name) or (25 if remark_heading(name) and not _read_before(name) else None)
+
+
+def _read_before(name):
+    from .table_import import _ALIASES, _READING_FIELDS
+    return name in _ALIASES["summary"] or name in _READING_FIELDS
+
+
 def description_column(entry):
     """A mapped description, including the column suffix on duplicate labels."""
     return (entry.get("field") == "summary"
-            and _description(entry) in _DESCRIBED_SINCE)
+            and _described_since(_description(entry)) is not None)
 
 
 def _description(entry):
@@ -411,7 +441,7 @@ def description_regions(plan):
     for entry in plan.get("mapping_evidence", ()):
         if description_column(entry):
             region = entry["member_path"], entry["header_row"]
-            found[region] = max(found.get(region, 0), _DESCRIBED_SINCE[_description(entry)])
+            found[region] = max(found.get(region, 0), _described_since(_description(entry)))
     return found
 
 
