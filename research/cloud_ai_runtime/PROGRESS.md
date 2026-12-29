@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M48 Bind the optional Lite runtime to exact native calls
+Verified parent 27a590176b61fb890c1c2e7b51bfdc37aff0c823.
+M22, M28 and M43 unchanged. Mixed resident BA active, issuer stream
+rejected after five deliveries. Verify both cases after close. Continue
+serial BA in order, then V4, V5 and the separate Lite exercise. Keep
+M46 cut failure and all observer refusals. Complete paired_trials.py
+and test_paired_trials.py after the full set.
+Peer b6f8092b97c28ecc5d42146152bfc67f041e334a checked. Its application
+acceptance is separate from all runtime and alias observations.
+See ft25/KNOWLEDGE.md for Linux Lite. Native driver and readback ready
+for staging. 116 FT25 checks with six comparison tests in progress.
+No engine or Lite inference credit. Stage sources, fetch and build
+offline, audit and publish only the verified manifest before use.
+Also finish M22 reverse mixed, profiles, stress checks, pilot and
+publish blind commitment before any hidden collection.
+
 ### M47 Bind the Lite engine build to the repository lock
 Verified parent b2a8dff42cfd50de34d58c21b93bb15bb7838adc.
 M22, M28 and M43 inputs unchanged. Real mixed resident BA in progress

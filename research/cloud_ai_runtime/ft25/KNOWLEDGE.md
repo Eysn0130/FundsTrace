@@ -233,3 +233,48 @@ failed lookup, stale grant, changed edition, duplicate source or
 partial read yields no citation. The application retains its own
 limits, retries and cold verification. Keep trial storage private
 and ephemeral. Use no published business head or existing user data.
+
+### Native readback contract
+
+The separately versioned [driver](lite_trial.py),
+[grant guard](kb_guard.py), [launcher](lite_box.py) and
+[verifier](lite_readback.py) use M22's published three-document
+[synthetic corpus](../workloads.py) and its three questions. The
+ordered filenames and material have SHA-256
+`0e2b852cd0ca31f3990489051312cb1b406241c03df4a57ccf8b8ca4e5dc4717`.
+These are unrelated to any business fixtures. Use the exact app tree
+at the original base, Qwen3-Embedding-0.6B, b12548, the M22 serial
+supervisor and no generator. Run from the repository root, only after
+a successful private build and review of the path-free build receipt.
+Its bytes must equal the private verified manifest. Never substitute a
+local identity for another build.
+
+```sh
+set -eC
+ref="$P/evidence/ft25_lite_build.json"
+approval=$(sha256sum "$ref" | cut -d' ' -f1)
+python3 -B "$P/ft25/lite_box.py" "$R" build1 "$approval" lite_first
+python3 -B "$P/ft25/lite_readback.py" "$R" lite_first > "$R/ft25/lite_first.json"
+```
+
+Use an empty ephemeral data root inside the test namespace. Keep
+`index_only=True` and `publish=False` on the original application import.
+Verify the unchanged head, separate import and question grants, at most
+600 s for the index grant, 180 s for each MCP request and the 1,800 s
+outer limit. Verify the three physical originals, three chunks, four
+read-only MCP tools, duplicate-source refusal, cold reopen and exact
+readback after each search. Require one embedding response per query
+and coverage of every document in input order. No model or tool may
+receive another grant's remaining input. Preserve the relay body
+digest separately from the canonical worker request. A scalar input
+may become a one-item array. Only a declared float encoding can be
+represented by the worker's existing float result.
+
+Retain all three source counts per search. A copy of the question
+alone cannot establish evidence. Multiple returns of the same source
+are ambiguous. Full-text presence does not establish rank, a generated
+citation, or semantic verification. An incomplete trial stays private
+with a separate failure reason. Initial tests are mutations only. They
+cover text changes, grant withdrawal, repeated calls, reordered or
+partial readback, changed chunks, model identity and denial of an
+unoffered operation. Wait for the verified engine build for real results.
