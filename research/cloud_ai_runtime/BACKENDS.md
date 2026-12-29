@@ -81,3 +81,48 @@ and F16 mistral.rs probes selected their requested types and failed the same
 allocation. ik with `--cache-ram 0` completed the two Qwen stages in 51.45 s.
 This cross-run difference is confounded by separate process launches,
 page-cache state and variable service time. Use a controlled repeated trial.
+
+## M22 direct Qwen diagnostics · Linux CPU
+
+Reopen the pinned direct reference in [the original DSH receipt](evidence/dsh-dev.json)
+using the [separate reader](ft25/qwen_profiles.py). These probes
+measure the server with the official Harness, outside Rust dispatch.
+The first collection began at `b2d91a6878981101100bf375c2b851bf15489be3`.
+The reader follows that start. The additional single-thread prefill,
+two-slot guard with batching disabled and closing stock observation
+are specified here before their collection. Keep all earlier runs.
+Use the [original setup](RUN.md), root and private inputs. Never reuse
+a destination. Use both positions in sequence.
+
+```sh
+set -eC
+d="$R/dev"
+python3 -B "$P/ft25/test_qwen_profiles.py"
+python3 -B "$P/isolate.py" "$R" "$d/qwen_profiles" ablate qwen \
+  stock threads2 threads3 mmap read flash noflash q8 q4 ub128 ub1024 ngram slots
+python3 -B "$P/isolate.py" "$R" "$d/qwen_single" ablate qwen threads1 no_cb stock
+python3 -B "$P/ft25/qwen_profiles.py" "$d" qwen_profiles qwen_single > "$R/qwen.public"
+```
+
+Hold the model, build, original DSH CLI, blind packet, authorized
+source and exact budgets constant. The reference blind answer was
+wrong. The question is whether each correct outcome survives, including
+the required source read and exact code with citation. Retain answers
+by digest, possible differences in raw requests and renderings, the
+comparison digest with only the validated tool ID replaced, and the
+full denominator. Tool call IDs and final native requests may differ.
+The CLI-start to first upstream text and tool fragment are separate.
+Both include observed work preceding that fragment. They do not
+measure first paint or verified terminal time. The remaining interval
+after the last native HTTP response includes CLI completion and host
+checks. Full-arm costs include setup and cleanup.
+
+The Qwen [launcher](worker.py) applies thread changes to prefill only.
+Decode stays at four threads. Compare q8 and q4 KV with the explicit
+Flash Attention position. The two-slot configurations require 24 GiB
+of cgroup memory for two full 32K slots under this experiment's
+admission rule. A refusal earns no speed credit. Recompute the launch
+argument digest independently. Build identity, configured flags,
+slot count and context do not establish effective kernel selection.
+Keep missing draft counters unknown. No decision on production
+placement, calibration or tools can be made from these single trials.
