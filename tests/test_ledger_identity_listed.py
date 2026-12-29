@@ -109,17 +109,15 @@ def test_four_numbers_are_one_book_together(client, make_case, order):
 
 @pytest.mark.parametrize("numbers", [2, 3])
 @pytest.mark.parametrize("still", [True, False], ids=["one balance", "no balance"])
-def test_a_book_whose_balance_never_moves_is_one_only_row_for_row(client, make_case, numbers, still):
-    """And only where the holder pays many parties: what a batch may do to two accounts proves nothing (2026-12-29)."""
-    few, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
-    rows = [(stamp, COUNTERS[(at + at // 6) % 6], *rest) for at, (stamp, _, *rest) in enumerate(few)]
-    _apart(client, make_case("three parties paid"), [(own, listed(few)) for own in NUMBERS[:numbers]], few * numbers)
-    cells = listed(rows)
-    _once(client, make_case("alike"), [(own, cells) for own in NUMBERS[:numbers]], rows)
-    # One row written otherwise, or left out, and nothing shows it.
-    for number, other in enumerate((_change(cells, (7,), 摘要="往来"), cells[:-1])):
-        assert len(cells) + len(other) == 80 - number
-        _apart(client, make_case(f"other {number}"), [(ACCOUNT, cells), (THIRD, other)], rows + rows[:len(other)])
+def test_a_book_whose_balance_never_moves_is_not_shown_by_its_rows(client, make_case, numbers, still):
+    """However many parties the holder pays: a payroll in halves leaves two accounts the same rows, and only balances that
+    move tell them from one book (2026-12-29). Every row counts under each number and is asked about."""
+    rows, listed = _busy(40), lambda rows: _rows(rows, still=True) if still else _change(_rows(rows), range(40), 余额="")
+    few = [(stamp, COUNTERS[at % 6], *rest) for at, (stamp, _, *rest) in enumerate(rows)]
+    for name, book in (("three parties paid", few), ("six", rows)):
+        cid = make_case(name)
+        _apart(client, cid, [(own, listed(book)) for own in NUMBERS[:numbers]], book * numbers)
+        assert undecided_count(cid) == 40
 
 
 @pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y-%m-%d %H:%M"])
