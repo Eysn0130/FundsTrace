@@ -19105,6 +19105,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
+    named_others = Counter()  # by the same table: its rows that name another account beside the one above, which is the holder's then
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -20926,9 +20927,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
             whose = None
             if (disposition == "accepted" and sign_book and result.get("self_account")
-                    and not result.get("counter_account") and owed_tables.another_account(sign_book)
+                    and owed_tables.another_account(sign_book)
                     and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
                 account_table = sheet["path"], *document["header_rows"][-1:]
+                named_others[account_table] += bool(result.get("payer_account") and result.get("payee_account"))
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
                     {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account")
             debt = None
@@ -21322,7 +21324,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
-    for asking in open_accounts.values():
+    for account_table, asking in open_accounts.items():
+        if named_others[account_table] * 2 >= len(asking):
+            continue
         # Once a table, at the first row that asks nothing else; where each row asks, once one of them is answered. A row
         # that names the row asking for its direction is open by that, and names this one when the answer has it read again.
         if found := next(((record, whose) for record, whose in asking if whose and record["disposition"] == "accepted"
