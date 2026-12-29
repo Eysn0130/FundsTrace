@@ -3437,7 +3437,8 @@ def _not_the_own_account(headers, found, region_rows):
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
     if not own or not found.get("trade_time") or not found.get("balance"):
         return False
-    numbers, alone, across = _runs_on(_region_payments(*region_rows[:2], len(headers)), found, own)
+    # The first few thousand payments tell it; a column of one number tells it at once.
+    numbers, alone, across = _runs_on(islice(_region_payments(*region_rows[:2], len(headers)), 5000), found, own)
     steps = [step for found_steps in alone.values() for step in found_steps]
     return len(numbers) > 1 and len(across) >= 3 and sum(across) * 5 >= len(across) * 4 and not (steps and sum(steps) * 5 >= len(steps) * 4)
 
