@@ -124,14 +124,15 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
           segment: Callable[[Mapping[int, str]], object] | None = None,
           when: Callable[[Mapping[int, str]], object] | None = None,
           timed: Callable[[Combination], bool] = lambda combination: False,
-          lone_flag: bool = False, balance_open: bool = True) -> Proof | None:
+          lone_flag: bool = False, balance_open: bool = True, steps_needed: int = 0) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
     original text. ``segment`` names each row's own account and currency key
     where they are decided; the rows of each key form one chain. ``when`` reads
     a row's decided transaction time (None without one); a combination for which
-    ``timed`` holds needs the times to prove its order.
+    ``timed`` holds needs the times to prove its order. ``steps_needed`` stands for ``MIN_STEPS`` where the
+    headings say what every column is and only the order of the rows is asked.
     """
     groups = {}
     for row in rows:
@@ -153,7 +154,7 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
             after |= result[4]
             clocks.add(_clock(members, result[1], when) if when else None)
         else:
-            if (steps >= (FLAG_STEPS if lone_flag else MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
+            if (steps >= (FLAG_STEPS if lone_flag else steps_needed or MIN_STEPS) and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
                     and len(orders) == 1 and False not in clocks and (after or not balance_open)
                     and (not timed(combination) or True in clocks)):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))

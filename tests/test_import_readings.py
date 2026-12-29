@@ -659,3 +659,25 @@ def test_more_readings_than_one_repreview_takes_are_taken_in_turns(client, make_
     members = {f"{n}/明细.csv": _file([[row[0], f"SYN-{n}", *row[2:]] for row in _dated()[0]]) for n in range(3)}
     view = preview(client, make_case("合成分批"), _zip(**members), filename="合成.zip")
     assert view["table_summary"]["accepted"] == 72
+
+
+def _days(*days, written="%m/%d/%Y"):
+    """A closed ledger with these days, month first unless said otherwise."""
+    rows = [[day.strftime(written), *row[1:]] for day, row in zip(days, _rows(len(days), scale=1))]
+    fields = ["trade_time", "self_account", "counter_account", "direction", "amount", "balance", "summary"]
+    return evidence_import.region("t.csv", 1, dict(enumerate(HEAD, 1)),
+                                  [(i, dict(enumerate(row, 1))) for i, row in enumerate(rows, 2)], decided=dict(enumerate(fields, 1)))
+
+
+def test_days_that_follow_closely_and_unevenly_settle_a_short_statement():
+    near = [dt.date(2026, month, day) for month, day in ((3, 9), (3, 11), (3, 12), (4, 1), (4, 2), (4, 5), (4, 6), (4, 9))]
+    assert _order(_days(*near)) == [("day_order", 1, "mdy")]
+    assert _order(_days(*near, written="%d/%m/%Y")) == [("day_order", 1, "dmy")]
+    assert _order(_days(*near[:5], near[4] - dt.timedelta(24), *near[5:])) == []  # a row dated back
+    assert _order(_days(*(day for day in near if day.month == 4), *(dt.date(2026, 4, day) for day in (10, 11, 12)))) == []  # both run on
+
+
+def test_a_payment_on_one_day_of_every_month_is_not_read_as_days_in_a_row():
+    monthly = [dt.date(2025, month, 2) for month in range(1, 9)]
+    for last in (dt.date(2025, 6, 3), dt.date(2025, 5, 4)):
+        assert _order(_days(*monthly, last)) == []
