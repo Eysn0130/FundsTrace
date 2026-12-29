@@ -174,7 +174,8 @@ class _Playback:
         self._describe(selected, drawn)
         self.views, self.journals = OrderedDict(), {}
         self.every = _View(self, self.records)
-        self.agrees = self._same_as(drawn)
+        # What a payment written in unlike amounts still counts depends on the receipts a frame holds: each is read by itself.
+        self.agrees = not funds_projection.any_covered(body.case_id, [row["id"] for row in self.records]) and self._same_as(drawn)
 
     # ---- one reading ----
 

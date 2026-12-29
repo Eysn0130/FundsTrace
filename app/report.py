@@ -148,7 +148,8 @@ def _overview(stats):
     if not (split.get("open") or {}).get("cnt"):
         return counted
     return (f"已确认 {split['confirmed']['cnt']:,} 笔　{_totals(split['confirmed']['amount_totals'])}"
-            f"　另待认定 {split['open']['cnt']:,} 笔　{_totals(split['open']['amount_totals'])}")
+            f"　另待认定 {split['open']['cnt']:,} 笔"
+            + (f"　{_totals(split['open']['amount_totals'])}" if split["open"]["amount_totals"] else ""))
 
 
 def _waiting(finding):

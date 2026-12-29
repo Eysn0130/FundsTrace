@@ -89,12 +89,12 @@ def _read_rankings(cid):
     and per currency what came in and what went out. An account some amount of which is unknown on a side has no
     sum there. The currencies are those of the case's effective transactions, whether or not any is counted."""
     from app import confirmed_totals, funds_projection
-    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account")
+    source = funds_projection.cte(funds_projection.own_account_source(), scope="_own_account", own=True)
     # An account without a transaction has a known count: none.
     counts, amounts = defaultdict(int), {row["currency"]: ({}, {}) for row in db.q_raw(
         "select distinct coalesce(currency,'') currency from effective_flows where case_id=?", [cid])}
     for row in db.q_raw(source + """
-        select _own_account account,coalesce(currency,'') currency,count(*) n,
+        select _own_account account,coalesce(currency,'') currency,count(*) filter (where not fact_joined) n,
                sum(amount) filter (where _own_payee) paid_in,count(*) filter (where _own_payee) in_rows,
                count(amount) filter (where _own_payee) in_known,
                sum(amount) filter (where _own_payer) paid_out,count(*) filter (where _own_payer) out_rows,
