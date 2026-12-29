@@ -68,3 +68,23 @@ def test_every_three_outflow_control_including_absent_rivals():
         assert result["shares"] == expected["shares"] and result["draw"] == expected["draw"]
         assert result["targets"] == list(window.manifest[1:])
         assert joint.bound(window, result)["cents"] == expected["joint"]
+
+
+def test_full_coverage_still_cannot_disclose_a_protected_identity():
+    from .coverage import run
+    observed = run()
+    for name, item in observed.items():
+        left, right = item["intact"], item["changed"]
+        assert left["sample"] == right["sample"]
+        assert (left["complete"] == right["complete"]) == (name == "protected_owner")
+        assert left["candidate"] == "direction" and right["candidate"] is None
+
+
+def test_not_even_individually_achievable_upper_bounds_can_be_added():
+    rows = tuple(replace(row, amount=3, post=balance)
+                 for row, balance in zip(windows.BASE.rows, [6, 3, 0], strict=True))
+    case = replace(windows.BASE, opening=3, rows=rows)
+    result = tracing.trace(case)
+    assert [s[2] for s in result["shares"]] == [3, 3]
+    assert joint.bound(case, result)["cents"] == [3, 3]
+    assert (3, 3) not in oracle.feasible(3, 3, (3, 3))
