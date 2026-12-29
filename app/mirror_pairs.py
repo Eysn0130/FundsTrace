@@ -2456,10 +2456,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         while True:
             timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, {row["id"] for pair in daily for row in pair}, independent)
             paired = {row["id"] for pair in (*timed, *daily) for row in pair}
-            crowded = [pair for pair in daily if not independent(*pair) and any(
+            crowded = [pair for pair in daily if not independent(*pair) and (any(
                 row["id"] not in paired and row["id"] not in reversals and any(
                     row["basis"] != one["basis"] or _within(row, one, dated, PENDING_DAYS) for one in pair)
-                for row in by_key[key(pair[0])]) or not beside[pair[0]["id"]] <= paired | taken]
+                for row in by_key[key(pair[0])]) or not beside[pair[0]["id"]] <= paired | taken)]
             if not crowded:
                 return timed, daily
             for payer, payee in crowded:
