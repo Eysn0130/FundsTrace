@@ -2581,7 +2581,9 @@ def _not_passed_on(case_id, found):
     other side, less than a day away. (Where one book under two numbers names one of them, the other shows nobody there: an
     account is never its own party.) What comes to one account of a holder and goes on to the next in one second leaves two
     receipts alike in all but that (ruling of 2026-12-29). Two rows that both name one party, be it one of the two numbers,
-    are prints of one payment as far as that tells."""
+    are prints of one payment as far as that tells. Nor are the rows of two own numbers that name two currencies one payment."""
+    units = {own: (account_keys.written_number(own) or ("", ()))[1] for own in {row[side] for row in found for side in ("own", "own2")}}
+    found = [row for row in found if not units[row["own"]] or not units[row["own2"]] or units[row["own"]] & units[row["own2"]]]
     found = [row for row in found if row["peer"] == row["peer2"] or not row["peer"] or not row["peer2"]
              or row["peer"] != row["own2"] and row["peer2"] != row["own"]]
     owns = sorted({row[side] for row in found if not row["peer"] or not row["peer2"] for side in ("own", "own2")})
