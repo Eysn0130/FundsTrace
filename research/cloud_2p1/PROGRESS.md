@@ -782,3 +782,11 @@ Verified 9d042389a00a231ebfda42d13494cb52677a6cc3. Added a supplementary reader 
 Ran closed_comparison --public. The initial positive check passed. A changed terminal flag in the first adverse run exposed a missing native_response_sha256 field. Preserved that failure. The new reader now checks required terminal material explicitly before the original verifier. Two full passes matched 9b3a86173b5cab9b48d81d4031b59c7812a2a07e5447b0c826a6b16ed5f375fd. Three public controls, 67 denials, two timeouts, six deliveries and zero accepted reviews. Unit-only reducer tests earn no business credit. No inference repeated.
 
 Reviewed runtime handoff be635eceaa7f22bb86bb309932c94c604f8e46a1. The new mixed reverse order has no eligible result. The separate measurement cannot explain time spent on an older attempt. Keep all cases and proof failures distinct. Next complete the active stages, start the enrolled blind comparison and verify each full campaign independently.
+
+### Tracing closure · 19:39 UTC
+
+Verified 65a142c6f65a6d7f8af8912fc9bec6eef46b1c29. Ran last_reopen and application_census --record --store after the second tracing campaign. All 47 positions passed cold readback, retirement and an independent final open. All 47 graphs and the eight checked tables were empty, with no active grants. The original receipt stays local. The public physical-coordinate receipt fa00104f75b36bb5d26ab8450a21c484e8d6353f2010bd11cfe936ccb8926ead reconstructs the full 94573e2860714e3e49e8a64995707dff209e6e21cd6707105118e44bbcd02adf.
+
+Twenty-one supported completions, up three over 18. Seven destinations and 14 ranges. No unsupported destination, excluded target or supported omission. Of 26 withholds, 18 had external manifest conflicts, with 17 missing members and one repeated observation. The other eight had precision, clock, order, balance or scope conflicts. None implies zero flow.
+
+A separate payment ledger check just found four missing source units counted as CNY in the original withheld set. No paired adoption involves those rows. Publish the independent discrepancy check and test an isolated admission guard. Keep all original results. Next assemble and verify the combined original scores, follow the active application jobs and begin the original blind diagnostics.
