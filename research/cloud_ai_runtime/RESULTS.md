@@ -180,3 +180,40 @@ while peak RSS rose 16.4%. Chat queue maximum and median lookup
 completion both worsened. These are dependent repeats of one workload.
 Keep residency opt-in with serial rollback. No business decision,
 settlement rate or general latency guarantee follows.
+
+## M22 process recovery and refusal checks
+
+[Public recovery record](evidence/ft25_recovery.json) collected at
+`8414f5eef874f2bdb0bf590d952efeb091becc12` with the frozen M22
+executable and isolation sources. [Commands](RUN.md#m22-interruption-and-boundary-series).
+The previous chat relay had the same executable but a different
+launcher digest. It remains separate. Eight checks passed. The
+projection reproduces exactly at SHA-256
+`59cbbb501f5fcf8db1bb3f979e24c150a9d7f2a83f7ec921ade7063335482eca`.
+
+| Private Linux suite | Wall s | CPU s | Tree peak KiB | Observed outcome |
+|---|---:|---:|---:|---|
+| Supervisor exit | 22.881 | 51.174 | 4,695,580 | 2 startup and 4 inference children collected, full restart matched both judge response digests |
+| Missing D3 mount | 3.363 | 4.181 | 1,646,708 | Two startup failures, circuit open on third pair, unrelated embedding matched |
+| Interruption and scheduling | 97.853 | 196.311 | 4,694,512 | All 27 expected outcomes, duplicate submission denied |
+| Pair overrun | 14.519 | 16.143 | 4,609,924 | Both direct HTTP 500 hashes matched prior, supervised refusal without a vote |
+| Lookup budgets | 9.522 | 13.795 | 1,651,676 | Batches 1, 2, 6 matched all rivals, counts and vectors. Both oversize requests refused |
+| Chat overrun and withdrawal | 42.971 | 56.122 | 9,634,224 | Size refusal, then stale after one provisional fragment. No acceptance |
+| Review overrun | 14.727 | 17.411 | 9,467,544 | Token budget refused without a fragment |
+
+No survivor, OOM, or cgroup max event. In the 27-job series there
+were eight normal returns, five stale, three invalid, one insufficient
+memory, two cancellations, two timeouts, two pressure stops, one
+worker failure, one preemption and two import holds. Pressure was
+a reservation only. The two backlogged owners alternated in order
+18, 20, 19, 21. Interactive lookup completed in 2.428 s including
+preemption. Its native queue interval was 84.496 ms. The final index
+job waited 20.008 s through the foreground grace period.
+
+The 20 ms queued timeout has no separate elapsed field. The warm
+50 ms in-flight timeout gave no result. The failure receipt reports
+115 ms, versus 124 ms previously. The original supervisor
+[removes workers before emitting the failure](src/main.rs#L267-L276).
+It checks the deadline at delivery. Detection and reaping time
+cannot be separated from that measurement. No tight notification
+bound, successful service rate or adoption is implied.

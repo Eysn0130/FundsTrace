@@ -25,20 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M78 Retain both Qwen profile series and verify dialogue controls
-Verified parent 8414f5eef874f2bdb0bf590d952efeb091becc12.
-Direct 14/14 cited foreground and 0/14 correct blind, two refused
-two-slot profiles. Keep ub128 drift, uncertain kernel use and null
-speculation counters. See BACKENDS.md. Projection reproduced after
-a display helper delimiter error. Four dialogue checks and fourteen
-Qwen and recovery controls. Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787.
-M22 lifetime and circuit sealed, faults running then four limits
-under _m22 suffix. Preserve prior relay with earlier launcher,
-timeouts, cuts, mixed denials and ambiguous Lite results.
-After closure read recovery_public, then dialogue_m22_a1 b1 b2 a2
-and sessions. Continue original interruption and 2+1 probes, pilot
-and publish fresh commitment before blind scoring. V6 then V7.
-All Rust worker builds frozen. No physical hardware runs.
+### M79 Retain all seven M22 interruption suites
+Verified parent 885ad49b2b1f3ac077b6a8085de5616ec3063e85.
+Frozen M22 binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
+All 27 expected fault outcomes. No survivors. The 50 ms warm timeout
+published a failure at 115 ms. Eight controls, see RESULTS.md.
+Keep earlier timeouts, cuts, wrong judges, mixed denials and Lite
+ambiguity. No changed gate. Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787.
+Only dialogue_m22_a1 active. Then b1 b2 a2 automatically in order.
+Verify all via dialog_report and ft25/dialogue_public after closure.
+Next serial and resident sessions, live CLI and interaction, controlled
+2+1 follow-up. Pilot before fresh freeze and remote commitment before
+blind collection. Run V6 then V7. No GPU or Windows tests.
 
 ## Permanent priority · ordinary Windows laptops
 
