@@ -519,6 +519,8 @@ def removal_history(page, expected, directions, events, fan, align):
 def run(args):
     from app import main
 
+    if args.challenge and args.events < 2:
+        raise ValueError('Page challenge requires two pairs')
     if args.history and args.events < 2:
         raise ValueError('History control requires at least two events')
     if args.all_originals and (args.fan or args.events > 512):
@@ -581,6 +583,11 @@ def run(args):
                     verify_all(page, expected)
                 page.click('#ctxClose')
                 print('complete aggregate edge review', len(expected), flush=True)
+            if args.challenge:
+                page.add_script_tag(path=HERE / 'event_sources.js')
+                checks = page.evaluate("fan=>checkEventSources(fan)", args.fan)
+                print('Original comparisons', checks, flush=True)
+                assert checks['issues'] == [] and len(checks['checked']) == 6
             pages(page, expected, directions, 'events', args.events, args.fan)
             if args.visit_originals:
                 visits = OriginalVisits(page)
@@ -605,6 +612,7 @@ if __name__ == '__main__':
     cli.add_argument('--fan', action='store_true')
     cli.add_argument('--all-tools', action='store_true')
     cli.add_argument('--all-originals', action='store_true')
+    cli.add_argument('--challenge', action='store_true', help='alter paired event replies before publication')
     cli.add_argument(
         '--visit-originals',
         action='store_true',
