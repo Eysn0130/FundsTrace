@@ -1,4 +1,4 @@
-"""Amount headings the administrator's templates and booking ledgers use, read where nothing else of the table speaks of a sum (v27)."""
+"""Amount and direction headings the administrator's templates and booking ledgers use, read where nothing else of the table speaks of a sum (v27)."""
 
 import io
 
@@ -38,3 +38,26 @@ def test_no_other_amount_heading_is_taken(heading):
 
 def test_the_amount_of_the_payment_keeps_its_place():
     assert counts("交易金额", ",记账金额", ",7.00") == (4, "交易金额")
+
+
+def sides(heading, flags, others="", cells=""):
+    raw = f"账号,交易日期,交易金额,{heading},对方账号{others}\n" + "".join(
+        f"6200990000000000001,2024-01-0{n},{n}0.50,{flag},6000990000000000011{cells}\n" for n, flag in enumerate(flags, 1))
+    plan = table_import.parse(io.BytesIO(raw.encode()), suffix=".csv", _structure_reading=True, _amount_sign=True)
+    return [("in" if row["payee_account"] == "6200990000000000001" else "out") for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("heading", ("往来标志", "收款付款标志", "收付款标志"))
+@pytest.mark.parametrize("came, went", (("收款", "付款"), ("来账", "往账"), ("收", "付"), ("贷", "借")))
+def test_a_defined_direction_heading_is_read(heading, came, went):
+    assert sides(heading, [came, went, came]) == ["in", "out", "in"]
+
+
+def test_codes_and_other_words_under_it_wait():
+    assert sides("往来标志", ["1", "2", "1"]) == []
+    assert sides("往来标志", ["同业", "客户", "客户"]) == []
+    assert sides("现转标志", ["收", "付", "收"]) == []
+
+
+def test_the_direction_column_keeps_its_place():
+    assert sides("借贷标志", ["贷", "借", "贷"], ",往来标志", ",往账") == ["in", "out", "in"]

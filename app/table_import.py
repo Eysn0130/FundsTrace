@@ -3435,6 +3435,8 @@ _MAIN_HOLDER = "主户名"
 # The amount of a payment under the headings the administrator's templates and booking ledgers give it, read only where
 # no other column speaks of a sum (v27); 原币交易金额 only beside the currency it is in.
 _DEFINED_AMOUNTS = dict.fromkeys(("打印交易金额", "记账金额", "入账金额"), "amount")
+# The direction under headings the templates define, where no other column is read as the direction (v27).
+_DEFINED_DIRECTIONS = dict.fromkeys(("往来标志", "收款付款标志", "收付款标志"), "direction")
 _DEFINED_ORIGINALS = {"原币交易金额": "amount"}
 _DEFINED_PARTIES = {_norm("通用对方客户账号"): "counter_account", _norm("通用对方客户"): "counter_name"}
 _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_account", "payer_card", "payee_account", "payee_card"),
@@ -3444,7 +3446,7 @@ _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_acc
                "payer_name": ("payer_name", "counter_name"), "payee_name": ("payee_name", "counter_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
-               "currency": ("currency",),
+               "currency": ("currency",), "direction": ("direction", "income_amt", "expense_amt"),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
 _ORIGINAL_CURRENCY_KINDS = frozenset(("原币类型", "原币种类"))
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
@@ -3477,6 +3479,8 @@ def _late_headings(headers, profile, found):
             fields.update(_REAL_PARTIES)
     if table_structure_reading.main_holder() and (found.get("self_account") or found.get("self_card")):
         fields = {**fields, _MAIN_HOLDER: "self_name"}
+    if table_structure_reading.main_holder():
+        fields = {**fields, **_DEFINED_DIRECTIONS}
     currency = table_structure_reading.exported_codes() and (found.get("currency") or any(
         _ENDPOINT_ACCOUNTS.get(_header_parts(header, profile)[0]) == "currency" for header in headers))
     if not currency and table_structure_reading.original_is_yuan_unless_stated() and any(
