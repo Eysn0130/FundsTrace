@@ -6,7 +6,7 @@ remarks, and hands in an answer that rests on named lines. It isn't shown the ju
 them, and what they said is compared with its own afterwards.
 
 Where a balance closes, the arithmetic tells received from paid and a balance from a sum. It never tells money held
-from money owed: a debt closes with every way turned. There the lines say so (`CLOSE` speaks for neither), and the
+from money owed: a debt closes with every way turned. So do units, points and running sums. There the lines say so (`CLOSE` speaks for none), and the
 rows by which the figure rises and falls are lent instead: what raises a debt lowers an account.
 
 Pure and read-only; nothing calls it in the product, and nothing may write from it without a passed sealed test.
@@ -20,9 +20,10 @@ from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 OPEN = "OPEN"
 _OPEN = "原表的证据分不出是哪一项，或表头另有别的意思"
 PROCEDURE = "money-heading"
-VERSION = "table-review-v1|" + table_question.VERSION + "|" + evidence_lines.VERSION
-LIST_CHARS, SHORT_CHARS = 1500, 300
-PAGE, SIDE, CELL_CHARS = 10, 8, 24
+VERSION = "table-review-v2|" + table_question.VERSION + "|" + evidence_lines.VERSION
+LIST_CHARS, SHORT_CHARS = 2400, 400
+PAGE, SIDE, CELL_CHARS, WORDS_CHARS = 20, 8, 24, 120
+BREAKS = 8  # rows a proposed layout names where it does not close
 COMPARED = 3  # rows with a sum of its own that a comparison needs: the chain itself already stands on more
 _LONG = re.compile(r"\d{7,}")
 
@@ -37,15 +38,29 @@ def _figure(rows, row, column):
     return table_shape.money(rows[row].get(column))
 
 
+def _chains(shape, rows):
+    """The postings of each chain (one account, one currency), in the order the closing reading runs, or as written."""
+    kept = {}
+    for row in shape.postings:
+        kept.setdefault(tuple(str(rows[row].get(column) or "") for column in shape.segment), []).append(row)
+    return [run[::-1] if shape.reading and shape.reading.order == "up" else run for run in kept.values()]
+
+
+def _neighbours(shape, rows, column, before=False):
+    """{row: (the column's figure before the row, after it)} for the rows whose neighbour states one."""
+    found = {}
+    for run in _chains(shape, rows):
+        stated = [_figure(rows, row, column) for row in run]
+        pairs = zip(run, stated, stated[1:]) if before else zip(run[1:], stated, stated[1:])
+        found |= {row: (one, after) for row, one, after in pairs if one is not None and after is not None}
+    return found
+
+
 def _movements(shape, rows):
-    """{row: (the balance before it, after it)}, as the closing reading runs, for the rows whose neighbour states one."""
-    reading = shape.reading
-    if not reading or shape.segment:
+    """`_neighbours` of the balance that closes, where it moves; {} without one."""
+    if not shape.reading:
         return {}
-    run = shape.postings if reading.order == "down" else shape.postings[::-1]
-    stated = [_figure(rows, row, reading.balance) for row in run]
-    pairs = zip(run, stated, stated[1:]) if reading.before else zip(run[1:], stated, stated[1:])
-    return {row: (one, after) for row, one, after in pairs if one is not None and after is not None and one != after}
+    return {row: pair for row, pair in _neighbours(shape, rows, shape.reading.balance, shape.reading.before).items() if pair[0] != pair[1]}
 
 
 def _seen(shape, rows, column):
@@ -72,13 +87,15 @@ def lines(shape, rows, column):
     reading, printed = shape.reading, table_question.DEBT.search(heading)
     above = any(table_question.DEBT.search(str(text)) for row, cells in rows.items() if shape.header is None or row <= shape.header
                 for text in cells.values() if text) and not printed
+    other = any(table_question.OTHER_BOOK.search(str(text)) for row, cells in rows.items() if shape.header is None or row <= shape.header
+                for text in cells.values() if text)
     found = {}
     for meaning in table_question.MEANINGS:
         sum_ = meaning in ("IN", "OUT", "SUM")
         if n < COMPARED:
             close = (UNKNOWN, "没有能逐行合上的余额，或可比的行不到3行")
         elif column == reading.balance and not reading.before:
-            close = ((UNKNOWN, f"这一列{n}行都随每笔金额逐行变动；账户里的钱和欠款都会这样，算术分不出") if meaning in ("HELD", "OWED")
+            close = ((UNKNOWN, f"这一列{n}行都随每笔金额逐行变动；账户里的钱、欠款、份额、积分和累计的合计都会这样，算术分不出") if meaning in ("HELD", "OWED", "OTHER")
                      else (AGAINST, "这一列是每笔以后的数，逐行随金额变动"))
         elif most("before") and not most("moves"):
             close = (FOR, f"{len(seen['before'])}行等于这笔以前的余额") if meaning == "BEFORE" else (AGAINST, "这一列等于每笔以前的余额")
@@ -100,6 +117,8 @@ def lines(shape, rows, column):
             sign = ((FOR if meaning == "OWED" else UNKNOWN, "这个表头自己写着欠款、应还或额度的字样") if printed
                     else (UNKNOWN, "这个表头没写，但表上方或别的表头有欠款、应还或额度的字样") if above
                     else (UNKNOWN, "整张表的表头和表上方都没有欠款、应还或额度的字样"))
+            if other:
+                sign = sign[0], sign[1] + "；表头或表上方有应收、应付或积分的字样，可能不是账户里的钱"
             said.append(Line("SIGN", *sign, (column,)))
         found[meaning] = tuple(said)
     return found
@@ -110,14 +129,15 @@ def needs(said):
     return (HEADING, *(line.code for line in said if line.stands == FOR and line.code == "CLOSE"))
 
 
-def _cell(text):
+def _cell(text, limit=CELL_CHARS):
     text = " ".join(str(text).split())
-    return "〔长号码〕" if _LONG.search(text) and table_shape.money(text) is None and not table_shape.dated(text) \
-        else shown_text.as_data(text, options=(*options(), *options().values()), limit=CELL_CHARS).text
+    if table_shape.money(text) is None and not table_shape.dated(text):
+        text = _LONG.sub("〔长号码〕", text)
+    return shown_text.as_data(text, options=(*options(), *options().values()), limit=limit).text
 
 
-def _row(shape, rows, row, columns):
-    return f"第{row}行：" + "，".join(f"{column}列{_cell(rows[row][column])}" for column in columns if rows[row].get(column) not in (None, ""))
+def _row(shape, rows, row, columns, limit=CELL_CHARS):
+    return f"第{row}行：" + "，".join(f"{column}列{_cell(rows[row][column], limit)}" for column in columns if rows[row].get(column) not in (None, ""))
 
 
 def _finding(said, limit, columns, **numbers):
@@ -125,58 +145,113 @@ def _finding(said, limit, columns, **numbers):
     return Finding(text, numbers, tuple(("table", row, column) for row, column in columns), cut)
 
 
+def _picked(text):
+    """The rows a request like "12-20" or "5,9,12" names, in its order."""
+    found = []
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        found += range(int(first), min(int(last or first), int(first) + PAGE) + 1)
+    return list(dict.fromkeys(found))
+
+
+def _closes(shape, rows, received, paid, amount, balance, before, owed):
+    """[(row, whether the figures the layout names account for the balance's movement)] of every row it can compare."""
+    sign = -1 if owed else 1
+    figure = lambda row, column: (_figure(rows, row, column) if column else None) or 0
+    signed = bool(amount) and any(figure(row, amount) < 0 for row in shape.postings)
+    told = []
+    for row, (one, after) in _neighbours(shape, rows, balance, before).items():
+        moved = after - one
+        if amount:
+            told.append((row, moved == sign * figure(row, amount) if signed else abs(moved) == abs(figure(row, amount))))
+        else:
+            told.append((row, moved == sign * (abs(figure(row, received)) - abs(figure(row, paid)))))
+    return told
+
+
 def tools(shape, rows, column):
-    """({name: Tool}, {name: schema}) over this one sheet: its rows page by page, one column's figures beside the
-    balance, and the rows by which the balance rises and falls with their remarks. The answer's column and the other
-    party's long numbers are never the model's to choose or to see."""
+    """({name: Tool}, {name: schema}) over this one table: its heading and what stands above and below it, chosen rows,
+    what a column's cells are, a layout the model proposes, and the rows by which a column rises and falls. No tool
+    says which layout is right. The other party's long numbers are never shown."""
     figures = table_question.figures(shape, rows)
     columns = sorted({one for row in shape.postings for one in rows[row]})
     # A clock, a serial and an account say nothing about what a posting is for.
     words = [one for one in columns if one not in figures and one not in shape.dates
              and any(re.search(r"[^\W\d_]{2}", str(rows[row].get(one, ""))) for row in shape.postings)]
-    pages = max(1, -(-len(shape.postings) // PAGE))
+    span = f"流水在第{shape.postings[0]}到{shape.postings[-1]}行，共{len(shape.postings)}行"
+    written = lambda row: [one for one, text in sorted(rows[row].items()) if str(text or "").strip()]
 
-    def page(_binding, target):
-        shown = shape.postings[(target["page"] - 1) * PAGE:target["page"] * PAGE]
-        return _finding(f"流水第{target['page']}页，共{pages}页{len(shape.postings)}行。\n" + "\n".join(_row(shape, rows, row, columns) for row in shown),
-                        LIST_CHARS, [(row, column) for row in shown], rows=len(shown))
+    def headings(_binding, _target):
+        above = [row for row in sorted(rows) if row < shape.header and written(row)]
+        said = [f"表头在第{shape.header}行。{span}。", "表头：" + "，".join(f"{one}列{_cell(name, WORDS_CHARS)}" for one, name in sorted(shape.headings.items())),
+                "表头以上：" + ("" if above else "没有文字"), *(_row(shape, rows, row, written(row), WORDS_CHARS) for row in above)]
+        return _finding("\n".join(said), LIST_CHARS, [(row, one) for row in (*above, shape.header) for one in written(row)], above=len(above))
 
-    def profile(_binding, target):
+    def notes(_binding, _target):
+        beside = [row for row in sorted(rows) if row > shape.header and row not in shape.postings and written(row)]
+        said = [f"{span}。不是流水的行共{len(beside)}行：" if beside else f"{span}。表头以下没有别的文字行。",
+                *(_row(shape, rows, row, written(row), WORDS_CHARS) for row in beside)]
+        return _finding("\n".join(said), LIST_CHARS, [(row, one) for row in beside for one in written(row)], notes=len(beside))
+
+    def picked(_binding, target):
+        asked = _picked(target["rows"])[:PAGE]
+        shown = [row for row in asked if row in rows and written(row)]
+        missing = [row for row in asked if row not in shown]
+        return _finding(f"{span}。\n" + "\n".join(_row(shape, rows, row, written(row)) for row in shown)
+                        + (f"\n没有文字或不在表内的行：{len(missing)}行。" if missing else ""), LIST_CHARS, [(row, column) for row in shown if row in shape.postings], rows=len(shown))
+
+    def facts(_binding, target):
         one = target["column"]
-        seen = _seen(shape, rows, one)
-        written = [row for row in shape.postings if _figure(rows, row, one) is not None]
-        return _finding(f"第{one}列{_cell(shape.headings.get(one, '（无表头）'))}：{len(shape.postings)}行里{len(written)}行有数，"
-                        f"负数{sum(_figure(rows, row, one) < 0 for row in written)}行。能同余额比的{len(seen['rows'])}行里，等于余额变动{len(seen['moves'])}行，"
-                        f"等于变动前{len(seen['before'])}行，等于变动后{len(seen['after'])}行；这些行上余额增加{len(seen['rises'])}行、减少{len(seen['falls'])}行。",
-                        SHORT_CHARS, [(row, one) for row in written[:ROWS]], written=len(written), compared=len(seen["rows"]),
-                        moves=len(seen["moves"]), rises=len(seen["rises"]), falls=len(seen["falls"]))
+        filled = [row for row in shape.postings if str(rows[row].get(one) or "").strip()]
+        texts = [str(rows[row][one]).strip() for row in filled]
+        numbers = [table_shape.money(text) for text in texts]
+        dates, sums = sum(map(table_shape.dated, texts)), [n for n, text in zip(numbers, texts) if n is not None and not table_shape.dated(text)]
+        counts = dict(filled=len(filled), different=len(set(texts)), dates=dates, figures=len(sums), below=sum(n < 0 for n in sums), zero=sum(n == 0 for n in sums))
+        return _finding(f"第{one}列{_cell(shape.headings.get(one, '（无表头）'), WORDS_CHARS)}：{len(shape.postings)}行流水里{len(filled)}行有值，{counts['different']}种不同的值。"
+                        f"日期{dates}行，数字{len(sums)}行（负数{counts['below']}行，零{counts['zero']}行，带小数{sum('.' in text for text in texts if table_shape.money(text) is not None)}行），"
+                        f"其他文字{len(filled) - dates - len(sums)}行。", SHORT_CHARS, [(row, one) for row in filled[:ROWS]], **counts)
 
-    def ways(_binding, _target):
-        moved = _movements(shape, rows)
-        if not moved:
-            return _finding("没有能逐行合上的余额，分不出哪些行让它增加。请用 table_rows 读原行。", SHORT_CHARS, [], rises=0, falls=0)
-        sides = {way: [row for row, (one, after) in moved.items() if (after > one) is way] for way in (True, False)}
+    def layout(_binding, target):
+        received, paid, amount, balance = (target[name] for name in ("received", "paid", "amount", "balance"))
+        named = [one for one in (received, paid, amount, balance) if one]
+        if len(set(named)) != len(named) or bool(amount) == bool(received or paid):
+            return _finding("这样的读法不成立：同一列只能用一次；金额列与收、付两列二选一，不用的填0。", SHORT_CHARS, [], steps=0, closed=0)
+        told = _closes(shape, rows, received, paid, amount, balance, target["when"] == "before", target["kind"] == "owed")
+        broken = [row for row, fits in told if not fits]
+        return _finding(f"按这样的读法，能比的{len(told)}步里合上{len(told) - len(broken)}步。"
+                        + (f"没合上的行：{'、'.join(map(str, broken[:BREAKS]))}{'等' if len(broken) > BREAKS else ''}。" if broken else "")
+                        + "合上不说明收付的方向，也不说明是谁的钱。", SHORT_CHARS, [(row, balance) for row, _ in told[:ROWS]], steps=len(told), closed=len(told) - len(broken))
+
+    def ways(_binding, target):
+        one = target["column"]
+        sides = {way: [row for row, (first, after) in _neighbours(shape, rows, one).items() if first != after and (after > first) is way] for way in (True, False)}
         said = []
         for way, name in ((True, "增加"), (False, "减少")):
             kept, known = [], set()
             for row in sides[way]:  # one row for each different wording first
-                wording = tuple(str(rows[row].get(one, "")) for one in words if not _LONG.search(str(rows[row].get(one, ""))))
+                wording = tuple(str(rows[row].get(word, "")) for word in words if not _LONG.search(str(rows[row].get(word, ""))))
                 if wording not in known:
                     known.add(wording)
                     kept.append(row)
             kept = kept[:SIDE]
-            said.append(f"让第{shape.reading.balance}列的数{name}的行（{len(sides[way])}行，列出{len(kept)}行）：\n"
-                        + "\n".join(_row(shape, rows, row, [*words, *(one for one in figures if one != shape.reading.balance)]) for row in kept))
-        return _finding("\n".join(said), LIST_CHARS, [(row, shape.reading.balance) for row in moved][:ROWS], rises=len(sides[True]), falls=len(sides[False]))
+            said.append(f"第{one}列的数比上一笔{name}的行（{len(sides[way])}行，列出{len(kept)}行）：\n"
+                        + "\n".join(_row(shape, rows, row, [*words, *(n for n in figures if n != one)]) for row in kept))
+        return _finding("\n".join(said), LIST_CHARS, [(row, one) for way in sides.values() for row in way][:ROWS], rises=len(sides[True]), falls=len(sides[False]))
 
-    none = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
-    schemas = {"table_rows": {**none, "properties": {"page": {"type": "integer", "minimum": 1, "maximum": pages}}, "required": ["page"]},
-               "money_column": {**none, "properties": {"column": {"type": "integer", "enum": figures}}, "required": ["column"]},
-               "balance_ways": none}
-    lent = {"table_rows": Tool(LIST_CHARS, page, "按页读这张表的流水原行，每页10行，各格前写列号。", schemas["table_rows"]),
-            "money_column": Tool(SHORT_CHARS, profile, "数一列金额同余额变动、变动前后余额相等的行数。", schemas["money_column"]),
-            "balance_ways": Tool(LIST_CHARS, ways, "分开列出让余额那一列增加的行和减少的行，连同摘要等文字，用来分辨它是账户里的钱还是欠款。", schemas["balance_ways"])}
-    return lent, schemas
+    closed = lambda **properties: {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+    whole = lambda among: {"type": "integer", "enum": among}
+    lent = {
+        "table_headings": (LIST_CHARS, headings, "读整行表头，和表头以上的全部文字。", closed()),
+        "table_notes": (LIST_CHARS, notes, "读表头以下不是流水的行：表后说明、合计、图例。", closed()),
+        "table_rows": (LIST_CHARS, picked, f"读指定的行，带全部格。rows 写行号，如 5,9,12 或 12-20，一次最多{PAGE}行。",
+                       closed(rows={"type": "string", "pattern": r"^[1-9][0-9]{0,6}(-[1-9][0-9]{0,6})?(,[1-9][0-9]{0,6}(-[1-9][0-9]{0,6})?)*$", "maxLength": 16})),
+        "column_facts": (SHORT_CHARS, facts, "数一列有值的行、不同的值、日期、数字、负数和文字各多少。", closed(column=whole(columns))),
+        "check_layout": (SHORT_CHARS, layout, "验算你提出的读法：收、付、金额、余额各是哪一列（不用的填0），余额是每笔以后还是以前的数，按账户里的钱还是欠款算。"
+                         "只回答合上几步、哪些行没合上。", closed(received=whole([0, *figures]), paid=whole([0, *figures]), amount=whole([0, *figures]), balance=whole(figures),
+                                                 when={"type": "string", "enum": ["after", "before"]}, kind={"type": "string", "enum": ["held", "owed"]})),
+        "balance_ways": (LIST_CHARS, ways, "对一列数，分开列出比上一笔增加的行和减少的行，连同摘要等文字，用来看是什么事让它增加。", closed(column=whole(figures))),
+    }
+    return {name: Tool(limit, run, text, schema) for name, (limit, run, text, schema) in lent.items()}, {name: one[3] for name, one in lent.items()}
 
 
 def packet(shape, rows, column, order="forward"):

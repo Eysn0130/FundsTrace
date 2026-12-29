@@ -2355,8 +2355,10 @@ class ColumnUseDecision(ContractModel):
     # remembered_confirmation: the column the user confirmed under the same
     # whole heading row on this machine, offered again without a model;
     # rule_balance_chain: the import's balance-chain rule, with no model;
-    # rule_column_proof: the whole-column check on a path it may take by itself, with no model.
-    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain", "rule_column_proof"]
+    # rule_column_proof: the whole-column check on a path it may take by itself, with no model;
+    # table_layout: read from the cells of a table under unfamiliar headings, always the user's to confirm.
+    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain", "rule_column_proof",
+                   "table_layout"]
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]

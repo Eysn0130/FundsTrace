@@ -786,3 +786,28 @@ def test_the_review_recovers_what_the_judges_lost_only_where_the_books_name_the_
     assert counts.get("review_recovered", 0) == (holder is None)
     if not offered:
         assert reason == ("review_disagree" if look == "THIRD" else "first_abstained")
+
+
+def _leg(client, case, party, *, holder="", payer=("", ""), number=lambda number: number, late=40):
+    """A second book whose rows bear the order numbers of the payments, 40 seconds later."""
+    rows = "".join(f"{at[:-2]}{int(at[-2:]) + late:02d},{account(to)},{holder},{payer[0]},{payer[1]},进,{amount},CNY,{number(serial)},转账\n"
+                   for at, to, amount, serial in MADE if to == party)
+    complete(client, case, preview(client, case, (HEAD.format("对方账号", "") + rows).encode(), filename=f"leg{party}.csv"), ready=True)
+
+
+@pytest.mark.parametrize("story,holder,payer,asks", [
+    ("an agent pays on, nothing named", "", ("", ""), False),
+    ("the paid person sends a refund on, the payer named", "", ("6222000000000777", "合成中间人"), False),
+    ("the payer's name alone, somebody else's", "", ("", "合成中间人"), False),
+    ("the true column, the own account named", "", (OWN, ""), True),
+    ("the true column, the own holder named", "", ("", "合成甲"), True),
+    ("the true column, the party is the book's holder", "合成{}", ("", ""), True),
+])
+def test_an_order_number_over_two_legs_proves_nothing_until_the_second_book_names_the_payment(client, make_case, models, story, holder, payer, asks):
+    """The examiner's stories of 2026-12-29: one order number, one sum, the same minute, and another payment."""
+    case = make_case()
+    for party in (0, 1, 2):
+        _leg(client, case, party, holder=holder.format(party), payer=payer)
+    view = preview(client, case, table(MADE), filename="own.csv")
+    questions, _ = import_queue.plan(case, view["import_id"], view)
+    assert bool([1 for _, _, _, scope, _ in questions if scope.get("second_book")]) is asks, story

@@ -40,6 +40,8 @@ _NEAR_DAYS = 5
 _WITNESS_ROWS = 3
 HEADER_VERSION = "header-row-aliases-v1"
 OPEN_HEADER_VERSION = "header-row-open-v1"
+# Found by the table's cells (table_layout.header): the rows stay held, and no balance chain takes its columns unaided.
+SHAPE_HEADER_VERSION = "header-row-shape-v1"
 # A heading row stands near the top; a later one belongs to a further table and stays open.
 HEADER_SCAN = 60
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
@@ -597,7 +599,7 @@ def open_header(rows, profile):
     return number
 
 
-def staged(scope, headings, reading, column, value, parser, *, opened=False):
+def staged(scope, headings, reading, column, value, parser, *, version=None):
     """What is kept of one settled reading: positions, the word and digests, no cell value."""
     from . import import_queue
 
@@ -606,5 +608,5 @@ def staged(scope, headings, reading, column, value, parser, *, opened=False):
                                                   "region_last_row", "preview_revision")},
             "header_sha256": import_queue._header_digest(headings),
             "proof": {"kind": KIND, "parser": parser, **(
-                {"version": OPEN_HEADER_VERSION if opened else HEADER_VERSION} if reading == HEADER else
+                {"version": version or HEADER_VERSION} if reading == HEADER else
                 {"version": DAY_VERSION if reading == DAY else VERSION, "policy": import_balance_proof.POLICY})}}

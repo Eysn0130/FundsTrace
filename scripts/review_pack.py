@@ -133,6 +133,10 @@ def column(client, app, question, folder, judges, played, traces):
             "decisions": [{key: item.get(key) for key in ("field", "column", "admission", "basis", "review", "first")} for item in staged]}
 
 
+def _fits(truth):
+    return (truth,) if isinstance(truth, str) else tuple(truth)
+
+
 def summary(answers):
     """Counts over the full denominator, for the table part per way the judges may have answered."""
     lines = []
@@ -145,13 +149,13 @@ def summary(answers):
         said = {entry["answer"] if not entry.get("refused") else "REFUSED" for entry in orders.values()}
         truth = next(iter(orders.values()))["truth"]
         one = said.pop() if len(orders) == 2 and len(said) == 1 else "ORDER" if len(orders) == 2 else "UNFINISHED"
-        grade = ("right" if one == truth else "wrong" if one not in ("OPEN", "ORDER", "REFUSED", "UNFINISHED", None) else "unresolved")
+        grade = ("right" if one in _fits(truth) else "wrong" if one not in ("OPEN", "ORDER", "REFUSED", "UNFINISHED", None) else "unresolved")
         grades[grade] += 1
         each = ", ".join(f"{run} {entry['answer']}" + (f" (refused: {entry['refused']})" if entry.get("refused") else "") +
                          ("" if entry["answer"] else f" ({entry.get('stage') or entry.get('reason')})") for run, entry in sorted(orders.items()))
         lines.append(f"{name} {heading}: truth {truth}, review {one}: {grade} [{each}]")
     if looks:
-        held = sum(bool(entry.get("refused")) and entry["answer"] == entry["truth"] for orders in looks.values() for entry in orders.values())
+        held = sum(bool(entry.get("refused")) and entry["answer"] in _fits(entry["truth"]) for orders in looks.values() for entry in orders.values())
         lines.append(f"right answers the program refused: {held}")
         lines.append(f"table: {len(looks)} questions, {dict(grades)}. The review is not shown the judges: right means that split judges are settled "
                      "and judges wrong together are contradicted; wrong means that right judges are contradicted.")

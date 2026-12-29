@@ -1,18 +1,24 @@
 """What the judges say of a money heading counts only beside a balance that closes, and turns nothing by itself."""
 from decimal import Decimal
+from itertools import product
 
 import pytest
 
 from app.services.decisions import table_question as question, table_shape
 from tests.test_table_shape import AFTER, BEFORE, IN, OUT, SIGNED, SUM, SUMS, rows
 
-NAMES = {"付方": OUT, "收方": IN, "现存": AFTER}
+NAMES = {"付方": OUT, "收方": IN, "余额": AFTER}
 SAID = {2: "OUT", 3: "IN", 4: "HELD"}
 MOVED = [way * Decimal(text) for text, way in SUMS]
 
 
-def checked(sheet, said, **more):
-    return question.check(table_shape.read(sheet), sheet, said, **more)
+def checked(sheet, said, *, reviewed=...):
+    """With the review of one mind with the judges, unless said otherwise."""
+    return question.check(table_shape.read(sheet), sheet, said, reviewed=said if reviewed is ... else reviewed)
+
+
+def titled(columns, *args, title="合成银行 账号：甲", **more):
+    return {1: {1: title}, **rows(columns, *args, head=2, **more)}
 
 
 def test_words_and_balance_agree():
@@ -42,7 +48,7 @@ def debt(name):
 def test_a_debt_needs_both_judges_the_review_and_a_printed_sign():
     # To the holder a purchase is money out and lowers what they own, while the debt printed here rises.
     said = {2: "OUT", 3: "IN", 4: "OWED"}
-    assert checked(debt("欠款余额"), said).state == "suggest"
+    assert checked(debt("欠款余额"), said, reviewed=None).state == "suggest"
     assert checked(debt("欠款余额"), said, reviewed={**said, 4: "HELD"}).state == "suggest"
     assert checked(debt("现数"), said, reviewed=said).state == "suggest"
     found = checked(debt("欠款余额"), said, reviewed=said)
@@ -57,28 +63,29 @@ def test_a_debt_taken_for_money_held_by_everybody_is_refused_by_its_printed_sign
 def test_debit_and_credit_are_not_asked_and_tell_no_way():
     """A company's own cash book writes money in under 借方, a bank money out: the balance tells which it is."""
     for names in (("借方", "贷方"), ("贷方金额", "借方金额")):
-        sheet = rows({names[0]: OUT, names[1]: IN, "现存": AFTER})
+        sheet = titled({names[0]: OUT, names[1]: IN, "余额": AFTER})
         assert [ask.column for ask in question.asks(table_shape.read(sheet), sheet)] == [4]
         assert list(checked(sheet, {4: "HELD"}).moved.values()) == MOVED
+        assert checked({**sheet, 1: {1: "往来明细账"}}, {4: "HELD"}).reason == "whose_balance_untold"
 
 
 def test_a_running_total_said_to_be_the_balance_moves_nothing():
     totals = [str(sum(Decimal(text) for text, _ in SUMS[:place + 1])) for place in range(len(SUMS))]
-    sheet = rows({"数额": SUM, "累数": lambda *row: totals[row[4]]})
+    sheet = titled({"数额": SUM, "余额": lambda *row: totals[row[4]]})
     assert checked(sheet, {2: "SUM", 3: "HELD"}).reason == "one_way_only"
 
 
 def test_the_printed_opening_balance_tells_the_first_row():
-    sheet = rows({"数额": SUM, "现存": AFTER}, head=2)
+    sheet = titled({"数额": SUM, "余额": AFTER})
     assert checked(sheet, {2: "SUM", 3: "HELD"}).moved[3] is None
     for opening, first in (("10000.00", MOVED[0]), ("9000.00", None)):
-        sheet[1] = {1: "期初", 2: opening}
+        sheet[1] = {1: "合成银行 期初", 2: opening}
         assert checked(sheet, {2: "SUM", 3: "HELD"}).moved[3] == first
 
 
 def test_a_table_of_one_way_may_name_its_sum_by_it():
     sums = [(text, -1) for text, _ in SUMS]
-    sheet = rows({"付方": SUM, "现存": AFTER}, sums)
+    sheet = titled({"付方": SUM, "余额": AFTER}, sums)
     assert list(checked(sheet, {2: "OUT", 3: "HELD"}).moved.values()) == [-Decimal(text) for text, _ in SUMS]
     assert checked(sheet, {2: "IN", 3: "HELD"}).state == "open" and checked(sheet, {2: "SUM", 3: "HELD"}).state == "suggest"
 
@@ -108,3 +115,65 @@ def test_flags_counts_and_clocks_are_no_sums():
     assert question.figures(table_shape.read(sheet), sheet) == [2, 3, 4]
     fen = rows({"数额": lambda text, way, *_: str(int(Decimal(text) * 100 * way)), "现存": AFTER})
     assert question.figures(table_shape.read(fen), fen) == [2, 3]
+
+
+MONEY = [("40.15", -1), ("310.00", 1), ("75.60", -1), ("22.05", -1), ("900.40", 1), ("61.00", -1), ("5.55", 1), ("133.33", -1)]
+
+
+def beside(sums, start="700.00"):
+    """The makers of a second chain in the same rows: its sum, its two ways and its stock."""
+    stock, stocks = Decimal(start), []
+    for text, way in sums:
+        stock += way * Decimal(text)
+        stocks.append(str(stock))
+    return (lambda *row: sums[row[4]][0], lambda *row: sums[row[4]][0] if sums[row[4]][1] > 0 else None,
+            lambda *row: sums[row[4]][0] if sums[row[4]][1] < 0 else None, lambda *row: stocks[row[4]])
+
+
+OTHER, OTHER_IN, OTHER_OUT, STOCK = beside(MONEY)
+TOTAL = lambda text, way, before, after, place: str(Decimal(text) + Decimal(MONEY[place][0]))
+DEBT = lambda text, way, before, after, place: str(Decimal("50000.00") - after)
+# What a careful reader says of each heading, and what moved on the account: MOVED, or nothing that is an account's.
+KINDS = {
+    "fund units": ("理财账户 账号：甲", {"确认份额": OTHER, "份额余额": STOCK, "确认金额": SUM}, ["OTHER", "OTHER", "SUM"], None),
+    "loan, remaining principal": ("贷款账户 账号：甲", {"本金": OTHER, "利息": SUM, "合计金额": TOTAL, "剩余本金": STOCK}, ["OTHER", "OTHER", "SUM", "OWED"], None),
+    "loan, balance of the loan": ("贷款 账号：甲", {"本金": OTHER, "利息": SUM, "合计金额": TOTAL, "贷款余额": STOCK}, ["OTHER", "OTHER", "SUM", "OWED"], None),
+    "frozen sums": ("合成银行 账号：甲", {"交易金额": SUM, "冻结金额": OTHER, "冻结总额": STOCK}, ["SUM", "OTHER", "OTHER"], None),
+    "points": ("合成银行 账号：甲", {"交易金额": SUM, "积分": OTHER, "积分余额": STOCK}, ["SUM", "OTHER", "OTHER"], None),
+    "shares": ("资金账号：甲", {"成交数量": OTHER, "股份余额": STOCK, "发生金额": SUM}, ["OTHER", "OTHER", "SUM"], None),
+    "card, New Balance": ("Card 甲", {"Amount": SUM, "New Balance": DEBT}, ["SUM", "OWED"], MOVED),
+    "card, 本期余额": ("合成银行 卡号：甲", {"金额": SUM, "本期余额": DEBT}, ["SUM", "OWED"], MOVED),
+    "card, signed sums": ("合成银行 卡号：甲", {"金额": lambda text, way, *_: text if way < 0 else f"-{text}", "期末余额": DEBT}, ["SUM", "OWED"], MOVED),
+    "card, debit and credit": ("合成银行 卡号：甲", {"Debit": OUT, "Credit": IN, "Statement Balance": DEBT}, [None, None, "OWED"], MOVED),
+    "card, paid and received": ("合成银行 卡号：甲", {"支出": OUT, "收入": IN, "本期余额": DEBT}, ["OUT", "IN", "OWED"], MOVED),
+    "credit card, 余额": ("合成银行 信用卡 卡号：甲", {"支出": OUT, "收入": IN, "余额": DEBT}, ["OUT", "IN", "OWED"], MOVED),
+    "receivables, debit and credit": ("客户往来明细", {"借方": IN, "贷方": OUT, "余额": AFTER}, [None, None, "OWED"], None),
+    "receivables, named": ("合成公司", {"应收增加": IN, "收回": OUT, "余额": AFTER}, ["OTHER", "IN", "OWED"], None),
+    "net paid so far": ("合成银行 账号：甲", {"金额": SUM, "净支出累计": DEBT}, ["SUM", "OTHER"], MOVED),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_no_two_wrong_answers_turn_or_invent_a_payment(kind):
+    """Another chain than the account's money closes in each. The judges and the review err alike, in every way."""
+    title, columns, right, moved = KINDS[kind]
+    sheet, asked = titled(columns, title=title), {at: said for at, said in enumerate(right, 2) if said}
+    shape, true = table_shape.read(sheet), dict(zip(range(3, 11), moved or ()))
+    assert shape.reading
+    for answers in product([*question.MEANINGS, None], repeat=len(asked)):
+        said = dict(zip(asked, answers))
+        if sum(said[at] != asked[at] for at in asked) > 2:
+            continue
+        found = question.check(shape, sheet, said, reviewed=said)
+        assert all(sum_ is None or sum_ == true.get(row) for row, sum_ in found.moved.items()), said
+
+
+def test_a_balance_under_an_unknown_heading_counts_where_the_rows_state_their_way():
+    text = {1: "工资转入", -1: "转出"}
+    for words, state in ((lambda _, way, *__: text[way], "supported"), (lambda _, way, *__: text[-way], "suggest"), (lambda *_: "工资", "suggest")):
+        sheet = titled({"付方": OUT, "收方": IN, "Book": AFTER, "说明": words})
+        assert checked(sheet, SAID).state == state
+
+
+def test_a_statement_is_no_bill():
+    assert not table_shape.read(titled(NAMES, title="合成银行 对账单")).owed and table_shape.read(titled(NAMES, title="合成 账单")).owed

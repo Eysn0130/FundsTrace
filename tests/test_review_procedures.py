@@ -18,7 +18,7 @@ DOMAINS = {
         "rivals": set(),
         "answers": {"HEADING"},
     },
-    "money-heading": {"tools": {"table_rows", "money_column", "balance_ways"}, "rivals": set(), "answers": {"HEADING", "CLOSE"}},
+    "money-heading": {"tools": {"table_headings", "table_notes", "table_rows", "column_facts", "check_layout", "balance_ways"}, "rivals": set(), "answers": {"HEADING", "CLOSE"}},
     "number-link": {
         "tools": {evidence_number.TOOL, case_database_review.QUERY_TOOL},
         "rivals": set(),

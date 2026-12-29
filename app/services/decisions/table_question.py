@@ -34,6 +34,16 @@ HEADING_CHARS, LINES_CHARS = 60, 200
 LEDGER = re.compile(r"借方|贷方|貸方|借记|贷记|(?<![a-z])(?:debits?|credits?|dr|cr)(?![a-z])", re.I)
 # A printed sign that the balance is a debt, in a heading or a line above the table. "信用卡" alone is a kind of card.
 DEBT = re.compile(r"欠款|欠付|透支|应还|應還|已用额度|信用额度|信用額度|贷款余额|amount owed|outstanding|credit limit", re.I)
+# A balance whose heading says no more than money on an account. Any other (本期余额, New Balance, 净支出累计) may be a
+# card's debt or a count of something else, which closes as well with every way turned.
+HELD = re.compile(r"(?:账面|帐面|账户|帐户|戶口|本次|资金|当前|交易后|交易後|期后|后)?(?:余额|餘額|结余|結餘|结存|結存|资金额)|(?:running|account|ledger|book)?balance", re.I)
+# Whose book it is: a bank, an account or a kind of account named above the table, or a column of own accounts.
+OWN_BOOK = re.compile(r"账号|帐号|賬號|戶口號碼|卡号|卡號|开户|開戶|银行|銀行|信用社|(?:活期|储蓄|結算|结算|资金|存款|监管|专用)(?:账户|帐户|戶口)|bank|account n|a/c", re.I)
+OWN_COLUMN = re.compile(r"(?:本方|我方|本人|查询|所属|签约)\S*(?:账|帐|卡)")
+OTHER_BOOK = re.compile(r"应收|應收|应付|應付|预收|预付|积分|積分|receivable|payable|points", re.I)
+# Words of a row that state its way by themselves. 工资, 退款, 消费 and the like do not.
+SAYS_IN, SAYS_OUT = re.compile(r"收入|转入|轉入|汇入|匯入|存款|transfer in\b", re.I), re.compile(r"支出|转出|轉出|汇出|匯出|取款|取现|取現|withdrawal|transfer out\b", re.I)
+_UNIT = re.compile(r"[（(][^（）()]*[）)]|\s")
 _OPENING = re.compile(r"期初|承上|上期|上页|上頁|承前|opening|brought forward|b/f", re.I)
 
 
@@ -138,10 +148,49 @@ def _first(shape, rows, moved):
     return ({**moved, **told}, True) if after - opening == sum(told.values()) else (moved, False)
 
 
+def _above(shape, rows):
+    return " ".join(str(text) for row, cells in rows.items() if row < shape.header for text in cells.values() if text)
+
+
+def _plain(shape, rows):
+    """Whether the balance is by its heading money on an account, and nothing beside it says another book or a debt."""
+    name = _UNIT.sub("", shape.headings.get(shape.reading.balance, "").split("·")[-1])
+    return bool(HELD.fullmatch(name)) and not shape.owed and not OTHER_BOOK.search(
+        f"{_above(shape, rows)} {' '.join(shape.headings.values())}")
+
+
+def _own_book(shape, rows):
+    return bool(OWN_BOOK.search(_above(shape, rows)) or any(map(OWN_COLUMN.search, shape.headings.values())))
+
+
+def _rows_say(shape, rows, moved):
+    """Whether the rows' own words bear out the ways: at least one states its way, and none states the other."""
+    read = {*shape.dates, *figures(shape, rows)}
+    told = set()
+    for row, sum_ in moved.items():
+        text = " ".join(str(cell) for column, cell in rows[row].items() if cell and column not in read)
+        came, went = bool(SAYS_IN.search(text)), bool(SAYS_OUT.search(text))
+        if sum_ and came != went:
+            told.add(came == (sum_ > 0))
+    return told == {True}
+
+
+def money_held(shape, rows, moved):
+    """Whether the ways the balance gave stand: it is plainly money on an account of one's own, or the rows say them.
+
+    Two named columns name their ways; a debit, a credit or one sum does not, and needs a book that is one's own."""
+    reading = shape.reading
+    named = reading.kind == "split" and not any(LEDGER.search(shape.headings.get(column, ""))
+                                               for column in (reading.received, reading.paid))
+    return _plain(shape, rows) and (named or _own_book(shape, rows)) or _rows_say(shape, rows, moved)
+
+
 def check(shape, rows, said, *, reviewed=None):
     """``said``: {column: the one meaning both judges give in both orders, or None}; ``reviewed``: the same of the review.
 
-    A debt turns every way and shows in no figure: it needs the review as well, and a printed sign."""
+    A debt turns every way and shows in no figure, and so do another party's ledger, a card's balance under a neutral
+    heading and a running net. So the review always says as well what the balance is; a debt needs a printed sign, and
+    anything but plain money on an account needs rows that state their way in words."""
     if not shape or not shape.reading:
         return Checked("suggest", "no_balance_closes", {})
     if shape.header is None:
@@ -152,13 +201,20 @@ def check(shape, rows, said, *, reviewed=None):
     if not shape.day_orders:
         return Checked("open", "dates_out_of_line", {})
     reading, expected = shape.reading, _expected(shape)
-    ledger = {column for column in expected if LEDGER.search(shape.headings.get(column, ""))}
+    ledger = {column for column in expected if column != reading.balance and LEDGER.search(shape.headings.get(column, ""))}
     balance = said.get(reading.balance)
     debt = balance == "OWED"
+    if not reviewed or reviewed.get(reading.balance) != balance:
+        return Checked("suggest", "balance_needs_the_review", {})
+    # Units with their stock, points, frozen sums and a loan's principal close a chain of their own beside the money.
+    for column in figures(shape, rows):
+        # Beside a debt any further figure may be part of the payment (interest beside principal), whatever it is called.
+        if column not in expected and (debt or said.get(column) in (None, "SUM", "IN", "OUT")):
+            return Checked("suggest", "another_sum_beside", {})
     if debt or shape.owed or "OWED" in said.values():
         words = " ".join(str(text) for row, cells in rows.items() if row <= shape.header for text in cells.values() if text)
-        if not reviewed or reviewed.get(reading.balance) != balance or balance not in ("OWED", "HELD") or reading.before:
-            return Checked("suggest", "debt_needs_the_review", {})
+        if balance not in ("OWED", "HELD") or reading.before:
+            return Checked("suggest", "debt_unsettled", {})
         if debt and not DEBT.search(words):
             return Checked("suggest", "debt_without_a_printed_sign", {})
         if not debt and DEBT.search(shape.headings.get(reading.balance, "")):
@@ -180,6 +236,8 @@ def check(shape, rows, said, *, reviewed=None):
         way = 1 if said[reading.amount] == "IN" else -1
         moved = {row: sum_ if sum_ is not None else way * table_shape.money(rows[row].get(reading.amount)) * reading.scale / 100
                  for row, sum_ in moved.items()}
+    if not debt and not money_held(shape, rows, moved):
+        return Checked("suggest", "whose_balance_untold", {})
     if shape.one_way and not opened and not named and (reading.kind != "split" or ledger):
         return Checked("suggest", "one_way_only", {})
     return Checked("supported", "words_and_balance_agree", {row: sum_ if sum_ is None or not debt else -sum_ for row, sum_ in moved.items()})

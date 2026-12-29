@@ -24,7 +24,7 @@ FILLED = 0.9      # of a column's written cells have its form
 _DATE = re.compile(r"(?:19|20)\d\d\s*([-/.年])\s*\d{1,2}\s*[-/.月]\s*\d{1,2}日?(?:[\sT]+\d{1,2}[:：]\d\d(?:[:：]\d\d)?(?:\.\d+)?)?"
                    r"|(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:\d{6})?|\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d\d(?:\s+\d{1,2}:\d\d(?::\d\d)?)?")
 _FIGURE = re.compile(r"[-+−－]?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d{1,4})?|\((?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d{1,4})?\)|[-+−－]?\.\d{1,4}")
-_OWED = re.compile(r"欠|应还|应付款|已用|透支|未还|贷款|借款余额|信用卡|贷记卡|账单|owed|due|outstanding|credit card|loan", re.I)
+_OWED = re.compile(r"欠|应还|应付款|已用|透支|未还|贷款|借款余额|信用卡|贷记卡|(?<!对)账单|owed|due|outstanding|credit card|loan", re.I)
 
 
 class Reading(NamedTuple):

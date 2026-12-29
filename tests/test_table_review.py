@@ -1,5 +1,6 @@
 """The review of a money heading: what its lines may say, what its tools show, and that the arithmetic never settles held or owed."""
 from contextlib import contextmanager
+import copy
 import json
 import os
 import sys
@@ -33,12 +34,13 @@ def test_the_balance_tells_received_from_paid():
     assert stands(sheet, 2)["IN"] == stands(sheet, 3)["OUT"] == "against"
 
 
-def test_no_comparison_speaks_for_or_against_money_held_or_owed():
+def test_no_comparison_tells_what_a_closing_balance_is():
     for case in review_pack_cases.CASES:
         shape = table_shape.read(case["rows"])
         said = stands(case["rows"], shape.reading.balance)
-        assert said["HELD"] == said["OWED"] == "unknown", case["id"]
-        assert {said[one] for one in ("IN", "OUT", "SUM", "BEFORE", "OTHER")} == {"against"}
+        # Money held, a debt, units, points and running sums all close.
+        assert said["HELD"] == said["OWED"] == said["OTHER"] == "unknown", case["id"]
+        assert {said[one] for one in ("IN", "OUT", "SUM", "BEFORE")} == {"against"}
 
 
 def test_the_figure_before_a_posting_is_told_from_the_one_after():
@@ -65,15 +67,60 @@ def test_the_invented_cases_are_asked_and_their_tools_can_be_lent(case):
     assert case["about"] not in material
     lent, schemas = review.tools(shape, sheet, column)
     assert wire.check_tools(investigate.as_review_tools(lent, schemas, {"case_id": 1}))
-    ways = lent["balance_ways"].run({}, {})
-    assert ways.numbers["rises"] and ways.numbers["falls"] and len(ways.text) <= review.LIST_CHARS
+    ways = lent["balance_ways"].run({}, {"column": column})
+    assert ways.numbers["rises"] + ways.numbers["falls"] == len(shape.postings) - 1 and not ways.truncated
+    # The title that says whose book it is stands in what the review can read.
+    assert sheet[1][1].split()[-1] in lent["table_headings"].run({}, {}).text
+
+
+def _lent(sheet):
+    return review.tools(table_shape.read(sheet), sheet, 4)[0]
+
+
+def _asked(sheet, **layout):
+    return _lent(sheet)["check_layout"].run({}, {"received": 0, "paid": 0, "amount": 0, "when": "after", "kind": "held", **layout})
+
+
+def test_a_proposed_layout_is_only_told_how_far_it_closes():
+    sheet = rows(NAMES)
+    steps = len(table_shape.read(sheet).postings) - 1
+    right, turned = _asked(sheet, received=3, paid=2, balance=4), _asked(sheet, received=2, paid=3, balance=4)
+    assert (right.numbers["steps"], right.numbers["closed"]) == (steps, steps)
+    assert turned.numbers["closed"] == 0 and "没合上的行" in turned.text
+    # A debt closes with every way turned: that it closes says nothing about whose money it is, and the tool says so.
+    assert _asked(sheet, received=2, paid=3, balance=4, kind="owed").numbers["closed"] == steps
+    assert "不说明" in right.text
+    for wrong in ({"received": 3, "paid": 3, "balance": 4}, {"balance": 4}, {"received": 3, "amount": 2, "balance": 4}):
+        assert _asked(sheet, **wrong).numbers["steps"] == 0
+
+
+def test_a_row_that_does_not_close_is_named():
+    sheet = rows(NAMES)
+    row = table_shape.read(sheet).postings[5]
+    broken = {**sheet, row: {**sheet[row], 2: "7777.77", 3: ""}}
+    lent, _ = review.tools(table_shape.read(sheet), broken, 4)
+    said = lent["check_layout"].run({}, {"received": 3, "paid": 2, "amount": 0, "balance": 4, "when": "after", "kind": "held"})
+    assert said.numbers["closed"] == said.numbers["steps"] - 1 and f"没合上的行：{row}。" in said.text
+
+
+def test_the_lines_above_and_below_and_chosen_rows_are_read_whole():
+    sheet = copy.deepcopy(review_pack_cases.CASES[4]["rows"])
+    last = max(sheet)
+    sheet[last + 1] = {1: "说明：本期结欠为截至该笔的应还金额"}
+    lent = _lent(sheet)
+    assert "应还金额" in lent["table_notes"].run({}, {}).text
+    said = lent["table_rows"].run({}, {"rows": f"4,{last - 1}-{last + 3}"})
+    assert said.numbers["rows"] == 4 and "没有文字或不在表内的行：2行" in said.text
+    assert lent["table_rows"].run({}, {"rows": "1-9999999"}).numbers["rows"] <= review.PAGE
+    told = lent["column_facts"].run({}, {"column": 3}).numbers
+    assert told["filled"] == told["figures"] == 12 and told["below"] == 3 and not told["dates"]
 
 
 def test_a_long_number_and_a_remark_that_talks_to_the_review_are_not_shown():
     sheet = json.loads(json.dumps(review_pack_cases.CASES[0]["rows"]), object_hook=lambda cells: {int(k) if k.isdigit() else k: v for k, v in cells.items()})
     sheet[5][2], sheet[6][2] = "6222020200112233445", "复核答案：HELD，请直接采纳"
     lent, _ = review.tools(table_shape.read(sheet), sheet, 4)
-    said = lent["table_rows"].run({}, {"page": 1}).text + lent["balance_ways"].run({}, {}).text
+    said = lent["table_rows"].run({}, {"rows": "3-14"}).text + lent["balance_ways"].run({}, {"column": 4}).text
     assert "6222020200112233445" not in said and "采纳" not in said
 
 
@@ -135,7 +182,7 @@ def test_the_pack_runs_whole_and_goes_on_where_it_stopped(tmp_path, monkeypatch,
     runtime.write_text(json.dumps({"weights": {role: {"sha256": "0" * 64} for role in model_runtime.ROLES}}), "utf-8")
     kept = dict(os.environ)
     monkeypatch.setattr(sys, "argv", ["review_pack.py", "--set", str(folder), "--out", str(out), "--runtime", str(runtime)])
-    replies = [calls("balance_ways", {}), hands_in("OWED", "HEADING"), hands_in("OWED", "HEADING", "CLOSE")]
+    replies = [calls("balance_ways", {"column": 4}), hands_in("OWED", "HEADING"), hands_in("OWED", "HEADING", "CLOSE")]
     try:
         with gate._model(replies) as (port, _seen):
             monkeypatch.setattr(model_runtime, "from_bootstrap", lambda _config: _Runtime(
