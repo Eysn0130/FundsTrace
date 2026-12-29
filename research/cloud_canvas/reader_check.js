@@ -11,7 +11,7 @@ async n=>{
     for (const item of items) {
       const node=rows<n,slot=rows%n,src=node?nodes[slot]:edges[slot],key=(node?'n':'e')+slot;
       if (seen.has(key) || item.dataset.kind!==(node?'node':'edge') ||
-          Number(item.dataset.index)!==slot || item.children[1].textContent!==src.label)
+          Number(item.dataset.index)!==slot || item.querySelector('[data-label]').textContent!==src.label)
         throw Error('row '+key);
       seen.add(key);
       if (!node) {

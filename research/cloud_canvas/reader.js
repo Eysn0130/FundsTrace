@@ -63,14 +63,16 @@
       '#graphReader input{width:100%;background:#101720;min-height:38px}',
       '#graphReader input::placeholder{color:#b7c9df}',
       '#graphReader ol{list-style:none;margin:0;padding:0 6px 0 0;flex:1;min-height:120px;overflow:auto;overscroll-behavior:contain}',
-      '#graphReader li{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #394659;padding:11px 4px;line-height:1.6}',
-      '#graphReader li>div{font-variant-numeric:tabular-nums;margin-bottom:4px}',
-      '#graphReader li>div:first-child{color:#a4d3ff;font-weight:600}',
-      '#graphReader li[aria-current]{background:#20354d}',
+      '#graphReader li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;align-items:center;white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid #394659;padding:10px;line-height:1.55}',
+      '#graphReader li>div,#graphReader li>details{grid-column:1/-1;min-width:0;font-variant-numeric:tabular-nums}',
+      '#graphReader li>div:first-child{white-space:normal;grid-area:1/1;color:#a4d3ff;font-weight:600}',
+      '#graphReader li>button{grid-area:1/2}',
+      '#graphReader li[aria-current]{background:#20354d;box-shadow:inset 3px 0 #74bdfa}',
+      '#graphReader>output{min-height:1.55em}',
       '#graphReader summary{cursor:pointer;color:#bfd5ec;padding:6px 0}',
       '#graphReader pre{font:13px/1.55 monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}',
       '#graphReader output{font-variant-numeric:tabular-nums}',
-      '@media(max-width:760px){#graphReader{width:100%;height:min(54vh,100%);top:auto!important;border-top:1px solid #46576e}}'
+      '@media(max-width:760px){#graphReader{width:100%;height:min(54vh,100%);top:auto!important;border-top:1px solid #46576e;padding:8px 12px;gap:6px}#graphReader li{padding:7px 10px;row-gap:2px}}'
     ].join('\n');
     const topbar=document.getElementById('topbar'), header=document.getElementById('exportHeader');
     const before=header.offsetHeight;
@@ -175,7 +177,10 @@
         item.dataset.kind=row.node?'node':'edge';
         item.dataset.index=row.i;
         make('div',row.title,item);
-        make('div',row.label,item);
+        const locate=button(item,'定位到图谱',()=>focus(row,item));
+        locate.setAttribute('aria-label','定位到图谱 '+row.title+' '+row.label);
+        const caption=make('div',row.label,item);
+        caption.dataset.label='';
         if (row.node) {
           amounts(item,'转入',facts.in_totals,facts.in_funds?.totals);
           amounts(item,'转出',facts.out_totals,facts.out_funds?.totals);
@@ -190,7 +195,6 @@
           if (details.open && details.childElementCount===1)
             make('pre',JSON.stringify(facts,null,2),details);
         });
-        button(item,'定位到图谱',()=>focus(row,item));
       }
       list.scrollTop=0;
     }
@@ -222,6 +226,7 @@
       list.querySelector('[aria-current]')?.removeAttribute('aria-current');
       li.setAttribute('aria-current','true');
       note.value=shown?'已定位。完整标签与金额见列表。':'原视图未显示此标签，详情见列表。';
+      li.scrollIntoView({block:li.offsetHeight<=list.clientHeight?'nearest':'start',inline:'nearest'});
     }
   }
 })();

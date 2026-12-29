@@ -165,18 +165,28 @@ def visit(browser, file, n, errors, shots=None):
                   const x=c.x+(b.minX+b.maxX)/2,y=c.y+(b.minY+b.maxY)/2;
                   const hit=document.elementFromPoint(x,y);
                   const panel=document.getElementById('graphReader');
+                  const list=panel.querySelector('ol').getBoundingClientRect();
+                  const visible=e=>{
+                    const b=e.getBoundingClientRect();
+                    return b.top>=list.top-1 && b.bottom<=list.bottom+1;
+                  };
                   return {name:node?m.id:m.source+' → '+m.target,visible:hit===__g.get('canvas').get('el'),
+                    whole:visible(li),action:visible(li.querySelector('button')),
+                    rowHeight:li.offsetHeight,available:Math.floor(list.height),
+                    inset:[li.getBoundingClientRect().top-list.top,list.bottom-li.getBoundingClientRect().bottom],
                     size:label.attr('fontSize')*__g.getZoom(),label:label.attr('text')===m.label,
                     overflow:[panel,panel.querySelector('ol'),li].some(e=>e.scrollWidth>e.clientWidth+1)};
                 }""")
+                if shots and (search == '#2' or kind == 'node'):
+                    page.screenshot(path=shots / f'{width}-{kind}.png')
                 assert (
                     focused['visible']
                     and focused['size'] >= 13.99
+                    and focused['action']
+                    and focused['whole']
                     and not focused['overflow']
                     and focused['label']
                 ), focused
-                if shots and search == '#2':
-                    page.screenshot(path=shots / f'{width}-edge.png')
                 report(width=width, focus=focused)
             panel.locator('input').fill('#-1')
             assert not panel.locator('li').count()
