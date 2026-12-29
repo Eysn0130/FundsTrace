@@ -74,13 +74,26 @@ def check_record(page, key, expected):
         lambda r: f'/record/{key}?' in r.url and 'check_only=true' not in r.url
     ) as response:
         button.click()
-    original = response.value.json()['originals'][0]
-    fields = {cell['header']: cell['value'] for cell in original['cells']}
-    assert original['source_row'] == row_number, (key, original['source_row'], row_number)
-    assert all(fields[k] == v for k, v in source.items()), (key, fields)
+    originals = response.value.json()['originals']
+    assert len(originals) == 1, key
+    original = originals[0]
+    assert (original['filename'], original['member_path'], original['source_row']) == (
+        '目录原件.zip',
+        'synthetic-pairs.csv',
+        row_number,
+    ), key
+    pairs = [(cell['header'], cell['value']) for cell in original['cells']]
+    assert pairs == list(source.items()), (key, pairs)
     page.wait_for_function(
         "s=>document.querySelector('#ctxDetailContent').innerText.includes(s)", arg=source['交易流水号']
     )
+    article = page.locator('#ctxDetailContent > article')
+    assert article.count() == 1 and article.is_visible()
+    assert article.locator('p').inner_text() == f'目录原件.zip · synthetic-pairs.csv · 原行 {row_number}'
+    shown = article.locator('dl').evaluate("""dl=>Array.from(dl.children,c=>[c.tagName,c.textContent])""")
+    assert shown == [
+        part for field, value in source.items() for part in (['DT', field], ['DD', value or '—'])
+    ], (key, shown)
     page.click('#ctxDetailBack')
     page.click('#ctxClose')
     print('verified source row', row_number, 'for', key, flush=True)
@@ -129,7 +142,7 @@ def verify_all(page, expected):
     assert seen == set(expected)
 
 
-def pages(page, expected, kind, count, fan):
+def pages(page, expected, kind, count, fan, visit=False):
     seen = set()
     refs = set()
     for n in range(1, (count + 49) // 50 + 1):
@@ -157,7 +170,18 @@ def pages(page, expected, kind, count, fan):
                 assert len({r['本方账号'] for r in declarations}) == 2
                 refs.add(reference)
             seen.update(group)
-        if kind == 'observations' and (n == 1 or n == (count + 49) // 50):
+        if kind == 'observations' and visit:
+            # The native aggregate authority is intentionally bounded. Open
+            # the current observation through the visible drawer each time.
+            for row in rows:
+                check_record(page, str(row['id']), expected)
+                assert page.evaluate(
+                    'p=>ledgerLab.current?.page===p && state.ctx?.closed && state.ctx?.phase==="closed"', n
+                )
+            assert [str(k) for k in page.evaluate("ledgerLab.current.rows.map(r=>r.id)")] == [
+                str(row['id']) for row in rows
+            ]
+        elif kind == 'observations' and (n == 1 or n == (count + 49) // 50):
             check_record(page, str(rows[-1]['id']), expected)
         print(kind, n, 'complete', len(seen), flush=True)
     assert seen == set(expected)
@@ -386,7 +410,7 @@ def run(args):
                 page.click('#ctxClose')
                 print('complete aggregate edge review', len(expected), flush=True)
             pages(page, expected, 'events', args.events, args.fan)
-            pages(page, expected, 'observations', len(expected), args.fan)
+            pages(page, expected, 'observations', len(expected), args.fan, args.visit_originals)
             if args.fan:
                 follow_incidence(page, expected, args.events)
             if args.history:
@@ -402,6 +426,11 @@ if __name__ == '__main__':
     cli.add_argument('--events', type=int, default=501)
     cli.add_argument('--fan', action='store_true')
     cli.add_argument('--all-originals', action='store_true')
+    cli.add_argument(
+        '--visit-originals',
+        action='store_true',
+        help='Open each original through its visible observation and review buttons',
+    )
     cli.add_argument(
         '--history',
         action='store_true',
