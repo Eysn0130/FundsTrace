@@ -459,3 +459,13 @@ On failure preserve the directory and stop the series. No retry,
 alternate data, release of a partial group or model switch is allowed.
 To roll back, omit the new controller and use the original source
 reader and serial scheduler with fresh leases.
+
+## V7 · preserving interactive capacity
+
+The [saturated queue control](INTAKE.md) tests the M22 boundary between
+a producer with pending index work and the existing scheduler. It uses
+the original complete six-item batch on both paths and charges all
+producer waiting to the original arrival. The schedule is fixed in
+advance. Run this separate experiment only after V6. The planned
+one-outstanding-batch-per-owner limit is opt-in. No implementation,
+result, performance or promotion follows from this commitment alone.

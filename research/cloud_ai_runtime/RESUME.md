@@ -25,20 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M61 Reconcile the M21 pair before the reverse mixed run
-Verified parent bf37522e6d3f60a1a2388c49d3b6abe8881c17c7.
-Prior worker and job records exactly reproduced. Five public tests
-pass. Four raw chat hashes differ with no original answer, count,
-ranking, vector or first-judge drift. Keep the wrong pair and 1229
-reclaim events. See RUN.md for ft25/multi_queue.py. No new model run.
-Peer 0970199c726cd28ba527dc213ff29277414fbf4c has independent
-direction work only. M43 spread BA live, then packed BA. Next
-verify the sealed BA worker and reader evidence. Preserve all
-timeouts, bounded prefixes, rejections and initial failures.
-After V4 exit, V5 relay, M57 clean pairs with M59 artifact checks,
-M60 simulated replay, Linux Lite, M22 reverse mixed, profiles,
-faults, development pilot and fresh commitment before scoring.
-Keep V6 after earlier trials. Never rebuild measured targets.
+### M62 Freeze a separate CPU admission stress schedule
+Verified parent 5a69cf65167307d1fe8c9af0cae1be94eaae2daf.
+See ft25/INTAKE.md and ft25/intake_spec.py. Three tests against M21
+pass. V7 one cold lookup plus 132 total burst offers per position,
+eager AB, window AB, window BA, eager BA only after V6. Still needs
+opt-in Rust producer, executable verification and real measurement.
+Peer 0970199c726cd28ba527dc213ff29277414fbf4c unchanged.
+M43 spread BA sealed. Original observer exited on incomplete stream.
+M46 confirms 131073 bytes upstream of window reader, 1199.092 s
+remaining. Keep observation 1 in private scratch. Next publish the
+bounded prefix with exact provenance and independent parser timing.
+Remaining position packed BA active after clean predecessor exit.
+Keep all first failures, cuts and timeouts. No competing heavy work.
+Then V5, M57 clean builds, M59 checks, M60 offline replay, Linux Lite,
+M22 mixed reverse, profiles, faults, pilot and published commitment
+before fresh scoring, V6 and V7. Never modify measured targets.
 
 ## Permanent priority · ordinary Windows laptops
 
