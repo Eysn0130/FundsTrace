@@ -178,6 +178,14 @@ def run(args):
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))
                 sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
+                if args.capture and i<2:
+                    # Force a clean whole-canvas draw only after measuring the
+                    # original live frame. Preserve both even if they disagree.
+                    page.evaluate("""()=>{
+                      const c=state.graph.get('canvas');
+                      c._clearFrame();c._drawAll();
+                    }""")
+                    path.with_suffix(".repaint").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
                 print(json.dumps(dict(n=args.n,add=included,server=requests,**sample)),flush=True)
             browser.close()
     finally:

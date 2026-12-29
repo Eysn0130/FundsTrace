@@ -29,8 +29,12 @@ def open_page(browser,url,args,errors,initial=True):
     page.set_default_timeout(90000)
     page.on('pageerror',lambda error:errors.append(str(error)))
     start=time.monotonic()
+    if not args.base:
+        page.add_init_script(path=HERE/'camera.js')
     page.goto(url)
     page.wait_for_function(f"state.lastGraph?.nodes.length==={args.n} && !state.firstScreen && !layoutJob")
+    if not initial:
+        page.wait_for_timeout(450)
     idle(page)
     page.add_script_tag(path=HERE/'gesture.js')
     page.add_script_tag(path=HERE/'check.js')
@@ -156,7 +160,7 @@ def restore(page,browser,url,args,errors):
       const snap=await __collectSnapshot({scope:'all',embedPhotos:false});
       const result=await api('/api/canvases/clone',{method:'POST',...jsonOpts({
         case_id:state.caseId,from_canvas:state.canvasId||0,name:'Synthetic restore',snapshot:snap})});
-      return {canvas:result.canvas_id,positions:snap.nodes.map(n=>[n.id,n.x,n.y]),copied:result.copied};
+      return {camera:snap.display.canvasLabCamera,expect:gestures.matrix(),clarity:clarity(),canvas:result.canvas_id,positions:snap.nodes.map(n=>[n.id,n.x,n.y]),copied:result.copied};
     }""")
     assert snapshot['copied']==args.n
     page.close()
@@ -167,7 +171,28 @@ def restore(page,browser,url,args,errors):
     positions=fresh.evaluate('Object.fromEntries(state.graph.getNodes().map(v=>{const m=v.getModel();return [m.id,[m.x,m.y]]}))')
     for account,x,y in snapshot['positions']:
         assert math.dist(positions[account],[x,y])<.01,account
-    report(coldPositions=len(positions),coldFacts=True)
+    actual=fresh.evaluate('gestures.matrix()')
+    clarity=fresh.evaluate('clarity()')
+    retained=math.dist(actual,snapshot['expect'])<.01
+    report(coldPositions=len(positions),coldFacts=True,coldCamera=retained,
+           expected=snapshot['expect'],actual=actual,savedClarity=snapshot['clarity'],coldClarity=clarity)
+    if not args.base:
+        assert snapshot.get('camera') and retained,fresh.evaluate('canvasCamera')
+        assert clarity['small']==0 and clarity==snapshot['clarity']
+        assert fresh.evaluate("""async ()=>{
+          const snap=await __collectSnapshot({scope:'all',embedPhotos:false});
+          const context=caseContext(), valid=canvasCamera.valid;
+          if (!valid(snap,context) || valid(snap,{...context,canvasGeneration:context.canvasGeneration-1}) ||
+              valid(snap,{...context,generation:context.generation-1})) return false;
+          return [s=>s.display.canvasLabCamera.width++,
+            s=>s.display.canvasLabCamera.digest='wrong',s=>s.display.canvasLabCamera.resolution='old',
+            s=>s.view.analysis_revision='old',s=>s.case_id++,s=>s.view.scope='visible',
+            s=>s.display.canvasLabCamera.matrix[3]=1,s=>s.display.canvasLabCamera.matrix[0]=NaN,
+            s=>s.display.canvasLabCamera.matrix[6]=1e10].every(change=>{
+              const copy=structuredClone(snap);change(copy);return !valid(copy,context);
+            });
+        }""")
+
     return fresh
 
 

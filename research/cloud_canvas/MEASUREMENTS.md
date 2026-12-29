@@ -73,3 +73,23 @@ Values through Clarity are matched pair counts. Models compares both sorted G6 m
 | 8000 | 10 | 10 | 10 | 10 | 10 | 0 | 2 |
 | 8001 | 10 | 10 | 10 | 10 | 10 | 0 | 2 |
 | 8002 | 10 | 10 | 10 | 10 | 10 | 0 | 2 |
+
+## Follow-up diagnostics
+
+These checks were separate from the preceding matrix. The first interaction pair and pager timings overlapped other Cloud tests. Use them as functional and memory diagnostics only.
+
+- The 7999 reference and candidate capture from the original matrix showed a difference at the right-hand canvas boundary. A second capture with a forced G6 redraw after the live frame found 86 pixels changed per edit. The forced redraw changed zero reference pixels and 83 candidate pixels. The adapter now invokes the production renderer's version-guarded full draw when it intercepts changeData. After this change, a forced second draw changed zero pixels in either arm. Three pixels still differed between arms near (599, 539) on both edits. Differences had at most one RGB level and zero alpha change. Model, text, path, body and sampled hit comparisons matched. The strict comparator still fails. The additional draw belongs inside subsequent timings.
+- In Chromium, 42 observation pages had a 912 ms median, 1748 ms p95 and 1877.6 ms maximum. The 42 event pages with membership revalidation took 2078.7, 3153.8 and 3736.9 ms respectively. Timings include browser automation and reading the rows back. Each traversal verified every ID once, exact amounts, currency, direction, unknown balance and summary. These are distinct denominators even when they agree on these fixtures.
+- The 72-node saved overview previously reopened at a tiny zoom. With the camera extension, a fresh context restored the exact 3 × 3 matrix and 72 coordinates. All 38 texts visible at save were visible again, eight touched a boundary, none were undersized or intersecting. The comparison now independently reads the reopened canvas ID. Checks rejected stale generations, size mismatch, wrong authority, invalid transforms and an empty view. A regular edit retained the camera without needing this cold-restore extension.
+- Unquoted BIGINT IDs 9007199254740992, 9007199254740993 and 9223372036854775807 were parsed as two distinct values with native JSON.parse. The served read adapter preserved all three on a 14-node graph and an 8002-node graph, including the opening NDJSON, reference reload, live G6 models, event and observation rows and selected context. This covers reads. The production editor has its own safe-integer restrictions for membership changes.
+
+### First endurance pair at 8000
+
+100 alternating pan, select and drag cycles in each arm, with a forced garbage collection every 20 cycles. Both recorded 1800 trusted input events. Delay starts at the event timestamp and ends at the capture listener. Two-frame delay ends at the second rAF. Frame gaps include forced collections. History is the editor's reported storage. RSS covers browser descendants during the cycles only.
+
+| Arm | Input p95 ms | Two-frame p95 ms | Frame p95 ms | Worst frame ms | Peak RSS MiB | JS heap start / 20 / 100 MiB | DOM nodes | Listeners |
+|---|---|---|---|---|---|---|---|---|
+| base | 68.5 | 127.1 | 76.5 | 729.8 | 1134.6 | 112.3 / 109.0 / 109.6 | 6704 | 890 |
+| rust | 63.9 | 113.5 | 73.8 | 711.6 | 1129.0 | 112.6 / 109.5 / 110.0 | 6715 | 894 |
+
+DOM and listener counts stayed constant within each arm. Both ended at 51702 history bytes under the configured capacity. The candidate's index memory was 2490368 bytes at all samples. This short run does not rule out slower growth or retention during repeated changes of binding. The optional label planner uses a separate instance.

@@ -35,6 +35,8 @@ python -B "$R/matrix.py" --wasm "$W" --rounds 5
 # Use the printed temporary directory for the summary.
 python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/precision_lab.py" --wasm "$W"
+python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W"
 python -B "$R/interaction_lab.py" --wasm "$W" --n 8000 --cycles 100
@@ -55,6 +57,7 @@ The comparator returns a failure on any pixel, modeled property, measured label 
 - The original table and canvas history still issue the compare-and-set and reload the full membership. The app negotiates ordinary JSON, NDJSON or row references. An independent plain GET checks every returned field after timing. The rig checks exact directed pairs, counts, IDs, currencies, nulls and evidence bounds separately from that equality test.
 - Rust receives dense integer slots, epochs and dirty flags. JS retains the original rows and strings. The Wasm kernel validates directed pairs, maintains ordered incidence, remaps permutations, expands changed endpoints to incident edges and reports deletions. Copied output keeps older snapshots independent of future Wasm memory growth. The adapter uses the original graph-view neighborhood cache and rechecks live styles and geometry before retaining any G6 item.
 - The candidate patch is limited to an unfiltered same-topology membership edit in the same binding and revisions. The general renderer handles structural changes. Plain reads without reusable frame objects cost more comparison time. A fresh binding starts with a fresh slot map. Transactions, history, identity, model use, financial policies, native crate and production assets are unchanged.
+- The served reader preserves unsafe integer tokens as decimal strings before JavaScript rounding. It relies on the target runtime's JSON.parse reviver source context. It leaves the original editor's restrictions on changing wide IDs in place. The overview camera extension records a validated transform in the disposable saved snapshot and uses only the current pending opening to restore it.
 - Observation mode requests at most 50 IDs in each canvas-bound read. Event mode sends the complete ID set by POST and rechecks the canvas via an observation read because the event response intentionally does not attest membership. A new request retires previous actions. Aborting the browser request does not guarantee cancellation of server work. The original review service owns rivals, source authority and any limits.
 - The optional planner uses measured boxes and alternate positions along the actual path. It cannot invent or delete labels. It preserves pinned ratios, manual bends, types and existing review dots. The planner declines oversized sets and verifies the actual G6 result before keeping a move. Existing G6 code updates clip bounds and hits. Narrow or impossible layouts can still overlap.
 - Treat these results as synthetic candidate evidence. Browser timing, pixel parity, usable interactions, installed desktop validation and formal financial acceptance are separate checks.

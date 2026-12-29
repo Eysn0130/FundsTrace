@@ -1,7 +1,11 @@
 'use strict';
 window.auditCanvas = async (n, added) => {
   const g = state.graph, data = state.lastGraph, view = state.graphView;
-  const full = await (await fetch('/api/graph?case_id=1&canvas_id=0')).json();
+  const context=caseContext();
+  const full = await (await fetch('/api/graph?'+new URLSearchParams({
+    case_id:context.caseId,canvas_id:context.canvasId||0
+  }))).json();
+  if (!isCurrentCase(context) || data!==state.lastGraph) throw Error('retired graph audit');
   const assert = (v, msg) => { if (!v) throw Error(msg); };
   const object = x => x && typeof x === 'object';
   function compare(x,y,path) {

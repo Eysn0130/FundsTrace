@@ -10,7 +10,7 @@ from lab import HERE, serve
 def mount(app):
     from fastapi import HTTPException
     from fastapi.responses import FileResponse, HTMLResponse
-    scripts=('adapter.js','drill.js','geometry.js','start.js')
+    scripts=('exact.js','camera.js','adapter.js','drill.js','geometry.js','start.js')
 
     @app.get('/lab/assets/{name}')
     def asset(name:str):

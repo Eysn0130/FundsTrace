@@ -7,7 +7,9 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
   const append = window.appendGraphItems;
   const plans = new WeakMap();
   const stats = {updates:0, patches:0, fallbacks:0, epoch:0};
-  let last, active;
+  // Release the previous full graph as soon as its binding is discarded.
+  // Only the latest publication can match the kernel's current epoch.
+  let prior=new WeakMap(), active;
   function same(a,b) {
     if (a===b) return true;
     if (!a || !b || typeof a!=='object' || typeof b!=='object' ||
@@ -24,6 +26,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
   function build(data) {
     const n=data.nodes.length,m=data.edges.length;
     if (n+m>1100000 || !Array.isArray(data.tracked_ids)) return original(data);
+    const last=prior.get(state.lastGraph);
     const prev=compatible(last,data)?last:null;
     const slots=prev?.slots || new Map();
     // Register with graph-view's private neighborhood ordering cache.
@@ -98,7 +101,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
       prev.data.membership_digest!==data.membership_digest && result[2]===0 &&
       prev.idx.edgeKeys.size===m && prev.idx===state.graphView.fullIndex;
     if (reusable) plans.set(data,{context,idx,nodes,edges});
-    last={slots,context,idx,epoch,data,backing};
+    prior=new WeakMap([[data,{slots,context,idx,epoch,data,backing}]]);
     Object.assign(stats,{epoch,updates:stats.updates+1,dirtyNodes:nodes.size,
       dirtyEdges:edges.size,rebuilt:result[3],removed:result[2],wasmBytes:wasm.memory.buffer.byteLength});
     return idx;
@@ -106,7 +109,7 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
   function createIndex(graph) {
     try { return build(graph); }
     catch (error) {
-      last=null;
+      prior=new WeakMap();
       stats.fallbacks++;
       stats.reason=String(error);
       return original(graph);
@@ -154,13 +157,24 @@ window.installCanvasDelta = async function installCanvasDelta(url) {
     const change=g.changeData, oldNodes=v.nodeItems, oldEdges=v.edgeItems;
     // Small scenes otherwise take changeData, even for a single value edit.
     // Keep production layout, labels, clipping, selection and camera handling.
+    let retained=false;
     g.changeData=function(data,...rest) {
       if (v.index!==plan.idx || !Array.isArray(data.edges) || data.edges.length!==oldEdges.size ||
           data.nodes.length!==oldNodes.size || data.nodes.some(n=>!oldNodes.has(n.id)) ||
           data.edges.some(e=>!oldEdges.has(edgeKey(e)))) return change.call(this,data,...rest);
+      retained=true;
       return patch(g,data.nodes,data.edges,oldNodes,oldEdges);
     };
-    try {return render.apply(this,arguments);}
+    try {
+      const result=render.apply(this,arguments);
+      // A local repaint can omit ink crossing the host boundary. Flush the
+      // same version-guarded full draw as the workspace resize handler.
+      if (retained && isCurrentCase(plan.context)) {
+        if (paintWorkspaceResize(g)) stats.fullDraws=(stats.fullDraws||0)+1;
+        else g.paint();
+      }
+      return result;
+    }
     finally {active=null;g.changeData=change;}
   };
   window.appendGraphItems=patch;
