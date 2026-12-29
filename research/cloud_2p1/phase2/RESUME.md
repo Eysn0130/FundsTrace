@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only the dedicated cloud checkout on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `fee2116c1b25c258bee9db7a4ad5498ed21fe8f5`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `1e7b57bc44b2e3f5de6af00eaad3f42974408b88`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld dispositions do not imply confirmed negatives. Phase One CSV could not encode t08, t15 and 16 generated manifest conflicts. Exercise all 18 using their separate manifests. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -25,4 +25,4 @@ FT25-INTEROP-2 · [Semantic and runtime handoff](know_v1/DSH_REPLAY.md). Preserv
 
 **Active jobs** Original issuer retirement and trace cold checks and original offline verifier still active. Recover exact local handles from private scratch. Never resume in a second checkout.
 
-**Next** Perform manual experimental review against the original, validation and registry requirements. Qualify the isolated catalog. Bind the next transfer to public commitments without publishing ledger identities. Complete native wire, original verification and the blind comparison. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.
+**Next** Qualify and cold reopen the isolated catalog. Keep commitments to private validation and unseen observations with no identifiers in Git. Complete the pending original application, model, knowledge and acceptance runs. No blind disclosure until eligible complete observations have been committed and their remote SHA verified. On restart read this file, PROGRESS.md and Git state first.
