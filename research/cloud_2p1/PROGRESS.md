@@ -898,3 +898,11 @@ Verified 6bfadfde3c13913a4bd0f9088b101a9b49334c3b. The original join classified 
 Ran attempt_input_spec with the five original pinned public inputs in DSH_REPLAY.md. The four original histories matched. Reproduced all 16 historical array and object refusals. The typed comparison and original header reader passed 88 alias checks and 33 header checks, three authority controls and 108 reuse denials across both paths. No measured application write follows.
 
 The two guarded columns also passed the cold application step, including repeated commit and stale withdrawal. Next complete retirement and empty read, then verify the new public direction evidence. The remaining original model measurements and offline verifier continue.
+
+### Complete open application and separate direction protocol · 21:08 UTC
+
+Verified 13d84805bd285594c657edebc9c60ba452b55e75. The four private application workers for flag_practice completed with exit zero. The two postings survived restart and refused stale withdrawals, then both real operations were removed. All four cases passed an independent cold empty read, including the two with no registration. Ran flag_readback --record on the measured public exercise. All 57 altered receipts were denied, including changed results with a matching digest in the cold receipt. The aggregate SHA-256 is c61620268a8e8b6dc5be3ce0060196269c4eaec7fb7b196e5fc28fcb0900fc36.
+
+Separate flag_spec controls crossed the two correct columns with both physical row orders before any new enrollment. The original 96 and the 24 additional controls passed. The new follow-up in FLAG_TRIAL.md reserves ten fresh positions, four with complete evidence and six with distinct refusal tests. No enrollment, disclosure, model or financial credit from the design. Both earlier denominators and unbound unit findings stay unchanged.
+
+Next verify the remote source, prepare the new commitments, inspect the plan before publication and run only after remote confirmation. Keep the original verification and model comparison running. The public runtime handoff at 7bedf6e36f7051146fe3e671551367242c12b5f6 retains the last observed report blob.

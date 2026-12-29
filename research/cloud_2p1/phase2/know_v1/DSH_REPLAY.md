@@ -361,3 +361,9 @@ python -B -m research.cloud_2p1.phase2.know_v1.attempt_input_spec "$SIDE" "$REF_
 ```
 
 All four positive outputs match the prior receipt. The test reproduces 16 historical container refusals, checks all 88 typed alias and 33 header refusals, three invalidations and 108 reuse refusals. The counts cover overlapping controls. The [vector bytes](alias_vectors.json) hash to `2d9d2ae9158dd390da1f581baaaa542b6c51c05d53447055c234e1096d58f7e5`. Measured financial write remains null.
+
+## Whole-column application check
+
+[Public safety exercise](flag_public.json) · [reproduction and independent study](FLAG_TRIAL.md) · [stock preview evidence](FLAG_SCOPE.md)
+
+In four disposable public cases, one cancelled permission and one contradiction stopped before registration. The two unchanged native decisions selected opposite physical columns and registered 52 exact payments. Both withdrawal rollbacks restored all rows. Both cold reads, repeated commits, stale denials and removals verified. All four cases were empty on the final restart. The separate reader rejected 57 changes to the saved observations. This open check cannot certify a new layout or contribute a model gain.
