@@ -5,14 +5,12 @@ authorization. Do not resume transfers or start builds, services, inference,
 benchmarks or hardware tests. Stay on this VM. No other machines or agents.
 Finish the source-backed design and stop at that boundary even when ready.
 
-M2 parent effc4166c4e5e34f3a825ecbe0b9d30d75508433. No active or queued jobs.
-D1 partial (817864704 bytes) and interrupted npm stage retained outside Git.
-Rust 1.91.1 skeleton build finished before pause. No runtime implemented.
-Verified b12548 archive and version f8caa5ea3 only. No inference. Initial
-Python glob selected two paths and failed. Explicit Python 3.11.18 and
-verified official Node 24.22.3 replaced that invocation and the unpinned
-system Node. Harness stage incomplete. Preserve the draft crate and staging
-script as inactive. Next audit sources and document decision and evaluation.
+## Latest checkpoint
+
+M3 · parent 664b43938921b88ca7c751b468579e1289a17e28. Resolve this commit with git rev-parse HEAD.
+Document Windows placement and resource admission in WINDOWS.md.
+No active or queued jobs. No new transfer or runtime attempts. M2 failures retained in PROGRESS.md.
+Next finish the source-pinned backend comparison and scheduler contract.
 
 # Cloud AI runtime recovery
 ## Permanent priority · ordinary Windows laptops
