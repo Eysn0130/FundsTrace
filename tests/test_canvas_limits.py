@@ -62,6 +62,7 @@ def test_a_wrong_search_that_was_put_right_is_not_shown(answer):  # noqa: F811
 
 
 MONTHS = [{**OUT, "when": f"{month}月"} for month in (4, 5, 6)]
+LARGE = {**OUT, "when": "5月", "over": "10000"}
 
 
 @pytest.mark.parametrize("question, searches", [
@@ -80,7 +81,10 @@ MONTHS = [{**OUT, "when": f"{month}月"} for month in (4, 5, 6)]
     ("4月和5月各付出几笔？", MONTHS[:2]), ("4月和5月各付出几笔？", [{**OUT, "when": "4月到5月", "by": "月份"}]),
     ("4月1日到4月15日付出几笔？其中4月3日到4月7日几笔？", [{**OUT, "when": "4月1日到4月15日"}, {**OUT, "when": "4月3日到4月7日"}]),
     ("五月份收了多少？一共付出多少？", [{**IN, "when": "5月"}, OUT]), ("一共收了多少？超过三万的有几笔？", [IN, {**IN, "over": "30000"}]),
-    ("5月超过一万的付款有几笔？", [{**OUT, "when": "5月", "over": "10000"}, MONTHS[1]]),
+    ("5月超过一万的付款有几笔？", [LARGE]), ("4月到6月超过两千的付款有几笔？", [{**one, "over": "2000"} for one in MONTHS]),
+    ("4月到5月超过一万的付款有几笔？", [{**LARGE, "when": when} for when in ("4月", "5月", "4月到5月")]),
+    ("5月超过两千的付款有几笔？", [{**MONTHS[1], "over": "2000", "at_most": "10000"}, {**MONTHS[1], "over": "10000"}]),
+    ("5月超过一万的付款有几笔，6月有几笔？", [LARGE, MONTHS[2]]),
     ("4月3日那笔两万多的付给谁？", [{**OUT, "when": "4月3日"}]), ("4月7日付的5000元是付给谁的？", [{**OUT, "at_least": "5000", "at_most": "5000"}]),
     ("4月7日借给周二的钱后来还了吗？", [{"payer": "测试周二"}]), ("七月份有流水吗？", [{"when": "7月"}]), ("去年5月付出多少？", [OUT]),
     ("付款超过三万的对方有谁？", [{**OUT, "by": "对方"}]), ("他付给青石建材的超过三万吗？", [{**OUT, "payee": "测试青石建材"}]),
@@ -118,6 +122,21 @@ def test_what_a_free_query_found_stands(answer):  # noqa: F811
     assert "41,200.00" in shown and MARKED not in shown
 
 
+def test_a_period_and_a_limit_belong_to_one_search(answer):  # noqa: F811
+    question, first = "5月超过一万的付款有几笔？", [
+        [{**OUT, "over": "10000"}], [MONTHS[1]], [{**LARGE, "over": "50000"}], [{**LARGE, "over": "20000", "when": "6月"}], [{**OUT, "over": "10000"}, MONTHS[1]],
+        [{**OUT, "over": "20000", "when": "5月1日到5月3日"}], [OUT]]
+    each(answer, [(question, one, [LARGE], ["41,200.00"], ["23,500.40", "9,700.50", "超过 50,000", "超过 20,000"]) for one in first])
+    # Put right by the model itself, the slip is not shown.
+    lower = {**OUT, "when": "4月", "over": "1000"}
+    each(answer, [(question, [MONTHS[1], LARGE], None, ["41,200.00"], ["9,700.50"]), (question, [{**OUT, "over": "10000"}, LARGE], None, ["41,200.00"], ["23,500.40"]),
+                  ("4月超过一千的付款有几笔？", [{**lower, "over": "5000"}, lower], None, ["1,860.00"], ["超过 5,000"]),
+                  ("4月超过一千的付款有几笔？", [{**lower, "when": "4月1日到4月10日"}, lower], None, ["1,860.00"], ["至 2026-04-10"])])
+    shown = answer(question, {**LARGE, "over": "50000"}, again=[])
+    assert MARKED + "金额超过 10,000查全" in shown and "2026-05-01 至 2026-05-31查全" not in shown
+    each(answer, [("5月晚上十点到凌晨一点超过一千的付款有几笔？", [{**OUT, **CUT, "when": "5月", "over": "5000"}], [{**OUT, **WHOLE, "when": "5月", "over": "1000"}], ["3,000.00"], ["41,200.00"])])
+
+
 @pytest.mark.parametrize("given, noted", [({"over": "30000"}, False), ({"over": "50000"}, True), ({}, True)])
 def test_a_file_says_which_condition_it_misses(books, client, desktop, given, noted):  # noqa: F811
     grant = register(desktop, binding(client, books))
@@ -139,7 +158,7 @@ BOOKS, PEOPLE = (date(2026, 1, 3), date(2026, 6, 30)), ("测试周二", "测试�
         "一到五万的付款", "一到五万之间的付款", "两三千以上的付款", "三万五以上的付款", "十几万以上的付款", "超过一万不到五万的付款", "付款总额超过三万的有谁", "一共付出超过三万的有几笔",
         "付给测试周二的超过三万吗", "超过三万的对方有几个", "超过三万的有谁", "超过30天的付款", "除了超过三万的以外", "超过三万的付款不算", "不到一千的付款不算", "余额超过三万的有几笔",
         "4月1日那笔三万的", "每月超过三万的付款", "没有超过三万的付款", "超过三万元以上的付款", "30，000元以上的付款", "2026-04-15有哪些转入转出", "4-15有哪些", "4到15的流水", "4到15之间的流水",
-        "尾号6222到6230的流水", "账号1234-5678的流水", "超过三万的收款和付给测试周二的钱", "超过三万的付款有几笔，超过五万的有几笔", "超过三万的付款有几笔收款有几笔", "5月超过三万的付款"))])
+        "尾号6222到6230的流水", "账号1234-5678的流水", "超过三万的收款和付给测试周二的钱", "超过三万的付款有几笔，超过五万的有几笔", "超过三万的付款有几笔收款有几笔"))])
 def test_the_amount_limits_that_are_read(question, found):
     read = canvas_limits.read(question, *BOOKS, PEOPLE)
     assert (read and read[1]) == (found and {name: Decimal(value) for name, value in found.items()})
@@ -148,11 +167,11 @@ def test_the_amount_limits_that_are_read(question, found):
 @pytest.mark.parametrize("question, found", [
     ("4月1日到4月15日有哪些流水", "0401 0415"), ("4 月 1 日到 15 日付出几笔？", "0401 0415"), ("五月份收了多少钱？", "0501 0531"), ("2026年5月4日那天发生了什么交易？", "0504 0504"),
     ("2026-04-01到2026-04-15的流水", "0401 0415"), ("2026-04-15的流水", "0415 0415"), ("本案2026年3月一共收了多少？", "0301 0331"), ("4月到6月付给测试周二多少？", "0401 0630"),
-    ("2026年付出多少", "0101 1231"), ("三月份一共花了多少？", "0301 0331"),
+    ("2026年付出多少", "0101 1231"), ("5月超过三万的付款", "0501 0531"), ("三月份一共花了多少？", "0301 0331"),
     *((one, None) for one in (
         "去年5月付出多少", "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月底付出多少", "5月初付出多少", "5月上旬付出多少",
         "5月前10天付出多少", "5月第一周付出多少", "除了5月收了多少", "除5月外收了多少", "5月以外收了多少", "每月付出多少", "截至5月收了多少", "5月以后收了多少", "5月之前收了多少", "2026年上半年收了多少",
-        "七月份有流水吗", "12月到1月付出多少", "4月7日借的钱还了吗", "4月7日那笔付给谁", "5月收支多少", "5月付出和收入多少", "5月付出多少一共付出多少", "5月付给测试周三多少", "5月付出多少，6月付出多少"))])
+        "七月份有流水吗", "12月到1月付出多少", "4月7日借的钱还了吗", "4月7日那笔付给谁", "5月收支多少", "5月付出和收入多少", "5月付出多少一共付出多少", "5月付给测试周三多少", "5月付出多少，6月付出多少", "过了5月的付款", "过5月的付款", "5月超过一万的付款和6月的付款"))])
 def test_the_periods_that_are_read(question, found):
     read = canvas_limits.read(question, *BOOKS, PEOPLE)
     assert (read and " ".join(f"{day:%m%d}" for day in read[0])) == found

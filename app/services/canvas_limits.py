@@ -1,7 +1,7 @@
 """Whether the days or the amounts a question names were the ones searched, and whether its hours were searched at all.
 
-Only a question that is read to its last word is held to: one ask, with one period or one plain limit on the single payment,
-and beside it one stretch of hours. Every word must be one of a short list (`_WORDS`). Any other question is left as it was.
+Only a question that is read to its last word is held to: one ask, with at most one period, one
+plain limit on the single payment and one stretch of hours. Every word must be one of a short list (`_WORDS`). Any other question is left as it was.
 A search that misses the condition is told to the model once, together with the hours (canvas_hours), and what is still
 missed then is named in the answer.
 """
@@ -83,8 +83,10 @@ def read(question, first, last, names=()):
     hours = canvas_dates.hours(question)
     stretches, plain = [one[0] for one in canvas_dates._CLOCKS.finditer(plain)], canvas_dates._CLOCKS.sub("H", plain)
     limits, plain = [one.groupdict() for one in _LIMIT.finditer(plain)], _LIMIT.sub("A", plain)
-    if len(periods) + len(limits) > 1 or len(stretches) > 1 or len(hours) != len(stretches) or not (periods or limits or hours):
+    if max(len(periods), len(limits)) > 1 or len(stretches) > 1 or len(hours) != len(stretches) or not (periods or limits or hours):
         return None
+    if re.search("过了?D", plain):
+        return None  # 过了5月 is after it.
     found = list(_WORDS.finditer(plain))
     if _WORDS.sub("", plain).strip("DHA") or any(sum(bool(one[kind]) for one in found) > 1 for kind in ("way", "total", "asking")) or plain.count("N") > 1:
         return None
@@ -230,19 +232,20 @@ def dropped(facts):
     asked, marks = _asked(facts, facts.searches)
     if missing or not asked:
         return []
-    kind = next((one.kind for one in asked if one.kind != "hours"), None)
+    kinds = [one.kind for one in asked if one.kind != "hours"]
 
     def same(one, other, kinds):
         return (_rest(one, *kinds) == _rest(other, *kinds) and ("days" in kinds or one.days == other.days)
                 and ("hours" in kinds or (one.start, one.stop) == (other.start, other.stop)))
-    for at, one in enumerate(facts.searches if kind else ()):
+    for at, kind in [(at, kind) for at in range(len(facts.searches)) if at not in wrong for kind in kinds]:
         # 4月1日到4月10日 before 4月1日到4月15日 was a slip. 4月 and 5月 before 4月到5月 are its parts.
+        one = facts.searches[at]
         mine = _held(facts, one, kind, marks)
-        for other in facts.searches[at + 1:] if at not in wrong else ():
+        for other in facts.searches[at + 1:]:
             whole = _held(facts, other, kind, marks)
             parts = [held for part in facts.searches if same(part, other, {kind}) and (held := _held(facts, part, kind, marks)) < whole]
             if mine < whole and same(one, other, {kind}) and frozenset().union(*parts) != whole:
-                wrong[at] = {kind}
+                wrong[at] = {*wrong.get(at, ()), kind}
     return [facts.searches[at] for at, kinds in wrong.items() if any(
         later not in wrong and same(other, facts.searches[at], kinds) for later, other in enumerate(facts.searches) if later > at)]
 
