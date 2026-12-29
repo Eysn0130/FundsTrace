@@ -2952,15 +2952,16 @@ def _one_side_waits(summary):
 
 
 def _words_wait(result):
-    """Whether a file of several tables has direction words only the user can explain (once imported it takes no
+    """Whether a file of several tables has direction words or columns only the user can explain (once imported it takes no
     answer), or one side of its money is still unread."""
     summary = result.get("table_summary") or {}
     if _one_side_waits(summary):
         return True
     documents = summary.get("documents") or ()
     return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
-            and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
-                    for value in column["values"]))
+            and any(value["waiting"] for document in documents for value in (
+                *(value for column in document.get(table_import.OPEN_FLAGS, ()) for value in column["values"]),
+                *document.get(table_import.OPEN_PARTIES, ()))))
 
 
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
@@ -3161,7 +3162,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
-                    or request.get(import_column_decision.FLAGS)
+                    or import_column_decision.said(request)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
@@ -3240,6 +3241,12 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
                 raise ServiceError(409, "preview_changed", "请按当前来源预览指定收支含义")
             import_column_decision.state_flags(request, [item.model_dump() for item in stated_flags])
+        stated_parties = getattr(body, "party_columns", None)
+        if stated_parties is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in (
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
+                raise ServiceError(409, "preview_changed", "请按当前来源预览指定列的含义")
+            import_column_decision.state_parties(request, [item.model_dump() for item in stated_parties])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
@@ -3472,6 +3479,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
             if import_column_decision.frozen(request):
                 import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
             import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
+            import_column_decision.settle_parties(request, parsed[0].attrs.get("table_plan"), stated_parties is not None)
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
@@ -3571,7 +3579,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
                     or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)
-                    or request.get(import_column_decision.FLAGS)):
+                    or import_column_decision.said(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
@@ -4918,7 +4926,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
             if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
-                    or stored.get(import_column_decision.FLAGS)
+                    or import_column_decision.said(stored)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
@@ -5054,7 +5062,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.PARTIES,
+                             import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
@@ -6457,8 +6466,8 @@ def _fresh_upload_reproduces(session, frozen):
     """
     # Proved under the reading it was frozen with: never replayed by a newer program.
     return (plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
-            # What the user said a flag means is no part of a plain upload.
-            and not frozen.get(import_column_decision.FLAGS))
+            # What the user said a flag means or a column holds is no part of a plain upload.
+            and not import_column_decision.said(frozen))
 
 
 def plain_upload_shape(session, frozen):
