@@ -338,3 +338,12 @@ The [six-position study](CURRENCY_TRIAL.md) closed its [observations](currency_o
 All four registered sources were withdrawn and all six cases had an empty final read. Zero comparison errors in this study. The earlier four defaulted currency entries remain unresolved in the original ledger evidence. No inference, change to any frozen score or production activation.
 
 [Competing direction columns](FLAG_SCOPE.md) adds a separate open diagnostic. The native preview stored column 3 even though the written opening movements contradict that column on both initial rows. The competing column contradicts the last physical row. No payment was posted in this diagnostic. Keep the earlier 16-row unseen-tail example and the original 240 s import recovery unchanged.
+
+## Runtime report check · spread AB and BA
+
+Read the [public handoff](https://github.com/Eysn0130/FundsTrace/blob/dc2ec1bf6f669718e465ff3590878b150c796e4c/research/cloud_ai_runtime/DSH_RUNTIME.md) at `dc2ec1bf6f669718e465ff3590878b150c796e4c`. Verified Git blob `e129aa8b5f7771384a58d8f0d54a6c54e639679b`, SHA-256 `f8b2767d9c42c5cf6a504e127ed5cd2246a98fb99e8a32eda1f0deaf476c0b47`. Business source at inspection was `0970199c726cd28ba527dc213ff29277414fbf4c`. This is a report-level review. No new inference, raw archive access, build or runtime diagnosis here.
+
+* Spread AB reports a complete issuer reply refused by the parser. Window matched a terminal with an unmeasured vote. Neither establishes a verified business answer.
+* Spread BA reports a complete issuer reply refused at the parser. Window chat nine hit the 131,072-byte cap at 131,073 bytes before parsing with 1,199.092 s remaining. The reported request SHA-256 `edb7b14b7c2b88a846de64f68812998c0231659a84c1bdd6e1e5691070b86d5d` does not belong to the historical development pair.
+
+No verified resolution, independent application adoption or basis for promotion follows from either order. Keep both attempts outside the original four-attempt comparison with eight aliases and the original 1,800 s timeout pair. Neither converts an unknown into a failed proof. The clean build checks and actual invocation remain separate.
