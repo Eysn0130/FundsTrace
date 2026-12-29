@@ -1,7 +1,7 @@
 """Proved local native31 booked movements; no external-settlement claim."""
 from collections import defaultdict
 from datetime import datetime
-from itertools import groupby
+from itertools import groupby, islice
 import hashlib
 import json
 
@@ -171,9 +171,11 @@ def _eligible_single(row):
 
 
 def _native_proofs(case_id, journal):
-    from .bank_projection import _blocks
     unread = dict(journal.remaining_columns())
-    for batch in _blocks(primary_claims(case_id, read=frozenset(journal.complete_sources()), remaining=unread)):
+    claims = iter(primary_claims(case_id, read=frozenset(journal.complete_sources()), remaining=unread))
+    # Consume the entire cursor, including a short final batch. Missing a
+    # late claim could promote a disputed primary reference to a proof.
+    while batch := list(islice(claims, 4096)):
         journal.claims(batch)
     with db.raw_rows("""select flow_id from resolved_endpoints
             where case_id=? and (state='conflict' or card_state='conflict')""",

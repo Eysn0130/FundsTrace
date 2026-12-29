@@ -93,6 +93,27 @@ def test_a_primary_number_in_another_column_can_defeat_a_single_proof(database, 
     _compare(database, cid, monkeypatch)
 
 
+def test_last_partial_batch_of_claims_blocks_an_otherwise_proved_posting(
+        database, client, make_case, monkeypatch):
+    from app import bank_single_postings
+    cid = make_case("SYN final primary claim")
+    add_source(client, cid, encoded(singles()[:2]))
+    claims = bank_single_postings.primary_claims
+    assert len(bank_projection.project(cid, (), ())[0]) == 1
+    add_reference_field_record(database, cid, "SYN-SINGLE-1", "交易流水号")
+
+    def paged(*args, **kwargs):
+        for index in range(4096):
+            yield "unused.csv", "a" * 64, index + 1, f"SYN-UNRELATED-{index}"
+        yield from claims(*args, **kwargs)
+
+    monkeypatch.setattr(bank_single_postings, "primary_claims", paged)
+    events, members, _ = bank_projection.project(cid, (), ())
+    assert not events
+    assert any(row["reason"] == "single_posting_primary_reused" for row in members)
+    _compare(database, cid, monkeypatch)
+
+
 def _indexes(database):
     return [database.q_raw(f"select * from {table} order by 1,2,3,4,5")
             for table in ("flow_source_cards", "source_ledger_index")]
