@@ -88,3 +88,38 @@ def test_refresh_between_two_chunks_stops_while_the_ledger_is_being_read(databas
     account_identity._read(cid)
     assert resume.is_set() and not done.is_set()
     assert cid not in tracing._asked
+
+
+def test_import_avoids_empty_projections_but_keeps_pending_and_late_requests(database, make_case, monkeypatch):
+    cid, other = make_case("SYN traced"), make_case("SYN unrelated")
+    with database.transaction():
+        key = database.q_raw("""insert into flows(case_id,payer_account,payee_account,self_account,
+            trade_time,amount,currency) values (?,'SYN-A','SYN-B','SYN-B','2040-04-01',3.57,'CNY')
+            returning id""", [cid])[0]["id"]
+        database.x("insert into trace_requests(case_id,canvas_id,anchor_id,direction) values (?,0,?,'source')",
+                   [other, key])
+        with monkeypatch.context() as empty:
+            def unexpected(*args):
+                pytest.fail("An unrelated request triggered a ledger projection")
+            empty.setattr(tracing, "_anchors", unexpected)
+            empty.setattr(tracing, "changed_records", unexpected)
+            assert tracing.watch(cid)["accounts"] == []
+            assert tracing.after_import(cid, 1) == 0
+        database.x("""insert into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
+            values (?,0,?,'target','destination_withdrawn','[]')""", [cid, key])
+        try:
+            watched = tracing.watch(cid, waiting=True)
+            assert watched["accounts"] == ["SYN-B"]
+            assert watched["kept"] == {"SYN-B"}
+        finally:
+            tracing.unwatch()
+        database.x("insert into trace_requests(case_id,canvas_id,anchor_id,direction) values (?,0,?,'target')",
+                   [cid, key])
+
+        def late(case, *args):
+            assert case == cid
+            raise RuntimeError("SYN late request reached the ledger")
+
+        monkeypatch.setattr(tracing, "changed_records", late)
+        with pytest.raises(RuntimeError, match="late request"):
+            tracing.after_import(cid, 1)

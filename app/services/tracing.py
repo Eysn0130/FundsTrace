@@ -988,16 +988,24 @@ def watch(case_id, *, waiting=False):
     writers' lock."""
     if not waiting and not follows_ledger(case_id):
         return None
-    accounts = sorted({row["account"] for row in db.q(f"""select account from effective_main_accounts where case_id=?
-        union select case when r.direction='target' then a.payee_account else a.payer_account end account
-        from (select anchor_id,direction from trace_requests where case_id=? union select anchor_id,direction from trace_pending
-              where case_id=?) r join {_anchors(case_id)} a on a.id=r.anchor_id""", [case_id] * 3)} - {None, ""})
+    # Under the writer lock the two anchor tables cannot change between
+    # this existence check and the projection. Pending-only steps matter.
+    mains = main_accounts(case_id)
+    accounts = set(mains)
+    if db.q_raw("""select 1 from trace_requests where case_id=?
+            union all select 1 from trace_pending where case_id=? limit 1""", [case_id, case_id]):
+        accounts.update(row["account"] for row in db.q(f"""
+            select case when r.direction='target' then a.payee_account else a.payer_account end account
+            from (select anchor_id,direction from trace_requests where case_id=?
+                  union select anchor_id,direction from trace_pending where case_id=?) r
+            join {_anchors(case_id)} a on a.id=r.anchor_id""", [case_id, case_id]))
+    accounts = sorted(accounts - {None, ""})
     if accounts:
         db.x("create or replace temp table trace_standing as " + _STANDING.format(flows=db.case_flows(case_id)),
              [case_id, case_id, case_id, accounts, accounts, accounts])
     from .decisions import trace_route
     return {"accounts": accounts, "cards": _cards(case_id, accounts), "kept": _kept_ledgers(case_id, accounts),
-            "mains": main_accounts(case_id), "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
+            "mains": mains, "rivals": trace_route.rivalled(case_id), "open": _open_records(case_id)}
 
 
 def unwatch():
@@ -1142,6 +1150,8 @@ _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trad
 def _kept_ledgers(case_id, accounts):
     """Those with records of their own ledger. Records with no own column are the ledger of the others only
     (``ledger_navigation._keeps_ledger``): with its first own record, or without its last, an account's changes whole."""
+    if not accounts:
+        return set()
     return {row["self_account"] for row in db.q_raw(f"""select self_account from flows
             where case_id=? and self_account in (select unnest(?::varchar[]))
         union select self_account from {db.case_flows(case_id)} f where self_account in (select unnest(?::varchar[]))""",
@@ -2217,6 +2227,11 @@ def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
 
     Returns how many automatically drawn steps it took off the canvas."""
+    # Both rederive and _waiting_changed start from existing requests.
+    # Recheck after the write, independently of the pre-import watch.
+    # The caller still registers new steps between main accounts.
+    if not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return 0
     changed = [*changed_records(case_id, "batch_id=?", [batch_id]), *_journal_changes(case_id, batch_id)]
     return (rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
             + _waiting_changed(case_id, batch_id, number_ties(case_id, batch_id)))
