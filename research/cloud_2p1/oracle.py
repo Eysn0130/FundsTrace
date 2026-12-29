@@ -35,3 +35,30 @@ PAIR = {
     "p11": (2, [], {"CNY": "24.68"}),
     "p12": (2, [(0, 1)], {"CNY": "12.34"}),
 }
+
+# Expected (peer, lower, upper) cents by physical debit. Zero means
+# genuinely possible zero. A missing proof is always distinct.
+TRACE = {
+    "t01": [("SYN-Y", 2, 2), ("SYN-Z", 3, 3)],
+    "t02": [("SYN-Y", 0, 2), ("SYN-Z", 0, 3)],
+    "t03": [("SYN-Y", 1, 2), ("SYN-Z", 2, 3)],
+    "t04": None, "t05": None, "t06": None, "t07": None, "t08": None, "t09": None,
+    "t10": [(None, 2, 2), ("SYN-Z", 3, 3)],
+    "t11": [("SYN-Z", 2, 2), ("SYN-Y", 3, 3)],
+    "t12": None, "t13": None,
+    "t14": [("SYN-Y", 900719925474099298, 900719925474099298), ("SYN-Z", 3, 3)],
+    "t15": None,
+}
+
+
+def feasible(opening, source, debits):
+    """Tiny independent oracle by exhaustive assignment of marked cents.
+
+    No balance recurrence, app formulas, FIFO or dependency on the proposal.
+    For this one-inflow interval the two disjoint purses fund all debits.
+    """
+    from itertools import product
+    if any(type(v) is not int or not 0 <= v <= 8 for v in (opening, source, *debits)) or len(debits) > 4:
+        raise ValueError("small oracle only")
+    return {shares for shares in product(*(range(d+1) for d in debits))
+            if sum(shares) <= source and sum(debits) - sum(shares) <= opening}
