@@ -16987,6 +16987,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin = [], set(), set(), {}, {}, {}, {}, {}, {}
+    words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, first_headers = {}, {}
 
@@ -18334,6 +18335,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
                             sign_unlocated.add(region)
                     elif fact is not None:
+                        if words_beside is not None and not fact["flag"] and not fact["column"]:
+                            read = {item["index"] for field, items in row_candidates.items() if field != "direction"
+                                    for item in items if "index" in item}
+                            columns = words_beside.setdefault(region, {})
+                            for place, cell in enumerate(row):
+                                if place in read or columns.get(place) is False or not (text := _text(cell).strip()):
+                                    continue
+                                if len(text) <= 6 and table_amount_sign.direction_word(text):
+                                    columns.setdefault(place, {})[index] = text
+                                else:
+                                    columns[place] = False
                         strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
@@ -18785,7 +18797,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
                     fact["unreached"] = True
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment,
+                                                 {region: found for region, columns in (words_beside or {}).items()
+                                                  if (found := {place: cells for place, cells in columns.items() if cells})})
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():

@@ -3240,6 +3240,47 @@ def _file_code(code):
     return bool(code) and (code.isdigit() or code in LETTERS and exported_codes() or _pinyin(code))
 
 
+def direction_word(value):
+    """Whether a cell writes nothing but a direction, or a code that says one beside its fellow (1 and 0, D and J)."""
+    return bool(flag_word(letter_code(value), beside=False)) or letter_code(value) in {"0", "1", "d", "j"}
+
+
+def _said_beside(values):
+    """{cell: direction} of a column no heading names, as its cells read together; empty where they leave it open."""
+    codes = {value: letter_code(value) for value in values}
+    written = set(codes.values())
+    if "j" in written:
+        return {value: way for value, code in codes.items() if (way := PINYIN_LETTERS.get(code))} if written == {"d", "j"} else {}
+    if written & {"0", "1"}:
+        return {value: "in" if code == "1" else "out" for value, code in codes.items()} if written == {"0", "1"} else {}
+    return {} if written == {"d"} else {value: flag_word(code, beside=False) for value, code in codes.items()}
+
+
+def _denied_by_words(facts, beside, outcomes):
+    """The rows whose direction only the balances tell, in a ledger where a column nobody has read writes a direction
+    that says the opposite throughout: the balance may be money owed, and then every one of them moved the other way.
+
+    ``beside``: {(path, header): {column: {row: cell}}}, columns that write nothing but directions. Codes (1 and 0) and
+    signs must deny both ways, words may write one way alone. A reversal says nothing either way."""
+    ledgers = defaultdict(list)
+    for fact in facts:
+        outcome = outcomes.get((fact["path"], fact["row"]), ("",))
+        if outcome[0] == "direction" and not fact["flag"] and not fact["column"] and (
+                outcome[2] in {RUNNING_BASIS, WITNESS_BASIS} or outcome[2] == CODE_BASIS and _file_code(fact.get("code"))):
+            ledgers[_ledger(fact)].append((fact, outcome[1]))
+    denied = set()
+    for (path, header, *_), rows in ledgers.items():
+        for cells in beside.get((path, header), {}).values():
+            said = _said_beside(set(cells.values()))
+            against = Counter(way for fact, way in rows if not fact.get("reversal")
+                              and (word := said.get(cells.get(fact["row"]))) and word != way)
+            agree = sum(said.get(cells.get(fact["row"])) == way for fact, way in rows if not fact.get("reversal"))
+            bare = all(letter_code(cell) in {"0", "1", "+", "-"} for cell in cells.values())
+            if against.total() > agree and (len(against) == 2 or not bare):
+                denied.update((path, fact["row"]) for fact, _way in rows)
+    return denied
+
+
 def _pinyin(code):
     from .table_structure_reading import both_sides
     return code in PINYIN_CODES and both_sides()
@@ -4659,7 +4700,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
+def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -4674,6 +4715,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     pairing leaves unpaired. no_payment: {(path, row): "nothing" or
     "failed"} of the bank's answers to a query (feedback_limits.answer). flagged_negative, wording, kind_wording,
     balance_kind, table: what flagged_books reads a written flag by.
+    beside: the columns of direction words that no heading names (words_beside).
     """
     from . import table_restorations
     final, status_final, fallback, asked, debts, unread = {}, {}, {}, {}, set(), set()
@@ -5150,6 +5192,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         (final if key in final else fallback)[key] = ("direction", way, RUNNING_BASIS)
         taken.pop(key, None)
     taken = {key: row for key, row in taken.items() if row is not None}
+    if beside:
+        denied = _denied_by_words(as_written, beside, {**final, **fallback})
+        for outcomes in (final, fallback):
+            outcomes.update(dict.fromkeys(denied & outcomes.keys(), ("question", BOOK_CONFLICT)))
     for ledger, *_ in books if taken else ():
         # Balances before and after a row could tell how it moved. Where they do not say, its minus alone does not.
         balances = [fact["time"] for fact in ledger if fact.get("balance") is not None and fact["time"]]

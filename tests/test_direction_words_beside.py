@@ -1,0 +1,80 @@
+"""A column of direction words under a heading nobody knows, beside balances that alone tell the direction."""
+import io
+
+import pytest
+
+from app import table_import
+
+OWN = "6200990000000000001"
+
+
+def read(heading, words, *, debt=True, falls=False, change=None):
+    """Twelve payments, every third one money in, with ``words`` for (in, out)."""
+    balance, lines = 80000, []
+    for number in range(12):
+        into = number % 3 == 0
+        amount = 100 + number * 7
+        balance += amount if into != debt else -amount
+        lines.append([f"2024-03-{number + 1:02d} 09:30:05", f"{amount}.00", words[0] if into else words[1], OWN,
+                      f"60009900000000000{number % 4 + 11}", f"{balance}.00"])
+    if change:
+        change(lines)
+    if falls:
+        lines.reverse()
+    text = f"交易时间,交易金额,{heading},账号,对方账号,余额\n" + "\n".join(map(",".join, lines)) + "\n"
+    return table_import.parse(io.BytesIO(text.encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+
+
+def counts(plan):
+    assert plan["stats"]["accepted"] + plan["stats"]["unresolved"] == 12
+    return plan["stats"]["accepted"]
+
+
+WORDS = [("收", "付"), ("进", "出"), ("贷", "借"), ("来账", "往账"), ("I", "O"), ("D", "J"), ("C", "D"), ("1", "0"), ("+", "-")]
+
+
+@pytest.mark.parametrize("falls", [False, True])
+@pytest.mark.parametrize("words", WORDS)
+def test_words_that_deny_every_balance_make_the_rows_wait(words, falls):
+    assert counts(read("标记", words, falls=falls)) == 0
+
+
+@pytest.mark.parametrize("words", WORDS)
+def test_words_that_bear_the_balances_out_change_nothing(words):
+    assert counts(read("标记", words, debt=False)) >= 11
+
+
+@pytest.mark.parametrize("words", [("1", "2"), ("甲", "乙"), ("柜面", "网银"), ("D", "D"), ("1", "1"), ("+", "+")])
+def test_a_column_that_states_no_direction_is_not_heard(words):
+    assert counts(read("标记", words)) >= 11
+
+
+def test_one_other_cell_makes_it_no_column_of_directions():
+    assert counts(read("标记", ("收", "付"), change=lambda lines: lines[5].__setitem__(2, "手续费"))) >= 11
+
+
+def test_words_that_agree_as_often_do_not_deny():
+    def half(lines):
+        for line in lines[:7]:
+            line[2] = {"收": "付", "付": "收"}[line[2]]
+    assert counts(read("标记", ("收", "付"), change=half)) >= 11
+
+
+def test_a_remark_is_never_heard():
+    assert counts(read("摘要", ("收", "付"))) >= 11
+
+
+def test_codes_under_a_known_heading_that_deny_the_balances_wait():
+    assert counts(read("借贷标志", ("1", "0"))) == 0
+    assert counts(read("借贷标志", ("1", "0"), debt=False)) == 12
+
+
+def test_only_the_book_whose_balance_is_denied_waits():
+    def other(lines):
+        balance = 5000
+        for line in lines[6:]:
+            line[3] = "6200990000000000002"
+            balance += int(line[1][:-3]) * (1 if line[2] == "收" else -1)
+            line[5] = f"{balance}.00"
+    plan = read("标记", ("收", "付"), change=other)
+    assert {row["self_account"] for row in plan["rows"]} == {"6200990000000000002"}
