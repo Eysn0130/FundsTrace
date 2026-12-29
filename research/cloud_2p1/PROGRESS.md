@@ -838,3 +838,9 @@ Verified 9c34c02297062ac13a2f225ad418105a028ed3ba. Re-ran transfer_score without
 Added the separate study and process boundaries in CURRENCY_TRIAL.md. Ran currency_spec. The independent event generator and Rust verifier agreed on all 72 open development controls, 12 reciprocal proofs in all four orientations, 12 incompatible currencies and 48 refusals. No financial credit. The public currency_practice --control completed the first real application check. One acknowledged source was withdrawn on revocation. A fresh empty check remains in progress. No private trial input has yet been created for this extension.
 
 The legacy verifier reached the window reader. All six native business controls passed cold read and reached retirement. The original locked comparison continues unchanged. Next save the independent last read, verify publication, pin the new unit exercise and run it only on new synthetic cases.
+
+### In-use cancellation · 20:08 UTC
+
+Verified f47132b53b1057e78df5480b3c63a54c6c384eaf. currency_practice --control exited successfully. Exactly one real first-book acknowledgement, one retirement, zero second-book imports. Ten denials included proposal replacement, cross-case submission, altered or truncated sources, moved analysis revision, replay and revocation during use. Both application cases were empty on independent restart, with no active grants or retained financial relations. Receipt d76c7b5e4192af362ebb63499bff2023dae9f2d69713c6c36c7cf571be2adef3. This control earns no adoption credit.
+
+The native six-case study finished the retirement stage. The legacy verifier and blind comparison remain active. Next run currency_trial --prepare only after confirming this publication. Pin the six new bundles and independent expectations before any application sees them. Preserve each study separately.
