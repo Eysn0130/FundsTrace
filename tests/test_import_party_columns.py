@@ -164,7 +164,22 @@ def test_a_bare_party_number_in_any_spelling_is_the_account(first, second):
 
 def test_two_numbers_and_a_name_in_one_cell_are_asked():
     plan = read(["账号", "对方"], [[OWN, f"{A} {B} 虚构甲"], [OWN, B + " 虚构乙"]])
-    assert ends(plan) == [(OWN, "", ""), (OWN, "", "")] and all(questions(plan))
+    # The cell that can't be split stays whole as the name; the other gives its two parts.
+    assert ends(plan) == [(OWN, "", f"{A} {B} 虚构甲"), (OWN, B, "虚构乙")]
+    assert [bool(question) for question in questions(plan)] == [True, False]
+
+
+@pytest.mark.parametrize("cell", ["{} CNY 虚构甲", "{}CNY 虚构甲", "ACC{} 虚构甲", "ACC {} 虚构甲", "账号{} 户名虚构甲", "户名 虚构甲 账号 {}", "Account No. {} 虚构甲"])
+def test_a_label_without_a_colon_or_a_currency_is_no_part_of_the_name(cell):
+    plan = read(["账号", "对方"], [[OWN, cell.format(A)], [OWN, cell.format(B)]])
+    assert ends(plan) == [(OWN, A, "虚构甲"), (OWN, B, "虚构甲")] and not any(questions(plan))
+
+
+@pytest.mark.parametrize("cell", ["{}-1 虚构甲", "{} 虚构甲 13800000001", "NRA{} 虚构甲", "{} 01 虚构甲"])
+def test_a_cell_that_cannot_be_split_stays_whole_as_the_name_and_asks(cell):
+    plan = read(["账号", "对方"], [[OWN, cell.format(A)], [OWN, B + " 虚构乙"], [OWN, "虚构丙"], [OWN, ""]])
+    assert ends(plan) == [(OWN, "", cell.format(A)), (OWN, B, "虚构乙"), (OWN, "", "虚构丙"), (OWN, "", "")]
+    assert [bool(question) for question in questions(plan)] == [True, False, False, False]
 
 
 def test_what_a_bare_party_column_says_beside_another_is_asked_where_the_row_says_it_nowhere():
@@ -349,7 +364,13 @@ def test_the_preview_names_the_account_that_is_booked_and_takes_the_other_when_c
 @pytest.mark.parametrize("cell, said", [
     ("虚构便利365 6000990000000000011", (A, "虚构便利365")), ("虚构商行3-6000990000000000011", (A, "虚构商行3")), ("1 6000990000000000011 虚构甲", None),
     ("虚构甲 110101199001010011", None), ("虚构甲 13800000001", None), ("虚构超市订单202401012345678901", None), ("虚构甲 20240301093005", None),
-    ("财付通-虚构超市 1000050001202401011234567890", None), ("6000.9900.0000.0000.011", None)])
+    ("财付通-虚构超市 1000050001202401011234567890", None), ("6000.9900.0000.0000.011", None),
+    # Figures of the name and an account in groups, or one shorter than an account, are never joined.
+    *((form.format(number), None) for number in ("60009900", "600099002", "6000 9900 2718", "6000 9900 2718 2818 45")
+      for form in ("虚构公司2024 {}", "虚构公司-2024-{}", "虚构酒店1688 {}", "虚构店0021 {}", "0571 {} 虚构甲", "虚构公司310000 {}", "{} 2024虚构公司")
+      if " " not in number or "-{}" not in form),
+    (f"{A} {B} CNY", None), (A + "-1 CNY", (A + "-1", "")),
+    ("虚构公司 911101080000000010", None), ("虚构公司2024 600099002718", ("600099002718", "虚构公司2024"))])
 def test_only_figures_that_can_be_an_account_are_taken_beside_a_name(cell, said):
     assert table_import._party_parts(cell) == said
     plan = read(["账号", "对方"], [[OWN, cell], [OWN, "虚构乙"]])
@@ -360,6 +381,10 @@ def test_only_figures_that_can_be_an_account_are_taken_beside_a_name(cell, said)
 @pytest.mark.parametrize("group", [lambda number: number, lambda number: " ".join(number[at:at + 4] for at in range(0, len(number), 4)),
                                    lambda number: "-".join(number[at:at + 4] for at in range(0, len(number), 4))])
 def test_a_number_and_a_name_in_one_party_cell_are_both_read(client, make_case, cell, group):
+    if cell == "{0}{1}" and group(A) != A:
+        # The last group may be the name's own figures (6000 9900 0000 0000 365便利): nothing is taken for an account.
+        assert table_import._party_parts(cell.format(group(A), "虚构甲公司2店")) is None
+        return
     from test_import_balance_rule import complete, preview
 
     case = make_case()
@@ -418,3 +443,22 @@ def test_a_label_or_a_currency_beside_the_number_is_no_part_of_the_account(cell)
 @pytest.mark.parametrize("cell, name", [("6000990000000000011(虚构贸易(上海))", "虚构贸易(上海)"), ("虚构甲|6000990000000000011", "虚构甲")])
 def test_brackets_and_bars_around_a_name_are_no_part_of_it(cell, name):
     assert table_import._party_parts(cell) == ("6000990000000000011", name)
+
+
+@pytest.mark.parametrize("cell, account, name", [
+    ("虚构公司2024 6000990000000011", "6000990000000011", "虚构公司2024"), ("虚构酒店1688-6000990000000011", "6000990000000011", "虚构酒店1688"),
+    ("0571 6000990000000011 虚构甲", "", "0571 6000990000000011 虚构甲"), ("虚构公司2024 6000 9900 0000 0011", "", "虚构公司2024 6000 9900 0000 0011"),
+    ("虚构公司 911101080000000012", "", "虚构公司 911101080000000012"), ("6000 9900 0000 0000 011 虚构甲", A, "虚构甲"),
+    ("账号:6000990000000000011 虚构甲", A, "虚构甲"), ("6000990000000000011-RMB 虚构甲", A, "虚构甲")])
+def test_a_group_of_the_name_is_never_joined_to_a_whole_number(cell, account, name):
+    plan = read(["账号", "对方"], [[OWN, cell], [OWN, "虚构乙"]])
+    end = ends(plan)[0]
+    assert (end[0], end[1].replace(" ", ""), end[2]) == (OWN, account, name) and bool(questions(plan)[0]) is not bool(account)
+
+
+@pytest.mark.parametrize("cell, name", [("虚构贸易\n有限公司", "虚构贸易有限公司"), ("虚构贸易\r\n有限公司", "虚构贸易有限公司"), ("INVENTED TRADE\nLIMITED", "INVENTED TRADE LIMITED")])
+def test_a_name_broken_over_two_lines_of_a_cell_is_one_name(cell, name):
+    lines = io.StringIO()
+    csv.writer(lines).writerows([["交易时间", "交易金额", "借贷标志", "账号", "对方账号", "对方户名"], ["2024-03-01 09:30:05", "100.25", "借", OWN, A, cell]])
+    plan = table_import.parse(io.BytesIO(lines.getvalue().encode()), suffix=".csv", _structure_reading=True, _source_name="a.csv", _amount_sign=True)
+    assert plan["rows"][0]["payee_name"] == name
