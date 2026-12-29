@@ -357,6 +357,7 @@ from .cases import ServiceError
 #      date, formerly held. 账号 is the own account beside 主账号, a number beside a name in the account columns is the
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
+#      An original whose columns change by this waits for the user, its earlier reading still counted.
 REREAD_GENERATION = 85
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -44,7 +44,7 @@ from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
-from .account_keys import spelling_key as _spelling_key
+from .account_keys import full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key
 from . import same_ledger_repeat
 
 
@@ -3070,9 +3070,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         family = _identity_family(headers, profile) or _query_feedback_header(headers)
         alone = (not family and region_rows is not None and table_structure_reading.party_accounts()
                  and _query_owner_alone(headers, found, region_rows))
-        _reading_roles(headers, found, family=family or alone, unnamed_party=alone)
+        _reading_roles(headers, found, family=family or alone, unnamed_party=alone, region_rows=region_rows)
     elif identity_complement.active() and _identity_family(headers, profile):
-        _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
+        _same_class_roles([_norm(_text(header)) for header in headers], found, family=True, region_rows=region_rows)
     if reading and table_structure_reading.both_sides():
         _note_unread_money(headers, found)
     return found
@@ -3363,14 +3363,16 @@ def _party_account(headers, profile, found, region_rows):
 
 
 _BARE_PARTIES = frozenset(("对方", "对手"))
-_PARTY_NUMBER = re.compile(r"[0-9*]{6,}")
+# As the account fields read a number: with letters before or behind it, as a decimal or in scientific notation.
+_PARTY_NUMBER = re.compile(r"[A-Za-z]{0,6}[0-9*]{6,}[A-Za-z0-9*]*(?:\.0+)?|[0-9](?:\.[0-9]+)?[Ee]\+?[0-9]{1,2}")
 
 
 def _bare_party(headers, profile, found, region_rows):
-    """A column headed 对方 or 对手 and nothing more: its cells say whether it numbers the party or names it (v24).
+    """A column headed 对方 or 对手 and nothing more: its cells say whether it numbers the party or names it (v25).
 
     Every written cell a number is the account, none a number the name. A
-    column with both is left open: the rows count and it stays to be named.
+    column with both, or one whose place another column holds, is left open: the rows count, and one asks wherever
+    it says nothing itself of what stands there.
     """
     names = [_norm(_text(header)) for header in headers]
     at = [index for index, name in enumerate(names) if name in _BARE_PARTIES]
@@ -3382,24 +3384,24 @@ def _bare_party(headers, profile, found, region_rows):
     for row in rows[first:]:
         if not row or len(row) != len(headers):
             continue
-        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+        if not any(_posted_day(_value(row, item)) is not None for item in found["trade_time"]):
             if _later_header(row, found, profile, checking_roles=True):
                 break
             continue
-        text = re.sub(r"[\s\-]", "", _text(row[at[0]]))
+        text = re.sub(r"[\s\-]", "", unicodedata.normalize("NFKC", _text(row[at[0]])))
         if text and _states_someone(text):
             number = bool(_PARTY_NUMBER.fullmatch(text))
-            numbers += number or "@" in text
+            numbers += number or "@" in text or bool(re.search(r"[0-9]{6}", text))
             words += not number
     if not numbers and not words:
         return
     if numbers and words:
         # Neither for the whole column: each row that writes it counts and asks (_interpret).
-        if not any(found.get(name) for field in ("counter_account", "counter_name") for name in _LATE_TAKEN[field]):
-            found["trade_time"][0]["open_party"] = (at[0], _text(headers[at[0]]))
+        found["trade_time"][0]["open_party"] = (at[0], _text(headers[at[0]]), ())
         return
     field = "counter_account" if numbers else "counter_name"
     if any(found.get(name) for name in _LATE_TAKEN[field]):
+        found["trade_time"][0]["open_party"] = (at[0], _text(headers[at[0]]), _LATE_TAKEN[field])
         return
     found[field] = [{"index": at[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
@@ -3415,14 +3417,14 @@ _LATE_TIME_ROLES = {**dict.fromkeys(("交易时间戳", "交易时点", "本笔�
 # One column for the other party's account or card number, whichever the bank knows: 对方账卡号 in full.
 _JOINT_COUNTERPARTY = {_norm(side + kind): "counter_account" for side in ("对方", "对手", "交易对方", "交易对手")
                        for kind in ("账卡号", "帐卡号", "账号/卡号", "帐号/卡号", "账号卡号", "帐号卡号", "卡号账号", "卡号帐号", "卡号/账号", "卡号/帐号")}
-# The same, and the headings the administrator's templates define for it, read since table-structure-reading-v24.
+# The same, and the headings the administrator's templates define for it, read since table-structure-reading-v25.
 _JOINT_COUNTERPARTY_LATER = {_norm(name): "counter_account" for name in (
     *(side + kind for side in ("对方", "对手", "交易对方", "交易对手") for kind in ("账/卡号", "帐/卡号", "卡/账号", "卡/帐号")),
     "交易对方账卡号（对手方账号）")}
-# 转出账号 and 转入账号 name the two ends; the name beside each is that end's (v24).
+# 转出账号 and 转入账号 name the two ends; the name beside each is that end's (v25).
 _END_NAMES = {_norm(side + who + name): field for field, side in (("payer_name", "转出"), ("payee_name", "转入"))
               for who in ("", "方", "人", "账户") for name in ("户名", "名称", "姓名")}
-# The payer and the payee as a clearing bank reports them; read only where no column names the other party (v24).
+# The payer and the payee as a clearing bank reports them; read only where no column names the other party (v25).
 _REAL_PARTIES = {_norm(name): field for field, names in {
     "payer_account": ("真实付款人账号",), "payee_account": ("真实收款人账号",),
     "payer_name": ("真实付款人账户名称", "真实付款人名称", "真实付款人账户名称/汇款人名称", "付款人账号名称", "付款人账户名称"),
@@ -3643,7 +3645,7 @@ def _identity_family(headers, profile):
     return frozenset(names) == _UNIFORM37_NAMES and len(names) == len(_UNIFORM37_NAMES)
 
 
-def _reading_roles(headers, found, *, family=False, unnamed_party=False):
+def _reading_roles(headers, found, *, family=False, unnamed_party=False, region_rows=None):
     """Roles the structure reading settles from the whole header (F21, F48, P1).
 
     人民币金额 states its currency. A payment account (支付账号) is the own
@@ -3664,7 +3666,7 @@ def _reading_roles(headers, found, *, family=False, unnamed_party=False):
             found["self_account"] = [item for item in owners if item not in cards]
             found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
     queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
-    if identity_complement.active() and _same_class_roles(names, found, family=family, unnamed_party=unnamed_party):
+    if identity_complement.active() and _same_class_roles(names, found, family=family, unnamed_party=unnamed_party, region_rows=region_rows):
         # I1: every column of a class is read row by row, by its tier.
         pass
     elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
@@ -3715,7 +3717,28 @@ IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFI
 _UNSORTED_RANK = 10 ** 9
 
 
-def _same_class_roles(names, found, *, family=False, unnamed_party=False):
+def _main_account_place(names, own, region_rows):
+    """How 主账号 beside other own account columns is read: "fill" where they lead and it is their number wherever both
+    are written, "asked" where they lead and it differs, so that a row it fills is marked, None where they are no full numbers of their own (001) or one of
+    them stands beside two main accounts: then the main account is what tells the customers apart."""
+    main, beside, differs = names.index("主账号"), defaultdict(set), False
+    rows, first = region_rows[:2] if region_rows is not None else ((), 0)
+    for row in rows[first:]:
+        if not row or len(row) != len(names) or [_norm(_text(cell)) for cell in row] == names:
+            continue
+        whole = _full_number(_text(row[main]))
+        for number in {_full_number(_text(row[index])) for index in own if _text(row[index])}:
+            if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
+                return None
+            if whole:
+                beside[number].add(whole)
+                differs = differs or number != whole
+    if any(len(mains) > 1 for mains in beside.values()):
+        return None
+    return "asked" if differs else "fill"
+
+
+def _same_class_roles(names, found, *, family=False, unnamed_party=False, region_rows=None):
     """Register every own account and card column with its tier (identity_complement); False keeps the former reading.
 
     A payment-institution layout, a uniform transaction contract and a
@@ -3756,9 +3779,12 @@ def _same_class_roles(names, found, *, family=False, unnamed_party=False):
             if item.get("index") is not None and item["index"] not in present:
                 card = field == "self_card" or item.get("identity_kind") == "card" or names[item["index"]] in _CARD_HEADERS
                 present[item["index"]] = ("card" if card else "account", 1)
-    if table_structure_reading.clocks_and_parties() and sum(kind == "account" for kind, _tier in present.values()) > 1:
+    main = (_main_account_place(names, [index for index, (kind, _tier) in present.items() if kind == "account" and names[index] != "主账号"], region_rows)
+            if table_structure_reading.clocks_and_parties() and "主账号" in {names[index] for index in present}
+            and sum(kind == "account" for kind, _tier in present.values()) > 1 else None)
+    if main:
         # 主账号 beside the account of the statement is the main account, or the customer's number, that the
-        # account belongs to (every template of the administrator's with both columns): it fills, never leads.
+        # account belongs to (every template of the administrator's with both columns): it never leads.
         present = {index: ("account", 4) if names[index] == "主账号" else place for index, place in present.items()}
     if len({names[index] for index in present}) != len(present):
         # A heading written twice proves no owner (identity safety): the
@@ -3813,6 +3839,8 @@ def _same_class_roles(names, found, *, family=False, unnamed_party=False):
         if merchant and (tier == 3 and 2 not in tiers if fixed else tier > 1) or counter_name_only and tier == 3 and tiers != {3}:
             # Marks a row, never fills it (B2, M2).
             fill = "dot"
+        if main and names[index] == "主账号":
+            fill = main
         item = known.get(index)
         if item is None:
             item = {"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
@@ -9094,6 +9122,8 @@ def _ranked_identity(row, candidates, issues, trace):
             elif item.get("identity_rank", 1) != picked.get("identity_rank", 1) or _marks_only(item, row):
                 if not _same_identity(value, text):
                     conflicts.append(_identity_cite(item, kind="differs"))
+        if picked is not None and picked.get("identity_fill") == "asked":
+            conflicts.append(_identity_cite(picked, kind="unfilled"))
         taken[kind] = (value, picked)
     if not taken["account"][0] and not taken["card"][0] and scientific:
         # No number of the row is written out: a long workbook number read as
@@ -9111,7 +9141,7 @@ def _ranked_identity(row, candidates, issues, trace):
     # its first tier reads is read as before (H1).
     trace["columns"] = {field: _identity_cite(picked) for field, (_value_text, picked) in
                         (("self_account", taken["account"]), ("self_card", taken["card"]))
-                        if picked is not None and picked.get("identity_fill") == "fill"}
+                        if picked is not None and picked.get("identity_fill") in ("fill", "asked")}
     trace["conflicts"] = conflicts[:8]
     card, card_item = taken["card"]
     account_item = taken["account"][1]
@@ -10416,11 +10446,12 @@ def _day_beside_clock(row, candidates):
                 continue
             if item.get("time_role") == "transaction":
                 plain = _plain_stamp(text)
-                if table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text)):
+                if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
+                        and (_time(plain) is not None or not _NO_CLOCK.fullmatch(text) or re.fullmatch(r"\d{8}|\d+\.\d\d", text))):
                     return None, ""
                 clocks.append(text)
             elif item.get("time_role") in {"posting", "receipt", "settlement"}:
-                if (stamp := _time(value)) is not None:
+                if (stamp := _posted_day(value)) is not None:
                     days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
             else:
                 return None, ""
@@ -10429,11 +10460,22 @@ def _day_beside_clock(row, candidates):
     return days[0], clocks[0]
 
 
+def _posted_day(value):
+    """The day a posting-role time writes, whatever stands behind it that nobody can read as a clock, else None."""
+    if (stamp := _time(value)) is not None or not table_structure_reading.clocks_and_parties():
+        return stamp
+    text = _text(value).strip()
+    if (stamp := _time(_plain_stamp(text))) is not None:
+        return stamp
+    found = _DAY_PACKED.fullmatch(text) or _DAY_THEN.fullmatch(text)
+    return None if found is None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(found[1]):]) else _time(found[1])
+
+
 def _posting_days(row, candidates):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
     for item in candidates.get("trade_time", ()):
-        if item.get("posting_date_only") and (stamp := _time(_value(row, item))) is not None:
+        if item.get("posting_date_only") and (stamp := _posted_day(_value(row, item))) is not None:
             days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
     return days
 
@@ -10544,10 +10586,31 @@ def _packed_column(rows, header_no, item, days):
         return False
     fractions = [text for text in texts if text.startswith("0.") or text == "0"]
     if fractions:
-        return len(fractions) == len(texts) and any(len(text) >= 7 for text in texts)
-    return len({len(text) for text in texts}) == 1 and (len(texts[0]) == 9 or any(not re.match("19|20", text) for text in texts) and not any(
-        _time(_value(row, day)) == _time(text) is not None for row in rows[header_no:] if row
-        and (text := _text(_value(row, item)).strip()) for day in days))
+        return len(fractions) == len(texts) and any(len(text.rstrip("0")) >= 7 for text in texts)
+    return _packed_figures([(text, day) for row in rows[header_no:] if row and (text := _text(_value(row, item)).strip()) in texts
+                            for day in {_time(_value(row, day)) for day in days}])
+
+
+def _packed_figures(written):
+    """Whether eight or nine figures, each with the day beside it, are clocks: not serial numbers of one second, not days
+    in whatever order (05012024), and not nine figures whose leading nought is lost (93005000)."""
+    texts = [text for text, _day in written]
+    if len({len(text) for text in texts}) != 1 or len(set(texts)) > 1 and len({text[:6] for text in texts}) == 1:
+        return False
+    if len(texts[0]) == 9:
+        return True
+
+    def as_day(text, form):
+        try:
+            day = dt.datetime.strptime(text, form)
+        except ValueError:
+            return None
+        return day if 1900 <= day.year <= 2100 else None
+    for form in ("%Y%m%d", "%d%m%Y", "%m%d%Y"):
+        read = [(as_day(text, form), day) for text, day in written]
+        if all(found for found, _day in read) or any(found and day and found.date() == day.date() for found, day in read):
+            return False
+    return any(text[0] == "0" or table_financial.clock("0" + text[:5]) is None for text in texts)
 
 
 def _packed_tails(rows, header_no, item):
@@ -10559,8 +10622,8 @@ def _packed_tails(rows, header_no, item):
         return False
     fractions = [tail for tail in tails if "." in tail]
     if fractions:
-        return len(fractions) == len(tails) and any(len(tail) >= 7 for tail in tails)
-    return len({len(tail) for tail in tails}) == 1 and (len(tails[0]) == 9 or any(not re.match("19|20", tail) for tail in tails))
+        return len(fractions) == len(tails) and any(len(tail.rstrip("0")) >= 7 for tail in tails)
+    return _packed_figures([(match[2], _time(match[1])) for match in found])
 
 
 def _hundredth_clocks(candidates, rows, header_no):
@@ -11375,8 +11438,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if marks:
         notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
     if not asked and (open_party := next((item["open_party"] for item in candidates.get("trade_time", ()) if "open_party" in item), None)):
-        index, heading = open_party
-        if index < len(row) and _states_someone(text := _text(row[index])):
+        index, heading, places = open_party
+        stated = {re.sub(r"[\s\-]", "", _text(_value(row, item))) for field in places or (*_LATE_TAKEN["counter_account"], *_LATE_TAKEN["counter_name"])
+                  for item in candidates.get(field, ())} - {""}
+        if index < len(row) and _states_someone(text := _text(row[index])) and not (
+                stated if places else re.sub(r"[\s\-]", "", text) in stated):
             notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
                 {f"column_{index + 1}"}, [{"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]}],
                 table_amount_sign.OPEN_PARTY_REASON, field="party")

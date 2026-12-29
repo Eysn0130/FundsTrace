@@ -252,9 +252,9 @@ def told_failure(heading, text):
 
 
 def record_letter(heading, text):
-    """Whether 记录状态 writes the bare letter F or E, which a system may mean as failed or in error and which proves
+    """Whether 记录状态 or 交易记录状态 writes the bare letter F or E, which a system may mean as failed or in error and which proves
     neither: the row counts and is asked about, as any status without its codebook."""
-    return _heading(heading) == "记录状态" and _plain(text) in {"f", "e"}
+    return _heading(heading) in {"记录状态", "交易记录状态"} and _plain(text) in {"f", "e"}
 
 
 def _english(text):
