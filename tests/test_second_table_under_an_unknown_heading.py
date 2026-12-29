@@ -621,3 +621,25 @@ def test_one_movement_of_one_account_says_nothing_of_the_rows_of_others():
     first = [row(own, own, "100.00", "", "1000.00") for own in range(5)]
     turned = [row(20 + own, own, "", f"{own + 10}.00", f"{1010 + own}.00") for own in range(1, 5)]
     assert len(read(head, *first, row(10, 0, "5.00", "", "1005.00"), *turned)[0]) == 10
+
+
+LISTS = {
+    "accounts": [[OWN, "2019-05-06", "5000.00", "虚构甲", "正常", ""], [LATER, "2020-01-02", "70000.00", "虚构甲", "正常", ""]],
+    "products": [[OWN, "2024-01-06", "10000.00", "虚构理财一号", "持有", ""], [OWN, "2024-02-06", "20000.00", "虚构理财二号", "持有", ""]],
+    "balances by the day": [[OWN, f"2024-03-{day}", f"{day}00.00", "", "", ""] for day in (29, 30, 31)],
+    "sums by the month": [[OWN, "2024-01-01", "5000.00", "3", "", ""], [OWN, "2024-02-01", "6000.00", "4", "", ""]]}
+
+
+@pytest.mark.parametrize("before", [[], [[""] * 6], [["本页小计", "", "1.00", "", "", ""]]], ids=["right below", "a blank line", "a sum"])
+@pytest.mark.parametrize("name", LISTS)
+def test_a_list_of_days_and_figures_below_the_payments_waits(name, before):
+    counted, waits = read(SIGNED, *signed(), *before, *LISTS[name])
+    assert [amount for _, amount in counted] == [amount for amount, _ in MOVES] and len(waits) >= len(LISTS[name])
+
+
+def test_payments_booked_by_the_day_go_on():
+    every = lambda *below: len(read(SIGNED, *signed(), *below)[0]) - len(MOVES)
+    interest = [OWN, "2024-06-21", "1.25", "", "", "结息"]
+    assert every(interest) == 1  # One row alone is told by nothing.
+    assert every(*[[*row[:1], row[1][:10], *row[2:]] for row in signed()]) == len(MOVES)  # Each names the other party.
+    assert every(interest, [OWN, "2024-09-21", "1.26", "", "", "结息"], *signed()) == 2 + len(MOVES)
