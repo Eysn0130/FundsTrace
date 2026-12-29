@@ -3422,8 +3422,8 @@ def _party_parts(text):
             return None
         name = "".join(said["name"])
         return "".join(numbers), name if _states_someone(name) and not _no_entry(name) else ""
-    if (money := re.fullmatch(r"([0-9][0-9 \-]{8,}[0-9]) ?\(?([A-Za-z]{3})\)?", text)) and money[2].upper() in {"RMB", *_CURRENCY_CODES}:
-        return re.sub(r"[ \-]", "", money[1]), ""
+    if (money := re.fullmatch(r"([0-9][0-9 \-]{8,}[0-9]) ?\(?([A-Za-z]{3})\)?", text)) and money[2].upper() in {"RMB", *_CURRENCY_CODES} and not re.search(r"[0-9]{10} +[0-9]{10}", text):
+        return money[1], ""
     if len(plain) <= 40 and _PARTY_NUMBER.fullmatch(plain) and not re.search(r"[0-9]{10} +[0-9]{10}", text):
         return text, ""
     if not (both := _NUMBER_THEN_NAME.fullmatch(text) or _NAME_THEN_NUMBER.fullmatch(text)):
@@ -5677,11 +5677,14 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
     own = {item["index"] for item in (*moneys, *balances, *times, *owns)}
     beside, counted = {}, {entry.index: entry for entry in entries if isinstance(entry, table_second_part.Row)}
     for index, block in _beside(seen, headers, mapped, own | {item["index"] for item in items("direction")}, own).items():
-        # What stands beside a payment of this table asks about itself; the payment counts. On a line of its own it waits.
-        if index not in counted:
+        # What stands beside a payment of this table asks about itself; the payment counts. On a line of its own it waits,
+        # but a row of this table that lacks its amount, or writes nought beside a sum nobody reads, waits for that.
+        if index in counted and counted[index].amount:
+            if index not in waits:
+                beside[index] = block
+        elif not (_unread_money(rows[index - 1], candidates) if index in counted else
+                  any(_time(_value(rows[index - 1], item)) is not None for item in times)):
             waits.setdefault(index, block)
-        elif counted[index].amount and index not in waits:
-            beside[index] = block
     return waits, again, beside
 
 
@@ -18730,7 +18733,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if (structure and table_structure_reading.clocks_and_parties() and result is not None and not result.get("trade_time_utc")
                         and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, candidates))):
                     structure_notes["clock"] = f"原表的时刻「{unread}」认不出，本行按日期计入，时刻不明"
-                elif (structure and table_structure_reading.clocks_and_parties() and result is not None and posted is not None
+                elif (structure and table_structure_reading.clocks_and_parties() and result is not None
                         and result["trade_time"].time() == dt.time.min and (booked := _booked_clock(row, candidates))):
                     structure_notes["clock"] = f"原表的「{booked}」是入账类时刻，不是交易时刻，本行按日期计入，时刻不明"
                 elif (structure and table_structure_reading.clocks_and_parties() and result is not None and posted is None
@@ -19423,10 +19426,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["rows"].append(result)
                 settle_titles()
                 sheet_transactions.add(index)
-            elif (index - 1 in kept_notes and interpreted
+            elif (index - 1 in kept_notes and (interpreted or index in second_parts)
                   # What a flag names has no column of its own: HKD under 账户币种 may stand in the flags' column.
                   and not any((item.get("index") is not None) if table_structure_reading.exported_codes() else "index" in item
-                              for item in row_candidates.get("currency", ()))
+                              for item in (row_candidates if interpreted else candidates).get("currency", ()))
                   and _account_currency_row(kept_notes[index - 1], row)):
                 # The strict note reader needs the value beneath the account
                 # block's currency label, even where the ledger columns align.

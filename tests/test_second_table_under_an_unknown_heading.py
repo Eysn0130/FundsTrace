@@ -466,3 +466,15 @@ def test_accounts_that_change_on_the_way_are_no_sign_of_another_table(payers, ta
     if balance == "own" and (payers, takers) == ("many", "one"):
         return  # Written just like the other party's own book below this one: it waits (none-accounts above).
     assert read(HEAD, *lines)[0] == [(line[0], line[2]) for line in lines]
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("gap", [False, True])
+@pytest.mark.parametrize("lines", [
+    ["开户日期,账号,户名,账户币种,余额,,", "2020-01-01 09:00:00,SYN-2,甲户,HKD,1000.00,,"], ["账号,账户币种,户名,,,,", "SYN-2,USD,甲户,,,,"], ["账户币种：HKD,,,,,,"],
+    ["账户币种,HKD,开户行,虚构银行,账户状态,正常,无"], ["单位：美元,,,,,,"], ["本页小计,,100.00,美元,,,"], ["制表：张三,复核：李四,币种：港币,,,,"], ["甲,乙,金额(美元),丁,戊,己,庚"], ["合计USD,,100.00,,,,"]])
+def test_a_currency_named_between_two_parts_is_never_lost(lines, gap, again):
+    """Whatever the line is, a heading, a foot or an account's block: no payment counts in CNY by default beside it."""
+    table = [HEAD, *ledger(OWN), *([[""] * 7] if gap else []), *(line.split(",") for line in lines), *([HEAD] if again else []), *ledger(OWN, year=2025)]
+    plan = table_import.parse(io.BytesIO("\n".join(map(",".join, table)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert "CNY" not in {row["currency"] for row in plan["rows"]}

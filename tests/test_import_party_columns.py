@@ -369,6 +369,7 @@ def test_the_preview_names_the_account_that_is_booked_and_takes_the_other_when_c
     *((form.format(number), None) for number in ("60009900", "600099002", "6000 9900 2718", "6000 9900 2718 2818 45")
       for form in ("虚构公司2024 {}", "虚构公司-2024-{}", "虚构酒店1688 {}", "虚构店0021 {}", "0571 {} 虚构甲", "虚构公司310000 {}", "{} 2024虚构公司")
       if " " not in number or "-{}" not in form),
+    (f"{A} {B} CNY", None), (A + "-1 CNY", (A + "-1", "")),
     ("虚构公司 911101080000000010", None), ("虚构公司2024 600099002718", ("600099002718", "虚构公司2024"))])
 def test_only_figures_that_can_be_an_account_are_taken_beside_a_name(cell, said):
     assert table_import._party_parts(cell) == said
