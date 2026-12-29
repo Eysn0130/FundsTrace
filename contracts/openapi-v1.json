@@ -6859,6 +6859,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6893,6 +6903,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7696,6 +7716,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7723,6 +7753,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",

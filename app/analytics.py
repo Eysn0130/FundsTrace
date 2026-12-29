@@ -488,6 +488,14 @@ def _project_results(rows, result_key, group):
                 item["value"] = None
     for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
         item["undecided_groups"] = undecided
+    # A finding may stand on a payment whose possible twin is not part of it: it says so too.
+    if counted and rows:
+        from . import confirmed_totals
+        for (item, _), waiting in zip(counted, confirmed_totals.waiting(rows[0]["case_id"], [
+                [flow_id for row in selected for flow_id in (row["id"], *(entry["id"] for entry in row.get("_entries", ())))]
+                for _, selected in counted])):
+            if waiting:
+                item["undecided_payments"] = waiting
 
 
 def _undecided(selections):

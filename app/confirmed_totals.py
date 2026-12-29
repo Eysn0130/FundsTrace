@@ -303,6 +303,79 @@ def open_by_account(case_id):
     return {account: part for account, part in parts.items() if any(part)}
 
 
+def waiting(case_id, selections):
+    """For each selection of records, how many of its payments are in question for a reason that is not in it: the
+    payment's possible twin is another one, or its own row is asked. Such a payment may not be what the selection says."""
+    found = questions(case_id)
+    result = []
+    for flow_ids in selections:
+        facts = among(case_id, flow_ids) if found.fact_of else set()
+        result.append(len(found._meeting(facts, found.money.keys() - facts) | facts & found.asked.keys()) if facts else 0)
+    return result
+
+
+def of_nodes(case_id, source, params, nodes):
+    """Beside the sums of a drawing's accounts: ``in_certainty``, ``out_certainty`` and ``questions_elsewhere`` where an
+    open question touches them. ``source``: the records the drawing counts, each payment once, on its standing record.
+    While nothing may be called confirmed no account says anything: the drawing does (``ledgers_unread``)."""
+    if state(case_id) != "settled":
+        return
+    received, made = _standing(case_id, source, params)
+    for node in nodes if received or made else ():
+        node.update(of_node(case_id, node, received.get(node["account"], ()), made.get(node["account"], ())))
+
+
+def open_by_drawn_account(case_id, source, params):
+    """``{account: (received, made)}`` as ``open_part`` gives them, for the accounts of the records ``source`` selects."""
+    if state(case_id) != "settled":
+        return {}
+    received, made = _standing(case_id, source, params)
+    found, result = questions(case_id), {}
+    for account in received.keys() | made.keys():
+        ways = [among(case_id, way.get(account, ())) for way in (received, made)]
+        result[account] = tuple(found.open_part(facts, ways[0] | ways[1], account=True) for facts in ways)
+    return result
+
+
+def of_sides(case_id, sides, row):
+    """``in_certainty`` and ``out_certainty`` of a sum an original's own report states (``in_count``, ``in_amount``, ...,
+    ``currency``). ``sides``: ``(direction, record)`` of the payments in question it counts."""
+    now, currency = state(case_id), row["currency"] or ""
+    ways = {way: among(case_id, [flow_id for side, flow_id in sides if side == way]) for way in ("in", "out")} if now == "settled" else {}
+    result = {}
+    for way in ("in", "out"):
+        part = questions(case_id).open_part(ways[way], ways["in"] | ways["out"], account=True) if ways else {}
+        result[way + "_certainty"] = split(now, {"cnt": row[way + "_count"], "amount_totals": [
+            {"currency": currency, "amount": row[way + "_amount"]}]}, {key: found for key, found in part.items() if key == currency})
+    return result
+
+
+def _standing(case_id, source, params):
+    """The records payments in question stand on among those ``source`` selects, by the account that received and made."""
+    from . import funds_projection
+    received, made = defaultdict(set), defaultdict(set)
+    if known := in_question(case_id):
+        for row in db.q_raw(funds_projection.totals_cte(f"select f.* from ({source}) f where f.id in (select unnest(?::bigint[]))")
+                            + "select id,payer_account payer,payee_account payee from ordinary_facts", [*params, known]):
+            received[row["payee"]].add(row["id"])
+            made[row["payer"]].add(row["id"])
+    return received, made
+
+
+def of_node(case_id, node, received, made):
+    """What ``of_nodes`` adds to one account, by the records of the payments counted as received and as made."""
+    received, made = among(case_id, received), among(case_id, made)
+    if not (every := received | made):
+        return {}
+    found = questions(case_id)
+    own = found.ends.get(node["account"], (every,))[0] | every
+    result = {f"{way}_certainty": split("settled", {"cnt": node[f"{way}_cnt"], "amount_totals": node[f"{way}_totals"]}, part)
+              for way, facts in (("in", received), ("out", made)) if (part := found.open_part(facts, every, account=True))}
+    if elsewhere := len(found._meeting(every, found.money.keys() - own)):
+        result["questions_elsewhere"] = elsewhere
+    return result
+
+
 def is_open(case_id, flow_id):
     """Whether the record states a payment in question."""
     found = questions(case_id)

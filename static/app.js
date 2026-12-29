@@ -2585,8 +2585,9 @@ function initGraph() {
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const model=ev.item.getModel(), line=nodeSubtotalLines(model.data)[traceNodeDotLine(model)];
-    const hits=line&&nodePairHits(model)?.get(line.label);
-    if(hits)requestMirrorJudgment('dot',hits);
+    const marks=line&&nodePairHits(model)?.get(line.label), hits=marks?.filter(hit=>hit.kind!=='same_side')||[];
+    if(hits.length)requestMirrorJudgment('dot',hits);
+    else if(marks?.length)void openContext(String(marks[0].anchor)).catch(() => {});
     // Rows whose direction is open are settled in their own import.
     else if(line?.source_id)void window.FundsUnifiedImport?.restore(line.source_id);
     else if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
@@ -5382,9 +5383,10 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending, g.nodes),
-    sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
+    sameSideDotEdgeHits(g.edges, full.same_side_pending, g.nodes), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
-  view.mirrorDotNodes = mirrorDotNodeHits(g.nodes, g.edges, full.mirror_pending);
+  view.mirrorDotNodes = mergeNodeHits(mirrorDotNodeHits(g.nodes, g.edges, full.mirror_pending),
+    sameSideDotNodeHits(g.nodes, g.edges, full.same_side_pending));
   view.traceDotNodes = new Set(g.nodes.filter(n => nodeSubtotalLines(n).some(line => line.trace_anchors?.length || line.source_id
     || view.mirrorDotNodes.get(n.account)?.has(line.label))).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
@@ -6776,8 +6778,10 @@ function renderNodeStats(workspace = nodeWorkspace) {
   if (!nodeWorkspaceIsCurrent(workspace) || !workspace.profile) return;
   const graph = workspace.scope === 'graph', values = graph ? workspace.node : workspace.profile;
   $('#ndScopeCase').setAttribute('aria-pressed', String(!graph)); $('#ndScopeGraph').setAttribute('aria-pressed', String(graph));
-  const got = certainHtml(values.in_certainty, values.in_cnt, values.in_totals, values.in_amt);
-  const paid = certainHtml(values.out_certainty, values.out_cnt, values.out_totals, values.out_amt);
+  // The drawing says once for all its accounts whether the statements were compared.
+  const unread = graph && state.lastGraph?.ledgers_unread, sums = way => values[way + '_certainty'] || (unread ? { state: unread } : null);
+  const got = certainHtml(sums('in'), values.in_cnt, values.in_totals, values.in_amt);
+  const paid = certainHtml(sums('out'), values.out_cnt, values.out_totals, values.out_amt);
   const elsewhere = values.questions_elsewhere;
   $('#ndStats').innerHTML = `<div><span>转入 ${esc(got.count)}</span><strong>${got.total}</strong>${got.open}</div>
     <div><span>转出 ${esc(paid.count)}</span><strong>${paid.total}</strong>${paid.open}</div>
@@ -7559,14 +7563,14 @@ function mirrorDotEdgeHits(edges, pending, nodes) {
  * review at the pair's record on that edge (the first of the pair when both
  * are). A pair whose other record is off the canvas marks nothing; the
  * review names where that record is. */
-function sameSideDotEdgeHits(edges, pending) {
+function sameSideDotEdgeHits(edges, pending, nodes) {
   const hits = new Map();
   const groups = (pending || []).filter(group => group?.group_key != null).map(group => ({
     group_key: group.group_key, members: new Set((group.member_ids || []).map(String)),
     open: Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null,
   }));
   if (!groups.length) return hits;
-  const edgesOf = new Map();
+  const edgesOf = new Map(), onLines = subtotalRecords(nodes);
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     for (const id of (edge.ids || []).map(String)) {
@@ -7583,14 +7587,14 @@ function sameSideDotEdgeHits(edges, pending) {
     if (group.open) {
       for (const [left, right] of group.open) {
         const leftEdges = edgesOf.get(left) || [], rightEdges = edgesOf.get(right) || [];
-        if (!leftEdges.length || !rightEdges.length) continue;
+        if (!leftEdges.length && !onLines.has(left) || !rightEdges.length && !onLines.has(right)) continue;
         for (const key of leftEdges) mark(key, group, left);
         for (const key of rightEdges) mark(key, group, rightEdges.includes(key) && leftEdges.includes(key) ? left : right);
       }
     } else {
-      const shown = [...group.members].filter(id => edgesOf.has(id));
+      const shown = [...group.members].filter(id => edgesOf.has(id) || onLines.has(id));
       if (shown.length < 2) continue;
-      for (const id of shown) for (const key of edgesOf.get(id)) mark(key, group, id);
+      for (const id of shown) for (const key of edgesOf.get(id) || []) mark(key, group, id);
     }
   }
   return hits;
@@ -7637,11 +7641,45 @@ async function openDirectionQuestion(id) {
 // The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
 // Both are read off this drawing, so a time window or a hidden account takes its records away.
 function mirrorDrawnIds(edges, nodes) {
-  const drawn = new Set((nodes || []).flatMap(node => (node.terminal_subtotals || []).flatMap(line => (line.pair_members || []).map(String))));
+  const drawn = subtotalRecords(nodes);
   for (const edge of edges || []) {
     if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
   }
   return drawn;
+}
+
+// Records without a counterparty that stand in an open question, on the subtotal lines drawn.
+function subtotalRecords(nodes) {
+  return new Set((nodes || []).flatMap(node => (node.terminal_subtotals || []).flatMap(line => (line.pair_members || []).map(String))));
+}
+
+/* The same for records of one side no rule proves one payment or two: account -> label -> hits. The dot opens the
+ * trace review at the record of that line. */
+function sameSideDotNodeHits(nodes, edges, pending) {
+  const drawn = mirrorDrawnIds(edges, nodes), marked = new Map(), asked = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null) continue;
+    const members = (group.member_ids || []).map(String).filter(id => drawn.has(id));
+    const open = Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)).filter(pair => pair.every(id => drawn.has(id))).flat()
+      : members.length > 1 ? members : [];
+    for (const id of open) asked.set(id, group.group_key);
+  }
+  if (asked.size) for (const node of nodes || []) for (const line of node.terminal_subtotals || []) for (const id of (line.pair_members || []).map(String)) {
+    if (!asked.has(id)) continue;
+    const lines = marked.get(node.account) || new Map(), hits = lines.get(line.label) || [];
+    if (!hits.some(hit => hit.group_key === asked.get(id))) hits.push({ group_key: asked.get(id), anchor: id, kind: 'same_side' });
+    marked.set(node.account, lines.set(line.label, hits));
+  }
+  return marked;
+}
+
+function mergeNodeHits(first, second) {
+  for (const [account, lines] of second) {
+    const known = first.get(account) || new Map();
+    for (const [label, hits] of lines) known.set(label, [...(known.get(label) || []), ...hits]);
+    first.set(account, known);
+  }
+  return first;
 }
 
 /* An undecided same-pair group with a record that names no counterparty: that
@@ -11273,7 +11311,7 @@ function bindUI() {
         labelOffset:{x:offset?offset.x-offset.baseX:0,y:offset?offset.y-offset.baseY:0},
         ...(nodePhotoUrl(source)&&custom?{photoBorder:{stroke:custom.stroke||nodeRing(source),lineWidth:custom.lineWidth||1.5}}:{}),
         labelVisible: true,
-        data: metadata(source, ['out_cnt', 'in_cnt', 'out_amt', 'in_amt', 'out_totals', 'in_totals', 'out_funds', 'in_funds', 'out_observation_count', 'in_observation_count', 'is_main', 'is_same_name', 'source_ledger']),
+        data: metadata(source, ['out_cnt', 'in_cnt', 'out_amt', 'in_amt', 'out_totals', 'in_totals', 'out_funds', 'in_funds', 'out_observation_count', 'in_observation_count', 'is_main', 'is_same_name', 'source_ledger', 'in_certainty', 'out_certainty', 'questions_elsewhere']),
       } };
     });
     const edgeSources = scope === 'all' ? state.lastGraph.edges : liveEdges.map(item => item.getModel().data || item.getModel());

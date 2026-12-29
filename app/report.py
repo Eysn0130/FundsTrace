@@ -151,9 +151,10 @@ def _overview(stats):
             f"　另待认定 {split['open']['cnt']:,} 笔　{_totals(split['open']['amount_totals'])}")
 
 
-def _undecided_groups(count):
-    """Beside a finding's amount: the groups it still counts apart, or nothing."""
-    return f"<br><span class='small'>待认定 {count:,} 组</span>" if count else ""
+def _waiting(finding):
+    """Beside a finding's amount: the groups it still counts apart and its payments in question with another, or nothing."""
+    parts = [f"{finding[key]:,} {unit}" for key, unit in (("undecided_groups", "组"), ("undecided_payments", "笔")) if finding.get(key)]
+    return f"<br><span class='small'>待认定 {'、'.join(parts)}</span>" if parts else ""
 
 
 def _outlier_value(row):
@@ -237,7 +238,7 @@ def build_report(case_id, results, case_info):
                 timing_label = "时序未确定" if item.get("continuous") is None else "时序连续" if item["continuous"] else "时序不连续"
                 timing = f"<td>{span}（{timing_label}）{_hop_checks(item)}</td>"
             rows += (f"<tr><td>{index + 1}</td><td>{steps}</td><td>{item['hops']} 跳</td>"
-                     f"<td>{_money(item['total'], item.get('currency'))}{_undecided_groups(item.get('undecided_groups'))}</td>{timing}</tr>")
+                     f"<td>{_money(item['total'], item.get('currency'))}{_waiting(item)}</td>{timing}</tr>")
 
         def endpoint(label, matched):
             """Expand a name entry point to the accounts it resolved to."""
@@ -263,7 +264,7 @@ def build_report(case_id, results, case_info):
     def cycle_rows(items):
         return "".join(
             f"<tr><td>{k + 1}</td><td>{' → '.join(c.get('loop_names') or c['accounts_names'] + c['accounts_names'][:1])}</td>"
-            f"<td>{c['len']} 跳</td><td>{_money(c['total'], c.get('currency'))}{_undecided_groups(c.get('undecided_groups'))}</td>"
+            f"<td>{c['len']} 跳</td><td>{_money(c['total'], c.get('currency'))}{_waiting(c)}</td>"
             f"<td>{'—' if c.get('return_ratio') is None else format(c['return_ratio'] * 100, '.1f') + '%'}</td>"
             f"<td>{c.get('start_time', '—')} → {c.get('end_time', '—')}（{_span_days(c)}）"
             f"{'（时序未确定）' if c.get('continuous') is None else ''}</td></tr>"
@@ -300,7 +301,7 @@ def build_report(case_id, results, case_info):
             outs = "<br>".join(f"{_money(o['amount'], o.get('currency'))} → {o['to'] or o.get('to_acct_display_account', o['to_acct'])}{_time_source_note(o.get('time_source'), '出账')}" for o in p["out_flows"])
             rows += (f"<tr><td>{p.get('display_account', p['account'])[-6:]}<br><span class='mono'>{p.get('display_account', p['account'])}</span></td>"
                      f"<td>{ins}</td><td>{outs}</td><td>{_money(p['out_total'], p.get('currency'))}"
-                     f"<br><span class='small'>差额 {money_display(p['diff'])}</span>{_undecided_groups(p.get('undecided_groups'))}</td>"
+                     f"<br><span class='small'>差额 {money_display(p['diff'])}</span>{_waiting(p)}</td>"
                      f"<td>{p['max_delay_min']} 分钟</td></tr>")
         sub_txt2 = "、".join(ff.get("subjects") or []) if isinstance(ff.get("subjects"), list) else ""
         add(f"""<h3>快进快出容差配对—— 分析对象：{sub_txt2 or '全案件'}</h3>
@@ -318,7 +319,7 @@ def build_report(case_id, results, case_info):
         rows = "".join(
             f"<tr><td>{o['name'] or ''}<br><span class='mono'>{o.get('display_account', o['account'])}</span></td>"
             f"<td>{o['explain']}</td><td>"
-            f"{_outlier_value(o)}{_undecided_groups(o.get('undecided_groups'))}"
+            f"{_outlier_value(o)}{_waiting(o)}"
             f"</td><td><b>{o['z']}</b></td></tr>"
             for o in ol["outliers"])
         add(f"""<h3>交易行为离群账户</h3>

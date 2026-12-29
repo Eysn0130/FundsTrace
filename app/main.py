@@ -1236,7 +1236,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     # A partial (delta) read never has one: graph_transfer keeps a frame's
     # members only when every tracked record lies on an edge, and a delta only
     # admits two-sided records (test_one_sided_members_keep_every_read_complete).
-    from . import mirror_pairs
+    from . import confirmed_totals, mirror_pairs, same_side_pairs
     one_sided = delta is None and sum(len(edge["ids"]) for edge in edges) < rollups[(3, None, None)]["observation_count"]
     if one_sided:
         traced = {item["anchor_id"] for item in trace_pending}
@@ -1246,9 +1246,11 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             if item["anchor_id"] in dots:
                 item["subtotal"] = dots[item["anchor_id"]]
         # In a time window too: a line marks only the rows this drawing counts.
-        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id))
+        waiting = _terminal_dots(source, params, mirror_pairs.waiting_members(case_id, canvas_id)
+                                 | same_side_pairs.waiting_members(case_id, canvas_id))
         _decorate_terminals(case_id, nodes, source, params, dots, traced, waiting)
     _decorate_open_rows(case_id, nodes)
+    confirmed_totals.of_nodes(case_id, source, params, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1302,7 +1304,6 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         # Pending same-pair groups with both sides on this canvas (ticket P0-2).
         result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
         # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
-        from . import same_side_pairs
         result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         result["trace_pending"] = trace_pending
         # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
@@ -3008,7 +3009,8 @@ class GraphPdfIn(BaseModel):
 # The facts the canvas copies under a G6 model's ``data`` (collectGraphSnapshot
 # in static/app.js); /api/graph rows carry the same keys on the row itself.
 _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_totals", "out_funds", "in_funds",
-                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
+                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger",
+                    "in_certainty", "out_certainty", "questions_elsewhere")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
                     "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
@@ -3612,6 +3614,13 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(fname)}"})
 
 
+_ACCOUNT_CERTAINTY_COLUMNS = ("已确认总额", "待认定转出笔数", "待认定转出金额", "待认定转入笔数", "待认定转入金额")
+
+
+def _known_money(value):
+    return None if value is None else money_string(value)
+
+
 def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """待调取账号清单：当前画布图谱中出现、但未导入其本人流水的账户。
     排除口径：本案仍有以该账号为 self_account 的流水；其流水疑似截断或银行写明超限的仍列入。主账号角色不代表已取得账簿。
@@ -3648,6 +3657,20 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         ) x where coalesce(x.account,'')<>''
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
+    from . import confirmed_totals
+    settled = confirmed_totals.state(case_id) == "settled"
+    waiting = confirmed_totals.open_by_drawn_account(case_id, source, [case_id, canvas_id, case_id])
+
+    def certain(node):
+        """What of the two sums is certain, and what an open question may take away of each."""
+        if not settled:
+            return dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS, "比对未完成")
+        got, paid = (part.get(node["currency"], (0, 0)) for part in waiting.get(node["account"], ({}, {})))
+        sums = [node["out_amt"], paid[1], node["in_amt"], got[1]]
+        whole = None if None in sums else sum(map(money_decimal, sums[::2])) - sum(map(money_decimal, sums[1::2]))
+        return dict(zip(_ACCOUNT_CERTAINTY_COLUMNS, (None if whole is None else money_string(whole), str(paid[0]), _known_money(paid[1]),
+                                                     str(got[0]), _known_money(got[1]))))
+
     # An account whose own ledger stops at an export's limit is to be asked for again.
     from .services import export_limits
     incomplete, files = export_limits.incomplete_ledgers(case_id)
@@ -3701,6 +3724,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "转入金额": None if n["in_amt"] is None else money_string(n["in_amt"]),
             "交易总额": None if n["out_amt"] is None or n["in_amt"] is None
                        else money_string(money_decimal(n["out_amt"]) + money_decimal(n["in_amt"])),
+            **certain(n),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
             "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
@@ -3714,7 +3738,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             # No effective transaction and so no currency: the amounts are
             # absent (empty cells, like other missing values), not zero money.
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
-            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
             "首次交易": None, "末次交易": None,
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
@@ -3722,7 +3746,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     for (source_id, member, said), _entry in sorted(files.items()):
         name = originals[source_id] + ("" if member == "table.csv" else f"／{member}")
         out.append({"序号": len(out) + 1, "户名": "", "账号": "（原件未写明账号）", "币种": "",
-                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+                    "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None, **dict.fromkeys(_ACCOUNT_CERTAINTY_COLUMNS),
                     "首次交易": None, "末次交易": None, "备注": f"{said}（原件 {name}）"})
     return pd.DataFrame(out)
 

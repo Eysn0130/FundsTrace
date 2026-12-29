@@ -32,7 +32,7 @@ _open_lock = Lock()  # guards the dictionary alone; nothing is read while it is 
 
 # What a drawing counts on an account. The rest of what it writes there stays through a playback.
 _COUNTED = {way + field for way in ("in_", "out_") for field in ("cnt", "amt", "totals", "funds", "observation_count")} | {
-    "currency_totals", "terminal_subtotals"}
+    "currency_totals", "terminal_subtotals", "in_certainty", "out_certainty", "questions_elsewhere"}
 
 
 def start(body, draw):
@@ -158,9 +158,12 @@ class _Playback:
     def __init__(self, body, draw, binding):
         self.body, self.binding = body, binding
         *_, self.anchors = binding
-        from . import mirror_pairs
+        from . import confirmed_totals, mirror_pairs, same_side_pairs
         # The binding holds the case's revision, which every rebuild and answer of the pairs moves.
-        self.waiting = mirror_pairs.waiting_members(body.case_id, body.canvas_id)
+        self.waiting = (mirror_pairs.waiting_members(body.case_id, body.canvas_id)
+                        | same_side_pairs.waiting_members(body.case_id, body.canvas_id))
+        # The records in question; none while the statements are still being compared, when the drawing says so.
+        self.asked = (set(confirmed_totals.in_question(body.case_id)) if confirmed_totals.state(body.case_id) == "settled" else set())
         rows, selected, mirrors, self.summary, date_only = canvas_investigation._load(body, drawing=True)
         drawn = draw(body.case_id, body.canvas_id, body)
         self.policy, self.date_only = canvas_investigation._resolution_metadata(body), date_only
@@ -442,6 +445,7 @@ class _View:
 
     def _account(self, account, facts, reached):
         playback, incoming, outgoing, lines = self.playback, _Tally(), _Tally(), defaultdict(_Tally)
+        received, made = [], []
         marks, waiting, present = defaultdict(list), defaultdict(list), account in self.kept
 
         def alone(row):
@@ -457,8 +461,10 @@ class _View:
                 present = present or any(account in _ends(row)[:2] for row in members)
                 if shown["payee_account"] == account:
                     incoming.add(shown, len(members), pending)
+                    received.append(shown["id"])
                 if shown["payer_account"] == account:
                     outgoing.add(shown, len(members), pending)
+                    made.append(shown["id"])
                 # The subtotals of records with no counterparty are a selection of their own, less the payments counted
                 # where another record of them is drawn (funds_projection.terminals_counted_elsewhere).
                 single = [row for row in members if row["_terminal_kind"] is not None]
@@ -476,6 +482,9 @@ class _View:
             return None
         node = {**playback.labels[account], **funds_projection.directional_fields(incoming.funds, outgoing.funds)}
         node.update(funds_projection.source_directional_fields(incoming.transactions, outgoing.transactions))
+        if playback.asked and not playback.asked.isdisjoint([*received, *made]):
+            from . import confirmed_totals
+            node.update(confirmed_totals.of_node(playback.body.case_id, node, *(playback.asked.intersection(ids) for ids in (received, made))))
         if lines:
             node["terminal_subtotals"] = [
                 {"kind": kind, "direction": way, "label": label, **lines[kind, way].transactions,

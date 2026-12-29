@@ -108,6 +108,43 @@ def test_every_screen_states_what_is_certain_beside_what_is_open(client, asked):
     line = dict(zip(head, line))
     assert [line[key] for key in ("已确认笔数", "已确认金额", "待认定笔数", "待认定金额", "交易笔数", "交易金额")] == [
         8, "36600.00", 6, "20600.00", 14, "57200.00"]
+    # Its accounts to request: those without a statement of their own.
+    head, *lines = book["待调取账号"]
+    asked_for = {line["账号"]: line for line in (dict(zip(head, line)) for line in lines)}
+    keys = "已确认总额", "待认定转出笔数", "待认定转出金额", "待认定转入笔数", "待认定转入金额"
+    assert [asked_for[COMPANY][key] for key in keys] == ["16000.00", "1", "7000.00", "0", "0.00"]
+    assert [asked_for[THIRD][key] for key in keys] == ["16000.00", "0", "0.00", "1", "9000.00"]
+
+    # The canvas: each account's panel, by the same figures as the account's page.
+    drawn = read(client, "/api/graph", case_id=asked, canvas_id=0)
+    window = {"case_id": int(asked), "canvas_id": 0, "start": "2025-03-01 00:00:00", "end": "2025-03-31 23:59:59", "until": "2025-03-31 23:59:59"}
+    frame = client.post("/api/canvas/investigation/frame", json=window).json()
+    for picture in (drawn, frame):
+        nodes = {node["account"]: node for node in picture["nodes"]}
+        for number, (_, received, paid) in expected.items():
+            for way, part in (("in", received), ("out", paid)):
+                split = nodes[number].get(f"{way}_certainty")
+                assert (shown(split) if split else (part or (0, 0, 0))[2]) == (part if split else 0), (number, way)
+
+    # The report of one file alone holds no pair; that of one file with both statements does.
+    [source, *_] = db.q_raw("select source_id,member_path from import_members where case_id=? order by source_id,member_path", [int(asked)])
+    found = read(client, f"/api/v1/cases/{asked}/imports/{source['source_id']}/report", member_path=source["member_path"])
+    assert found["summary"]["in_certainty"]["open"]["cnt"] == found["summary"]["out_certainty"]["open"]["cnt"] == 0
+
+
+def test_a_file_that_holds_both_records_states_its_own_open_part(client, make_case):
+    """The report of one file states the open part of its own sums, on the page's data, in its sentence and in the saved report."""
+    case = make_case("one file")
+    paid = [(DAY + timedelta(days=day), SHOP, "虚构商店", "借", 1000 + 100 * day) for day in range(4)]
+    received = [(DAY + timedelta(days=8), COMPANY, "虚构公司", "贷", 9000)]
+    brought(client, case, {PAYER: statement(PAYER, "合成甲", paid + received) + statement(account(9), "合成甲", paid).split("\n", 1)[1]})
+    assert account_identity.unread(int(case)) is None
+    whole = shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"])
+    [source] = db.q_raw("select source_id,member_path from import_members where case_id=?", [int(case)])
+    path = f"/api/v1/cases/{case}/imports/{source['source_id']}/report"
+    found = read(client, path, member_path=source["member_path"])["summary"]
+    assert whole[2] and shown(found["out_certainty"]) == (whole[0] - 1, "4600.00", 4, "4600.00")
+    assert shown(found["in_certainty"]) == (1, "9000.00", 0, "0.00")
     head, *rows = book["追踪流水"]
     assert [row[head.index("同笔认定")] for row in rows].count("待认定") == 12
 

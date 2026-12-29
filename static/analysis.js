@@ -18,7 +18,10 @@ const sourceSummary = stats => {
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
-const undecidedNote = item => item.undecided_groups ? `<span class="hint">待认定 ${count(item.undecided_groups)} 组</span>` : '';
+const undecidedNote = item => {
+  const parts = [[item.undecided_groups, '组'], [item.undecided_payments, '笔']].filter(([number]) => number).map(([number, unit]) => `${count(number)} ${unit}`);
+  return parts.length ? `<span class="hint">待认定 ${parts.join('、')}</span>` : '';
+};
 const dimensionValue = row => {
   const dimension = row.dim || row.dimension;
   if (['total', 'avg_amount'].includes(dimension)) return settledMoney(row.value, row.currency) + undecidedNote(row);

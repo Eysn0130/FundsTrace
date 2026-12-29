@@ -2182,12 +2182,17 @@ class ImportReportDirectional(ContractModel):
     net_amount: Amount | None
 
 
-class ImportReportSummary(ImportReportDirectional):
+class ImportReportCertain(ImportReportDirectional):
+    in_certainty: Certainty | None = None
+    out_certainty: Certainty | None = None
+
+
+class ImportReportSummary(ImportReportCertain):
     transaction_count: int
     amount: Amount | None
 
 
-class ImportReportAccount(ImportReportDirectional):
+class ImportReportAccount(ImportReportCertain):
     account: str
     account_number: str
     account_numbers: list[str]
