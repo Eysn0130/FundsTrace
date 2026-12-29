@@ -4277,6 +4277,10 @@ def rebuild(case_id):
     from . import native
     classes = _Classes(case_id, indexed=bool(native.core and getattr(db._transaction_state, "depth", 0)))
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
+    if classes._indexed and not decisions and not classes.books.may_meet():
+        # A withdrawal can empty a formerly two-sided case. Publish the
+        # empty comparison with the same invalidation and policy writes.
+        return _publish_comparison(case_id, [], [], aliased)
     locked, judged, held, apart, same = [], [], set(), set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = _applies(pair, fact, rows, decisions, classes)
@@ -4326,6 +4330,10 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
+    return _publish_comparison(case_id, found, groups, aliased)
+
+
+def _publish_comparison(case_id, found, groups, aliased):
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}

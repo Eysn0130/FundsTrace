@@ -67,6 +67,24 @@ class Roster(dict):
         self.case_id = int(case_id)
         self._transaction = None
 
+    def may_meet(self):
+        """Negative proof for an unjudged case, before building the roster.
+
+        Even a name link or an ambiguous partial number must meet a real
+        opposite posting for the same amount and unit. Read both sides
+        *after* account interpretation, including every clock and conflict.
+        Reused serials can change the proof of a pair, never create one.
+        """
+        cid = self.case_id
+        if db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] < _MIN_LEDGER:
+            return True
+        source, params = mirror_relations.comparison_source(self, cid)
+        return bool(db.q_raw(f"""select 1 from {source} f
+            where f.case_id=? and f.amount>0
+            group by f.amount,f.currency
+            having bool_or(f.self_account=f.payer_account) and bool_or(f.self_account=f.payee_account)
+            limit 1""", [*params, cid]))
+
     def retained(self, case_id):
         # Each roster belongs to the non-writing candidate phase of one
         # mirror rebuild. No suppressed reader may escape the outer write.

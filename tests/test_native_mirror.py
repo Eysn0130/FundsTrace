@@ -132,3 +132,51 @@ def test_nested_roster_page_keeps_original_endpoints_and_owns_all_text():
     assert roster.locate(["合成甲"]) == 1
     assert roster.movements(0, 1) == [
         (number, "合成甲", "合成甲", "原始乙😀", cents, "CNY", -cents, 77, None)]
+
+
+def test_only_an_empty_opposite_domain_can_avoid_the_full_roster(database, make_case, monkeypatch):
+    cid, other = make_case("SYN opposite postings"), make_case("SYN another book")
+    monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
+    now = "2042-01-01 11:11:11"
+
+    def entry(case, key, own, amount, unit="CNY", payer="A", payee="B"):
+        return (case, key, payer, payee, own, "甲", "乙", "甲" if own == "A" else "乙",
+                amount, None, unit, now, None, "SYN-REFERENCE-1")
+
+    _insert(database, [entry(cid, 9, "A", "65.01"), entry(cid, 10, "B", "65.02"),
+                       entry(cid, 11, "B", "65.01", "USD"), entry(other, 12, "B", "65.01")])
+    with database.transaction():
+        scope = mirror_candidates.Roster(cid, {})
+        assert not scope.may_meet()
+        assert scope.selection[:3] == ([], [], [])
+        # Comparison-only aliases can change which side an own number names.
+        _insert(database, [entry(cid, 13, "B", "65.01", payee="card")])
+        assert not mirror_candidates.Roster(cid, {}).may_meet()
+        assert mirror_candidates.Roster(cid, {("A", "card"): ("A", "B")}).may_meet()
+        # A name or a partial counter number can link across distinct
+        # endpoint keys, even when the exact reciprocal key never occurs.
+        _insert(database, [entry(cid, 14, "A", "65.02", payee="masked")])
+        assert mirror_candidates.Roster(cid, {}).may_meet()
+
+
+def test_last_opposite_withdrawal_republishes_empty_comparison(database, make_case, monkeypatch):
+    case = make_case("SYN remove opposite")
+    monkeypatch.setattr(mirror_candidates, "_MIN_LEDGER", 1)
+    _insert(database, [(case, key, "A", "B", own, "甲", "乙", name, "65.01", None, "CNY",
+                        "2042-01-01 11:11:11", None, "SYN-REFERENCE-1")
+                       for key, own, name in [(40, "A", "甲"), (41, "B", "乙")]])
+
+    def memberships():
+        return [database.q_raw(f"select * from {table} where case_id=?", [case])
+                for table in ("mirror_pairs", "mirror_groups", "mirror_group_members")]
+
+    with database.transaction():
+        assert pairs.rebuild(case) and any(memberships())
+        database.x("delete from flows where case_id=? and id=41", [case])
+        with monkeypatch.context() as blocked:
+            blocked.setattr(mirror_candidates.Roster, "selection", property(
+                lambda _: pytest.fail("needlessly materialized the whole one-sided ledger")))
+            assert pairs.rebuild(case) and not any(memberships())
+        monkeypatch.setattr(mirror_candidates.Roster, "may_meet", lambda _: True)
+        assert not pairs.rebuild(case)
+        assert not any(memberships())
