@@ -679,9 +679,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         revision = analysis_snapshot.revision(case_id)
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
         from . import confirmed_totals
+        certain = confirmed_totals.Reading(case_id)
         for row in rows:
             member = memberships.get(str(row["id"]), {})
-            if confirmed_totals.is_open(case_id, row["id"]):
+            if confirmed_totals.is_open(certain, row["id"]):
                 row["undecided"] = True
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
@@ -3422,10 +3423,11 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         # What of each currency's sum is certain, and what an open question may take away.
         from . import confirmed_totals
         shown = [row["id"] for row in original_rows if not row.get("source_ledger")]
-        certainty = confirmed_totals.of_records(case_id, shown, transactions)
-        if certainty["state"] == "settled" and any(confirmed_totals.is_open(case_id, flow_id) for flow_id in shown):
+        certain = confirmed_totals.Reading(case_id)
+        certainty = confirmed_totals.of_records(certain, shown, transactions)
+        if certain.state == "settled" and any(confirmed_totals.is_open(certain, flow_id) for flow_id in shown):
             for row in rows:
-                row["undecided"] = "待认定" if confirmed_totals.is_open(case_id, row["id"]) else ""
+                row["undecided"] = "待认定" if confirmed_totals.is_open(certain, row["id"]) else ""
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
@@ -3690,8 +3692,9 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         group by x.account, coalesce(x.currency, '')
     """, [case_id, canvas_id, case_id, case_id, case_id])
     from . import confirmed_totals
-    settled = confirmed_totals.state(case_id) == "settled"
-    waiting = confirmed_totals.open_by_drawn_account(case_id, source, [case_id, canvas_id, case_id])
+    certain_now = confirmed_totals.Reading(case_id)
+    settled = certain_now.state == "settled"
+    waiting = confirmed_totals.open_by_drawn_account(certain_now, source, [case_id, canvas_id, case_id])
 
     def certain(node):
         """What of the two sums is certain, and what an open question may take away of each."""

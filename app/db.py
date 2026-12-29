@@ -1228,6 +1228,12 @@ create table if not exists mirror_fold_groups (
     case_id integer not null, flow_id bigint not null, group_key varchar not null,
     primary key (case_id, flow_id)
 );
+-- Two records that may be one payment written unlike in two books (mirror_unequal) while at least one of them stands in
+-- another open question, so that this one is not asked yet. Derived with mirror_pairs, never packaged.
+create table if not exists mirror_waiting (
+    case_id integer not null, payer_id bigint not null, payee_id bigint not null,
+    primary key (case_id, payer_id, payee_id)
+);
 -- One payment two books write in unlike amounts, answered "one payment": the payment's row (side payer) counts only
 -- what no receipt (side payee) of its unit in the selection covers. ``single``: what is left (a printed fee, the other
 -- currency) is no payment of its own. ``named``: the row names the account that got the receipts, which did not get what

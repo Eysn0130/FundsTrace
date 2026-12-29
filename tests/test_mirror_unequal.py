@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app import confirmed_totals, db, mirror_unequal, printed_figures
+from app import confirmed_totals, db, mirror_pairs, mirror_unequal, printed_figures
 from test_near_times import account, brought
 
 DAY = datetime(2025, 3, 5, 10, 17, 8)
@@ -255,6 +255,46 @@ def test_the_open_amount_is_what_both_books_state(client, make_case, form, part,
         for own, way, amount in ((PAYEE, "in", received), (PAYER, "out", format(part["CNY"][1], ".2f"))):
             found = client.get("/api/account-registry/profile", params={"case_id": case, "account": own}).raise_for_status().json()
             assert found[f"{way}_certainty"]["open"]["amount_totals"] == [{"currency": "CNY", "amount": amount, "count": 1}]
+
+
+def test_what_was_paid_in_parts_may_be_one_payment_however_many_the_parts(client, make_case):
+    case, [question] = questions(client, make_case, *ASKED["paid in parts, received as one"][1])
+    assert open_part(case, question) == {"CNY": (2, D("2163.23"))}
+    for own, way in ((PAYEE, "in"), (PAYER, "out")):
+        found = client.get("/api/account-registry/profile", params={"case_id": case, "account": own}).raise_for_status().json()
+        assert found[f"{way}_certainty"]["open"]["cnt"] == 2 and found["certainty"]["open"]["cnt"] == 2
+
+
+def test_a_record_that_waits_behind_another_question_is_marked_and_open(client, make_case):
+    """Two equal payments may be the one receipt B; the first may also be receipt C, less a fee. Both may be so at once."""
+    case, found = questions(client, make_case, book(PAYER, paid("1005.00", summary="转账 含手续费5.00元"), paid("1005.00", DAY + 9 * MINUTE)),
+                            book(PAYEE, got("1005.00", DAY + 4 * MINUTE), got("1000.00", DAY + 5 * MINUTE)))
+    [first] = found
+    assert (first["payer"], first["payee"]) == (["1005.00", "1005.00"], ["1005.00"])
+    rows = {(str(row["amount"]), row["own"]): row["id"] for row in db.q_raw(
+        "select id,amount,self_account own from flows where case_id=? and amount in (1000,1005) order by trade_time desc", [case])}
+    fee, last = rows["1005.00", PAYER], rows["1000.00", PAYEE]
+    assert db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case]) == [{"payer_id": fee, "payee_id": last}]
+    assert confirmed_totals.is_open(case, last)
+    # Two payments at least, of the four rows; 1005.00 and 1000.00 may fall away.
+    assert confirmed_totals.open_among(case, [*first["ids"], last]) == ("settled", {"CNY": (2, D("2005.00"))})
+    assert confirmed_totals.open_among(case, [fee, last]) == ("settled", {"CNY": (1, D("1000.00"))})
+    assert confirmed_totals.of_records(case, [last], [{"currency": "CNY", "count": 1, "amount": "1000.00"}])["confirmed"]["cnt"] == 1
+    # The mark on the canvas opens the question to be answered first.
+    canvas = 0
+    db.x("insert into tracked_flows(case_id,canvas_id,flow_id) values (?,?,?),(?,?,?)", [case, canvas, fee, case, canvas, last])
+    [pending] = mirror_pairs.pending_on_canvas(case, canvas)
+    assert (pending["group_key"], pending["open_pairs"]) == (first["key"], [[str(value) for value in sorted((fee, last))]])
+    assert last in mirror_pairs.waiting_members(case, canvas)
+    assert [group["group_key"] for group in mirror_pairs.questions_before(case, [last])] == [first["key"]]
+    # Answered "two payments", the second question is asked and nothing waits.
+    revision = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["analysis_revision"]
+    done = client.post(f"/api/v1/cases/{case}/mirror-decisions", json={
+        "group_key": first["key"], "member_ids": [str(value) for value in first["ids"]], "verdict": "separate", "analysis_revision": revision})
+    assert done.status_code == 200, done.text
+    assert db.q_raw("select 1 from mirror_waiting where case_id=?", [case]) == []
+    assert {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
+        on g.case_id=m.case_id and g.group_key=m.group_key where g.case_id=? and g.verdict is null""", [case])} == {fee, last}
 
 
 @pytest.mark.parametrize("form", ["fee in its own column", "exchange, dollars to yuan", "parts that add up", "payroll, every receipt held",

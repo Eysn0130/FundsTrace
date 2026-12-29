@@ -127,16 +127,16 @@ def _selection(cid, source_id, member_path, flow_ids=None):
 def _attach_certainty(cid, source_id, member_path, own, currency, summary, accounts, account):
     """What of the summary and of each account's sums is certain, and what an open question may take away."""
     from app import confirmed_totals
-    sides = {}
-    if confirmed_totals.state(cid) == 'settled' and (known := confirmed_totals.in_question(cid)):
+    sides, certain = {}, confirmed_totals.Reading(cid)
+    if certain.state == 'settled' and (known := confirmed_totals.in_question(certain)):
         prefix, params = _selection(cid, source_id, member_path, known)
         for row in db.q_raw(prefix + """select account,direction,id from _report_sides
                 where currency=? and exists(select 1 from _report_own)=?""", [*params, currency or '', own]):
             sides.setdefault(row['account'], []).append((row['direction'], row['id']))
     chosen = [side for key, found in sides.items() if account is None or key == account for side in found]
-    summary.update(confirmed_totals.of_sides(cid, chosen, {**summary, 'currency': currency}))
+    summary.update(confirmed_totals.of_sides(certain, chosen, {**summary, 'currency': currency}))
     for row in accounts:
-        row.update(confirmed_totals.of_sides(cid, sides.get(row['account'], ()), row))
+        row.update(confirmed_totals.of_sides(certain, sides.get(row['account'], ()), row))
 
 
 def _amount(value):

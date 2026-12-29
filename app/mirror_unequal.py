@@ -413,24 +413,35 @@ def leads(case_id, classes, closed):
 
 
 def with_leads(case_id, classes, settled, apart, groups):
-    """The groups, and one more for each payment two books write differently."""
+    """``(groups, waiting)``: the groups, and one more for each payment two books write differently. ``waiting``: the
+    ``(payer, receipt)`` that may be one as well while one of the two stands in another open question."""
     from . import event_resolution, mirror_pairs
-    asked = {classes.rep(flow_id) for group in groups if group["verdict"] != "separate" for flow_id in group["members"]}
+    asked = {classes.rep(flow_id) for group in groups if group["verdict"] is None for flow_id in group["members"]}
     fixed = {classes.rep(row["id"]) for row in db.q_raw("""select flow_id id from event_members where case_id=?
         and (status='confirmed' or status='conflict' and reason<>'conflicting_event_facts')""", [case_id])}
-    closed = {*settled, *asked, *fixed, *(classes.rep(flow_id) for marks in classes.reversals for flow_id in marks)}
     # Each payment is read through the print kept for it.
-    links = leads(case_id, classes, closed | {flow_id for flow_id, kept in classes.kept.items() if flow_id != kept})
+    closed = {*settled, *fixed, *(classes.rep(flow_id) for marks in classes.reversals for flow_id in marks),
+              *(classes.rep(flow_id) for group in groups if group["verdict"] not in (None, "separate") for flow_id in group["members"]),
+              *(flow_id for flow_id, kept in classes.kept.items() if flow_id != kept)}
+    links, apart = leads(case_id, classes, closed | asked), classes.expand(apart)
+    waiting = {pair for pair in (leads(case_id, classes, closed) if asked - closed else ())
+               if not asked.isdisjoint(pair) and frozenset(pair) not in apart}
+    if waiting:
+        together = defaultdict(set)
+        for number, group in enumerate(groups):
+            if group["verdict"] is None:
+                for flow_id in group["members"]:
+                    together[classes.rep(flow_id)].add(number)
+        waiting = {pair for pair in waiting if together.get(pair[0], set()).isdisjoint(together.get(pair[1], ()))}
     if not links:
-        return groups
-    apart = classes.expand(apart)
+        return groups, waiting
     opened = {pair: lead for pair, lead in links.items() if frozenset(pair) not in apart}
-    waiting = {flow_id for pair in opened for flow_id in pair}
+    asking = {flow_id for pair in opened for flow_id in pair}
     # A pair told apart is shown as answered while neither waits in another question.
     held = {flow_id for group in groups for flow_id in group["members"]}
-    opened |= {pair: lead for pair, lead in links.items() if pair not in opened and not waiting.intersection(pair) and not held.intersection(pair)}
+    opened |= {pair: lead for pair, lead in links.items() if pair not in opened and not asking.intersection(pair) and not held.intersection(pair)}
     if not opened:
-        return groups
+        return groups, waiting
     # One that stood answered in a group of its own is asked here again, about another record.
     ids = {flow_id for pair in opened for flow_id in pair}
     groups = [group for group in groups if group["verdict"] != "separate" or ids.isdisjoint(group["members"])]
@@ -467,7 +478,7 @@ def with_leads(case_id, classes, settled, apart, groups):
         group["facts"]["lead"] = {"kind": kind, **({"figure": figures.pop()} if len(figures) == 1 else {}),
                                   **({side: _sums(rows) for side, rows in (("payer", payers), ("payee", payees))} if unlike else {})}
         more.append(group)
-    return groups + more
+    return groups + more, waiting
 
 
 def answered(case_id, classes, parts):

@@ -127,7 +127,8 @@ from .table_import import _ISO_CURRENCIES
 # sum (mirror_sums). v65 and v66 belong to other changes.
 # v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
 # (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
-POLICY = "ledger-mirror-pairs-v71"
+# v77: a pair of that kind that waits behind another open question is noted (mirror_waiting), marked and open with it.
+POLICY = "ledger-mirror-pairs-v77"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5457,7 +5458,7 @@ def rebuild(case_id):
     settled = {classes.rep(flow_id) for pair in (*found, *_keeping(three, classes)) for flow_id in pair[:2]} | held | classes.retired
     groups = _with_meetings(case_id, classes, settled, frozenset(apart), groups)
     # Of what is still open, one payment the two books write in unlike amounts, or with neither naming the other.
-    groups = mirror_unequal.with_leads(case_id, classes, settled, frozenset(apart), groups)
+    groups, behind = mirror_unequal.with_leads(case_id, classes, settled, frozenset(apart), groups)
     _note_serials(case_id, groups, serials)
     _note_unnamed(case_id, groups, classes)
     for group in groups:
@@ -5521,9 +5522,15 @@ def rebuild(case_id):
             db.x("""insert into covered_payments(case_id,flow_id,unit,side,single,named)
                     select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[])""",
                  [case_id, *map(list, zip(*sorted(covered)))])
+    before_behind = {tuple(row.values()) for row in db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case_id])}
+    if behind != before_behind:
+        db.x("delete from mirror_waiting where case_id=?", [case_id])
+        if behind:
+            db.x("insert into mirror_waiting(case_id,payer_id,payee_id) select ?,unnest(?::bigint[]),unnest(?::bigint[])",
+                 [case_id, *map(list, zip(*sorted(behind)))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    return before != after or changed_groups or aliased or joined != stored or covered != before_covered
+    return before != after or changed_groups or aliased or joined != stored or covered != before_covered or behind != before_behind
 
 
 def stale(case_id=None):
@@ -6203,7 +6210,7 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
             item[row["side"]].append(row)
     groups = [item for item in groups.values() if item["payer"] and item["payee"]]
     if not groups:
-        return []
+        return _with_behind(case_id, canvas_id, shown, [])
     standing, _ = _standing_facts(case_id)
     apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
     dated = _precision(case_id, [row for item in groups for side in ("payer", "payee") for row in item[side]])
@@ -6217,15 +6224,64 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
                            "payer_ids": item["payer_ids"], "payee_ids": item["payee_ids"],
                            "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int),
                            "open_pairs": None if len(found) > OPEN_PAIR_LIMIT else [[str(payer), str(payee)] for payer, payee in found]})
+    return _with_behind(case_id, canvas_id, shown, result)
+
+
+def _with_behind(case_id, canvas_id, shown, result):
+    """``result`` of ``pending_on_canvas`` with the pairs that wait behind one of these questions (``mirror_waiting``): the
+    canvas marks them, and the mark opens the question to be answered first."""
+    beside = _behind(case_id)
+    if not beside:
+        return result
+    here = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+    here &= here if shown is None else set(shown)
+    pairs = sorted({(min(one, other), max(one, other)) for one, others in beside.items() for other in others if {one, other} <= here})
+    if not pairs:
+        return result
+    listed, first = {group["group_key"]: group for group in result}, {}
+    for group in groups_for_rows(case_id, {flow_id for pair in pairs for flow_id in pair}):
+        if group["verdict"] is None:
+            for flow_id in group["member_ids"]:
+                first.setdefault(int(flow_id), group)
+    for pair in pairs:
+        found = next((first[flow_id] for flow_id in pair if flow_id in first), None)
+        if found is None:
+            continue
+        group = listed.get(found["group_key"])
+        if group is None:
+            group = listed[found["group_key"]] = {**{key: found[key] for key in (
+                "group_key", "score_same", "facts", "payer_ids", "payee_ids", "member_ids")}, "oversize": bool(found["oversize"]), "open_pairs": []}
+            result.append(group)
+        if group["open_pairs"] is not None:
+            group["open_pairs"].append([str(flow_id) for flow_id in pair])
     return result
 
 
 def waiting_members(case_id, canvas_id):
-    """The records on this canvas that stand in an undecided group."""
+    """The records on this canvas that stand in an undecided group, or may be one with a record of one."""
     return {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m
         join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key and g.verdict is null
         join tracked_flows t on t.case_id=m.case_id and t.flow_id=m.flow_id and t.canvas_id=?
-        where m.case_id=?""", [canvas_id, case_id])}
+        where m.case_id=?
+        union select t.flow_id from mirror_waiting w join tracked_flows t on t.case_id=w.case_id
+          and t.flow_id in (w.payer_id,w.payee_id) and t.canvas_id=? where w.case_id=?""", [canvas_id, case_id] * 2)}
+
+
+def _behind(case_id, flow_ids=None):
+    """``{record: records}``: what may be one payment with it while one of the two stands in another open question."""
+    found, ids = defaultdict(set), None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    for row in db.q_raw("""select payer_id,payee_id from mirror_waiting where case_id=? and (?::bigint[] is null
+            or list_contains(?::bigint[],payer_id) or list_contains(?::bigint[],payee_id))""", [case_id, ids, ids, ids]):
+        found[row["payer_id"]].add(row["payee_id"])
+        found[row["payee_id"]].add(row["payer_id"])
+    return found
+
+
+def questions_before(case_id, flow_ids):
+    """The undecided groups to be answered before it is asked whether these records are one with a member (context modal)."""
+    beside = _behind(case_id, flow_ids)
+    others = set().union(*(beside.get(int(flow_id), ()) for flow_id in flow_ids)) if beside else set()
+    return [group for group in groups_for_rows(case_id, others) if group["verdict"] is None]
 
 
 def groups_for_rows(case_id, flow_ids):

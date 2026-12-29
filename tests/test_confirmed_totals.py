@@ -1,15 +1,17 @@
 """What is certain of a sum stands apart from what an open question may take away: one calculation, every screen."""
+from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 import io
 from itertools import combinations
+import json
 import random
 import re
 
 import openpyxl
 import pytest
 
-from app import account_identity, confirmed_totals, db
+from app import account_identity, confirmed_totals, db, source_ledger, table_amount_sign
 from test_near_times import account, brought
 
 DAY = datetime(2025, 3, 3, 9, 17, 8)
@@ -278,6 +280,66 @@ def test_a_rows_own_question_is_open_where_its_answer_changes_the_sum():
     found = questions(equal(3), asked={0: True, 1: False})  # whether money moved; which way it moved
     assert found.open_part({0, 1, 2}) == {"CNY": (1, Decimal(100))}
     assert found.open_part({0, 1, 2}, account=True) == {"CNY": (2, Decimal(200))}
+
+
+def test_rows_that_follow_the_question_of_another_row_are_open_in_an_accounts_sums(client, make_case):
+    """A table asks once whether its flags are right: every row that names the asking row turns with the answer, and is open until
+    then. A row its own balances prove names none and stays certain (gap found on 2026-12-29)."""
+    case = make_case("one question for a table")
+    brought(client, case, {HOLDER: statement(HOLDER, "合成丁", [(DAY + timedelta(days=day), THIRD, "虚构丙", "借", 100 * day) for day in range(1, 5)])})
+    rows = db.q_raw("select f.id,l.source_id,l.source_row from flows f join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=? order by f.amount", [case])
+
+    def note(row, **details):
+        db.x("update import_records set details_json=json_merge_patch(details_json,?) where case_id=? and source_id=? and record_no=?",
+             [json.dumps(details), case, row["source_id"], row["source_row"]])
+    asking = db.q_raw("select source_row from import_records where case_id=? and source_id=? and record_no=?", [case, rows[0]["source_id"], rows[0]["source_row"]])[0]
+    for row in rows[1:3]:
+        note(row, **{table_amount_sign.DIRECTION_ASKED_BY: str(asking["source_row"])})
+
+    def open_part(account):
+        found = confirmed_totals.Questions(int(case))
+        return found.open_part(set(found.money), account=account)
+    assert open_part(True) == {}  # The row they name asks nothing any more.
+    note(rows[0], **{table_amount_sign.QUESTION: json.dumps({"policy": table_amount_sign.QUESTION_POLICY, "field": "direction", "candidates": ["in", "out"],
+                                                             "cells": [], "reason": table_amount_sign.UNREACHED_REASON})})
+    assert open_part(True) == {"CNY": (3, Decimal(600))} and open_part(False) == {}
+
+    def answered(**how):
+        note(rows[0], **{table_amount_sign.QUESTION: None, table_amount_sign.ANSWER: table_amount_sign.answer("in", []), "sign_convention": None, **how})
+        source_ledger._ROW_DIRECTIONS.clear()  # The rows are written past the revision here.
+        return open_part(True)
+    # An answer that leaves the asking row as it was read settles them all; one that turns it speaks against the others.
+    assert answered() == {}
+    assert answered(sign_convention=table_amount_sign.TURNED_ANSWER_CONVENTION) == {"CNY": (2, Decimal(500))}
+
+
+def test_what_may_be_one_with_a_payment_taken_back_is_open(client, make_case):
+    """One table prints a payment under two own numbers, a second file its reversal: the print that is left may be gone as well."""
+    case, twin = make_case("one print left"), account(77)
+    head = HEAD.rstrip("\n") + ",摘要,交易流水号,余额\n"
+
+    def told(*rows):
+        return head + "".join(f"{DAY + timedelta(days=day)},{own},合成丁,{SHOP},虚构商店,{side},{amount}.00,{word},{number},{balance}.00\n"
+                              for day, own, side, amount, word, number, balance in rows)
+    paid = "借", 300, "转账", "7743901826450137", 18200
+    brought(client, case, {HOLDER: told((1, HOLDER, "借", 500, "转账", "5920417736250918", 18500), (3, HOLDER, *paid), (3, twin, *paid))},
+            {HOLDER: told((4, HOLDER, "贷", 300, "冲正", "3168825094471206", 18500), (6, HOLDER, "贷", 33, "转账", "9402651738820453", 18533))})
+    assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (2, "533.00", 1, "300.00")
+
+
+def test_an_answer_looks_the_questions_up_once(client, asked, monkeypatch):
+    """However many rows and accounts a page or the workbook states (review of #909)."""
+    looked = Counter()
+    for name in ("questions", "state"):
+        kept = getattr(confirmed_totals, name)
+        monkeypatch.setattr(confirmed_totals, name, lambda case_id, name=name, kept=kept: looked.update([name]) or kept(case_id))
+    rows = [int(row["id"]) for row in read(client, f"/api/v1/cases/{asked}/flows")["items"]]
+    assert client.post("/api/track", json={"case_id": asked, "flow_ids": rows}).status_code == 200
+    for path, params in ((f"/api/v1/cases/{asked}/flows", {}), ("/api/flows", {"case_id": asked}), ("/api/account-registry", {"case_id": asked, "with_activity": True}),
+                         ("/api/export/tracked.xlsx", {"case_id": asked, "canvas_id": 0}), ("/api/graph", {"case_id": asked, "canvas_id": 0})):
+        looked.clear()
+        assert client.get(path, params=params).status_code == 200, path
+        assert looked and max(looked.values()) <= 3, (path, looked)
 
 
 def test_an_unknown_amount_leaves_the_sum_unknown_and_the_count_known():

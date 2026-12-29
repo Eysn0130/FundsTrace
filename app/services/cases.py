@@ -295,9 +295,10 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         events = {item["flow_id"]: item for item in event_resolution.members(cid, [str(row["id"]) for row in rows])}
         revision = analysis_snapshot.revision(cid)
         source_ledger.decorate(cid, rows)
-        certainty = (confirmed_totals.whole_case(cid, selected) if len(conditions) == 1
-                     else confirmed_totals.selected(cid, financial.selection, chosen_params, selected))
-        waiting = {row["id"] for row in rows if confirmed_totals.is_open(cid, row["id"])}
+        certain = confirmed_totals.Reading(cid)
+        certainty = (confirmed_totals.whole_case(certain, selected) if len(conditions) == 1
+                     else confirmed_totals.selected(certain, financial.selection, chosen_params, selected))
+        waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], "certainty": certainty,
             "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "id": str(row["id"]), "case_id": str(row["case_id"]),
