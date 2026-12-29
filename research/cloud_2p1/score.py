@@ -43,10 +43,11 @@ def evaluate(data):
                 want = (ident, row.amount, row.currency, row.balance or None, row.owner)
                 if tuple(actual[k] for k in ("id", "amount", "currency", "balance", "raw_self_account")) != want:
                     failures.append("observation")
-                if row.peer:
-                    ends = (row.owner, row.peer) if row.flag == "借" else (row.peer, row.owner)
-                    if (actual["raw_payer_account"], actual["raw_payee_account"]) != ends:
-                        failures.append("wrong_endpoint")
+                ends = (row.owner, row.peer) if row.flag == "借" else (row.peer, row.owner)
+                if (actual["raw_payer_account"], actual["raw_payee_account"]) != ends:
+                    failures.append("wrong_endpoint")
+                if actual["trade_no"] != row.serial:
+                    failures.append("wrong_serial")
                 # This table has one header and no blank lines. /records
                 # uses physical i; flow_sources.source_row is record_no i-1.
                 if actual["sources"] != [{"source_id": receipt["source_id"], "source_row": i-1,

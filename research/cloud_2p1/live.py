@@ -11,7 +11,7 @@ from .lifecycle import ROOT, check
 def previews(client, case):
     from app.services.decisions import import_queue, import_proofs
     from test_decisions_import_proofs import _proof_binding
-    from . import examples, wire
+    from . import examples, mapping, wire
     observed = {}
     for key in ("i01", "i02", "i03"):
         statement = examples.statements()[key]
@@ -36,6 +36,17 @@ def previews(client, case):
             binding = _proof_binding(view)
             proof = import_proofs.prove(case, binding, "direction", 3)
             result["proof"] = proof._asdict()
+            result["candidate"] = mapping.bound(case, binding)
+            from app.services.cases import ServiceError
+            refusals = []
+            for change in (dict(case=case+10), dict(revision="other"), dict(source_sha256="0"*64)):
+                try:
+                    mapping.bound(change.pop("case", case), {**binding, **change})
+                except (import_proofs.Stale, ServiceError):
+                    refusals.append(True)
+                else:
+                    raise AssertionError("foreign scope accepted")
+            result["denied"] = len(refusals)
         print(key, len(result["questions"]), result.get("proof"), file=sys.stderr, flush=True)
     return observed
 
@@ -90,6 +101,8 @@ def run():
             upgrade_reread.wait_idle(30)
             case = check(client.post("/api/cases", json={"name": "Synthetic preview"}))["id"]
             result = {"plans": previews(client, case)}
+            if sys.argv[1:] == ["plans"]:
+                return result
             for name, opening in (("exact", -100), ("mixed", 900)):
                 result[name] = tracked(client, name, opening)
                 print(name, result[name]["proof"], file=sys.stderr, flush=True)

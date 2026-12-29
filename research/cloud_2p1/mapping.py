@@ -87,3 +87,42 @@ def verify(source):
 def full_packet(source):
     """One-factor control: change sample coverage only. No grant to clip evidence."""
     return material(source, tuple(range(2, len(source.rows)+2)))
+
+
+def bound(case, binding):
+    """Research proof on the region the production reader actually reopens.
+
+    The driver supplies an independently known complete single-table template.
+    Neither the upload nor any existing mapping is mutated here.
+    """
+    from .examples import Statement
+    from app.services import imports, import_ready_evidence
+    import json
+
+    def reread():
+        session = imports._session(case, binding["import_id"])
+        manifest = import_ready_evidence.require_revision(session, binding["revision"])
+        request = json.loads(session["request_json"])
+        if (session["sha256"] != binding["source_sha256"] or session["mode"] != "B"
+                or session["suffix"] != ".csv" or request.get("_table_overrides")
+                or (request.get(imports.READINGS_KEY) or {}) != binding["readings"]
+                or len(manifest["layout_members"]) != 1):
+            raise import_proofs.Stale()
+        scope = manifest["layout_members"][0]["scope"]
+        if (scope["header_rows"] != [1] or scope["source_rows"] != binding["region_last_row"]
+                or scope["member_path"] != binding["member_path"] or binding["header_row"] != 1):
+            raise import_proofs.Stale()
+        imports._source(session)
+        return evidence_import._read({**binding, "case_id": case, "preview_revision": binding["revision"]})
+
+    region = reread()
+    if (region.outside or set(region.headings) != set(range(1, 8))
+            or region.rows != tuple(range(2, binding["region_last_row"] + 1))
+            or dict(region.decided) != ROLES):
+        return {"choice": None, "reason": "outside_template", "rows": []}
+    headings = tuple(region.headings[i] for i in range(1, 8))
+    rows = tuple(zip(*(region.cells[i] for i in range(1, 8)), strict=True))
+    proof = verify(Statement(headings, rows))
+    if reread() != region:
+        raise import_proofs.Stale()
+    return proof

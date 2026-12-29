@@ -84,3 +84,12 @@ def test_boundary_filters():
     assert packet.review_columns == {3}
     assert packet.shown_columns == {1, 2, 3, 4, 6, 7}
     assert 'R7C3="借"' in packet.text
+
+
+def test_postfreeze_twins():
+    from .holdout import decks
+    tasks, labels = decks()
+    predictions = {k: mapping.verify(s)["choice"] for k, s in tasks.items()}
+    assert len(predictions) == 24 and predictions == labels
+    assert len({mapping.material(s).text for s in tasks.values()}) == 12
+    assert len({mapping.full_packet(s).text for s in tasks.values()}) == 24
