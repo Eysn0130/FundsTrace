@@ -75,6 +75,9 @@ _OWN_BOOK = re.compile(rf"{_BANK_DEPOSIT}(?:日记|明细|总|序时)?(?:分类)
 _ANY_BOOK = re.compile(rf"(?:明细|总|台|流水|辅助(?:明细|核算)?){_ACCOUNT}(?![户号卡单])|资金日报|科目明细")
 _DIARY = re.compile(rf"(?:日记|序时|出纳|(?<=银行)|(?<=现金)){_ACCOUNT}(?![户号卡单])")
 _BANK_PRINT = re.compile(rf"分户|{_ACCOUNT}户|(?:银行|存款)对{_ACCOUNT}单|交易明细|明细查询|流水(?!台?{_ACCOUNT})|回单|储蓄|活期|银行存款|\b(?:bank|account|card) statement|\bcard\b", re.I)
+# 流水账 and 台账 are a company's words, but a bank's own title or an account's heading may hold them (建设银行流水账).
+_BANK_BOOK = re.compile(rf"(?:[一-龥]{{2}}(?<!开户)(?<!对方)银行|信用社|{_ACCOUNT}户)(?:交易|资金|收支)?(?:流水|台|流水台){_ACCOUNT}(?![户号卡单])")
+_FIRM = re.compile(r"公司|集团|厂")
 # The signs that the balance is money held, as the import's question on whole tables reads them (PR 910, table_question.money_held).
 HOLDING = re.compile(r"活期|储蓄|儲蓄|存折|存款(?:账户|帐户|户)|(?:结算|結算|基本存款|一般存款|专用存款|备付金|监管|托管|资金|第三方存管)(?:账户|帐户|賬戶|专户|户(?![名口]))|借记卡|一卡通"
                      r"|savings|(?:current|checking|chequing|deposit) account|debit card", re.I)
@@ -127,14 +130,28 @@ def title(cells, headers=(), sheet_name=""):
         return None
     if any(_CARDS.search(text) for text in texts):
         return CARD
-    if any(_ANY_BOOK.search(text) for text in texts) and not names_bank(texts):
+    if any(_ANY_BOOK.search(text) for text in texts) and not names_bank(texts, headers):
         return BOOK
     return SHOPS if any(_CARD_NUMBER.search(text) for text in texts) and names_merchant(headers) else None
 
 
-def names_bank(cells):
-    """Whether a line above the header is one a bank prints over its own statement of an account."""
-    return any(_BANK_PRINT.search(text) for cell in cells if (text := _plain(cell)) and len(text) <= 60 and not _ACCOUNT_LINE.match(text))
+def names_bank(cells, headers=()):
+    """Whether a line above the header is one a bank prints over its own statement of an account. ``headers`` with a
+    company's own columns: a bank's name before 流水账 or 台账 is then the company's word for its book of that account."""
+    book = not company_columns(headers)
+    return any(_BANK_PRINT.search(text) or book and _BANK_BOOK.search(text) and not _FIRM.search(text) for cell in cells if (text := _plain(cell)) and len(text) <= 60 and not _ACCOUNT_LINE.match(text))
+
+
+def another_account(book):
+    """Whether an account number above the table may be another party's: a ledger of dealings prints the bank account of
+    the customer or supplier it is about, and says nowhere whose it is."""
+    return book["titled"] == PARTY or bool(book["branch"]) and not book["bank"] and book["money"] != "deposit" and (
+        book["titled"] == BOOK or book["titled"] is None and bool(book["company"]))
+
+
+def names_branch(cells):
+    """Whether a line above the header names the bank where an account is held."""
+    return any(re.search(r"开户(?:银行|行|网点)", _plain(cell) or "") for cell in cells)
 
 
 def names_money(cells):
@@ -154,6 +171,16 @@ def drawn(text):
         "退|返|冲|沖|撤|refund|revers", text, re.I)
 
 
+def collected(text):
+    """Whether the row says that its holder was paid for something: 销售收款, 回款. No payer writes that of money received here."""
+    return bool(re.search(r"(?<!代)收款(?!人|方|账|帐|码|行)|回款", text or "")) and not re.search("退|返|冲|沖|撤|付", text)
+
+
+def due(text):
+    """Whether the row says that something was charged to an account: goods taken, a fee counted, rent due."""
+    return bool(re.search(r"计费|进货(?!款)|应[交缴](?!款)", text or "")) and not re.search("退|返|冲|沖|撤", text)
+
+
 def says(text):
     """What the row's words say of its money: "out" (spent, paid), "in" (wages, a receipt), "lent" (what is owed on a
     loan rises by it), "back" (it falls by it) or None."""
@@ -163,8 +190,9 @@ def says(text):
         return "back"
     if re.search(r"放款|借款|贷款|透支|支用|\bdrawdown\b", text, re.I):
         return "lent"
-    went = drawn(text) or bool(_SPENT.search(text) or shop(text) or re.search(r"付款|支付(?!宝)|\b(?:shop|shopping|grocer(?:y|ies))\b", text, re.I))
-    came = received(text) or bool(re.search("收款|回款", text))
+    # 付款, 支付货款 and the like are as often a customer's own words on money that came in, so they say nothing.
+    went = drawn(text) or bool(_SPENT.search(text) or shop(text) or re.search(r"\b(?:shop|shopping|grocer(?:y|ies))\b", text, re.I))
+    came = received(text)
     return None if went == came else "out" if went else "in"
 
 
@@ -175,6 +203,13 @@ def contradicted(rows, moved):
     told = Counter((fact.get("says"), moved[fact["row"]] > 0) for fact in rows if fact.get("says") and moved.get(fact["row"]))
     against, agreeing = told["out", True] + told["in", False], told["out", False] + told["in", True]
     lent, back = told["lent", True], told["back", False]
+    gained = Counter(moved[fact["row"]] > 0 for fact in rows if fact.get("collected") and moved.get(fact["row"]))
+    if gained[False] > gained[True] and (gained[False] >= 2 or len(rows) <= 3):
+        return True
+    # A payer may write 应交物业费 on money received; where nearly every rise is such a charge, the table lists a debt.
+    rises = [bool(fact.get("due")) for fact in rows if (moved.get(fact["row"]) or 0) > 0]
+    if sum(rises) * 5 >= len(rises) * 4 and (sum(rises) >= 2 or rises and len(rows) <= 3):
+        return True
     return (against > agreeing and bool(told["out", True]) and (against >= 2 or len(rows) <= 3)
             or bool(back and (lent or told["out", True])) and (lent + back + told["out", True]) * 2 >= len(rows))
 
@@ -209,11 +244,19 @@ def unshown(facts, outcomes, bases, apart, movements):
             continue
         moved = _moved(rows, movements(rows))
         signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if any(fact["sign"] == "-" for fact in rows) else {}
-        # An own number beside the other party in each row is a bank's or a lender's print. Where its words say nothing
+        # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        if not held(rows, moved) and not (exported(rows) and not contradicted(rows, {**signs, **moved})):
+        if not held(rows, moved) and not (signs and exported(rows) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(rows, {**signs, **moved})):
             found.append((rows, moved))
     return found
+
+
+_OWED = re.compile(r"赊|欠[款账帐费条]|借据|借条|白条|花呗|借呗|应[付收][账帐]?款|贷款|透支|\bloan\b|\bcredit line\b", re.I)
+
+
+def names_owed(cells):
+    """Whether a line above the header calls the table one of what is owed: 赊账本, 借据明细, 花呗."""
+    return any(_OWED.search(text) for cell in cells if (text := _plain(cell)) and len(text) <= 60 and not _ACCOUNT_LINE.match(text))
 
 
 def bank_columns(headers):
