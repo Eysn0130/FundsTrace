@@ -41,7 +41,10 @@ def test_missing_balance_renumbering_and_batch_legs_are_distinct(database, make_
 
 
 @pytest.mark.parametrize("seed", [42, 510, 114, 7001])
-def test_rust_candidate_pairs_match_exact_sql_with_partial_identity_and_missing_evidence(database, make_case, seed):
+def test_rust_candidate_pairs_match_exact_sql_with_partial_identity_and_missing_evidence(
+        database, make_case, seed, monkeypatch):
+    from app import financial_membership
+    monkeypatch.setattr(financial_membership, "_MIN_ROWS", 1)
     cid = make_case("SYN ledger competition")
     rng = Random(seed)
     clocks = [datetime(1969, 12, 31, 23, 59, 59, 999999), datetime(2026, 12, 31), None]

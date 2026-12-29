@@ -136,20 +136,29 @@ def _candidates(case_id, summary_scope=None):
         return []
     # Both windows require this narrower key. Look for any collision in
     # the *physical* case, before excluding a single row. GROUP BY keeps
-    # nulls together. A collision proves nothing and takes the full path.
-    if not db.q_raw("""select 1 from flows where case_id=?
-            group by coalesce(trade_time_utc,trade_time),amount
-            having count(*)>1 limit 1""", [case_id]):
+    # nulls together. A short complete list can narrow the inputs to
+    # both windows. Never limit the members of any qualifying group.
+    from .financial_membership import coinciding_rows
+    ids = coinciding_rows(case_id)
+    if ids is None:
+        if not db.q_raw("""select 1 from flows where case_id=?
+                group by coalesce(trade_time_utc,trade_time),amount
+                having count(*)>1 limit 1""", [case_id]):
+            return []
+        restriction, args = "", []
+    elif ids:
+        restriction, args = " and id in (select unnest(?::bigint[]))", [ids]
+    else:
         return []
     fields = ",".join("f." + name for name in _FACT_FIELDS)
     rows = db.q_raw(f"""with dup as materialized (
-            select id from flows where case_id=?
+            select id from flows where case_id=?{restriction}
             qualify count(*) over (partition by trade_time_utc is not null,coalesce(trade_time_utc,trade_time),
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),coalesce(self_name,''))>1)
         select f.id,{fields} from flows f join dup d on d.id=f.id
         where f.case_id=? and f.id in (select id from {db.case_source_flows(case_id)} where case_id=? and id in (select id from dup))
-        order by f.id""", [case_id, case_id, case_id])
+        order by f.id""", [case_id, *args, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
         # The transaction number aside: it is read with the number cells (``_rows``).
@@ -164,14 +173,14 @@ def _candidates(case_id, summary_scope=None):
     special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from {db.case_source_flows(case_id)} where case_id=?)
+            from flows where case_id=?{restriction} and id in (select id from {db.case_source_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             where fs.case_id=? and s.parser_version in (select unnest(?::varchar[])))
         select c.id,c.utc,c.moment,c.amount,c.currency,c.payer,c.payee,c.id in (select flow_id from flagged) as special
-        from coarse c order by c.id""", [case_id, case_id, case_id, sorted(import_posting_overlap.SPECIAL_PROFILES)])
+        from coarse c order by c.id""", [case_id, *args, case_id, case_id, sorted(import_posting_overlap.SPECIAL_PROFILES)])
     coarse = defaultdict(list)
     for row in special:
         coarse[row["utc"], row["moment"], row["amount"], row["currency"], row["payer"], row["payee"]].append(row)

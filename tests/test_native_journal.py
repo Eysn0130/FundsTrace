@@ -500,7 +500,9 @@ def test_an_internal_business_number_link_still_gets_the_whole_fold_read(
     from app import account_identity, journal_delta
     from test_cross_source_support import cold_reopen, register, withdraw
     from test_wallet_statement import csv_file
+    from app import financial_membership
     monkeypatch.setattr(journal_delta, "_MIN_RECORDS", 1)
+    monkeypatch.setattr(financial_membership, "_MIN_ROWS", 1)
     cid = make_case("SYN internal number link")
     add_source(client, cid, encoded(singles()))
     assert account_identity.wait_idle(60)
@@ -566,7 +568,8 @@ def test_number_backfill_only_skips_a_current_policy_without_competitors(databas
 
 
 def test_same_side_screen_is_only_a_negative_proof(database, make_case, monkeypatch):
-    from app import same_side_pairs as pairs
+    from app import financial_membership, same_side_pairs as pairs
+    monkeypatch.setattr(financial_membership, "_MIN_ROWS", 1)
     case, other = make_case("SYN clocks"), make_case("SYN other clocks")
     scans = []
     query = database.q_raw

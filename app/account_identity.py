@@ -1113,16 +1113,25 @@ def _coinciding(case_id):
     """
     if native.core is None:
         return _reference_coinciding(case_id)
-    from . import db
+    from . import db, financial_membership
     book = native.core.Coincidences(PAIR_FAN, FAINTLY_COMPARED)
     transaction = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True)
-    with transaction, comparison_keys.rows(f"""select epoch_us(trade_time),epoch_us(trade_time_utc),
-            cast(amount::decimal(20,2)*100 as bigint),currency,dir,
-            cast(balance::decimal(20,2)*100 as bigint),k,serial,counter from ({_OWN})
-            where trade_time is not null and amount>0 and dir is not null""", [case_id], batches=True) as rows:
-        for page in rows:
-            _step()
-            book.extend(page)
+    with transaction:
+        # Coincidences always require equal wall clocks, equal UTC readings
+        # (including absence) and equal amounts. Neither projecting an
+        # account key nor excluding a cancelled row creates a new time.
+        ids = financial_membership.coinciding_rows(case_id)
+        if ids == ():
+            return Counter(), set(), set()
+        restriction, args = (" and id in (select unnest(?::bigint[]))", [ids]) if ids else ("", [])
+        with comparison_keys.rows(f"""select epoch_us(trade_time),epoch_us(trade_time_utc),
+                cast(amount::decimal(20,2)*100 as bigint),currency,dir,
+                cast(balance::decimal(20,2)*100 as bigint),k,serial,counter from ({_OWN})
+                where trade_time is not null and amount>0 and dir is not null{restriction}""",
+                [case_id, *args], batches=True) as rows:
+            for page in rows:
+                _step()
+                book.extend(page)
     unknown = []
     for offset in range(0, book.seal(), 8192):
         _step()

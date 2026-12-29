@@ -15,6 +15,7 @@ from . import native
 
 _MIN_ROWS = 32_768
 _MAX_EXCLUDED = 65_536
+_MAX_COINCIDING = 65_536
 _SCOPE = ContextVar("frozen_financial_membership", default=None)
 
 
@@ -77,6 +78,42 @@ def source_cache(case_id):
     snapshot = _binding(case_id)
     if snapshot and snapshot.transaction is not None:
         return snapshot.cache
+
+
+def coinciding_rows(case_id):
+    """Physical IDs that share a possible posting time and amount.
+
+    Only a short list is useful. None requests the unrestricted reading,
+    () proves the domain empty. Keys, currencies, balances, directions,
+    cancellations and both clock bases still need their usual comparison.
+    """
+    from . import db
+    if not native.core or _transaction() is None or not db._lock._is_owned() or db.in_read_snapshot():
+        return
+    cache = source_cache(case_id)
+    if cache is not None and "coinciding_rows" in cache:
+        return cache["coinciding_rows"]
+    if cache is None and db.q_raw("select count(*) n from flows where case_id=?", [case_id])[0]["n"] < _MIN_ROWS:
+        return
+    if db.memory_bytes(db._limit_text(db._con)) < 768 * 1024**2:
+        return
+    # Send non-finite stamps to the original reader, including its errors.
+    if db.q_raw("""select 1 from flows where case_id=?
+            and (not isfinite(trade_time) or not isfinite(trade_time_utc)) limit 1""", [case_id]):
+        return
+    # Each selected key supplies at least two rows, so either limit
+    # overflowing necessarily selects the full path. Include null groups.
+    rows = db.q_raw(f"""with repeated as materialized (
+            select coalesce(trade_time_utc,trade_time) moment,amount from flows where case_id=?
+            group by all having count(*)>1 limit {_MAX_COINCIDING + 1})
+        select f.id from flows f semi join repeated r
+            on coalesce(f.trade_time_utc,f.trade_time) is not distinct from r.moment
+           and f.amount is not distinct from r.amount
+        where f.case_id=? limit {_MAX_COINCIDING + 1}""", [case_id, case_id])
+    selected = tuple(row["id"] for row in rows) if len(rows) <= _MAX_COINCIDING else None
+    if cache is not None:
+        cache["coinciding_rows"] = selected
+    return selected
 
 
 @contextmanager
