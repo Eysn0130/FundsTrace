@@ -774,3 +774,11 @@ Verified b6f8092b97c28ecc5d42146152bfc67f041e334a. Ran last_reopen on the second
 The product admitted 18 of 44, up 16 from 2, exactly all 18 supported cases. The remaining 26 were withheld. No supported omissions or wrong adoptions. The fourth read found 44 empty graphs, all eight checked tables empty and no active grants after 86 withdrawals. This verifies isolated synthetic rules only. No model credit or formal acceptance.
 
 The transfer and new business campaigns remain active. Tracing reached the retirement pass. The blind scorer requires a public raw observation file, which conflicts with the current publication limits. Keep that file private and the key locked. A separate label-free receipt is in public-control testing. Next verify the tracing closure, assemble the unchanged regression and continue the blind and transfer studies.
+
+### Public comparison controls · 19:31 UTC
+
+Verified 9d042389a00a231ebfda42d13494cb52677a6cc3. Added a supplementary reader for the original trial. It cannot release truth or create observations for the original scorer. See BLIND_EVIDENCE.md for the exact closure, digest publication, remote verification and aggregate-only sequence. Original disclosure remains blocked under the public-content limit.
+
+Ran closed_comparison --public. The initial positive check passed. A changed terminal flag in the first adverse run exposed a missing native_response_sha256 field. Preserved that failure. The new reader now checks required terminal material explicitly before the original verifier. Two full passes matched 9b3a86173b5cab9b48d81d4031b59c7812a2a07e5447b0c826a6b16ed5f375fd. Three public controls, 67 denials, two timeouts, six deliveries and zero accepted reviews. Unit-only reducer tests earn no business credit. No inference repeated.
+
+Reviewed runtime handoff be635eceaa7f22bb86bb309932c94c604f8e46a1. The new mixed reverse order has no eligible result. The separate measurement cannot explain time spent on an older attempt. Keep all cases and proof failures distinct. Next complete the active stages, start the enrolled blind comparison and verify each full campaign independently.

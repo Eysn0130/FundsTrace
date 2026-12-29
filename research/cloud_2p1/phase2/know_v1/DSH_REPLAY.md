@@ -301,3 +301,9 @@ The [knowledge transfer publication profile](TRANSFER.md) binds the independent 
 ## Application boundary and acceptance
 
 [Application review](INTEGRATION.md) maps the real entry points, calibration and model switches, source and revision checks, stale import recovery, physical-tail counterexample and minimum integration tests. [Native acceptance](ACCEPTANCE.md) separates the six new application controls and their real inference measurements from the public development evidence. Preserve both trial locks. Keep the four reference matches, the unmatched bounded reply and all new mixed workload observations in their own attempt sets. No schema match, build, request delivery, tool response or terminal statement by itself authorizes a write.
+
+## Follow-up receipt for the original blind comparison
+
+The [supplementary reader](BLIND_EVIDENCE.md) protects the original three-arm comparison under the current publication limits. The three public controls preserve both 1800-second failures, six tool deliveries and no accepted review. Neither their terminal status nor the new reducer supplies a financial outcome. The original disclosure barrier remains in force.
+
+The public runtime handoff at `be635eceaa7f22bb86bb309932c94c604f8e46a1` now reports another distinct resident BA attempt. Its issuer stream was rejected. Its terminal window failed proof. The reported final window request took 232.870 seconds including 227.372 seconds of native prefill without reuse. These timings belong solely to that later request. No change to the historical timeouts, producer aliases, four reference joins or candidate decision.
