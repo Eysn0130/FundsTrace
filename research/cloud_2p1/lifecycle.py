@@ -19,7 +19,7 @@ def check(response):
     return response.json()
 
 
-def snapshot(client, case):
+def snapshot(client, case, *, clocks=False):
     base = f"/api/v1/cases/{case}"
     page = check(client.get(base + "/flows", params={"page_size": 100}))
     rows = {}
@@ -30,6 +30,9 @@ def snapshot(client, case):
                          "raw_payer_account", "raw_payee_account", "mirror_peer_id", "mirror_role", "trade_no")}
         rows[number]["sources"] = [{field: s[field] for field in ("source_id", "source_row", "sha256",
                                    "source_available")} for s in sources["items"]]
+    if clocks:
+        from .chronology import attach
+        attach(case, page["items"], rows)
     stats = check(client.get(base + "/stats"))
     return {"rows": rows, "count": page["total"], "amounts": stats["amount_totals"]}
 
@@ -59,7 +62,7 @@ def worker(folder, phase):
                                      "digest": sha256(blob).hexdigest(),
                                      "dispositions": {n: [item["disposition"], item.get("reason_code")] for n, item in source["rows"].items()},
                                      "links": {n: item["flow_id"] for n, item in source["rows"].items()}})
-                cases[key] = {"case": case, "receipts": receipts, "snapshot": snapshot(client, case)}
+                cases[key] = {"case": case, "receipts": receipts, "snapshot": snapshot(client, case, clocks=True)}
                 inventory.write_text(json.dumps(cases))
                 print(key, cases[key]["snapshot"]["amounts"], flush=True)
             inventory.write_text(json.dumps(cases))
@@ -67,12 +70,12 @@ def worker(folder, phase):
             cases = json.loads(inventory.read_text())
             for key, item in cases.items():
                 case = item["case"]
-                fresh = snapshot(client, case)
+                fresh = snapshot(client, case, clocks=True)
                 if phase == "withdraw":
                     item["reopen"] = fresh
                     if withdraw(client, case, item["receipts"][0]) != 200:
                         raise RuntimeError("withdraw failed")
-                    item["after"] = snapshot(client, case)
+                    item["after"] = snapshot(client, case, clocks=True)
                 else:
                     item["final"] = fresh
             inventory.write_text(json.dumps(cases))

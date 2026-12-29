@@ -1,7 +1,7 @@
 """Offline identity-level checks over a complete lifecycle.run result."""
 from hashlib import sha256
 
-from . import books, oracle
+from . import books, chronology, oracle
 
 
 def evaluate(data):
@@ -24,6 +24,7 @@ def evaluate(data):
         if len(trial["receipts"]) != len(files):
             failures.append("source_count")
         ids = []
+        precision = []
         for file, receipt in zip(files, trial["receipts"], strict=True):
             if receipt["digest"] != sha256(books.csv(file)).hexdigest():
                 failures.append("source_bytes")
@@ -47,6 +48,8 @@ def evaluate(data):
                     failures.append(f"missing_id_{len(ids)}")
                     continue
                 actual = initial["rows"][ident]
+                chronology.match(actual, row.stamp)
+                precision.append(actual["clock"]["precision"])
                 want = (ident, row.amount, row.currency, row.balance or None, row.owner)
                 if tuple(actual[k] for k in ("id", "amount", "currency", "balance", "raw_self_account")) != want:
                     failures.append("observation")
@@ -91,7 +94,7 @@ def evaluate(data):
         if after["amounts"] != expected:
             failures.append("withdraw_total")
         outcomes[key] = {"issues": sorted(set(failures)), "links": ids, "amounts": initial["amounts"],
-                         "folds": sorted(actual_pairs), "batches": len(files),
+                         "folds": sorted(actual_pairs), "batches": len(files), "precision": precision,
                          "remaining": sorted(after["rows"]), "remaining_amounts": after["amounts"],
                          "cold": initial == trial["reopen"] and after == trial["final"]}
     return outcomes
