@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
 
-POLICY = "import-balance-proof-v2"
+POLICY = "import-balance-proof-v3"
 MIN_STEPS = 20
 FLAG_STEPS = 10
 MIN_AMOUNTS = 5
