@@ -375,6 +375,7 @@ from .cases import ServiceError
 #      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
 #  93  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
 #      支出时收款人账号) is read as that account; formerly the column was left open.
+#      A heading that names no account (往来单位代码, 对方号码) stays open whatever its values look like, and 收付方账号 above one number alone.
 #  94  table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
 #      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
 #      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
