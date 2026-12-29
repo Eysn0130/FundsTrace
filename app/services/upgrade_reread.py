@@ -368,7 +368,7 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-#  86  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
+#  90  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
 #      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
 #      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
 #  92  A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
