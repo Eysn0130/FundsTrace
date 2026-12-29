@@ -140,6 +140,53 @@ def test_shared_source_decode_is_the_complete_original_view(database, make_case,
     assert _indexes(database) == expected
 
 
+def test_two_full_pages_and_an_unusual_tail_use_the_complete_source_indexes(database, make_case, monkeypatch):
+    """Use the production threshold. Keep both the SQL fallback and the last row."""
+    cid = make_case("SYN medium journal")
+    sid = "a" * 32
+    database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version)
+        values (?,?,'SYN.csv',?,0,'B','{}','',?)""", [sid, cid, "c" * 64, table_import.PROFILE])
+    database.x("insert into import_members values (?,?,'SYN.csv','table',?,0,'utf-8-sig',8193)",
+               [cid, sid, "e" * 64])
+    evidence = {"policy": source_ledger.POLICY, "kind": "ledger", "direction": "in",
+                "row": {"self_account": "SYN-甲"}, "own_card": "SYN-乙",
+                "counterparty": {"account": "SYN-丙", "name": 'SYN-"Ω"\\', "bank": None}}
+
+    def payload(card):
+        value = json.dumps(dict(evidence, own_card=card), ensure_ascii=False)
+        return json.dumps({source_ledger.FIELD: value}, ensure_ascii=False)
+
+    # A non-text JSON scalar requires the original DuckDB string conversion.
+    # Link that row to the same flow as the first. Both card keys must remain.
+    database.x("""insert into import_records
+        select ?,?,i*3-7,'SYN.csv',i+1,'SYN-key','imported','SYN-reason',
+            case when i=8193 then ? else ? end from range(1,8194) t(i)""",
+               [cid, sid, payload(724), payload("SYN-乙")])
+    database.x("""insert into flow_sources select ?,?,i*3-7,case when i=8193 then 1 else i end,'imported'
+        from range(1,8194) t(i)""", [cid, sid])
+    con = database.con()
+    legacy_refresh_index(con, cid)
+    expected = _indexes(database)
+    assert list(map(len, expected)) == [8193, 8192]
+    assert {r["own_card"] for r in expected[0] if r["flow_id"] == 1} == {"724", "SYN-乙"}
+    pages = []
+    read = native.core.ledger_index_page
+
+    def observe(rows, *policies):
+        result = read(rows, *policies)
+        pages.append((len(rows), result is not None))
+        return result
+
+    monkeypatch.setattr(native.core, "ledger_index_page", observe)
+    for source in (sid, None):
+        pages.clear()
+        for table in ("source_ledger_index", "flow_source_cards"):
+            database.x(f"delete from {table} where case_id=?", [cid])
+        source_ledger.refresh_index(con, cid, source)
+        assert _indexes(database) == expected
+        assert pages == [(4096, True), (4096, True), (1, False)]
+
+
 def test_page_rolls_back_on_an_index_write_failure(database, make_case, monkeypatch):
     cid, _ = card_sources(database, make_case)
     monkeypatch.setattr(journal_index, "_MIN_RECORDS", 0)

@@ -1,9 +1,10 @@
 """Build both derived source indexes from the same bounded journal page."""
 from . import native
 
-# A short write uses the two set queries directly. Once there are more
-# than eight source pages it is worth sharing the read and PK ordering.
-_MIN_RECORDS = 8 * 4096
+# Below two full pages the original set queries avoid building the PK
+# ranges. Even medium wallet journals have wide nested evidence: share
+# the read before either index has to materialize that evidence twice.
+_MIN_RECORDS = 2 * 4096
 
 
 def ranges(connection, case_id, source_id):

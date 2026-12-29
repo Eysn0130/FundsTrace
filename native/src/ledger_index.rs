@@ -2,6 +2,7 @@
 //! index. Source activation, PK selection and evidence-version admission
 //! stay in the caller's transaction. No financial verdict is made here.
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use serde::Deserialize;
 
 #[derive(Deserialize, Default)]
@@ -33,7 +34,9 @@ type Page = (Vec<Posting>, Vec<Card>);
 #[pyfunction]
 fn ledger_index_page(
     py: Python<'_>,
-    rows: Vec<(i64, bool, String)>,
+    // Keep the immutable Python page alive while detached. Do not copy
+    // every wide evidence string into a second owned UTF-8 buffer.
+    rows: Vec<(i64, bool, PyBackedStr)>,
     unoriented: Option<&str>,
     observation: Option<&str>,
 ) -> PyResult<Option<Page>> {
@@ -42,11 +45,11 @@ fn ledger_index_page(
             "unbounded ledger page",
         ));
     }
-    Ok(py.detach(move || {
+    Ok(py.detach(|| {
         let mut postings = vec![];
         let mut cards = vec![];
-        for (id, cancelled, evidence) in rows {
-            let row: Support = serde_json::from_str(&evidence).ok()?;
+        for &(id, cancelled, ref evidence) in &rows {
+            let row: Support = serde_json::from_str(evidence).ok()?;
             if Some(row.policy.as_str()) == unoriented || Some(row.policy.as_str()) == observation {
                 continue;
             }
