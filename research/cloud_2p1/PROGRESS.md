@@ -860,3 +860,11 @@ Verified 240fc3e8ed17c11df09b53580471ac7001e5f44f. Ran an open physical census a
 All 21 supported windows reconciled per currency. Of 20 subsets whose gross sum matches the principal, 15 allow less and four allow zero. In the three priorities all six matching subsets have prior-fund alternatives. Rejected 357 modified records and matched 12,341 subset endpoint comparisons against an independent exhaustive oracle. These overlapping subsets earn no new decision credit.
 
 The public runtime report ef66686599a3cb10ad53ee859990152181637f7e locates a new parser refusal and failed proof. Keep them separate from the historical attempts. The currency_trial --run apply sequence is active under registration 240fc3e8. Preserve all jobs. Next close eligible observations, verify remote commitments and score only the registered studies that meet the publication rules.
+
+### Six synthetic unit observations · 20:32 UTC
+
+Verified da01526841a7256e99ea59ceef7342cc9da0ed5e. The independent currency trial registered at 240fc3e8ed17c11df09b53580471ac7001e5f44f finished currency_trial --run apply, including all four clean-process stages and six empty-state reads. Exit zero. Ran currency_trial --observe once. Reconstructed all receipts against stage manifests. Six distinct commitments, four stage digests, complete archive digest and the original plan are in currency_observations.json, SHA-256 06e4978b935cec84ca3d2b5505aaa3554171a4698a54455e86fcd0355f643c3a. No independent score or inference yet. Protected inputs and identifiers stay local.
+
+Separate open preview diagnostics found a stock rule decision conflicting with both printed first movements. No registration attempted. Preserve the first observation for cold checking. The Cloud 5 public handoff at 62ee6a128aaa22ef119694981fad16413af6150f adds input checks for pending builds. No new invocation accepted.
+
+Next verify this observation commit on the dedicated remote, run currency_review --record and check the aggregate independently. Keep all earlier denials, the four unbound units and original scores. Continue the active original verifier and blind comparison.
