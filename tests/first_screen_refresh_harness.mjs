@@ -12,7 +12,12 @@ function workbench(answer, projection = false, availableCases = cases) {
     reads.push({ key, url });
     return plain(key === 'cases' ? availableCases : await answer(key, reads.filter(item => item.key === key).length));
   };
-  c.caseRequest = c.api = path => read(path.split('?')[0].slice(5), new URL(path, 'http://synthetic.local'));
+  const openingReads = [];
+  c.caseRequest = c.api = (path, options) => {
+    const key = path.split('?')[0].slice(5);
+    if (options?.headers?.['X-FundsTrace-Opening'] === 'table-v1') openingReads.push(key);
+    return read(key, new URL(path, 'http://synthetic.local'));
+  };
   let displayed;
   if (projection) {
     c.AbortController = AbortController;
@@ -43,7 +48,7 @@ function workbench(answer, projection = false, availableCases = cases) {
   Object.assign(c, { initWatermark(){}, bindUI(){}, bindTrialLedgerLookup(){}, installNeighborhood(){},
     installNodeFinder(){}, initGraph(){}, installAnnotationDialog(){} });
   vm.runInContext(section(app, "window.addEventListener('DOMContentLoaded', async () => {", 'async function refreshAll('), c);
-  return { ...h, nav, start, reads, phases, paints, visible: () => displayed };
+  return { ...h, nav, start, reads, openingReads, phases, paints, visible: () => displayed };
 }
 
 function check(h, expected) {
@@ -74,6 +79,17 @@ function rejected(h) {
   assert.equal(h.state.tracked.size, 0);
   assert.equal(h.state.lastGraph.edges.length, 0);
   assert.ok(!h.context.window.fundsWorkbenchReady);
+}
+
+// Only the opening announces a table. A subsequent refresh has no startup role.
+{
+  const h = workbench(key => before[key]);
+  await h.start();
+  check(h, before);
+  assert.deepEqual(h.openingReads, ['cases', 'flows']);
+  await h.context.refreshChangedScreen();
+  check(h, before);
+  assert.deepEqual(h.openingReads, ['cases', 'flows']);
 }
 
 // A P5 completion can overtake the first page or arrive after the host
@@ -1239,6 +1255,30 @@ for (const swap of [true, false]) test('delete confirmation across a late window
     + '&expected_revision=' + epoch.graph.analysis_revision + '&membership_digest=' + epoch.graph.membership_digest]);
 });
 
+// Only model an actual button on the requested row. A generic stub
+// for every selector can neither take focus nor show that the row left.
+function inspectRecord(h, id) {
+  const body = h.element('ctxTbody'), close = h.element('ctxClose');
+  let focused;
+  const button = { dataset: { id }, isConnected: true, focus() { focused = this; } };
+  body.dispatchEvent({ type: 'click', target: { closest: () => button } });
+  return destination => {
+    const query = body.querySelector, focus = close.focus;
+    const replacement = { focus() { focused = this; } };
+    button.isConnected = destination === 'original';
+    close.focus = function () { focused = this; };
+    body.querySelector = selector => selector === `.ctx-record[data-id="${id}"]`
+      ? (destination === 'close' ? null : replacement) : query.call(body, selector);
+    try {
+      h.element('ctxDetailBack').onclick();
+      assert.equal(focused, { original: button, row: replacement, close }[destination]);
+    } finally {
+      body.querySelector = query;
+      close.focus = focus;
+    }
+  };
+}
+
 // Use real edge tickets, subsequent 409s, path results, graph and table
 // responses. Only file delivery is held behind the second read.
 for (const action of ['date', 'detail', 'failed refresh', 'missing canvas', 'path addition', 'path swap',
@@ -1332,10 +1372,8 @@ test('hidden Excel before ' + action, async () => {
       throw Object.assign(new Error(message), { status });
     };
     const open = () => c.openContext(null, { ...edge, view:h.state.graphView, revision:h.state.graphView.revision });
-    const inspect = () => {
-      const button = { dataset:{ id }, focus() {} };
-      h.element('ctxTbody').dispatchEvent({ type:'click', target:{ closest:() => button } });
-    };
+    let back;
+    const inspect = () => { back = inspectRecord(h, id); };
     const date = value => { h.element('ctxStart').value = value; h.element('ctxStart').onchange(); };
     if (action === 'single opening') epoch = fresh;
     if (!single || fromEdge) await open();
@@ -1349,7 +1387,7 @@ test('hidden Excel before ' + action, async () => {
     if (action !== 'single opening') {
       if (detail) inspect(); else date('2026-03-01T09:59');
       if (action.includes('cleared')) date('');
-      if (action.includes('back')) h.element('ctxDetailBack').onclick();
+      if (action.includes('back')) back(action.endsWith('success') ? 'row' : 'original');
       if (action === 'late ticket') { c.closeContext(); await open(); }
       if (action === 'late load') await c.loadContext();
       if (action === 'late binding') {
@@ -1435,7 +1473,7 @@ test('hidden Excel during original column check: ' + action, async () => {
   };
   const { writing } = await hiddenExport(h, 'xlsx', reply, files);
   await c.openContext(id);
-  h.element('ctxTbody').dispatchEvent({ type:'click', target:{ closest:() => ({ dataset:{ id }, focus() {} }) } });
+  const back = inspectRecord(h, id);
   await flush();
   assert.match(h.element('ctxDetailContent').innerHTML, /核证所引原列/);
   h.element('ctxFieldCandidate').value = 'account';
@@ -1443,7 +1481,7 @@ test('hidden Excel during original column check: ' + action, async () => {
   h.element('ctxFieldColumn').onchange();
   h.element('ctxVerifyField').isConnected = h.element('ctxFieldStatus').isConnected = true;
   const pending = h.element('ctxVerifyField').onclick();
-  if (action.endsWith(' back')) h.element('ctxDetailBack').onclick();
+  if (action.endsWith(' back')) back(reason === 'deleted' ? 'close' : 'row');
   if (reason === 'reopened') { c.closeContext(); await c.openContext(id); }
   if (changed) epoch = fresh;
   verify.resolve(); await pending;

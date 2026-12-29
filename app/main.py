@@ -102,6 +102,10 @@ async def application_lifespan(application):
     from . import account_identity
 
     def refresh():
+        # The ledger worker may borrow the global budget for its entire
+        # comparison. Let the announced first requests finish before that.
+        if not import_service.before_startup_identity(ending):
+            return
         # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
         try:
             account_identity.ensure_all()
@@ -3553,11 +3557,14 @@ async def static_no_cache(request, call_next):
     """静态资源每次回源校验（304 也极快）：版本升级后刷新即生效，
     避免浏览器长时间缓存旧 JS 导致新功能『看不见』。"""
     # An import redone at start begins after the workbench's first screen (F45).
-    import_service.note_request(request.url.path)
-    # Background work lets the user's requests go first (foreground).
-    with foreground.request(request.method, request.url.path):
-        resp = await call_next(request)
-    import_service.note_response(request.url.path)
+    opening = request.method == "GET" and request.headers.get("X-FundsTrace-Opening") == "table-v1"
+    import_service.note_request(request.url.path, opening=opening)
+    try:
+        # Background work lets the user's requests go first (foreground).
+        with foreground.request(request.method, request.url.path):
+            resp = await call_next(request)
+    finally:
+        import_service.note_response(request.url.path, opening=opening)
     if request.url.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp

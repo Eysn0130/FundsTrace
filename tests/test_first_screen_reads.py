@@ -273,3 +273,70 @@ def test_stats_keeps_the_case_selected_before_a_concurrent_commit(client, make_c
     assert before["funds"]["totals"][0]["upper"] == "100.01"
     assert after["funds"]["totals"][0]["upper"] == "2.03"
     assert before["analysis_revision"] != after["analysis_revision"]
+
+
+OPENING = {"X-FundsTrace-Opening": "table-v1"}
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_declared_opening_table_precedes_identity_budget(database, monkeypatch, versioned):
+    """Real lifespan, middleware and reads. Only the ledger queue is a probe."""
+    from fastapi.testclient import TestClient
+    from app import account_identity, main
+    from app.services import imports
+
+    started = threading.Event()
+    monkeypatch.setattr(account_identity, "ensure_all", started.set)
+    imports.expect_first_screen()
+    with TestClient(main.app) as client:
+        client.get("/").raise_for_status()
+        cid = client.get("/api/cases", headers=OPENING).raise_for_status().json()[0]["id"]
+        params = {"case_id": cid}
+        stats = client.get("/api/stats", params=params).raise_for_status().json()
+        # Loading the graph may take longer than the old polling interval.
+        client.get("/api/canvases", params=params).raise_for_status()
+        graph = client.get("/api/graph", params=params).raise_for_status().json()
+        assert graph["analysis_revision"] == stats["analysis_revision"]
+        client.get("/api/flows", params=params).raise_for_status()
+        client.get("/api/graph/ledgers-unread", params=params, headers=OPENING).raise_for_status()
+        assert not started.wait(0.2)
+        path = f"/api/v1/cases/{cid}/flows" if versioned else "/api/flows"
+        result = client.get(path, params=params, headers=OPENING).raise_for_status().json()
+        assert stats["flows"] == result["total"] == 0
+        assert started.wait(2)
+        # A later opening cannot delay a subsequent worker.
+        client.get("/api/cases", headers=OPENING).raise_for_status()
+        assert not imports._activity["table"]
+
+
+def test_startup_without_a_table_is_bounded_and_honours_shutdown(monkeypatch):
+    from app.services import imports
+
+    monkeypatch.setattr(imports, "_activity", {"page": None, "expected": False, "done": set()})
+    stopping = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(imports.before_startup_identity, stopping).result(1)
+        imports.expect_first_screen()
+        for path in ("/", "/api/cases", "/api/stats"):
+            imports.note_request(path, opening=True)
+            imports.note_response(path, opening=True)
+        assert imports._activity["table"]
+        monkeypatch.setattr(imports, "_FIRST_SCREEN_LIMIT", 0.2)
+        assert pool.submit(imports.before_startup_identity, stopping).result(1)
+        monkeypatch.setattr(imports, "_FIRST_SCREEN_LIMIT", 10)
+        # The next P5 or P6 worker shares the expired clock.
+        pool.submit(imports._await_first_screen).result(1)
+        monkeypatch.setattr(imports, "_activity", {"page": None, "expected": False, "done": set()})
+        imports.expect_first_screen()
+        ready = threading.Event()
+        wait = imports._screen_changed.wait
+
+        def seen(*args):
+            ready.set()
+            return wait(*args)
+
+        monkeypatch.setattr(imports._screen_changed, "wait", seen)
+        waiting = pool.submit(imports.before_startup_identity, stopping)
+        assert ready.wait(1)
+        stopping.set()
+        assert not waiting.result(1)

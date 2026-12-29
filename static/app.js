@@ -652,7 +652,8 @@ function revokePendingGraphTarget() {
 }
 async function loadCases() {
   const context = caseContext();
-  const cases = await api('/api/cases');
+  // Reserve the opening table's turn before a large background ledger comparison.
+  const cases = await api('/api/cases', { headers: { 'X-FundsTrace-Opening': 'table-v1' } });
   if (!isCurrentCase(context)) return;
   state.cases = cases;
   const sel = $('#caseSelect');
@@ -818,7 +819,8 @@ function showAccountFlows(account, display, counterAccount = '', counterDisplay 
 
 async function doSearch(page = 1) {
   const context = caseContext();
-  const r = await api('/api/flows?' + searchParams(page));
+  const opening = state.firstScreen?.startup ? { headers: { 'X-FundsTrace-Opening': 'table-v1' } } : {};
+  const r = await api('/api/flows?' + searchParams(page), opening);
   if (!isCurrentCase(context)) return;
   state.search.page = r.page;
   state.search.total = r.total;

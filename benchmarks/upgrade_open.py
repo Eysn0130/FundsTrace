@@ -64,6 +64,7 @@ _LOCK_SITES = {
     ("app.services.cases", "flows"): "page",
     ("app.account_identity", "_take_up"): "ledger_publish",
     ("app.account_identity", "_compared"): "ledger",
+    ("app.analysis_snapshot", "reading"): "interactive_read",
     ("app.db", "read_snapshot"): "snapshot",
     ("app.db", "loop"): "checkpoint",
 }
@@ -83,6 +84,27 @@ def _operation():
         return "other"
     finally:
         del frame
+
+
+def _watch_receipts(imports, read, log):
+    """An interrupted report can change stage. Its original receipt
+    and attempt must survive P6 byte for byte. Log only a count.
+    """
+    recover = imports.recover_interrupted
+
+    def checked():
+        previous = read("""select case_id,import_id,attempt,result_json from import_sessions
+                      where stage='importing' and result_json is not null order by import_id""")
+        result = recover()
+        if previous:
+            saved = read("""select case_id,import_id,attempt,result_json from import_sessions
+                            where stage='done' and import_id in (select unnest(?::varchar[])) order by import_id""",
+                         [[r["import_id"] for r in previous]])
+            require(saved==previous, "Committed receipt changed during recovery")
+        log.write("recovered_reports", count=len(previous))
+        return result
+
+    imports.recover_interrupted = checked
 
 
 class Recorder:
@@ -211,6 +233,7 @@ class Recorder:
         from app import account_identity as ledger, db, event_resolution, evidence_resolution
         from app import same_side_pairs, mirror_pairs, source_ledger
         from app.services import imports, upgrade_reread, tracing
+        _watch_receipts(imports, db.q_raw, self)
         self.watch_lock(db._lock, "writer")
         self.watch_lock(getattr(db, "_loans", None), "memory")
         self.observe(db, "con", "open_database", once=True)
@@ -218,6 +241,7 @@ class Recorder:
             (imports, "_run", "commit_worker"),
             (imports, "recover_interrupted", "P6_receipts"),
             (imports, "wait_resumed", "P6_wait"),
+            (imports, "before_startup_identity", "identity_wait_for_screen"),
             (upgrade_reread, "_mark_due", "P5_due"),
             (upgrade_reread, "run_pending", "P5_worker"),
             (upgrade_reread, "_snapshot", "P5_snapshot"),
@@ -436,6 +460,51 @@ def _make(client, spec, log):
                                                       else len(_fixtures(spec["variant"]))*88))
 
 
+def _program(identity):
+    """An anonymous program cannot reuse a previous build's derived
+    data or frozen requests. Refuse to time it as a repeat opening.
+    """
+    stamp = identity.load()
+    require(isinstance(stamp, dict), "Missing benchmark application identity")
+    value = stamp.get("sources")
+    require(isinstance(value, str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+            and stamp==identity.build_manifest(), "Mismatched benchmark application identity")
+    return value
+
+
+def _ownership(links, payments):
+    """A permutation of two equal amounts must not pass the tally."""
+    position = {row["id"]: (row["source_row"]-2)%44 for row in links}
+    require(all(position.get(row["kept"])==position[row["id"]] for row in links),
+            "Representative belongs to another posting")
+    require({row["id"] for row in links if row["id"]==row["kept"]}==set(payments),
+            "Representative is not its own posting")
+
+
+def _range_postings(case, batch, count, log):
+    """Check the ordinary financial selection of every unrelated observation.
+
+    The raw ledger and its original positions are checked separately. Keep
+    this projection narrow for the same two-GiB database budget.
+    """
+    from app import db, funds_projection
+    source = """select case_id,id,amount,currency,balance,batch_id=? as background_,
+           (payer_account,payee_account,self_account) is distinct from
+           (raw_payer_account,raw_payee_account,raw_self_account)
+           or payer_card is not null or payee_card is not null or self_card is not null
+           or self_source_card is not null or own_transfer is not null as moved_
+           from effective_flows where case_id=?"""
+    check, = db.q_raw(funds_projection.cte(source, unique=True, totals=True)+"""
+        select count(*) n,count(distinct id) ids,
+            count(*) filter(where moved_ or fact_status<>'unresolved' or observation_count<>1
+                or fact_rep_id is not null
+                or (amount,currency,balance) is distinct from
+                   (observation_amount,observation_currency,observation_balance)) bad
+            from ordinary_facts where background_""", [batch, case])
+    log.write("background_postings", **check)
+    require(check["n"]==check["ids"]==count and not check["bad"], "Unrelated financial postings changed")
+
+
 def _verify(case, client, spec, log):
     from app import db, same_side_pairs
     from .large_ledger import controls
@@ -450,7 +519,10 @@ def _verify(case, client, spec, log):
         expected = {key: Decimal(value) for key, value in base.items()}
         if spec["variant"] != "range":
             rows = fixture.extended() if spec["variant"] == "long" else fixture._statement()
+            active = _statement(case, spec["variant"])
+            require(len(active)==1, "Missing or repeated original")
             links = db.q_raw("""select l.source_id,r.source_row,f.id,f.trade_time,f.self_account,f.payer_account,f.payee_account,
+                     l.source_row ordinal_,l.disposition,r.disposition recorded_,op.batch_id registered_,f.batch_id,
                      f.amount,f.balance,f.currency,coalesce(f.trade_no,'') serial,coalesce(fold.kept_id,f.id) kept
                 from flow_sources l join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
                 join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
@@ -464,6 +536,9 @@ def _verify(case, client, spec, log):
                     "Missing observation or unrelated representative")
             reps = {}
             for v in links:
+                require((v["source_id"],v["batch_id"],v["registered_"],v["ordinal_"],v["disposition"],v["recorded_"]) ==
+                        (active[0]["source_id"],active[0]["batch_id"],active[0]["batch_id"],v["source_row"]-1,
+                         "imported","imported"), "Incorrect original or ordinal")
                 at, i = divmod(v["source_row"]-2, 44)
                 owner = (fixture.ACCOUNT, fixture.THIRD)[at]
                 moment, peer, direction, amount, balance, number = rows[i]
@@ -473,6 +548,7 @@ def _verify(case, client, spec, log):
                         "An observation differs from its source")
                 require(reps.setdefault(v["kept"], (i, amount)) == (i,amount), "Two payments folded as one")
             require(len(reps)==extras, "Effective count differs from representative set")
+            _ownership(links, reps)
             expected["CNY"] = expected.get("CNY", Decimal(0))+sum(n for _,n in reps.values())
         require(totals == expected, "Per-currency error")
         questions = same_side_pairs.undecided_count(case)
@@ -484,6 +560,13 @@ def _verify(case, client, spec, log):
                 "Mismatched number of observations")
         if count:
             _background(case, spec, log)
+            with log.stage("effective_check"):
+                _range_postings(case, spec["batch"], count, log)
+        require(not stats["funds"]["confirmed_event_count"]
+                and stats["funds"]["count"]=={"lower":0, "upper":stats["flows"]},
+                "Unexpected confirmation or exposure")
+        if extras==(0 if spec["variant"]=="range" else 44):
+            require(not questions, "Outstanding question in a supported book")
     return extras
 
 
@@ -518,13 +601,16 @@ def _background(case, spec, log):
     if tied:
         [check] = db.q_raw("""with numbers as (
              select id,row_number() over(order by id) n from flows where case_id=? and batch_id=?)
-             select count(*) n,count(*) filter(where (l.source_row,r.source_row,r.member_path,r.record_key,l.disposition)
-                  is distinct from (n,(n-1)%100000+2,'SYN range '||((n-1)//100000),'SYN-row-'||n,'imported')) bad
-               from numbers join flow_sources l on l.case_id=? and l.flow_id=numbers.id
-               join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row""",
-                [case,spec["batch"],case])
+             select count(*) n,count(distinct numbers.id) ids,count(*) filter(where
+                  (l.source_id,l.source_row,r.source_row,r.member_path,r.record_key,l.disposition,r.disposition,
+                   o.active,o.batch_id) is distinct from
+                  (?,n,(n-1)%100000+2,'SYN range '||((n-1)//100000),'SYN-row-'||n,'imported','imported',true,?)) bad
+               from numbers left join flow_sources l on l.case_id=? and l.flow_id=numbers.id
+               left join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+               left join import_source_operations o on o.case_id=l.case_id and o.source_id=l.source_id""",
+                [case,spec["batch"],f"SYN-range-{case}-{spec['batch']}",spec["batch"],case])
         log.write("background_links", **check)
-        require(check["n"]==spec["background"] and not check["bad"], "Unrelated source links changed")
+        require(check["n"]==check["ids"]==spec["background"] and not check["bad"], "Unrelated source links changed")
 
 
 def _statement(case, variant):
@@ -550,6 +636,36 @@ def _recovered(case, spec, log):
     del spec["intent"]
 
 
+def _first_totals(spec, summary):
+    """The first usable total can precede identity publication. An
+    interrupted edit may be on either side of its atomic commit.
+    """
+    if spec["variant"] in upgrade_dense.MODES:
+        return {}
+    from .large_ledger import controls
+    base = spec["background"]
+    funds = summary["funds"]
+    observed = funds["observation_count"]-base
+    listed = summary["flows"]-base
+    allowed = (0, 88) if spec.get("intent") else ((0,) if spec["variant"]=="range" else (88,))
+    require(observed in allowed and listed in ((44, 88) if observed else (0,)),
+            "Incomplete first ledger publication")
+    if listed==88 and "ledgers_unread" in summary and not summary["ledgers_unread"]:
+        require(summary.get("undecided_groups")==[{"currency": "CNY", "count":44}],
+                "Unexplained duplicate exposure")
+    totals = {unit: Decimal(value) for unit, value in controls(base).items()}
+    if listed:
+        totals["CNY"] = totals.get("CNY", Decimal(0)) + Decimal("12813.00")*(listed//44)
+    actual = summary["amount_totals"]
+    require(len(totals)==len(actual) and all(totals.get(r["currency"])==Decimal(r["amount"]) for r in actual)
+            and len({r["currency"] for r in actual})==len(actual), "Incorrect first total")
+    require(funds["confirmed_event_count"]==0 and funds["count"]=={"lower":0, "upper":base+listed},
+            "Incorrect first exposure")
+    return {"observations": base+observed, "totals": {unit:str(total) for unit, total in totals.items()},
+            "confirmed":0, "exposure": funds["count"],
+            "questions":sum(group["count"] for group in summary.get("undecided_groups", []))}
+
+
 def _open(client, spec, log, *, edit=None, mark=None):
     from app import db, account_identity
     from app.services import imports
@@ -560,19 +676,21 @@ def _open(client, spec, log, *, edit=None, mark=None):
     try:
         with log.stage("first_list"):
             client.get("/").raise_for_status()
-            cases = client.get("/api/cases").raise_for_status().json()
+            opening = {"X-FundsTrace-Opening": "table-v1"}
+            cases = client.get("/api/cases", headers=opening).raise_for_status().json()
             require(any(int(c["id"]) == case for c in cases), "Missing case")
         with log.stage("first_totals"):
             answer = client.get("/api/stats", params={"case_id": case})
             if answer.status_code == 200:
                 summary = answer.json()
                 log.write("initial", state_supplied="ledgers_unread" in summary,
-                          unread=summary.get("ledgers_unread"), count=summary.get("flows"))
+                          unread=summary.get("ledgers_unread"), count=summary.get("flows"),
+                          **_first_totals(spec, summary))
             else:
                 log.write("deferred", status=answer.status_code)
                 require(answer.status_code==409, "Error reading case totals")
         with log.stage("first_page"):
-            page = client.get(f"/api/v1/cases/{case}/flows",
+            page = client.get(f"/api/v1/cases/{case}/flows", headers=opening,
                               params={"granularity": "observations", "page_size": 20})
             if page.status_code == 200:
                 payload = page.json()
@@ -696,15 +814,17 @@ def main():
     for var in ("OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","POLARS_MAX_THREADS","RAYON_NUM_THREADS"):
         os.environ[var] = "1"
     from fastapi.testclient import TestClient
-    from app import main as application, db, native, account_identity, same_side_pairs
+    from app import main as application, db, native, account_identity, same_side_pairs, code_identity
     from app.services import upgrade_reread
     require(db.DB_PATH.resolve().is_relative_to(root), "Expected isolated database")
     require(db.DB_PATH.exists()!=opts.make, "Unexpected database state")
+    program = _program(code_identity)
     client = TestClient(application.app)
     log = Recorder(opts.report, opts.interrupt)
     core = getattr(native, "core", native.module)
     require((core is None) == opts.reference, "Mismatched native configuration")
-    log.write("revision", identity=account_identity.POLICY, side=same_side_pairs.POLICY,
+    require(core is None or core.SOURCES==code_identity.native_sources(), "Mismatched native program")
+    log.write("revision", program=program, identity=account_identity.POLICY, side=same_side_pairs.POLICY,
               generation=upgrade_reread.REREAD_GENERATION, native=core is not None,
               digest=core.SOURCES if core else None,
               size=spec["background"], tied=spec["tied"], variant=spec["variant"], width=spec.get("width",0),

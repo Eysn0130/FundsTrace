@@ -6074,30 +6074,72 @@ def _redo_interrupted(queue):
 _FIRST_SCREEN = frozenset(("/", "/api/cases", "/api/stats"))
 _activity = {"page": None, "expected": False, "done": set()}
 _FIRST_SCREEN_LIMIT = 60.0
+_screen_changed = threading.Condition()
 
 
 def expect_first_screen():
-    """Called by the desktop host before serving: its window loads the workbench next."""
-    _activity["expected"] = True
+    """The desktop host loads the workbench after the service starts."""
+    with _screen_changed:
+        if not _activity["expected"]:
+            _activity.update(expected=True, deadline=None)
 
 
-def note_request(path):
+def note_request(path, *, opening=False):
+    """The workbench can announce a table after its totals and canvas.
+    Keep just the phase, never an address, a query or a case identifier.
+    """
     import time
-    if path == "/" and _activity["page"] is None:
-        _activity["page"] = time.monotonic()
+    if path != "/" and not opening:
+        return
+    with _screen_changed:
+        if path == "/" and _activity["page"] is None:
+            _activity.update(page=time.monotonic(), table=False)
+            if not _activity["expected"]:
+                _activity["deadline"] = None
+        elif (opening and path == "/api/cases" and _activity["expected"]
+              and _activity["page"] is not None and path not in _activity["done"]):
+            _activity["table"] = True
 
 
-def note_response(path):
-    if path in _FIRST_SCREEN and _activity["page"] is not None:
-        _activity["done"].add(path)
+def note_response(path, *, opening=False):
+    if path not in _FIRST_SCREEN and not opening:
+        return
+    with _screen_changed:
+        if _activity["page"] is None:
+            return
+        if path in _FIRST_SCREEN:
+            _activity["done"].add(path)
+        elif opening and (path == "/api/flows" or re.fullmatch(r"/api/v1/cases/[0-9]+/flows", path)):
+            _activity["table"] = False
+        else:
+            return
+        _screen_changed.notify_all()
 
 
-def _await_first_screen():
+def _await_first_screen(*, stopping=None):
     import time
-    started = time.monotonic()
-    while ((_activity["page"] is not None or _activity["expected"]) and not _FIRST_SCREEN <= _activity["done"]
-           and time.monotonic() - started < _FIRST_SCREEN_LIMIT):
-        time.sleep(0.1)
+    with _screen_changed:
+        # P5 can start only after a P6 worker which already waited.
+        # One missing window must never restart the clock for each worker.
+        while ((_activity["page"] is not None or _activity["expected"])
+               and (not _FIRST_SCREEN <= _activity["done"] or _activity.get("table"))
+               and (stopping is None or not stopping.is_set())):
+            now = time.monotonic()
+            if _activity.get("deadline") is None:
+                _activity["deadline"] = now + _FIRST_SCREEN_LIMIT
+            remaining = _activity["deadline"] - now
+            if remaining <= 0:
+                return
+            _screen_changed.wait(remaining if stopping is None else min(remaining, 0.1))
+
+
+def before_startup_identity(ending):
+    """Only a host which announced its first screen gets this priority.
+    Never wait inside a database transaction or while holding a loan.
+    """
+    if _activity["expected"]:
+        _await_first_screen(stopping=ending)
+    return not ending.is_set()
 
 
 def cleanup_uploads(case_id=None, now=None, dry_run=True):

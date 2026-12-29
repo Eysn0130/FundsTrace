@@ -668,7 +668,8 @@
     const ownsGraph = () => owner.binding === binding && isCurrentCase(owner.context) && graph === state.lastGraph;
     let result;
     try {
-      result = checkedResult(await api('/api/flows?' + parameters), page);
+      const opening = state.firstScreen?.startup ? { headers: { 'X-FundsTrace-Opening': 'table-v1' } } : {};
+      result = checkedResult(await api('/api/flows?' + parameters, opening), page);
     } catch (error) {
       if (error.status === 404 && ownsGraph() && !live()) await reconcileCanvasError(error, owner.context);
       throw error;
