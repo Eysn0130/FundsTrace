@@ -32,6 +32,11 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+class CurrencyFiles(ContractModel):
+    waiting: int
+    answered: int
+
+
 class OpenRowTotal(ContractModel):
     currency: str
     count: int
@@ -219,6 +224,8 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
+    # The files that ask for the currency of their rows, and those the user answered for.
+    currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
     # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
@@ -1056,6 +1063,23 @@ class RowDirectionPage(ContractModel):
 
 class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
+
+
+class CurrencyQuestion(ContractModel):
+    """The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in."""
+    source_id: str
+    member_path: str
+    source_row: int
+    filename: str
+    rows: int
+    proven: str
+    value: str | None
+
+
+class CurrencyQuestionList(ContractModel):
+    case_id: Identifier
+    currencies: list[str]
+    items: list[CurrencyQuestion]
 
 
 class ImportAnswer(ContractModel):

@@ -307,3 +307,70 @@ def test_an_answer_that_two_rows_are_one_payment_is_such_a_proof(client, make_ca
         same_side_pairs.decide(case, pair["group_key"], [pair["left_id"], pair["right_id"]], verdict, analysis_snapshot.revision(case))
         settle()
         assert len(source_ledger.open_questions(case)) == questions
+
+
+def test_one_answer_settles_the_currency_of_a_files_rows_and_can_be_taken_back(client, make_case, tmp_path):
+    """The rows only the silent file lists: counted in the currency said, or as counted, until the answer is taken back."""
+    case, own, says = int(make_case("told")), account(0), ("balance",)
+    found = rows(6)
+    jobs = brought(client, case, {own: written(own, found[:2], "USD", says)}, {own: written(own, found, NONE, says)})
+    listing = f"/api/v1/cases/{case}/currency-questions"
+
+    def listed():
+        return client.get(listing).raise_for_status().json()
+
+    def say(value, item, row=None):
+        return client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
+            {"member_path": item["member_path"], "source_row": row or item["source_row"], "field": "currency", "value": value}]})
+
+    [item] = listed()["items"]
+    assert (item["rows"], item["proven"], item["value"], listed()["currencies"]) == (4, "USD", None, ["USD"])
+    assert counted(case)[own][0] == {"USD": 2, "CNY": 4}
+    revision = analysis_snapshot.revision(case)
+    assert say("dollars", item).status_code == 422 and say("CNY", item).status_code == 422
+    assert say("USD", item, 2).status_code == 409, "a row that is proven asks nothing"
+    for value, totals in (("USD", {"USD": 6}), ("as_counted", {"USD": 2, "CNY": 4}), ("USD", {"USD": 6})):
+        assert say(value, item).status_code == 200
+        assert two_books(case) == (totals, 0) and not source_ledger.open_questions(case)
+        [told] = listed()["items"]
+        assert told["value"] == value and analysis_snapshot.revision(case) != revision
+    told_row = db.q_raw("select flow_id from lent_currencies where case_id=? and told limit 1", [case])[0]["flow_id"]
+    [source] = client.get(f"/api/v1/cases/{case}/flows/{told_row}/sources").raise_for_status().json()["items"]
+    assert "按你的答复计为 USD" in source["record_details"]["currency_note"]
+    # The answer is the case's: derived anew it stands, in a package and beside a file that states the currency too.
+    package = client.get(f"/api/cases/{case}/export").raise_for_status().content
+    restored = client.post("/api/cases/import", files={"file": ("case.fundcase", package)}).raise_for_status().json()
+    copy = int(restored.get("case_id") or restored.get("id"))
+    settle()
+    assert two_books(copy) == ({"USD": 6}, 0)
+    jobs += brought(client, case, {own: written(own, found[2:4], "USD", says)})
+    assert two_books(case)[0] == {"USD": 6}
+    assert say(None, item).status_code == 200
+    assert two_books(case)[0] == {"USD": 4, "CNY": 2} and [row["value"] for row in listed()["items"]] == [None]
+
+
+def test_the_answer_reaches_the_other_partys_book(client, make_case):
+    """Two silent books of one payment, one of them told to be in USD: one payment, as before, and in that currency."""
+    case, says = int(make_case("told, two parties")), ("number", "balance")
+    payer, payee, found = account(0), account(1), rows(7)
+    paid = [{**row, "peer": payee} for row in found]
+    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
+            {payee: mirrored(payee, payer, found[1:], NONE, says)})
+    before, asked = two_books(case)
+    [item] = client.get(f"/api/v1/cases/{case}/currency-questions").json()["items"]
+    client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
+        {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": "USD"}]}).raise_for_status()
+    assert two_books(case) == ({"USD": sum(before.values())}, asked)
+
+
+def test_the_answer_stands_when_the_file_that_raised_the_question_is_withdrawn(client, make_case):
+    case, own, says = int(make_case("told, then withdrawn")), account(0), ("balance",)
+    found = rows(5)
+    jobs = brought(client, case, {own: written(own, found[:1], "USD", says)}, {own: written(own, found, NONE, says)})
+    [item] = client.get(f"/api/v1/cases/{case}/currency-questions").json()["items"]
+    client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
+        {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": "USD"}]}).raise_for_status()
+    stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    assert stats["currency_files"] == {"waiting": 0, "answered": 1}
+    withdraw(client, case, jobs, True)
+    assert two_books(case) == ({"USD": 5}, 0) and not source_ledger.open_questions(case)

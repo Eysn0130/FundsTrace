@@ -17,7 +17,7 @@ from app.services import assistance, cases, imports, import_intake_queue, import
 from app import diagnostics, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
+                     CommitStarted, CurrencyQuestionList, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -746,6 +746,16 @@ def answer_row_directions(case_id: CaseId, source_id: ImportId, body: RowDirecti
 
     cases.require_case(case_id)
     return import_row_direction_answer.answer(int(case_id), source_id, [row.model_dump() for row in body.rows])
+
+
+@router.get("/cases/{case_id}/currency-questions", response_model=CurrencyQuestionList, operation_id="v1_currency_questions")
+def currency_questions(case_id: CaseId):
+    """The files that state no currency where other rows of theirs are proven to be in a foreign one, the answered among them."""
+    from app import assumed_currency, db
+
+    cases.require_case(case_id)
+    with db.read_lock():
+        return assumed_currency.listed(int(case_id))
 
 
 @router.post("/cases/{case_id}/imports/{source_id}/answers", response_model=CommitStarted, operation_id="v1_answer_import")

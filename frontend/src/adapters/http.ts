@@ -252,6 +252,13 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
       run(signal, combined => answerRowDirections(caseId, sourceId, body, combined));
     Object.defineProperty(client, 'answerRowDirections', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
   }
+  const { currencyQuestions, answerImport } = transport;
+  if (currencyQuestions) client.currencyQuestions = signal => run(signal, combined => currencyQuestions(caseId, combined));
+  if (answerImport) {
+    const answer: FundsPanelSessionV1['client']['answerImport'] = (sourceId, body, signal) =>
+      run(signal, combined => answerImport(caseId, sourceId, body, combined));
+    Object.defineProperty(client, 'answerImport', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
+  }
   const { importFundsReport, verifyImportSource, importReportRecords, importReportAccounts } = transport;
   if (importFundsReport) client.importFundsReport = (sourceId, query, signal) => run(signal, combined => importFundsReport(caseId, sourceId, query, combined));
   if (verifyImportSource) client.verifyImportSource = (sourceId, query, signal) => run(signal, combined => verifyImportSource(caseId, sourceId, query, combined));
