@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 import pandas as pd
 
-from . import db
+from . import db, native
 
 # 解析缓存：同批次流水的时间/金额格式高度一致，命中后单行解析只尝试一种格式
 _fmt_cache = {"time": None}
@@ -615,6 +615,56 @@ def _clean_str(v):
     return "" if s.lower() in ("nan", "none", "nat") else s
 
 
+_MAPPED_PAGE = 4096
+
+
+def _mapped_text(values):
+    try:
+        return native.core.mapped_text(values)
+    except native.core.Declined:
+        return [_clean_str(v) for v in values]
+
+
+def _mapped_cents(values):
+    # Padding through two decimal places is exact only where Decimal
+    # cannot signal, clamp or round. The original parser handles all other
+    # cells and contexts, preserving flags, traps and their order.
+    ctx = decimal.getcontext()
+    if ctx.prec >= 18 and ctx.Emax >= 15 and ctx.Emin <= -2 and not ctx.clamp:
+        try:
+            return native.core.mapped_amounts(values)
+        except native.core.Declined:
+            pass
+    return [None] * len(values)
+
+
+def _mapped_amounts(field, column, present, count):
+    if not present(field):
+        return [None] * count
+    amounts = []
+    for start in range(0, count, _MAPPED_PAGE):
+        raw = column(field, start, min(start + _MAPPED_PAGE, count))
+        amounts.extend(decimal.Decimal(text) if text is not None else parse_amount(cell)
+                       for cell, text in zip(raw, _mapped_cents(raw), strict=True))
+    return amounts
+
+
+def _mapped_records(mode, column, count):
+    # The entire time column has already been interpreted as one unit.
+    # Keep the text fields and pending balance spellings for one page only.
+    # Balances are parsed *after* admission of the row, as in the old reader.
+    keys = ("trade_no", "self_name", "self_account", "currency", "summary", "channel", "balance")
+    keys += (("payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank")
+             if mode == "A" else ("counter_name", "counter_account", "counter_bank"))
+    fields = (*keys, "_balance_cents")
+    for start in range(0, count, _MAPPED_PAGE):
+        end = min(start + _MAPPED_PAGE, count)
+        columns = [column(key, start, end) for key in keys]
+        columns.append(_mapped_cents(columns[keys.index("balance")]))
+        for values in zip(*columns, strict=True):
+            yield dict(zip(fields, values, strict=True))
+
+
 def build_rows(df, mode, mapping=None):
     """按映射把原始行规范化为双边流水 dict 列表。
     时间列整列向量化解析（快 10 倍以上），奇怪格式逐行兜底。"""
@@ -625,24 +675,45 @@ def build_rows(df, mode, mapping=None):
     if not n:
         return [], {"total": 0, "ok": 0, "skipped": 0, "bad_examples": []}
 
-    def col_list(f):
-        c = mapping.get(f)
-        if not c or c not in df.columns:
-            return [""] * n
-        return [_clean_str(v) for v in df[c].tolist()]
+    # The registered readers produce pandas string columns. Preserve
+    # historical conversion order for arbitrary Python objects, ambiguous
+    # labels and custom frames passed by older callers.
+    paged = (native.core is not None and type(df) is pd.DataFrame and df.columns.nlevels == 1 and df.columns.is_unique
+             and all(type(c) is str and (c not in df.columns or type(df[c].dtype) is pd.StringDtype)
+                     for c in mapping.values()))
+
+    def present(field):
+        return bool(mapping.get(field)) and mapping[field] in df.columns
+
+    def col_list(f, start=0, end=n):
+        if not present(f):
+            return [""] * (end - start)
+        series = df[mapping[f]]
+        if not paged:
+            return [_clean_str(v) for v in series.tolist()]
+        if end - start <= _MAPPED_PAGE:
+            return _mapped_text(series.iloc[start:end].tolist())
+        result = []
+        for offset in range(start, end, _MAPPED_PAGE):
+            result.extend(_mapped_text(series.iloc[offset:min(offset + _MAPPED_PAGE, end)].tolist()))
+        return result
 
     # ---- 时间列：合并（含独立时分列）→ 推断格式整列解析 → 失败行逐行兜底 ----
-    t_raw = col_list("trade_time")
-    t2_raw = col_list("_time2")
-    merged = []
-    for i in range(n):
-        tstr = t_raw[i]
-        if t2_raw and t2_raw[i]:
-            a, b = tstr, t2_raw[i]
-            if _TIME_ONLY_RE.fullmatch(a) and _DATE_ONLY_RE.fullmatch(b):
-                a, b = b, a
-            tstr = f"{a} {b}".strip()
-        merged.append(tstr)
+    if paged and not present("_time2"):
+        merged = col_list("trade_time")
+    else:
+        t_raw = col_list("trade_time")
+        t2_raw = col_list("_time2")
+        merged = []
+        for i in range(n):
+            tstr = t_raw[i]
+            if t2_raw and t2_raw[i]:
+                a, b = tstr, t2_raw[i]
+                if _TIME_ONLY_RE.fullmatch(a) and _DATE_ONLY_RE.fullmatch(b):
+                    a, b = b, a
+                tstr = f"{a} {b}".strip()
+            merged.append(tstr)
+        del t_raw, t2_raw
     fmt = _infer_time_format([m for m in merged[:50] if m])
     if fmt:
         # 带 format 走 pandas C 快路径（整列一次解析）
@@ -660,18 +731,28 @@ def build_rows(df, mode, mapping=None):
     if nat_fixed:
         ts = pd.Series(ts_vals)
 
-    # ---- 金额与收支（轻量逐行，含货币符号/括号负数边角） ----
-    amt_raw = [parse_amount(v) for v in col_list("amount")]
-    if mode == "B":
-        d_raw = col_list("direction")
-        inc = [parse_amount(v) for v in col_list("income_amt")]
-        exp = [parse_amount(v) for v in col_list("expense_amt")]
+    del ts
 
-    # ---- 各字段列预提取，按行解包为字典（行内 O(1) 取值） ----
-    cols = {f: col_list(f) for f in set(sum([MODE_FIELDS[mode], ["_time2", "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]], []))}
-    fieldnames = list(dict.fromkeys(sum([MODE_FIELDS[mode], ["_time2", "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]], [])))
-    col_lists = [cols.get(f, [""] * n) for f in fieldnames]
-    row_dicts = (dict(zip(fieldnames, vals)) for vals in zip(*col_lists))
+    # ---- 金额与收支（轻量逐行，含货币符号/括号负数边角） ----
+    if paged:
+        amt_raw = _mapped_amounts("amount", col_list, present, n)
+        if mode == "B":
+            d_raw = col_list("direction")
+            inc = _mapped_amounts("income_amt", col_list, present, n)
+            exp = _mapped_amounts("expense_amt", col_list, present, n)
+        row_dicts = _mapped_records(mode, col_list, n)
+    else:
+        amt_raw = [parse_amount(v) for v in col_list("amount")]
+        if mode == "B":
+            d_raw = col_list("direction")
+            inc = [parse_amount(v) for v in col_list("income_amt")]
+            exp = [parse_amount(v) for v in col_list("expense_amt")]
+
+        # ---- 各字段列预提取，按行解包为字典（行内 O(1) 取值） ----
+        cols = {f: col_list(f) for f in set(sum([MODE_FIELDS[mode], ["_time2", "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]], []))}
+        fieldnames = list(dict.fromkeys(sum([MODE_FIELDS[mode], ["_time2", "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]], [])))
+        col_lists = [cols.get(f, [""] * n) for f in fieldnames]
+        row_dicts = (dict(zip(fieldnames, vals)) for vals in zip(*col_lists))
 
     source_rows = list(df.index) if df.attrs.get("source_row_kind") in ("csv_record", "worksheet_row") else None
     source_sheet = df.attrs.get("source_sheet", "")
@@ -739,7 +820,8 @@ def build_rows(df, mode, mapping=None):
             "payer_name": payer_name, "payer_account": payer_account, "payer_bank": payer_bank,
             "payee_name": payee_name, "payee_account": payee_account, "payee_bank": payee_bank,
             "amount": abs(amount),
-            "balance": parse_amount(rec["balance"]),
+            "balance": (decimal.Decimal(rec["_balance_cents"]) if rec.get("_balance_cents") is not None
+                        else parse_amount(rec["balance"])),
             "currency": (_norm(rec["currency"]).upper() or None) if rec.get("currency") else None,
             "summary": rec["summary"],
             "channel": rec["channel"],

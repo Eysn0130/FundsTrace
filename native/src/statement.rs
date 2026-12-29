@@ -1,7 +1,7 @@
 //! Bounded fast paths for ordinary statement cells. Declining leaves the
 //! versioned spelling, unit, precision and error rules to the original reader.
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString};
+use pyo3::types::{PyFloat, PyList, PyString};
 
 /// At most 16 integral places and two fractional places in base units.
 /// Preserve negative zero and the exponent of the Python cent quantizer.
@@ -191,10 +191,7 @@ fn statement_row(row: &Bound<'_, PyAny>) -> Option<(usize, usize, bool)> {
         let text = cell.cast_exact::<PyString>().ok()?.to_str().ok()?;
         // Python str.strip also treats the four information separators
         // as whitespace. Keep the first cell's physical column.
-        if !text
-            .chars()
-            .any(|ch| !ch.is_whitespace() && !matches!(ch, '\u{1c}'..='\u{1f}'))
-        {
+        if !text.chars().any(|ch| !python_space(ch)) {
             continue;
         }
         if written == 0 {
@@ -212,7 +209,87 @@ fn statement_row(row: &Bound<'_, PyAny>) -> Option<(usize, usize, bool)> {
     Some((written, first, possible_total))
 }
 
+/// The mapped importer's text columns, kept in bounded pages. Borrow
+/// already-clean cells instead of allocating another copy of each string.
+/// Mixed workbook objects keep _clean_str and its type-specific behavior.
+#[pyfunction]
+fn mapped_text<'py>(cells: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyList>> {
+    crate::guarded(|| {
+        let py = cells.py();
+        let result = PyList::empty(py);
+        let empty = pyo3::intern!(py, "");
+        for cell in cells.iter() {
+            if cell.is_none()
+                || cell
+                    .cast_exact::<PyFloat>()
+                    .is_ok_and(|v| v.value().is_nan())
+            {
+                result.append(empty)?;
+                continue;
+            }
+            let Ok(text) = cell.cast_exact::<PyString>() else {
+                return crate::declined();
+            };
+            let raw = text.to_str().or_else(|_| crate::declined())?;
+            let value = raw.trim_matches(python_space);
+            if value.is_empty()
+                || value.eq_ignore_ascii_case("nan")
+                || value.eq_ignore_ascii_case("nat")
+                || value.eq_ignore_ascii_case("none")
+            {
+                result.append(empty)?;
+            } else if value.len() == raw.len() {
+                result.append(&cell)?;
+            } else {
+                result.append(value)?;
+            }
+        }
+        Ok(result)
+    })
+}
+
+fn python_space(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}')
+}
+
+/// Legacy mappings remove exactly these separators before recognizing
+/// a number. No rounding happens here. A missing result requests the
+/// original Decimal parser, including signs, parentheses and exponents.
+#[pyfunction]
+fn mapped_amounts(cells: &Bound<'_, PyList>) -> PyResult<Vec<Option<String>>> {
+    crate::guarded(|| {
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(cells.len())
+            .or_else(|_| crate::declined())?;
+        for cell in cells.iter() {
+            let Ok(text) = cell.cast_exact::<PyString>() else {
+                return crate::declined();
+            };
+            let text = text.to_str().or_else(|_| crate::declined())?;
+            let parsed = if text.len() > 80 || text.is_empty() {
+                None
+            } else if text
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'+' | b'-'))
+            {
+                statement_amount(text)
+            } else {
+                let filtered: String = text
+                    .chars()
+                    .filter(|c| !matches!(c, ',' | '，' | '￥' | '¥' | ' '))
+                    .collect();
+                statement_amount(&filtered)
+            };
+            result.push(parsed);
+        }
+        Ok(result)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mapped_text, m)?)?;
+    m.add_function(wrap_pyfunction!(mapped_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(statement_language, m)?)?;
     m.add_function(wrap_pyfunction!(statement_row, m)?)?;
     m.add_function(wrap_pyfunction!(ascii_placeholder, m)?)?;
