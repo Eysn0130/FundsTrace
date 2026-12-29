@@ -4011,7 +4011,7 @@ _LATE_TAKEN = {"counter_account": ("counter_account", "counter_card", "payer_acc
                "payer_name": ("payer_name", "counter_name"), "payee_name": ("payee_name", "counter_name"),
                "balance": ("balance",), "summary": ("summary",), "counter_bank": ("counter_bank",),
                "payer_account": ("payer_account", "payer_card"), "payee_account": ("payee_account", "payee_card"),
-               "currency": ("currency",),
+               "currency": ("currency",), "direction": ("direction", "income_amt", "expense_amt"),
                "income_amt": ("amount", "income_amt"), "expense_amt": ("amount", "expense_amt")}
 _ORIGINAL_CURRENCY_KINDS = frozenset(("原币类型", "原币种类"))
 _SUM_WORD = re.compile(_MONEY_WORD.pattern + r"|原币|外币|本币|折算|折合|折人民币|汇率|amount|amt|rate"
