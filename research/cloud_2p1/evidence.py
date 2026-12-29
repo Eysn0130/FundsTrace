@@ -223,7 +223,7 @@ def combined(cases):
                     and any(entry["unsettled"] for entry in item["identity"]), "unverified holder")
 
 
-def score(result):
+def primary(result):
     linked(result)
     combined(result["cross_books"])
     negative = result["declared_balance"]
@@ -244,6 +244,11 @@ def score(result):
     scores = {"import": metrics.direction(result), "pair": metrics.correspondence(result),
               "trace": route_scores.adjudicate(result)}
     journal(result["journal"], scores)
+    return scores
+
+
+def score(result):
+    scores = primary(result)
     require(result["open_readers"].keys() == open_scores.STUDIES.keys(), "additional reader groups")
     extra = scores["additional_controls"] = {}
     for group, records in result["open_readers"].items():

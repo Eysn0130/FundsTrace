@@ -49,6 +49,10 @@ python -B -m research.cloud_2p1.runtime_facts
 2. **Fresh execution**. Run `python -B -m research.cloud_2p1.verify --check`. This can take hours. Leave assertions enabled. Each stage starts a Python interpreter. The application stages use fresh synthetic stores. DSH runs with scripted responses and the actual host gateway. The verifier compares the full canonical output to the published file byte for byte, including the open controls. A mismatch exits nonzero.
 3. **Private diagnostics**. Run `python -B -m research.cloud_2p1.verify` without arguments to print a fresh JSON receipt. It also writes under a new `.local/verify-*` directory. Capture stdout only in a new file under `.local/`. The verifier prints the archive directory to stderr. Never commit these raw stage files, databases, installed packages, temporary profiles or transport logs. Only the compact reviewed receipt belongs in version control.
 
+### Recovery from an interruption
+
+Both default commands start from scratch. If interrupted, the driver keeps the run under `.local/verify-*`. Use the printed directory name with `--resume` to continue a measurement, or `--check --resume` for an interrupted comparison. Only direct private run names are accepted. A new archive is created each time. A successful child exit and a valid JSON object create a completion marker. Each marker binds its stage, raw bytes and preceding marker to the execution, runtime, source fingerprint and comparison target. The driver checks the contiguous prefix and begins again at the first incomplete stage. It rechecks the business assertions. It never changes the old run. Corruption, changed code or a different replay target cannot be carried forward. A completed run cannot seed a new run. The markers detect inconsistency in local scratch and do not authenticate an external source.
+
 For focused diagnostics run the same module entry point as the full verifier. All inputs are invented by the repository or this directory.
 
 ```bash

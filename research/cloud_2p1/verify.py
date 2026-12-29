@@ -243,9 +243,13 @@ def run_stage(name, archive):
 
 
 def main():
-    from . import evidence
-    if sys.argv[1:] not in ([], ["--check"]):
-        raise SystemExit("usage: python -m research.cloud_2p1.verify [--check]")
+    import argparse
+    from . import checkpoints, evidence
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="repeat the verification and compare the publication")
+    parser.add_argument("--resume", metavar="verify-xxxxxxxx", help="continue an unfinished run in .local")
+    args = parser.parse_args()
+    target = evidence.PUBLISHED.read_bytes() if args.check else None
     if not __debug__:
         raise RuntimeError("assertions required by repository fixtures")
     scratch = ROOT / ".local"
@@ -253,22 +257,31 @@ def main():
     archive = Path(tempfile.mkdtemp(prefix="verify-", dir=scratch))
     print("local receipts in", archive.name, file=sys.stderr, flush=True)
     runtime = run_stage("runtime_facts", archive)
-    result = collect(*(run_stage(name, archive) for name in (
+    sequence = checkpoints.Continuation(archive, args.resume, runtime, target)
+
+    def measure(name):
+        return sequence.measure(name, run_stage)
+
+    result = collect(*(measure(name) for name in (
         "report", "live", "apply_mapping", "lifecycle", "harness")))
     result["runtime"] = runtime
-    result["registered"] = registered(*(run_stage(name, archive) for name in (
+    result["registered"] = registered(*(measure(name) for name in (
         "domain_review", "pair_review", "trace_review", "harness status-regression")))
-    result["restart"] = run_stage("cold", archive)
-    result["columns"] = run_stage("registered_columns", archive)
-    result["context"] = run_stage("coverage", archive)
-    result["journal"] = run_stage("proof_replay", archive)
-    result["declared_balance"] = run_stage("balance_conflict", archive)
-    result["cross_books"] = run_stage("cross_books", archive)
-    result["routes"] = run_stage("registered_routes", archive)
+    result["restart"] = measure("cold")
+    result["columns"] = measure("registered_columns")
+    result["context"] = measure("coverage")
+    result["journal"] = measure("proof_replay")
+    result["declared_balance"] = measure("balance_conflict")
+    result["cross_books"] = measure("cross_books")
+    result["routes"] = measure("registered_routes")
+    # Check the original positions before spending time on the independent
+    # exercises. Packing and offline audit repeat the same checks.
+    evidence.primary(result)
+    print("checked all 39 original questions", file=sys.stderr, flush=True)
     from . import open_scores
     result["open_readers"] = {}
     for group in open_scores.STUDIES:
-        rows = run_stage("open_readers "+group, archive)
+        rows = measure("open_readers "+group)
         open_scores.evaluate(group, rows)
         result["open_readers"][group] = rows
     output = evidence.pack(result)
@@ -276,8 +289,9 @@ def main():
     with (archive / "evidence.json").open("x") as receipt:
         receipt.write(text)
     evidence.audit(json.loads(text, object_pairs_hook=unique_keys))
-    if sys.argv[1:] == ["--check"]:
-        require(text.encode() == evidence.PUBLISHED.read_bytes(), "fresh evidence differs from publication")
+    if args.check:
+        require(text.encode() == evidence.PUBLISHED.read_bytes() == target,
+                "fresh evidence differs from publication")
         print("verified", output["sha256"])
     else:
         print(text, end="")
