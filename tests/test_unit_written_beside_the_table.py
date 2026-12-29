@@ -135,3 +135,33 @@ def test_the_answer_must_be_what_the_line_says():
             plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
         return [str(row["amount"]) for row in plan["rows"]]
     assert answered("万元") == ["125000.00"] * 3 and answered("千元") == []
+
+
+@pytest.mark.parametrize("line", ["USD in thousands", "USD mm", "万元（人民币）", "万円", "単位：千円", "RMB 10,000", "CNY 10K", "x1000", "×1,000"])
+def test_other_scales_ask_above_the_table_and_between_the_payments(line):
+    assert _waits([[line]]) and _waits(between=[[line]])
+
+
+@pytest.mark.parametrize("line", ["币种：人民币 单位：元", "单位：元 币种：人民币", "币种：人民币，单位：元", "（币种：人民币 单位：元）", f"账号：{OWN} 币种：人民币 单位：元", "金额单位：元（人民币）",
+                                  "虚构银行交易明细 单位：元", "2024-03-31 单位：人民币", "单位：人民币", "日期：2024-03-31 单位：RMB"])
+def test_the_common_title_of_a_yuan_table_holds_nothing(line):
+    assert _amounts([[line]]) == _amounts(between=[[line]]) == ["12.50"] * 6
+    out = io.StringIO()
+    csv.writer(out).writerows([[line], [*HEAD, "币种"], *([*row, ""] for row in _rows())])
+    assert len(table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True)["rows"]) == 3
+
+
+@pytest.mark.parametrize("cells", [["合计", "RMB 10,000"], ["本页合计", "CNY 1,000"], ["ABC10K"], ["编号x1000"], ["BOB000"], ["000"]])
+def test_a_round_sum_and_a_code_are_no_scale(cells):
+    assert _amounts(between=[cells]) == ["12.50"] * 6
+
+
+@pytest.mark.parametrize("unit", ["万元", "千元"])
+@pytest.mark.parametrize("line", [["2024-03-31", "{}"], ["2024-03-31", "单位", "{}"], ["", "2024-03-31", "第2页", "{}"], ["2024-03-31", "", "", "", "", "", "单位", "{}"], ["2024-03-31", "", "第2页", "单位：{}"]])
+def test_a_page_head_with_a_day_and_a_unit_is_never_passed_over(line, unit):
+    """Above the table, and at a page break with the heading printed again below it."""
+    written = [cell.format(unit) for cell in line]
+    assert "12.50" not in _amounts([written])
+    assert _amounts(between=[written, HEAD])[3:].count("12.50") == 0
+    yuan = [cell.format("元") for cell in line]
+    assert _amounts([yuan]) == _amounts(between=[yuan, HEAD]) == ["12.50"] * 6

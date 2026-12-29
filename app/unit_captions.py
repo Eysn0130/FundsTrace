@@ -12,17 +12,20 @@ from bisect import bisect_right
 from . import table_import as source
 
 YUAN, PLAIN, ASK = "yuan", "plain", "ask"
-_LABEL = re.compile(r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單]位[:：]?|unit[:：]?", re.I)
+_LABEL = re.compile(r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單単]位[:：]?|unit[:：]?", re.I)
 _SMALL = re.compile(r"(?:人民[币幣]|rmb|cny)?([元圆圓分角厘])", re.I)
-_LEAD = r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單]位"
+_LEAD = r"(?:交易|记账)?(?:金额|货币|计量|数额)?[单單単]位"
 # 余额单位：万元 is the unit of one column and is read as such elsewhere.
 _IN_TEXT = re.compile(r"(?:(?<![\u4e00-\u9fff])|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=报表)|(?<=记录))" + _LEAD + r"\s*(?:[:=]|为|是)?\s*[(\[]?([^\s,;。()\[\]:=]{1,12})[)\]]?(?=$|[\s,;。)\]])")
 _BRACKET = re.compile(r"[(\[【]\s*(?:in\s+)?([^()\[\]【】]{1,24}?)\s*[)\]】]", re.I)
-_TAIL = re.compile(r"(?:(?<![\d\s:,\-_—、/|])[\s:,\-_—、/|]+|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=记录)|(?<=报表))([^\s:,\-_—、/|()\[\]]{1,12}|(?:usd|rmb|cny|hkd|eur)\s*'?0{3}s?)$", re.I)
+_TAIL = re.compile(r"(?:(?<![\d\s:,\-_—、/|])[\s:,\-_—、/|]+|(?<=明细)|(?<=流水)|(?<=清单)|(?<=账单)|(?<=记录)|(?<=报表))([^\s:,\-_—、/|()\[\]]{1,12}|(?:[a-z]{3})\s*'?0{3}s?)$", re.I)
 _TITLE = re.compile("明细|流水|[账帐]单|清单|记录|报表|交易|statement|transactions?", re.I)
 # What stands right before a word that is somebody's name: 户名：万元, 客户经理 | 万元.
-_WHOSE = re.compile(r"(?:名|名称|经理|人|员|姓名|公司|商户|客户|机构|网点|地址|摘要|备注|用途|附言|商品|品名|机型)\s*[:：]?\s*$")
-_MAY = re.compile(r"[单單]位|unit|[十百千万亿萬億角分厘]|0{3}|thousand|million|billion|(?<![a-z])k(?![a-z])", re.I)
+_WHOSE = re.compile(r"(?:(?:名|名称|经理|人|员|姓名|公司|商户|客户|机构|网点|地址|摘要|备注|用途|附言|商品|品名|机型)\s*[:：]|(?:户名|姓名|经理|柜员|联系人|经办人?|操作员|制表人?)\s*)$")
+_MAY = re.compile(r"[单單単]位|unit|[十百千万亿萬億角分厘]|0{3}|thousand|million|billion|(?<![a-z])(?:k|mm|mn|bn)(?![a-z])|円", re.I)
+# USD mm, CNY 10K, RMB 10,000, x1000: a scale beside a currency's letters. The figures alone are a sum where another cell stands beside.
+_FACTOR = re.compile(r"(?:[a-z]{3}(?:in)?(?:mm|mn|bn|k|\d+k|1,?0{3}|10,?0{3}|1,?0{3},?0{3})|[x×*]1,?0{3}(?:,?0{3})?|[百千万]+円)", re.I)
+_YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
 def _flat(cell):
@@ -30,15 +33,22 @@ def _flat(cell):
     return re.sub(r"[‘’`]", "'", unicodedata.normalize("NFKC", text)).strip() if isinstance(text, str) else ""
 
 
-def word(text):
-    """The unit a text names and nothing else, as the reader of unit columns writes it; "" for any other."""
+def word(text, stated=False):
+    """The unit a text names and nothing else, as the reader of unit columns writes it; "" for any other. ``stated``:
+    单位 stands beside or above it, and 人民币 is then the yuan."""
     text = re.sub(r"\s", "", text).rstrip("。.")
     text = text[1:-1] if re.fullmatch(r"[(\[【].+[)\]】]", text) else text
-    text = re.sub("^(?:" + _LEAD + ")[:=]?", "", text)
+    text, labels = re.subn("^(?:" + _LEAD + ")[:=]?", "", text)
+    if (stated or labels) and re.fullmatch("人民[币幣]|rmb|cny", text, re.I):
+        return source._unit_word("元")
+    text = _YUAN_BESIDE.sub("", text)
+    if _FACTOR.fullmatch(text) and (not re.match("[A-Za-z]{3}", text) or text[:3].upper() in source._ISO_CURRENCIES | {"RMB"}):
+        return text.lower()
     if match := _SMALL.fullmatch(text):
         return source._unit_word(match[1])
-    if re.fullmatch(r"(?:[a-z]{3}|[$¥￥€£])?'?0{3}'?s?", text, re.I):
-        return "000" + text.lower().split("0")[0].strip("'")  # USD 000s, '000: so many thousands
+    match = re.fullmatch(r"([a-z]{3}|[$¥￥€£])?('?)0{3}'?(s?)", text, re.I)
+    if match and (match[2] or match[3]) and (not match[1] or not match[1].isalpha() or match[1].upper() in source._ISO_CURRENCIES | {"RMB"}):
+        return "000" + (match[1] or "").lower()  # USD 000s, '000: so many thousands; BOB000 and 000 are codes
     found = "" if text.lower() in {"k", "w"} else source._scaled_unit(text)
     return source._unit_word(found) if found else ""
 
@@ -50,7 +60,7 @@ def _kind(unit, beside):
 def _spoken_in(text, named=False):
     """(kind, unit) of a title or a line that names a unit among other words, or None."""
     for match in _IN_TEXT.finditer(text):
-        if unit := word(match[1]):
+        if unit := word(match[1], True):
             return _kind(unit, True), unit
     for match in _BRACKET.finditer(text):
         before = text[:match.start()].rstrip()
@@ -84,25 +94,27 @@ def of_row(row, below=()):
             continue
         if _LABEL.fullmatch(re.sub(r"\s", "", text)):
             beside = texts[filled[place + 1]] if place + 1 < len(filled) else ""
-            if unit := word(beside):
+            if unit := word(beside, True):
                 found[at + 1] = found[filled[place + 1] + 1] = _kind(unit, True), unit
             elif not beside or len(filled) > 1:
                 under = [_flat(cell) for cell in below]
                 own = under[at] if at < len(under) else ""
                 alone = [value for value in under if value]
-                if unit := word(own or (alone[0] if len(alone) == 1 else "")):
+                if unit := word(own or (alone[0] if len(alone) == 1 else ""), True):
                     found[at + 1] = _kind(unit, True), unit
             continue
         if at + 1 in found:
             continue
         before = texts[filled[place - 1]] if place else ""
+        if len(filled) > 1 and re.search(r"\d,?0{3}$", text) and not re.match("[x×*]", text):
+            continue  # 合计 | RMB 10,000.
         if unit := word(text):
             stated = bool(re.match(r"[(\[]?\s*" + _LEAD, text))
             if stated or not (_WHOSE.search(before) or re.fullmatch(r"[-+]?\d[\d,]{0,11}(?:\.\d+)?", before)):
                 found[at + 1] = _kind(unit, stated), unit
         elif spoken := _spoken_in(text):
             # 额度(万元) among other headings names the unit of its own column.
-            if len(filled) < 3 or _TITLE.search(text) or re.search("[单單]位", text):
+            if len(filled) < 3 or _TITLE.search(text) or re.search("[单單単]位", text):
                 found[at + 1] = spoken
     return found
 
