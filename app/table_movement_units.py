@@ -895,6 +895,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         def speaks(number, column, region):
             row = rows[number - 1]
             kind = line_kind(row, maps[region], column - 1)
+            if kind != "posting" and unit_captions.labelled(rows, number, column):
+                return True  # 账号 | 户名 | 币种 above, or 单位 before it: a block's own value, whatever column it stands in.
             party = parties_words(rows[region - 1], column - 1, source._text(row[column - 1]))
             if kind in {"broken", "unclear", "footer"} and stated_amounts(maps[region]):
                 return False

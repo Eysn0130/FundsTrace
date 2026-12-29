@@ -165,3 +165,20 @@ def test_a_page_head_with_a_day_and_a_unit_is_never_passed_over(line, unit):
     assert _amounts(between=[written, HEAD])[3:].count("12.50") == 0
     yuan = [cell.format("元") for cell in line]
     assert _amounts([yuan]) == _amounts(between=[yuan, HEAD]) == ["12.50"] * 6
+
+
+BLOCKS = {
+    "three columns": lambda label, unit: [["账号", "户名", label], [OWN, "虚构甲", unit]],
+    "four columns": lambda label, unit: [["账号", "户名", "开户行", label], [OWN, "虚构甲", "虚构银行", unit]],
+    "one line": lambda label, unit: [["账号", OWN, "户名", "虚构甲", label, unit]],
+    "a day and a page": lambda label, unit: [["2026-03-31", "2", label, unit]]}
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["no heading below", "the heading again"])
+@pytest.mark.parametrize("label", ["币种", "账户币种", "货币", "单位"])
+@pytest.mark.parametrize("form", BLOCKS)
+def test_a_unit_as_a_value_of_a_block_between_the_payments_is_never_passed_over(form, label, again):
+    for unit in ("万元", "千元"):
+        assert "12.50" not in _amounts(between=[*BLOCKS[form](label, unit), *([HEAD] if again else [])])[3:]
+    if label != "单位" or form != "four columns":
+        assert _amounts(between=[*BLOCKS[form](label, "元"), *([HEAD] if again else [])]) == ["12.50"] * 6

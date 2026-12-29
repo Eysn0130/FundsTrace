@@ -81,6 +81,17 @@ def of_name(name):
     return found and ((YUAN if found[0] == YUAN else ASK), found[1])
 
 
+_VALUE_LABEL = re.compile(r"(?:账户|帐户|交易|记账|结算)?(?:币种|币别|货币)(?:名称)?[:：]?|currency[:：]?", re.I)
+
+
+def labelled(rows, number, column):
+    """Whether this cell, the one before it or the one above it in the line right above, is a label of units or currencies."""
+    row, above = [_flat(cell) for cell in rows[number - 1]], next((rows[at] for at in range(number - 2, max(number - 4, -1), -1)
+                                                                   if any(source._text(cell) for cell in rows[at] or ())), ())
+    before = next((text for text in reversed(row[:column - 1]) if text), "")
+    return any(_LABEL.fullmatch(text) or _VALUE_LABEL.fullmatch(text) for text in (row[column - 1], before, _flat(above[column - 1]) if column <= len(above) else ""))
+
+
 def of_row(row, below=()):
     """{column from 1: (kind, unit)} for the captions one line writes; ``below``: the next line that writes anything."""
     texts = [_flat(cell) for cell in row]
