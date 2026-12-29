@@ -988,6 +988,15 @@ class DirectionValues(ContractModel):
     values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
 
 
+class PartyColumn(ContractModel):
+    """What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.
+    Only a column the preview lists as open (`documents[].party_columns`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    use: Literal["account", "name", "both", "none"]
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1036,6 +1045,8 @@ class RepreviewRequest(ContractModel):
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
     # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
+    # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
+    party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
