@@ -121,6 +121,42 @@ def test_a_column_that_is_no_clock_throughout_is_none(upload):
     assert (times(counted), waits) == (DAYS, {})
 
 
+def with_balances(day, clock, balances, clocks=CLOCKS):
+    head, *rows = pair(day, clock, clocks)
+    return [head, *([*row[:4], after, *row[5:]] for row, after in zip(rows, balances))]
+
+
+SUMS = (("990.00", "1015.00", "1010.00"), ("15000.00", "15025.00", "15020.00"), ("100000.00", "100025.00", "100020.00"),
+        ("120000", "120025", "120020"))
+
+
+def test_figures_alone_are_no_clock(upload):
+    """100000.00 is the ten o'clock of a workbook and a credit line: only a heading or a colon tells."""
+    for heading in ("授信额度", "可用额度", "留存数", "备用栏", "说明一"):
+        for cells in (["100000.00"] * 3, ["12000.00"] * 3, ["12000"] * 3, ["100000"] * 3, ["10100.00", "20200.00", "123400.00"]):
+            for balances in SUMS:
+                counted, waits, records = upload(*with_balances("交易日期", heading, balances, cells))
+                assert (times(counted), waits) == (DAYS, {}), (heading, cells)
+                assert "clock" not in note(records, 1), (heading, cells)
+
+
+def test_a_balance_that_could_be_a_clock_hides_no_clock(upload):
+    for balances in SUMS:
+        for day in ("记账日", "记账日期"):
+            for clock in ("发生时间", "交易时间"):
+                counted, waits, records = upload(*with_balances(day, clock, balances))
+                assert (times(counted), waits) == (DAYS, {}), (day, clock, balances)
+                assert "09:30:15" in note(records, 1), (day, clock, balances)
+        counted, waits, _ = upload(*with_balances("发生日期", "入账时间", balances))
+        assert (times(counted), waits) == (WHOLE, {}), balances
+
+
+def test_a_workbooks_clock_is_read_under_a_heading_of_time_or_beside_a_colon(upload):
+    for heading, cells in (("入账时间", ("93015.00", "80509.00", "235901.00")), ("钟点", ("09:30:15", "80509.0", "235901.0"))):
+        counted, waits, _ = upload(*pair("发生日期", heading, cells))
+        assert (times(counted), waits) == (WHOLE, {}), heading
+
+
 # Plain headings -------------------------------------------------------------
 
 def book(out, into, after, name="对方户名", number="对方账号", text="摘要", serial="交易流水号", day="交易日期"):
