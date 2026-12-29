@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M90 Register the separate V9 first-pair throughput test
+Verified parent e324ee04543c39572c623eec947997aa1e16cf74.
+M22 pilot only active. Four positions pinned and no early inspection
+or failures. Wait for all eight, check aggregate publication in RUN.md
+then commit and verify the fresh commitment BEFORE collecting all 80.
+Preserve every arm without replacement. Peer now
+9f3ad48ae65a81f425938b2ab6112d88acd7131f with unchanged replay.
+Four new controls passed. See ft25/LANES.md for V9, plan b0adb5d5,
+M22 45d5ddae4 remains immutable. Develop the Rust dispatcher separately.
+Run V6, V7, V8 then V9 after the M22 series. No concurrent benchmarks.
+Retain earlier Git 401, memory pressure, timeouts, mixed denials,
+bounded cuts and blind misses. No hardware acceptance or adoption.
+
 ### M89 Pin V8 release and preserve the M22 pilot
 Verified parent 6064e5bd39dc50ad8a30eb3f3afb5b0809904801.
 V8 316fc84f224d33fc8edf84c03d3f2379a5d0fad9, 12 tests per clean build.
