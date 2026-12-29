@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_claims, canvas_flows, canvas_hours, canvas_library, canvas_limits, case_database
+from . import canvas_claims, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -151,7 +151,7 @@ def _condition(block):
 def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
-    shorter = [*canvas_hours.fuller(facts), *canvas_limits.dropped(facts)]
+    shorter = [*canvas_hours.fuller(facts), *canvas_limits.dropped(facts), *canvas_named.aside(facts)]
     longer = [one for one in facts.searches if one not in shorter]
     most = {key: text for key, text in facts.most.items() if not any(one.most == key for one in shorter) or any(one.most == key for one in longer)}
     shorter = {one.block for one in shorter} - {one.block for one in longer}
@@ -159,6 +159,7 @@ def _results(facts, cited, held=False):
     # What a longer one took in is told by it, and keeps its place.
     told = lambda block: {one for one in every if one == block or _carries(one, block, facts)}  # noqa: E731
     first = {one for one in every if facts.first and (facts.first in one or _carries(one, facts.first, facts))}
+    first |= canvas_named.first(facts) & {*every}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
     aside = [one for one in every if one not in facts.documents and canvas_claims.unasked(facts, one)]

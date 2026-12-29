@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_dates, canvas_hours, canvas_limits, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_dates, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -164,6 +164,8 @@ class Facts:
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
     absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
+    about: set = field(default_factory=set)  # What the one person of the question was searched by (canvas_named).
+    doubtful: bool = False  # Whether another one searched for may be that person.
     whole: tuple = ()  # (a name no record has, the two pieces it was searched by).
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
@@ -933,6 +935,8 @@ class Flows:
                 self._called(db, given)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
+        if self.export is None:
+            given = canvas_named.whole(db, facts, given, OWN_WORDS)
         given = self._subject(_settled(self._own_side(db, self._asked(db, self._unsplit(db, given))), facts.own, facts.parties))
         if "file" in given:
             # The books name a file by the case's own label, a person by the name it came under.
