@@ -116,6 +116,8 @@ GUARANTOR = "6229990000000{:03d}".format
     # A short, a masked number of somebody else and a phone on one proved row each.
     *(((0, 1, 2), {"cell": lambda at, party, other=other: other if at == 0 else account(party)}) for other in (
         "80012345", "622200******9999", "13800138000")),
+    # Where no book proves the row, the number changes with each payment, whoever it names.
+    ((0, 1, 2), {"cell": lambda at, party: account(party) if party < 3 else f"62299900{at:08d}"}),
     # A mask names nobody, even one that fits.
     ((0, 1, 2), {"named": lambda at, party: f"合*{party}" if party < 3 else f"合成{party}"}),
     # The rows name people by masks that fit no holder of the collecting accounts.
@@ -125,7 +127,7 @@ GUARANTOR = "6229990000000{:03d}".format
     ((0, 1, 2), {"holder": "合成甲", "named": lambda at, party: "合成甲" if party < 3 else f"合成{party}"}),
     ((0, 1, 2), {"named": lambda at, party: "" if party < 3 else f"合成{party}"}),
 ], ids=["no book", "two parties", "two parties, four rows", "own guarantors", "one guarantor", "collecting", "own number", "masked", "rival",
-        "short number of another", "masked number of another", "phone", "fitting masks", "masked names", "one payee", "own holder", "rows without a name"])
+        "short number of another", "masked number of another", "phone", "another number each time", "fitting masks", "masked names", "one payee", "own holder", "rows without a name"])
 def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, books, options):
     assert asked(client, make_case(), MADE, books, **options)[1] == {}
 
@@ -188,7 +190,9 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
     ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
-                                "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号"))])
+                                "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号", "对应账号", "相关账号", "参考账号", "目标账号",
+                                "对应客户账号", "实际使用账号", "linked_account", "target_acct")),
+    *((word, True) for word in ("对应收款账号", "对应账户方账号", "另一方账号", "对应付款卡号", "other_party_acct"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
     assert import_party_proof.heading_speaks(heading) is speaks
 
@@ -197,6 +201,12 @@ def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(head
 def test_a_heading_that_names_one_side_of_a_payment_is_left_to_the_user(client, make_case, heading):
     """On half of the rows the payer, or the payee, is the book itself. No model is asked, whatever the books say."""
     assert asked(client, make_case(), MADE, (0, 1, 2), heading=heading)[1] == {}
+
+
+def test_a_payee_with_two_accounts_that_come_back_is_still_asked(client, make_case):
+    """Payee 3 is paid on two accounts in turn, payee 4 on one."""
+    cell = lambda at, party: account(30 + at % 2) if party == 3 else account(party)
+    assert asked(client, make_case(), payments(2, 2, 2, 4, 3), (0, 1, 2), cell=cell)[1]
 
 
 @pytest.mark.parametrize("own,books,asks", [("合成甲", (0, 1, 2), True), ("", (0, 1, 2), False), ("", (0, 1, 2, 3), True)])

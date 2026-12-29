@@ -18,7 +18,7 @@ from ... import account_identity, counterparty, db, table_import
 from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
-VERSION = "party-second-book-v3"
+VERSION = "party-second-book-v4"
 PATH = f"{FIELD}__second_book"
 # The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
 # payee who stands for itself agrees on every payment and with every account it has.
@@ -49,6 +49,12 @@ _NOTHING_SAID = re.compile(
     r"(?:字段|列|栏目?|项目?|数据|信息|内容|备用|预留|扩展|其他|其它|未命名|unnamed|column|field|col|ext|reserved?|data|value)"
     r"|银行|交易|业务|客户|资金|储蓄|存款|流水|明细|记录|bank|trade|txn|trans(?:action)?|customer|fund"
     r"|[账帐][号户]|卡号|户号|号码|编号|编码|代码|代号|标识|序号|号|码|account|acct|acc|card|number|num|no|id|code", re.I)
+# Words that tie the account to the payment without saying on which side it stands. A heading with nothing else is no
+# reading of the column (对应账号); beside any other word (对应收款账号) they take nothing away.
+_VAGUE = re.compile(
+    r"相关|有关|涉及|所涉|涉案|另一(?!方)|对应|关系|参考|目标|指定|附加|该笔|本笔|匹配|映射|外部|内部|第二|补充|辅助|联动|挂接|归属"
+    r"|使用|操作|处理|相应|有效|实际|真实|最终|related|linked|associated|ref(?:erence)?|external|target|mapped|involved|second"
+    r"|other(?!party|side)", re.I)
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
@@ -134,11 +140,11 @@ def rivals(region, column):
 
 def heading_speaks(heading):
     """Whether a heading says anything a reader could tell the other party by, and names no other holder.
-    What it means is for the models: 字段7, a letter or 账号二 tells nobody anything."""
+    What it means is for the models: 字段7, a letter, 账号二 or 相关账号 tells nobody anything."""
     plain = unicodedata.normalize("NFKC", str(heading or ""))
     if _OTHER_HOLDER.search(plain) or table_import._NO_PARTY_ACCOUNT.search(plain):
         return False
-    left = re.sub(r"[\W\d_]+|[一二三四五六七八九十甲乙丙丁]", "", _NOTHING_SAID.sub("", plain))
+    left = re.sub(r"[\W\d_]+|[一二三四五六七八九十甲乙丙丁]", "", _NOTHING_SAID.sub("", _VAGUE.sub(" ", plain)))
     return len(re.findall(r"[\u3400-\u9fff]", left)) >= 1 or len(left) >= 3
 
 
@@ -269,6 +275,19 @@ def names_against(region, column, holders, proved=()):
     return bool(split & told) or len(split) * TWO_NAMES > len(beside)
 
 
+def another_each_time(region, column, proved=()):
+    """Whether, on the rows no second book proves, the column writes another number each time it names somebody again, on
+    `LEAST_ROWS` such rows or more: a number of the payment, not of the people. An account comes back with its holder."""
+    seen, again, proved = defaultdict(set), 0, set(proved)
+    for row, number, name in zip(region.rows, map(_full, region.cells[column]), _texts(region, "counter_name") or ()):
+        if number and row not in proved and _somebody(name) and "*" not in (plain := _name(name)):
+            again += bool(seen[plain])
+            if number in seen[plain]:
+                return False
+            seen[plain].add(number)
+    return again >= LEAST_ROWS
+
+
 def verify(case_id, region, column, *, partners=None, holders=None):
     """`claims.Verified` of the column as the other party's account, from the original's cells and the case's books.
     `partners` and `holders`: what is read of the case once where several columns are judged."""
@@ -294,7 +313,7 @@ def verify(case_id, region, column, *, partners=None, holders=None):
         return refused("insufficient", FEW)
     holders = _holders(case_id) if holders is None else holders
     told = support(region, count, partners, holders)
-    if count.against or told.against or names_against(region, column, holders, count.rows):
+    if count.against or told.against or names_against(region, column, holders, count.rows) or another_each_time(region, column, count.rows):
         return refused("refuted", AGAINST)
     if told.payments < LEAST_ROWS or told.parties < told.needed:
         return refused("insufficient", FEW)
