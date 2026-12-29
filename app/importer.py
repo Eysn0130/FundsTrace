@@ -139,6 +139,8 @@ UNSEEN_SYNONYMS = {
     "self_account": ["所属账号", "所属帐号", "所屬賬號"],
     "self_card": ["所属卡号"],
     "self_name": ["所属户名", "所屬戶名"],
+    "trade_time": ["工作时间"],
+    "direction": ["增减标志", "增减标识", "增减标记", "增减方向", "增减", "增/减"],
     "summary": ["details", "transaction details", "交易详情", "交易詳情", "交易說明"],
     "trade_no": ["核心流水", "核心流水号", "业务编号", "業務編號"],
 }

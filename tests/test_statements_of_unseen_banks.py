@@ -680,6 +680,152 @@ def test_a_reversal_below_a_repeated_heading_that_lost_the_remark_is_asked_about
         assert {4, 5, 6, 7} >= {*waits} >= {5, 6, 7} or (sums(counted), waits, asked(records)) == (whole, {}, []), (heading, again, said)
 
 
+def reversed_under(headings, said, usual="转账", back="10.00", minus=False):
+    """Four payments in a ledger with a flag; the third gives the second back and says so under the first heading."""
+    head = ["交易日期", "交易时间", "借贷标志", "交易金额", "余额", "对方户名", "对方账号", *headings]
+    money = [("贷", "50.00", "1000.00"), ("借", "10.00", "990.00"), ("借" if minus else "贷", ("-" if minus else "") + back, "1000.00"), ("借", "5.00", "995.00")]
+    return [head, *([f"2025-03-0{at}", f"09:30:0{at}", *sums, "合成乙", PARTY, said if at == 3 else usual, *["01" if "代码" in name else "货款" for name in headings[1:]]]
+                    for at, sums in enumerate(money, 1))]
+
+
+REAL_LAYOUTS = (["资金来源和用途"], ["交易名称"], ["交易描述"], ["交易代码描述", "摘要代码"], ["业务摘要", "技术摘要"], ["技术摘要", "业务摘要"], ["交易码说明"], ["业务类型名称"],
+                ["交易代码名称"], ["附加描述"], ["银行摘要", "信息"], ["客户附言", "信息"])
+
+
+@pytest.mark.parametrize("headings", REAL_LAYOUTS)
+def test_a_reversal_under_the_headings_of_real_layouts_takes_its_pair_out(upload, headings):
+    for said in ("冲正", "反交易"):
+        for minus in (False, True):
+            counted, waits, _ = upload(*reversed_under(headings, said, minus=minus))
+            assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), (said, minus)
+    for said in ("反冲正", "可撤销存款", "未冲正", "非冲正", "非反交易"):
+        counted, waits, records = upload(*reversed_under(headings, said))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), said
+
+
+def test_a_reversal_in_a_column_nobody_reads_marks_its_row(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for headings, usual in ((["信息", "银行摘要", "客户附言"], "转账"), (["XQ"], "转账"), (["交易渠道名称"], "柜台"), (["凭证说明"], ""), (["交易状态"], "成功"), (["交易结果"], "成功"),
+                            (["处理结果描述"], "成功"), (["记录状态"], "正常")):
+        for said in ("冲正", "已冲正", "抹账", "红冲", "反交易"):
+            counted, waits, records = upload(*reversed_under(headings, said, usual))
+            assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (headings, said)
+        # Nothing on the sheet fits it: the row counts and asks alone.
+        counted, waits, records = upload(*reversed_under(headings, "冲正", usual, back="11.00"))
+        assert (len(counted), waits, asked(records)) == (4, {}, [3]), headings
+    for headings, said, usual in ((["XQ"], "反冲正", "转账"), (["XQ"], "可撤销", "转账"), (["XQ"], "未冲正", "转账"), (["XQ"], "非冲正", "转账"), (["XQ"], "冲正", "冲正"),
+                                  (["交易网点名称"], "冲正", "合成"), (["商户名称"], "撤销", "合成"), (["交易地点"], "撤销", "合成"), (["冲正标志"], "否", "否")):
+        counted, waits, records = upload(*reversed_under(headings, said, usual, back="11.00"))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), (headings, said)
+
+
+def test_a_waiting_row_that_writes_a_reversal_bears_the_mark(upload):
+    head = ["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"]
+    one, two = (OWN, "合成甲"), (PARTY, "合成乙")
+    rows = [["2025-03-01 09:00:00", *two, *one, "50.00", ""], ["2025-03-02 09:00:00", *one, *two, "10.00", ""],
+            ["2025-03-03 09:00:00", *one, *two, "-10.00", "冲正"], ["2025-03-04 09:00:00", *one, *two, "5.00", ""]]
+    counted, waits, records = upload([*head, "XQ"], *rows)
+    assert ([*counted], waits, records[3]["details"].get("reversal_note")) == ([1, 2, 4], {3: "negative_amount"}, "冲正行，原交易未定")
+    counted, waits, _ = upload([*head, "交易名称"], *rows)
+    assert ([*counted], waits) == ([1, 4], {})
+
+
+# Headings and signs of real layouts ----------------------------------------
+
+LEDGER = [("出", "10.00", "990.00"), ("进", "25.00", "1015.00"), ("出", "5.00", "1010.00"), ("进", "1.00", "1011.00")]
+MOVED = {1: "-10.00", 2: "25.00", 3: "-5.00", 4: "1.00"}
+
+
+def ledger(heads, cells, above=ABOVE, rows=LEDGER):
+    return dict(above=above), [[*heads], *([*cells(at, *row)] for at, row in enumerate(rows, 1))]
+
+
+def when(at):
+    return f"2025-03-0{at} 09:30:0{at}"
+
+
+def test_a_minus_beside_payer_and_payee_that_repeats_the_side_counts(upload):
+    heads = ["交易时间", "付款账号", "付款户名", "收款账号", "收款户名", "交易金额"]
+    own, other = (OWN, "合成甲"), (PARTY, "合成乙")
+
+    def cells(balance=True, changed=None, last=""):
+        def of(at, way, amount, after):
+            minus = (way == "出") if (changed or {}).get(at) is None else changed[at]
+            return [when(at), *(own if way == "出" else other), *(other if way == "出" else own), ("-" if minus else "") + amount, *([after] if balance else []), last if at == 3 else "货款"]
+        return of
+    for balance in (True, False):
+        options, lines = ledger([*heads, *(["余额"] if balance else []), "摘要"], cells(balance))
+        counted, waits, records = upload(*lines, **options)
+        assert (sums(counted), waits) == (MOVED, {}), balance
+        assert "负号只重复付款方一侧" in str(dict(records[1]["details"])) and "负号只重复" not in str(dict(records[2]["details"]))
+    # One payment of the own side without a minus, one receipt with one, a reversal, one minus alone, all of one side.
+    for changed, last, rows in (({3: False}, "", LEDGER), ({2: True}, "", LEDGER), (None, "冲正", LEDGER), (None, "已取消", LEDGER), (None, "", LEDGER[:2]),
+                                (None, "", [LEDGER[0], LEDGER[2]])):
+        options, lines = ledger([*heads, "余额", "摘要"], cells(True, changed, last), rows=rows)
+        _counted, waits, _ = upload(*lines, **options)
+        assert waits and {*waits.values()} == {"negative_amount"}, (changed, last, len(rows))
+
+
+def test_up_and_down_as_a_flag(upload):
+    for heading in ("增减标志", "增减", "借贷标志", "收付标志"):
+        for up, down in (("增", "减"), ("增加", "减少")):
+            for balance in (True, False):
+                options, lines = ledger(["交易时间", heading, "交易金额", *(["余额"] if balance else []), "对方账号"],
+                                        lambda at, way, amount, after: [when(at), up if way == "进" else down, amount, *([after] if balance else []), PARTY])
+                counted, waits, _ = upload(*lines, **options)
+                assert (sums(counted), waits) == (MOVED, {}), (heading, up, balance)
+    # On a debt 增 means that more is owed; a third word, or one of the two alone, is no pair.
+    for title, words in (("信用卡交易明细", {}), ("贷款账户交易明细", {}), ("账户交易明细", {4: "其他"}), ("账户交易明细", {2: "减", 4: "减"})):
+        options, lines = ledger(["交易时间", "增减标志", "交易金额", "对方账号"], lambda at, way, amount, _after: [
+            when(at), words.get(at, "增" if way == "进" else "减"), amount, PARTY], above=[[title], [f"账号：{OWN}"]])
+        counted, _waits, _ = upload(*lines, **options)
+        assert not counted, (title, words)
+
+
+def test_a_day_and_its_clock_under_working_time(upload):
+    heads = ["工作时间", "借贷标志", "交易金额", "余额", "对方账号"]
+    options, lines = ledger(heads, lambda at, way, amount, after: [when(at), "借" if way == "出" else "贷", amount, after, PARTY])
+    counted, waits, _ = upload(*lines, **options)
+    assert (sums(counted), waits, str(counted[2]["trade_time"])) == (MOVED, {}, "2025-03-02 09:30:02")
+    options, lines = ledger(heads, lambda at, way, amount, after: [when(at)[11:], "借" if way == "出" else "贷", amount, after, PARTY])
+    assert not upload(*lines, **options)[0]
+
+
+def test_the_working_day_goes_with_its_own_clock_before_the_day_of_booking(upload):
+    for booked in ("入帐时间", "入账日期"):
+        options, lines = ledger(["工作日期", "工作时间", booked, "借贷标志", "交易金额", "余额", "对方账号"], lambda at, way, amount, after: [
+            when(at)[:10], f"23:30:0{at}", when(at + 1)[:10], "借" if way == "出" else "贷", amount, after, PARTY])
+        counted, waits, records = upload(*lines, **options)
+        assert (sums(counted), waits, [str(row["trade_time"]) for row in counted.values()]) == (
+            MOVED, {}, [f"2025-03-0{at} 23:30:0{at}" for at in (1, 2, 3, 4)]), booked
+        assert f"{booked}写的是「2025-03-02」" in str(dict(records[1]["details"]))
+    # Alone it is the day; the day of the payment itself goes before both.
+    options, lines = ledger(["入帐时间", "借贷标志", "交易金额", "余额", "对方账号"], lambda at, way, amount, after: [
+        when(at)[:10], "借" if way == "出" else "贷", amount, after, PARTY])
+    assert [str(row["trade_time"])[:10] for row in upload(*lines, **options)[0].values()] == [f"2025-03-0{at}" for at in (1, 2, 3, 4)]
+    options, lines = ledger(["交易日期", "工作日期", "工作时间", "借贷标志", "交易金额", "余额", "对方账号"], lambda at, way, amount, after: [
+        when(at + 1)[:10], when(at)[:10], f"23:30:0{at}", "借" if way == "出" else "贷", amount, after, PARTY])
+    assert {str(row["trade_time"])[10:] for row in upload(*lines, **options)[0].values()} <= {" 00:00:00"}
+
+
+def test_the_first_payment_against_the_balance_the_statement_opens_with(upload):
+    heads, cells = ["交易时间", "交易金额", "余额", "对方账号"], lambda at, _way, amount, after: [when(at), amount, after, PARTY]
+    title, own = ["账户交易明细"], [f"账号：{OWN}"]
+    for opening in (["期初余额：1000.00"], ["上期余额", "1,000.00"], ["承前结余:1000.00"]):
+        _, lines = ledger(heads, cells)
+        counted, waits, records = upload(*lines, above=[title, opening, own])
+        assert (sums(counted), waits) == (MOVED, {}), opening
+        assert "期初余额与本行余额之差" in str(dict(records[1]["details"]))
+        counted, waits, _ = upload(lines[0], *reversed(lines[1:]), above=[title, opening, own])
+        assert (sorted(sums(counted).values()), waits) == (sorted(MOVED.values()), {}), opening
+    _, lines = ledger(heads, cells)
+    broken = [*lines[:3], [when(3), "5.00", "900.00", PARTY]]
+    for name, above, body in (("none stated", [title, own], lines), ("another sum", [title, ["期初余额：1001.00"], own], lines), ("two", [title, ["期初余额：1000.00"], ["上期余额：980.00"], own], lines),
+                              ("the end", [title, ["期末余额：1000.00"], own], lines), ("a gap", [title, ["期初余额：1000.00"], own], broken),
+                              ("a debt", [["信用卡交易明细"], ["期初余额：1000.00"], own], lines)):
+        assert upload(*body, above=above)[1].get(1) == "missing_direction", name
+
+
 def of_company(upload, caption, title="账户交易明细", heads=("支出金额", "收入金额")):
     return upload(["交易日期", *heads, "余额", "对方户名", "对方账号", "摘要"], ["2025-03-01", "", "50.00", "1050.00", "合成乙", PARTY, "货款"],
                   ["2025-03-02", "20.00", "", "1030.00", "合成乙", PARTY, "货款"], ["2025-03-03", "", "70.00", "1100.00", "合成乙", PARTY, "货款"],

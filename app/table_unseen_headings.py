@@ -7,7 +7,7 @@ header line alone: the region decides again with its rows.
 from collections import Counter
 import datetime as dt
 from decimal import Decimal
-from functools import lru_cache
+from functools import lru_cache, partial
 import re
 import unicodedata
 
@@ -76,6 +76,10 @@ def _named_beside(headers, found, region_rows):
                for cell in row or () if (text := str(cell or ""))) or len(region_rows) > 2 and bool(_NUMBER.search(str(region_rows[2] or "")))
 
 
+def time_names():
+    return frozenset(word for word, field in _fields().items() if field == "trade_time")
+
+
 def read_plain(parser, headers, profile, found, region_rows, dated):
     """Add the columns whose heading a person reads at a glance and no older list holds."""
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
@@ -100,13 +104,15 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
                          "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": parser.table_structure_reading.SYNONYM_BASIS,
                          **({"same_entry_before": False, "same_entry_after": False} if field in {"balance", "balance_before"} else {})}]
     # The own side first, then the other: 往来户名 needs to know whether the own side is named.
-    order = ("self_account", "self_card", "self_name", "trade_no", "counter_name", "counter_account", "summary", "balance", "balance_before", "amount", *_SIDES)
+    order = ("trade_time", "direction", "self_account", "self_card", "self_name", "trade_no", "counter_name", "counter_account", "summary", "balance", "balance_before", "amount", *_SIDES)
     for field in order:
         if len(found_columns := columns.get(field, ())) != 1 or any(found.get(name) for name in _TAKEN.get(field, (field,))):
             continue
         [column] = found_columns
         index, base = column[:2]
         if region_rows is not None:
+            if field == "trade_time" and not _writes_days(parser, region_rows, index, len(headers)):
+                continue  # 工作时间 09:30: no day stands there.
             if _MAYBE_OWN.search(base) and not _named_beside(headers, found, region_rows):
                 continue
             if base in _MAYBE_OF_THE_EXPORT or base in _MAYBE_NO_SERIAL:
@@ -124,6 +130,39 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
             for field in _SIDES:
                 if columns.get(field) and found[field][0]["index"] == columns[field][0][0]:
                     del found[field]
+
+
+def _writes_days(parser, region_rows, index, width):
+    """Whether a column writes a day with its clock wherever it writes a number (工作时间 2025-03-01 09:30:01)."""
+    rows, first = region_rows[:2]
+    cells = [text for row in rows[first:] if row and len(row) == width and re.search(r"\d", text := parser._text(row[index]).strip())]
+    return bool(cells) and all(parser._posted_day(row_text) is not None and parser._time(row_text) is not None for row_text in cells)
+
+
+def read_repeated_minus(parser, found, rows):
+    """Read a minus beside payer and payee as the side they already say, where the whole table proves it: one number is
+    the payer on every row with a minus and the payee on every row without one, on two or more and one or more, no row
+    speaks of a reversal, and the balance moves the same way. Anything else may be a payment taken back, and asks."""
+    if any(len(found.get(field, ())) != 1 or "index" not in found[field][0] for field in ("payer_account", "payee_account", "amount")) or any(
+            found.get(field) for field in ("direction", *_SIDES)):
+        return
+    sign, ends, moved, held = parser.table_amount_sign, [], [], []
+    for row in rows:
+        amount = parser._money(parser._value(row, found["amount"][0]), found["amount"][0])[0]
+        if amount is None or not amount or any(sign.reversal(text) or sign.offset(text) or _taken_back(text) for text in map(parser._text, row) if text):
+            return
+        ends.append([parser.table_structure_reading.number_key(parser._text(parser._value(row, found[field][0]))) for field in ("payer_account", "payee_account")])
+        moved.append(amount)
+        held.append(parser._money(parser._value(row, item), item)[0] if (item := next(iter(found.get("balance", ())), None)) else None)
+    if sum(amount < 0 for amount in moved) < 2 or not any(amount > 0 for amount in moved) or not any(
+            all(number == own and other != own for (number, other) in (pair if amount < 0 else pair[::-1] for pair, amount in zip(ends, moved)))
+            for own in {*ends[0]} - {""}):
+        return
+    if None not in held:
+        steps = [(after - before, one, two) for before, after, one, two in zip(held, held[1:], moved, moved[1:])]
+        if 2 * max(sum(step == two for step, _one, two in steps), sum(-step == one for step, one, _two in steps)) <= len(steps):
+            return
+    found["amount"][0]["minus_repeats"] = True
 
 
 def _prove_same_entry(parser, found, rows):
@@ -389,6 +428,63 @@ def _late_day(parser, headers, profile, found, clocks):
         found["trade_time"] = [*trial["trade_time"], *items]
 
 
+def prefer_working_day(parser, headers, found, region_rows):
+    """Read 工作日期 with its own 工作时间 where 入帐时间 stands beside them: the day and the clock of one moment belong
+    together, and the day of the booking stays a note (administrator's mapping, ruling of 2026-12-29)."""
+    names = [parser._norm(parser._text(header)) for header in headers]
+    items = found.get("trade_time", ())
+    if (names.count("工作日期") != 1 or names.count("工作时间") != 1 or len(items) != 1 or items[0].get("index") is None
+            or not _BOOKED_AT.fullmatch(names[items[0]["index"]]) or found.get("time_part")):
+        return
+    day, clock = names.index("工作日期"), names.index("工作时间")
+    rows = [row for row in region_rows[0][region_rows[1]:] if row and len(row) == len(headers) and parser._posted_day(parser._text(row[day])) is not None]
+    clocks = [text for row in rows if (text := parser._text(row[clock]).strip())]
+    if clocks and all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text) for text in clocks):
+        found["trade_time"] = [{**items[0], "index": day, "source_name": parser._text(headers[day]), "booked_beside": items[0]["index"]}]
+
+
+def opening_way(parser, rows, header, candidates):
+    """{line: "in" or "out"} of the first payment of a book, by the balance the statement opens with (期初余额).
+
+    Read only where every later balance moves by its row's amount, in one order throughout, one own account at most is
+    written, one opening balance is stated, and it differs from the first balance by exactly the amount of that row."""
+    amounts, balances = candidates.get("amount", ()), candidates.get("balance", ())
+    if (len(amounts) != 1 or len(balances) != 1 or "index" not in amounts[0] or "index" not in balances[0]
+            or any(candidates.get(field) for field in ("direction", *_SIDES, "payer_account", "payee_account"))):
+        return {}
+    figure = lambda row, item: parser._money(parser._value(row, item), item)[0] if parser._text(parser._value(row, item)).strip() else None
+    stated, lines, owns = set(), [], set()
+    for row in rows[:header - 1]:
+        cells = [text for cell in row or () if (text := parser._text(cell).strip())]
+        for at, text in enumerate(cells):
+            if match := _OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", text)):
+                stated.add(parser._money(match[1] or (cells[at + 1] if at + 1 < len(cells) else ""), {"factor": 1})[0])
+    for line, row in enumerate(rows[header:], header + 1):
+        if not row or not any(parser._text(cell).strip() for cell in row):
+            continue
+        amount, balance = figure(row, amounts[0]), figure(row, balances[0])
+        if not amount and balance is not None and not lines and any(_OPENS_WITH.fullmatch(unicodedata.normalize("NFKC", parser._text(cell).strip())) for cell in row):
+            stated.add(balance)
+        elif amount and balance is not None and any(parser._time(parser._value(row, item)) is not None for item in candidates.get("trade_time", ())):
+            lines.append((line, abs(amount), balance))
+            owns |= {text for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item and (text := parser._text(parser._value(row, item)).strip())}
+        elif amount or balance is not None:
+            break
+    if len(stated) != 1 or None in stated or len(lines) < 2 or len(owns) > 1:
+        return {}
+    [opening], steps = stated, list(zip(lines, lines[1:]))
+    down = all(abs(after[2] - before[2]) == after[1] for before, after in steps)
+    up = all(abs(after[2] - before[2]) == before[1] for before, after in steps)
+    if down == up:
+        return {}
+    line, amount, balance = lines[0] if down else lines[-1]
+    return {line: "in" if balance > opening else "out"} if abs(balance - opening) == amount else {}
+
+
+_OPENS_WITH = re.compile(r"(?:期初|上期|上日|昨日|上月|承前|承前页|上页|起始)(?:账户|帐户)?(?:余额|餘額|结余|結餘|结存|結存)\s*(?::\s*([-+]?[0-9][0-9,]*(?:\.[0-9]+)?)?)?\s*元?")
+_BOOKED_AT = re.compile("[入记過过][账帐](?:日期?|时间|日期时间)")
+
+
 def pair_clock(parser, headers, profile, found, region_rows, dated):
     """Give the one clock column of a table to its day (入账时间 09:30 beside 发生日期).
 
@@ -456,8 +552,14 @@ _NO_NOTE = re.compile(r"[账帐卡]号|户名|余额|金额|日期|时间|币种
 _NOTE_END = re.compile(r"(?:备注|備註|附言|附注|附註|附记|说明|說明|摘要|用途|留言|批注|注释|註釋|事由|意见|remarks?|notes?|memo|comments?)[)\]]?\s*[0-9一二三]?$", re.I)
 
 
+_NAMES_A_KIND = re.compile("(?:交易|业务|类型|类别|种类|代码|码|方式|渠道|摘要|用途|事项|功能|科目)名称$")
+
+
 def _own_words(heading):
-    """The heading of a remark without the place, shop or bank's staff it names; any other heading as it is."""
+    """The heading of a remark without the place, shop or bank's staff it names, and 业务类型名称 without 名称, which
+    names nobody there; any other heading as it is."""
+    if _NAMES_A_KIND.search(heading):
+        return heading[:-2]
     return _PLACE.sub("", heading) if _NOTE_END.search(heading) else heading
 
 
@@ -626,7 +728,7 @@ class Unsaid:
             item["index"] for field in ("summary", "remarks") for item in candidates.get(field, ()) if "index" in item}
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "rows": [], "lost": (), "told": [],
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "read": {}, "net": set(), "rows": [], "lost": (), "told": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
@@ -644,6 +746,14 @@ class Unsaid:
                 if "index" in item and any(says(parser._text(row[item["index"]])) for row in payments):
                     found["words"].append(item["index"])
                     found["read"][item["index"]] = says, key[1][item["index"]]
+            # 冲正 under 交易状态 or 交易结果 is no outcome the status rules know: its row counted without a word.
+            states = {index for index, kind in stated.items() if kind == "state"} | {item["index"] for item in candidates.get("status", ()) if "index" in item}
+            for index in sorted(index for index in states if index not in found["read"] and index < len(headers)):
+                told = [_reversing(parser, parser._text(row[index]).strip()) for row in payments]
+                if any(told) and 5 * sum(told) < 4 * max(len(payments), 5):
+                    found["words"].append(index)
+                    found["net"].add(index)
+                    found["read"][index] = partial(_reversing, parser), key[1][index]
             if not open_columns:
                 return found
             found["lost"] = former.intersection(open_columns)
@@ -652,11 +762,15 @@ class Unsaid:
                 cells = [(text, row) for text, row in cells if text and not parser._no_entry(text)]
                 if not cells:
                     continue
-                worded = not _PLACE.search(_own_words(heading)) and not _names_a_party(heading) and any(_taken_back(text) for text, _row in cells)
+                worded = not _PLACE.search(_own_words(heading)) and not _names_a_party(_own_words(heading)) and any(
+                    _taken_back(text) or _reversing(parser, text) for text, _row in cells)
                 if worded or not _HARMLESS.search(heading) and index not in stated and index not in kinds:
                     found["left"][index] = heading
                 if worded:
                     found["words"].append(index)
+                    # A reversal's own word marks its row by itself, unless nearly every row bears it.
+                    if index not in kinds and 5 * sum(_reversing(parser, text) for text, _row in cells) < 4 * max(len(payments), 5):
+                        found["net"].add(index)
                 elif index not in asked and index not in kinds and heading and not _CODE_OF_ELSE.search(heading) and self._codes(cells, payments, candidates):
                     found["codes"][index] = heading
         return found
@@ -683,11 +797,22 @@ class Unsaid:
                 {"role": "own", "column": item["index"] + 1, "heading": (item.get("source_name") or "")[:40], "raw": self.parser._text(self.parser._value(row, item))[:80]}
                 for side in ("payer", "payee") for item in [*candidates.get(side + "_account", ()), *candidates.get(side + "_name", ())][:1] if "index" in item])
         if region["words"]:
-            told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (_taken_back,))[0](text := self.parser._text(row[index]).strip())), None)
+            told = next(((index, text) for index in region["words"] if index < len(row) and region["read"].get(index, (self._told,))[0](text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
                                    payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
-            if told and told[0] in region["lost"]:
+            if told and (told[0] in region["lost"] or told[0] in region["net"] and _reversing(self.parser, told[1])):
                 region["told"].append((record, told))
+
+    def _told(self, text):
+        return _taken_back(text) or _reversing(self.parser, text)
+
+    def waiting(self, record, row, region):
+        """Mark a row that waits and writes a reversal in a column no rule reads as one."""
+        sign = self.parser.table_amount_sign
+        if sign.ROLE_NOTE_FIELD not in record["details"] and any(
+                index < len(row) and _reversing(self.parser, self.parser._text(row[index]).strip()) for index in region["net"]):
+            return {sign.ROLE_NOTE_FIELD: sign.UNMATCHED_NOTE}
+        return None
 
     def damaged(self, path, row, candidates):
         """The cells of this row whose account number a spreadsheet cut (6.20099E+18), each number once a table."""
@@ -721,8 +846,9 @@ class Unsaid:
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
                         word=record["source_row"], other=beside["source_row"]), field="status"))
             for record, (index, text) in region["told"]:
-                cell = {"role": "status", "column": index + 1, "heading": region["left"].get(index, "")[:40], "raw": text[:80]}
-                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON, field="status"))
+                heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
+                cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
+                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.UNREAD_REVERSAL_REASON, field="status"))
 
 
 def _taken_back(text):
@@ -736,6 +862,12 @@ _CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|
 
 def _called_off(text):
     return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
+
+
+def _reversing(parser, text):
+    """Whether a cell writes that its row is a reversal: 冲正, 冲账, 抹账, 红冲, 撤销, 反交易; not 反冲正, 可撤销, 未冲正."""
+    sign = parser.table_amount_sign
+    return bool(text) and (sign.reversal(text) or sign.offset(text))
 
 
 def _names_a_party(heading):
