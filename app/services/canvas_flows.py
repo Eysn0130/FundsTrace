@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_dates, canvas_hours, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_dates, canvas_hours, canvas_limits, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -174,6 +174,8 @@ class Facts:
     late: bool = False  # The program's own reading ahead was cut short.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
+    books: tuple = ()  # The first and last day of the ledgers.
+    exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
@@ -381,6 +383,7 @@ def _asked_side(question):
     """over or under, the side of the amount the question names, or None where it names both or neither."""
     if _REST.search(question):
         return None
+    question = question.replace("有没有", " ")  # 有没有超过三万的 is not 没有超过.
     below, above = bool(_BELOW.search(question)), bool(_ABOVE.search(question))
     return None if below == above else "under" if below else "over"
 
@@ -738,6 +741,8 @@ class Flows:
             return None
         if names[0] in self.facts.own and any(settled.get(one) in OWN_WORDS and not self._fits(db, OWN, names[0]) for one in ("payer", "payee")):
             return None  # 本方 is all of several holders, and `_subject` says whether that one is meant.
+        if names[0] and not people and canvas_pairs.first_of_two(self.facts.question, names[0], next((one for one in ("payer", "payee") if settled.get(one) in OWN_WORDS), None)):
+            return None
         self.facts.objected.add("way")
         rest = {key: value for key, value in given.items() if key not in ("money", "party", "payer", "payee")}
         return {**rest, side: names[0] or OWN}
@@ -911,8 +916,9 @@ class Flows:
             notes = [*notes, undecided]
         if left := canvas_pairs.left_out(db, self.facts.question):
             notes = [*notes, f"用户说的“{'；'.join(left)}”没有作为条件，表里没有去掉。"]
-        if hours := canvas_hours.told(self.facts, self.searched):
-            notes = [*notes, hours.replace("以上结果", "本表")]
+        for limits in (canvas_hours, canvas_limits):
+            if said := limits.told(self.facts, self.searched):
+                notes = [*notes, said.replace("以上结果", "本表")]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
@@ -1130,6 +1136,8 @@ class Flows:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
         self.searched = canvas_hours.search(given, (first, last))
+        if limits := [given[name] for name in _AMOUNTS if name in given and abs(given[name]) < 10 ** 15]:
+            facts.exact |= {row[0] for row in db.execute("select distinct amount from ledger_rows where amount in (select unnest(?::decimal(38,8)[]))", [limits]).fetchall()}
         part = given.get("trade_no", "").upper()
         if part not in facts.papers and "paper" not in facts.objected and (
                 whole := next((one for one in facts.papers if part and part in re.split(r"[-_/]", one)), None)):
@@ -1850,6 +1858,7 @@ def who(db, facts):
     if not facts.own:
         facts.own = {row[0] for row in db.execute(
             "select distinct unnest([own_name,own_account]) from ledger_rows").fetchall() if row[0]}
+        facts.books = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
         facts.parties = [database._cell(row[0], 20) for row in db.execute(
             _BASE + """, others as (select case when payer_several then nullif(trim(payer_name),'') else payer_label end label from base where payer_key is not null and not payer_own
                 union all select case when payee_several then nullif(trim(payee_name),'') else payee_label end from base where payee_key is not null and not payee_own)
