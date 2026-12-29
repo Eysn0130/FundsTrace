@@ -66,7 +66,7 @@ export function zipOf(files) {
 
 // From this many rows on the application takes its way for large cases (upgrade_reread.large_write: 5 KiB for each row
 // against 2 GiB), in which a page's reads could wait for the derivation. A smaller case proves nothing about it.
-const LEAST = Math.ceil(2 * 2 ** 30 / 5120);
+const LARGE = Math.ceil(2 * 2 ** 30 / 5120), LEAST = 100000;  // Below LARGE the pages are read live beside the derivation.
 export function oldRowsAsked(value = '0') {
   if (!/^(0|[1-9]\d*)$/.test(value) || Number(value) && (Number(value) < LEAST || Number(value) > 2000000))
     throw Error('The number of rows of the old case must be 0, or from ' + LEAST + ' to 2000000');
@@ -136,11 +136,29 @@ export function readsOf(reads, now) {
     caseWaits: answers.filter(([, , waits]) => waits).length, waiting: since === null ? null : seconds(now - since) }]));
 }
 
+// Runs in the page, from the end of the derivation: when each of ``urls`` first gives the new state, and how often it said
+// until then that the case waits. The new state has the revision the case has now, and where a field is named its value.
+export function askNew(target, urls, revision, pause) {
+  const found = target.ftNew = Object.fromEntries(Object.keys(urls).map(name => [name, { at: null, refused: 0, refusedUntil: null, failed: 0 }]));
+  for (const [name, { url, field, value }] of Object.entries(urls)) (async () => {
+    while (found[name].at === null) {
+      try {
+        const reply = await fetch(url), body = await reply.text();
+        const now = (await (await fetch(revision)).json()).analysis_revision;
+        if (reply.status === 200) { const page = JSON.parse(body); if (page.analysis_revision === now && (!field || page[field] === value)) found[name].at = Date.now(); }
+        else if (reply.status === 409 && (reply.headers.get('X-FundsTrace-Case') === 'waits' || body.includes('"case_waits"'))) { found[name].refused++; found[name].refusedUntil = Date.now(); }
+        else found[name].failed++;
+      } catch { found[name].failed++; }
+      if (found[name].at === null) await new Promise(resolve => setTimeout(resolve, pause));
+    }
+  })();
+}
+
 export const differing = (one, other) => [...new Set([...Object.keys(one), ...Object.keys(other)])].sort()
   .filter(table => JSON.stringify(one[table]) !== JSON.stringify(other[table]));
 
 // What is wrong, as codes; empty when the case came through the update as it has to.
-export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason, rest, writes, shown }) {
+export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, marks, before, after, tables, figures, line, demand, reads, reason, rest, writes, shown, fresh, compared }) {
   const wrong = [];
   if (job.stage !== 'done' || job.ok !== rows) wrong.push('import');
   if (!waited) wrong.push('the_case_did_not_wait');
@@ -161,20 +179,26 @@ export function verdictOf({ job, rows, waited, cutWaiting, cutMarks, cutTables, 
   const refused = names(read => read.caseWaits).split('+').filter(name => SHOWN.includes(name)).join('+');
   if (refused) wrong.push('reads_refused:' + refused);
   if (Object.values(rest).some(read => read.failed || read.caseWaits || !read.answers)) wrong.push('reads_at_rest');
-  const slow = writes.filter(write => write.status !== 200 || write.seconds > WRITE_LIMIT).map(write => write.name).join('+');
-  if (slow || !writes.length) wrong.push('writes:' + slow);
+  const lost = writes.filter(write => !write.during || write.seconds > WRITE_LIMIT || !write.stands
+    || !(write.status === 200 || write.status === 409 && /[\u4e00-\u9fff]{4}/.test(write.waits) && write.repeated === 200)).map(write => write.name).join('+');
+  if (lost || !writes.length) wrong.push('writes:' + lost);
   if (shown.earlier === figures.flows || shown.earlier === null) wrong.push('earlier_figures_not_seen');
   if (!shown.before) wrong.push('page_without_earlier_figures');
   if (!shown.after) wrong.push('page_without_new_figures');
+  // A page with filters may say that the case waits until the books are compared; the others may not.
+  const old = Object.entries(fresh).filter(([name, one]) => one.seconds === null || one.failed
+    || one.seconds > (name === 'filtered' ? compared + READ_LIMIT : NEW_LIMIT)).map(([name]) => name).join('+');
+  if (old) wrong.push('earlier_state_after_the_derivation:' + old);
   if (!demand) wrong.push('no_question_asked_for_the_models');
   return wrong;
 }
 
 const CASE = '/api/v1/cases/1', CUT = 300000;
 // Seconds a page may wait for one of its reads while the case is derived.
-const READ_LIMIT = 30, WRITE_LIMIT = 10;
-const SHOWN = ['figures', 'transactions', 'counts', 'canvases', 'sources'];
-export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase }) {
+const READ_LIMIT = 30, WRITE_LIMIT = 10, NEW_LIMIT = 180;
+const MARKED = ['6230000000000101', '6230000000000102'];
+const SHOWN = ['figures', 'transactions', 'counts', 'canvas', 'canvases', 'sources'];
+export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase, cut = CUT }) {
   let text = '';
   const samples = () => samplesOf(text), lines = [];
   const say = (name, value) => console.log('FTQA old case', name, JSON.stringify(value));
@@ -215,7 +239,7 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     phase('old case: make ' + rows + ' rows');
     const made = booksOf(rows, 12), file = path.join(process.env.RUNNER_TEMP, 'SYN-BOOKS.zip');
     await fs.writeFile(file, zipOf(made.files), { flag: 'wx' });
-    say('made', { rows: made.rows, events: made.events, inside: made.inside, files: made.files.map(({ name, rows }) => [name, rows]), bytes: (await fs.stat(file)).size });
+    say('made', { rows: made.rows, large: made.rows >= LARGE, events: made.events, inside: made.inside, files: made.files.map(({ name, rows }) => [name, rows]), bytes: (await fs.stat(file)).size });
     made.files.length = 0;
     phase('old case: read');
     let from = Date.now();
@@ -247,7 +271,9 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     await resting(3600000);
     const before = await figures();
     const flow = await inPage(`return (await (await fetch('${CASE}/flows?page_size=1')).json()).items[0].id`, 1800000);
-    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases', canvases: '/api/canvases?case_id=1',
+    const canvas = await inPage(`const c=await (await fetch('/api/canvases?case_id=1')).json();return c[0]?.id??0`, 600000);
+    const urls = { figures: CASE + '/stats', transactions: CASE + '/flows?page_size=50', counts: '/api/v1/cases', canvas: '/api/graph?case_id=1&canvas_id=' + canvas,
+      canvases: '/api/canvases?case_id=1', filtered: CASE + '/flows?page_size=50&account=6230000000000101',
       account: '/api/accounts/6230000000000101/profile?case_id=1', sources: CASE + '/flows/' + flow + '/sources', records: CASE + '/imports/' + view.id + '/records' };
     const asking = pause => evaluate(`(${askReads.toString()})(window,${JSON.stringify(urls)},${pause});true`);
     await asking(600000);
@@ -255,6 +281,10 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const rest = await readsNow(true);
     say('reads at rest', rest);
     say('figures', before);
+    const total = url => inPage(`return (await (await fetch('${url}')).json()).cnt`, 1800000);
+    const totals = { transactions: await total(urls.transactions), filtered: await total(urls.filtered) };
+    if (!totals.transactions || !totals.filtered) throw Error('no total');
+    say('totals', totals);
     await close('present version');
     const marks = await tool('marks'), tables = await tool('digest');
     if (marks['same_side_state.numbers_version'] === '') throw Error('the number cells were not looked for');
@@ -272,7 +302,7 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
       const v=await (await fetch('/api/v1/cases/'+(c.id||c.case_id)+'/imports/preview',{method:'POST',body:f})).json();return v.column_questions||0`, 1800000);
     say('questions beside', demand);
     measured('until the table beside was read', opened.answering);
-    await delay(Math.max(0, opened.answering + CUT - Date.now()));
+    await delay(Math.max(0, opened.answering + cut - Date.now()));
     const cutWaiting = await waiting() === 'pending';
     measured('old, until closed', opened.answering);
     await close('in the middle');
@@ -283,27 +313,55 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     const again = opened.waits;
     await delay(60000);
     await asking(60000);
-    // The writes of a user: a mark set and taken back, which leaves the tables as they were.
+    // The writes of a user: two marks. Each is saved at once, or refused in clear words and saved when it is repeated.
     await delay(30000);
-    const writes = [];
-    for (const on of [true, false]) {
-      const during = await waiting() === 'pending', answer = await inPage(`const from=Date.now(),r=await fetch('/api/focus-nodes/set',{method:'POST',
-        headers:{'content-type':'application/json'},body:JSON.stringify({case_id:1,account:'6230000000000101',on:${on}})});await r.text();return [Date.now()-from,r.status]`, 1800000);
-      writes.push({ name: on ? 'mark' : 'unmark', seconds: Math.round(answer[0] / 100) / 10, status: during ? answer[1] : 'not_during' });
+    const writes = [], mark = async (account, on) => {
+      const [time, status, text] = await inPage(`const from=Date.now(),r=await fetch('/api/focus-nodes/set',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({case_id:1,account:'${account}',on:${on}})}),text=await r.text();return [Date.now()-from,r.status,
+        r.status===409&&(r.headers.get('X-FundsTrace-Case')==='waits'||text.includes('"case_waits"'))?text.slice(0,300):'']`, 1800000);
+      return { seconds: Math.round(time / 100) / 10, status, waits: text };
+    };
+    for (const account of MARKED) {
+      const during = await waiting() === 'pending';
+      writes.push({ name: account.slice(-3), during, ...await mark(account, true) });
     }
     say('writes during the derivation', writes);
     const earlier = await until(() => evaluate('window.ftReads.reads.figures.flows'), 600000).catch(() => null);
     const shown = { earlier, before: earlier !== null && await pageWill(earlier, 60000) };
-    const reason = await settled(10800000), line = measured('derivation', opened.answering), reads = await readsNow(true);
+    const now = () => evaluate(`(async()=>{const j=await (await fetch('/api/graph/ledgers-unread?case_id=1')).json();return [j.ledgers_unread,j.analysis_revision]})()`);
+    // The derivation finds the pairs again, which gives the case a new revision. After it the books are compared.
+    const [, old] = await now();
+    let reason = 'pending';
+    await until(async () => { await delay(2000); const [why, revision] = await now(); reason = why; return why !== 'pending' || revision !== old; }, 10800000);
+    const derived = Date.now(), line = measured('derivation', opened.answering, derived), reads = await readsNow(true);
     say('reads during the derivation', reads);
-    shown.after = await pageWill(before.flows, 180000);
+    await evaluate(`(${askNew.toString()})(window,${JSON.stringify({ figures: { url: urls.figures, field: 'flows', value: before.flows },
+      transactions: { url: urls.transactions, field: 'cnt', value: totals.transactions }, canvas: { url: urls.canvas },
+      filtered: { url: urls.filtered, field: 'cnt', value: totals.filtered } })},'/api/graph/ledgers-unread?case_id=1',2000);true`);
+    shown.after = await pageWill(before.flows, NEW_LIMIT * 1000);
+    if (reason === 'pending') reason = await settled(3600000);
+    const compared = Math.round((Date.now() - derived) / 1000);
+    measured('comparison of the books', derived);
+    await until(() => evaluate('Object.values(window.ftNew).every(one=>one.at!==null)'), 240000).catch(() => null);
+    const fresh = Object.fromEntries(Object.entries(await evaluate('window.ftNew')).map(([name, one]) => [name, { failed: one.failed, refused: one.refused,
+      seconds: one.at === null ? null : Math.round((one.at - derived) / 1000), refusedSeconds: one.refusedUntil === null ? 0 : Math.round((one.refusedUntil - derived) / 1000) }]));
+    say('new state after the derivation', { compared, ...fresh });
     say('shown without a restart', shown);
+    for (const [at, write] of writes.entries()) {
+      if (write.status !== 200) write.repeated = (await mark(MARKED[at], true)).status;
+    }
+    // An answer that it was saved is not taken for it.
+    const marked = await inPage(`const g=await (await fetch('${urls.canvas}')).json();
+      return (g.focus_nodes||[]).map(one=>String(one.account??one))`, 600000);
+    writes.forEach((write, at) => { write.stands = marked.includes(MARKED[at]); });
+    say('writes in the end', writes);
+    for (const account of MARKED) await mark(account, false);
     await resting(3600000);
     const after = await figures();
     say('figures', after);
     await close('at the end');
     const wrong = verdictOf({ job, rows: made.rows, waited: waited && again, cutWaiting, cutMarks, cutTables,
-      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason, rest, writes, shown });
+      marks, before, after: await tool('marks'), tables: differing(tables, await tool('digest')), figures: after, line, demand, reads, reason, rest, writes, shown, fresh, compared });
     console.log('FTQA old case verdict', wrong.length ? wrong.join(',') : 'passed');
     if (wrong.length) throw Error('old case');
   } finally {
