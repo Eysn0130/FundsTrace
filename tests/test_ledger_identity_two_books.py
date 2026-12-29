@@ -17,14 +17,13 @@ from test_ledger_identity_transfers import HEAD, _file, _standing
 H, CARD = "钱七", "6222000011110019"
 
 
-def _few(count=60):
-    """Receipts from three parties, payments to three others."""
+def _book(count=60):
     return [(*row, "王五") for row in _busy(count)]
 
 
-def _book(count=60):
-    """Each of the six parties pays and is paid: what a holder pays to three alone proves no one book (2026-12-29)."""
-    return [(at, COUNTERS[(n + n // 6) % 6], *rest) for n, (at, _, *rest) in enumerate(_few(count))]
+def _few(count=60):
+    """Receipts from three parties, payments to three others: that proves no one book (2026-12-29)."""
+    return [(at, COUNTERS[n % 6], *rest) for n, (at, _, *rest) in enumerate(_book(count))]
 
 
 def _write(rows, places, counter=None, name=None):
