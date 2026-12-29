@@ -1876,7 +1876,11 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
     payments whose amounts follow a single question for their original
     table. Only the totals need these, never the count of questions.
     """
-    rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids}, dependencies=dependencies)
+    from . import assumed_currency
+    wanted = None if flow_ids is None else {int(value) for value in flow_ids}
+    rows = _asking_rows(case_id, wanted, dependencies=dependencies)
+    # A row that asks for itself already is not asked about again with its file.
+    rows += [row for row in assumed_currency.questions(case_id, wanted) if row["flow_id"] not in {item["flow_id"] for item in rows}]
     payments = _payments_of(case_id, {row["flow_id"] for row in rows if row["state"] == "counted"})
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
@@ -1896,6 +1900,7 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
             fact, others = payments[row["flow_id"]]
             if others - asking:
                 continue
+            fact = ("currency", row["book"]) if row.get("book") else fact
         elif row["flow_id"] is not None:
             fact = str(row["flow_id"])
         fields = [row["field"]] if row["field"] else []
@@ -1908,7 +1913,8 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
                           **({"scoped": True} if dependencies and field == "account" and row["owner_open"] else {}),
                           **({"question_at": (row["sha256"], row["member_path"], row["asks_at"])}
                              if shared and field == "direction" else {}),
-                          "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
+                          "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact,
+                          **({"book": row["book"]} if row.get("book") else {})})
     return found
 
 
@@ -2227,7 +2233,9 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
         "select id from effective_flows where case_id=? and own_transfer='unknown'", [case_id])}
     notes += [f"{count} 条记录{_subject(field)}待判定，已照常计入"
               for field, count in counted([item for item in here if item["state"] == "counted"
-                                           and item["flow_id"] not in neither])]
+                                           and item["flow_id"] not in neither and "book" not in item])]
+    if books := [item for item in here if "book" in item]:
+        notes.append(f"{len({item['book'] for item in books})} 份原件没写币种，其他行已证明是外币，其中 {len(books)} 条记录仍按人民币计入，币种待判定")
     reversals = reversal_counts(case_id)
     if reversals["possible_reversal"]:
         notes.append(f"本案 {reversals['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，已按证明的方向计入或待判定")
@@ -2265,6 +2273,9 @@ def _question_note(case_id, flow_id):
     own = own_transfer_note(case_id, flow_id)
     if not asked:
         return own or suspect
+    if "book" in asked[0]:
+        from . import assumed_currency
+        return f"{assumed_currency.notes(case_id, [flow_id])[int(flow_id)][1]}。{suspect or ''}"
     [row] = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
                      [case_id, asked[0]["source_id"], asked[0]["record_no"]])
     details = json.loads(row["details_json"])

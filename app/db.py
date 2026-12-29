@@ -1423,10 +1423,11 @@ create table if not exists same_side_own_prints (
     case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
--- Rows whose original states no currency, and the currency they are compared in (assumed_currency.py), settled where a row
--- that states it counts them.
+-- Rows whose original states no currency, and the currency it probably is (assumed_currency.py): what they are compared in,
+-- settled where a row that states it counts them, file names the original that asks whether the row is in it.
 create table if not exists assumed_currencies (
-    case_id integer not null, flow_id bigint not null, currency varchar not null, settled boolean not null,
+    case_id integer not null, flow_id bigint not null, currency varchar not null,
+    compared boolean not null, settled boolean not null, file varchar,
     primary key (case_id, flow_id)
 );
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
