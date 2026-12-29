@@ -5,6 +5,8 @@ import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { CommitStarted, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
 
+import type { Certainty } from './certainty';
+
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status?: number, public failureKind?: string) { super(message); }
 }
@@ -62,7 +64,7 @@ async function download(path: string, filename: string, signal?: AbortSignal): P
 export const api = {
   cases: (signal?: AbortSignal) => request<CaseList>('/cases', { signal }),
   /** Each case's count of transactions as currently determined. A service without it answers the plain list. */
-  caseCounts: (signal?: AbortSignal) => request<{ items: { id: string; flow_count?: number | null }[] }>('/cases?with_counts=true', { signal }),
+  caseCounts: (signal?: AbortSignal) => request<{ items: { id: string; flow_count?: number | null; certainty?: Certainty | null }[] }>('/cases?with_counts=true', { signal }),
   createCase: (name: string, signal?: AbortSignal) => request<Case>('/cases', { ...json({ name }), signal }),
   stats: (id: string, signal?: AbortSignal) => request<CaseStats>(`${casePath(id)}/stats`, { signal }),
   flows: (id: string, filters: FundsFlowFiltersV1, signal?: AbortSignal) => {

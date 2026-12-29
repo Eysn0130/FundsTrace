@@ -152,6 +152,7 @@ try {
     $ImportRecoveryReport = Join-Path $EvidenceRoot 'native-import-recovery-smoke.json'
     $CompatibilityDirectory = Join-Path $EvidenceRoot 'standard-user'
     $FreshCompatibilityDirectory = Join-Path $EvidenceRoot 'fresh-standard-user'
+    $UpdateCompatibilityDirectory = Join-Path $EvidenceRoot 'update-user'
     $UpdateArguments = @{}
     if ($VerifyInAppUpdate) {
         $NextParts = $Version.Split('.')
@@ -173,9 +174,13 @@ try {
         }
     }
     if ($VerifyInstallerLifecycle) {
-        Invoke-Checked { & "$PSScriptRoot/test-windows-installer.ps1" -InstallerPath $InstallerPath -ReportPath $InstallerReport -PriorVersion $PriorVersion @UpdateArguments }
-        Invoke-Checked { & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $InstallerPath -ReportDirectory $CompatibilityDirectory -PriorVersion $PriorVersion @UpdateArguments }
+        Invoke-Checked { & "$PSScriptRoot/test-windows-installer.ps1" -InstallerPath $InstallerPath -ReportPath $InstallerReport -PriorVersion $PriorVersion }
+        Invoke-Checked { & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $InstallerPath -ReportDirectory $CompatibilityDirectory -PriorVersion $PriorVersion }
         Invoke-Checked { & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $InstallerPath -ReportDirectory $FreshCompatibilityDirectory -FreshInstallOnly }
+        # An account of its own, so that the two ordinary accounts keep their overwrite upgrade and maximized restart.
+        if ($VerifyInAppUpdate) {
+            Invoke-Checked { & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $InstallerPath -ReportDirectory $UpdateCompatibilityDirectory -PriorVersion $PriorVersion -PrivateInAppUpdate @UpdateArguments }
+        }
     }
     $Files = @($CandidateFiles | Sort-Object FullName | ForEach-Object {
         [ordered]@{ path = [System.IO.Path]::GetRelativePath($ProjectRoot, $_.FullName).Replace('\', '/'); bytes = $_.Length; sha256 = Get-Sha256 $_.FullName }
@@ -196,7 +201,8 @@ try {
         candidate = $(if ($Installer) { "unsigned-installer" } else { "unsigned-directory" })
         installerUpgradeFrom = $(if ($VerifyInstallerLifecycle) { $PriorVersion } else { $null })
         upgradeBaseline = $(if ($VerifyInstallerLifecycle) { $Baseline } else { $null })
-        inAppUpdateFixture = [bool]$VerifyInAppUpdate
+        # The two ordinary accounts run no update; checks.inAppUpdate says whether the account of its own did.
+        inAppUpdateFixture = $false
         platform = "win32"; arch = "x64"
         executableVersion = $ExecutableVersion
         toolchain = [ordered]@{ node = $NodeInfo.version; python = $PythonInfo.version; uv = $UvVersion; powershell = $PSVersionTable.PSVersion.ToString() }
@@ -218,6 +224,9 @@ try {
     if ($VerifyInstallerLifecycle) {
         $Manifest.checks.freshInstallerLifecycle = 'passed'
         $Manifest.freshUserCompatibilitySha256 = Get-Sha256 (Join-Path $FreshCompatibilityDirectory 'compatibility.json')
+        # 'not-run' keeps this build from being transferred to a release (candidate_recheck.verify_artifact).
+        $Manifest.checks.inAppUpdate = $(if ($VerifyInAppUpdate) { 'passed' } else { 'not-run' })
+        $Manifest.updateUserCompatibilitySha256 = $(if ($VerifyInAppUpdate) { Get-Sha256 (Join-Path $UpdateCompatibilityDirectory 'compatibility.json') } else { $null })
     }
     $ManifestPath = Join-Path $EvidenceRoot "windows-candidate.json"
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $ManifestPath -Encoding utf8
@@ -249,6 +258,12 @@ try {
         foreach ($File in @(Get-ChildItem -LiteralPath $FreshCompatibilityDirectory -File)) {
             $Relative = [IO.Path]::GetRelativePath($ProjectRoot, $File.FullName).Replace('\', '/')
             $Sums += "$(Get-Sha256 $File.FullName)  $Relative"
+        }
+        if ($VerifyInAppUpdate) {
+            foreach ($File in @(Get-ChildItem -LiteralPath $UpdateCompatibilityDirectory -File)) {
+                $Relative = [IO.Path]::GetRelativePath($ProjectRoot, $File.FullName).Replace('\', '/')
+                $Sums += "$(Get-Sha256 $File.FullName)  $Relative"
+            }
         }
     }
     $Sums | Set-Content -LiteralPath (Join-Path $EvidenceRoot "windows-candidate.sha256") -Encoding utf8

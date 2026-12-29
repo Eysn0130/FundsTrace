@@ -308,7 +308,7 @@ def edges(snap, where="true", params=(), label=None):
             source = """select ?::bigint case_id,unnest(?::bigint[]) id,unnest(?::varchar[]) payer_account,unnest(?::varchar[]) payee_account,
                 unnest(?::varchar[])::decimal(18,2) amount,unnest(?::varchar[]) currency,null::decimal(18,2) balance"""
             rows += [tuple(row.values()) for row in db.q_raw(funds_projection.totals_cte(source) + """
-                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) cnt,count(amount) known,sum(amount) amount
+                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount
                 from ordinary_facts f join (select unnest(?::bigint[]) flow,unnest(?::varchar[]) label) l on l.flow=f.id
                 group by all order by all""", [snap.case_id, flows, payers, payees, amounts, currencies, flows, labels])]
     sums = {}

@@ -111,6 +111,11 @@ def _busy(count=60, opening=20000):
     return rows
 
 
+def _hourly(count, **how):
+    """``_busy`` at every hour of the day, six parties paid: one holder's book, also where a table lists it twice (2026-12-29)."""
+    return _export(_busy(count), step=timedelta(hours=5, seconds=7), counter=lambda number: COUNTERS[(number + number // 6) % 6], **how)
+
+
 def _copies(left, right):
     return account_identity.copies(left, right)[:5]
 
@@ -148,16 +153,19 @@ def test_a_word_in_the_number_column_is_no_number(word):
     (lambda number: "网银转账", False), (lambda number: None, False)], ids=["issued", "counter", "word", "blank"])
 def test_one_table_that_lists_a_book_twice_is_read_by_numbers_the_bank_issued(serial, known):
     """A blank column, a word or a counter of the rows does not show it (``issued_numbers``): two savings plans one
-    account pays alike have the same rows."""
-    legs = [leg._replace(serial=serial(number)) for number, leg in enumerate(_export(_busy(14)))]
-    assert (account_identity._listed(legs, legs) is not None) == known
+    account pays alike have the same rows. That holds where one list lacks a row; lists equal in every row, paid at many hours,
+    need no number, and none helps where the holder pays at one hour of the day only (2026-12-29)."""
+    legs, daily = ([leg._replace(serial=serial(number)) for number, leg in enumerate(rows)] for rows in (_hourly(14), _export(_busy(14))))
+    assert (account_identity._listed(legs, legs[:-1]) is not None) == known
+    assert account_identity._listed(legs, legs) is not None
+    assert account_identity._listed(daily, daily) is None
 
 
 @pytest.mark.parametrize("serial,joined", [("SN77000003", 1), ("网银转账", 0), (None, 0)], ids=["number", "word", "blank"])
 def test_a_word_that_stands_once_joins_no_two_equal_payments_of_two_days(serial, joined):
     """Two payments of 50 a day apart, the 50 received back between them: each list lacks one, and both stand between
     their neighbours. Only a number says they are one."""
-    legs = [leg._replace(serial=f"SN{10_000_019 + 7_919 * number}") for number, leg in enumerate(_export(_busy(40)))]
+    legs = [leg._replace(serial=f"SN{10_000_019 + 7_919 * number}") for number, leg in enumerate(_hourly(40))]
     before = legs[20]
     first = before._replace(serial=serial, clock=balance_chain.clock(before.clock[1] + timedelta(hours=2)), direction=-1,
                             amount=Decimal(50), balance=before.balance - 50)
@@ -281,10 +289,11 @@ def test_equal_dealings_on_balances_a_fixed_sum_apart_share_no_leg():
 def test_the_bar_counts_each_direction_days_and_amounts():
     credits = [("50", str(20000 + 50 * number)) for number in range(1, 61)]
     assert _twice(credits, serial=None)[1] == "copy_short_each_way"
-    # The rows alone need no days, only as many times.
-    hour = _export(_busy(), step=timedelta(seconds=61), serial=None)
-    assert account_identity.copies(hour, hour).detail.endswith(" bar=whole")
-    assert _twice(_busy(49), step=timedelta(seconds=61), serial=None)[1] == "copy_short_rows"
+    # The rows alone need no days, only as many times. Payments a minute apart are one run, that may leave two accounts (2026-12-29).
+    day, hour = (_export(_busy(), step=step, serial=None) for step in (timedelta(minutes=11), timedelta(seconds=61)))
+    assert account_identity.copies(day, day).detail.endswith(" bar=whole")
+    assert account_identity.copies(hour, hour).status == "open"
+    assert _twice(_busy(49), step=timedelta(minutes=11), serial=None)[1] == "copy_short_rows"
     swing, balance = [], Decimal(20000)
     for number in range(60):
         balance += (movement := Decimal(-50 if number % 3 == 2 else 50))
@@ -539,11 +548,11 @@ def test_money_each_book_took_in_and_passed_on_between_two_common_rows_parts_the
     def book(amount, label):
         rows, at = [], START
         for number in range(120):
-            stamp = at + timedelta(minutes=number)
+            stamp = at + timedelta(minutes=11 * number)
             rows.append((stamp, f"SYN-P-{number % 9}", 900 + 7 * number if number % 2 else -100 - 3 * number, f"SYN-{number}"))
             if number == 40:
                 rows += [(stamp + timedelta(seconds=came), f"SYN-GUEST-{label}", amount, f"SYN-{label}-IN"),
-                         (stamp + timedelta(seconds=went), "SYN-POOL", -amount, f"SYN-{label}-OUT")]
+                         (stamp + timedelta(minutes=10, seconds=went), "SYN-POOL", -amount, f"SYN-{label}-OUT")]
         return _legs([(at - timedelta(days=1), "SYN-OWNER", 90000, "SYN-FIRST1"), *rows])
 
     ours, theirs = book(31, "X"), book(47, "Y")
@@ -754,11 +763,11 @@ def test_a_holder_who_pays_through_two_wallets_has_dealings_enough():
                  for number, leg in enumerate(legs)]
         found = account_identity.copies(legs, other, sourced=True)
         assert found.status == "same" and found.renumbered and len(found.paired) == count
-        # The same payments, each party at an hour of its own: held to what one table is, row for row with a moving
-        # balance, they are one book as well (ruling of 2026-12-24, 10:29).
+        # The same payments, one a day and each party at an hour of its own: a company may pay a few people so from two
+        # accounts funded alike, so two files prove no one book by them (ruling of 2026-12-29).
         fixed = [leg._replace(clock=balance_chain.clock(leg.clock[1].replace(hour=len(leg.counter) % 7, minute=0) + timedelta(days=number)))
                  for number, leg in enumerate(legs)]
-        assert account_identity.copies(fixed, fixed).status == "same"
+        assert account_identity.copies(fixed, fixed).status == "open"
 
 
 def test_a_long_book_whose_two_exports_leave_the_balances_out_is_one_ledger():
@@ -862,18 +871,18 @@ def test_two_currencies_numbered_otherwise_are_two_numberings():
 
 def test_a_shorter_book_needs_more_parties_and_hardly_an_amount_twice():
     """Twenty rows of ten counterparties, each amount its own, lying whole in the longer book, are one
-    ledger, and so are twenty of five counterparties that pay ten amounts to four of them and move every balance
-    (ruling of 2026-12-24, 10:29). Nineteen, or two books that each state a row the other lacks, stay open."""
-    def short(count, parties=10):
-        rows = _export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}")
-        return rows
+    ledger, and so are twenty of five counterparties paid at every hour of the day (ruling of 2026-12-29: once a day, a
+    company may pay as few from two accounts). Nineteen, or two books that each state a row the other lacks, stay open."""
+    def short(count, parties=10, **how):
+        return _export(_busy(count), counter=lambda number: f"SYN-PARTY-{number % parties}", **how)
 
     longer = short(40)
     found = account_identity.copies(longer[8:28], longer)
     assert found[:5] == ("same", None, 20, 0, 0) and found.detail.endswith(" bar=short")
     assert account_identity.copies(longer[8:27], longer)[:2] == ("open", "copy_short_rows")
-    few = short(40, parties=5)
+    few, daily = short(40, parties=5, step=timedelta(hours=5, seconds=7)), short(40, parties=5)
     assert account_identity.copies(few[8:28], few)[:2] == ("same", None)
+    assert account_identity.copies(daily[8:28], daily)[:2] == ("open", "copy_short_rows")
     own = longer[7:15] + longer[16:28] + [longer[27]._replace(clock=balance_chain.clock(longer[27].clock[1] + timedelta(seconds=5)), serial="SYN-OWN")]
     assert account_identity.copies(own, longer).status == "open"
 

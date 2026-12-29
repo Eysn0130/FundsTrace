@@ -20,12 +20,13 @@ START = datetime(2026, 1, 2, 10, 0, 7)
 
 
 def _busy(count=60):
-    """A ledger in daily use: ``(time, counterparty, side, amount, balance, serial)``."""
+    """A ledger in daily use, that pays and is paid by each of six: ``(time, counterparty, side, amount, balance, serial)``.
+    What a holder pays to three alone proves no one book (2026-12-29)."""
     rows, balance = [], Decimal(20000)
     for number in range(count):
         movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
-        rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[number % len(COUNTERS)],
+        rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[(number + number // 6) % 6],
                      "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{20301001 + 7919 * number}"))
     return rows
 

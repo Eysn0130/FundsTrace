@@ -6,6 +6,7 @@ import test from 'node:test';
 // The real judgment queue from static/app.js with synthetic graph data, a fake
 // modal and recorded openContext calls. No server, browser or business data.
 const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+const moneySource = readFileSync(new URL('../static/money.js', import.meta.url), 'utf8');
 const start = app.indexOf('/* ---------------- 同笔待裁判');
 const end = app.indexOf('function mirrorGroupBasis(', start);
 const wait = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms));
@@ -297,6 +298,7 @@ function markup(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
   const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
+  vm.runInContext(moneySource, context);
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
   const html = context.mirrorGroupMarkup({ data: { mirror_groups: groups } }, visible);
@@ -379,6 +381,7 @@ function markupHtml(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
   const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
+  vm.runInContext(moneySource, context);
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
   return context.mirrorGroupMarkup({ data: { mirror_groups: groups } }, visible);
@@ -519,6 +522,11 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
   assert.equal(ruleSame.basis, '已认定同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
   assert.equal(toldApart.basis, '已认定，再点撤回 · 付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
   assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
+  // A clock not known is its day alone, never 00:00:00.
+  assert.equal(markup([pair('u', '2', '2026-01-02 00:00:00', null, 'same', {})])[0].basis, '已认定，再点撤回 · 付 2026-01-02 10:00:00 · 收 2026-01-02 · CNY 100.00');
+  // The midnight one record writes out stands beside the day of the other.
+  assert.equal(markup([pair('w', '2', '2026-01-02 00:00:00', null, 'same', { times: ['2026-01-02 00:00:00', '2026-01-02 00:00:00'], written_midnights: [['2026-01-02'], []] })])[0].basis,
+    '已认定，再点撤回 · 付 2026-01-02 00:00:00 · 收 2026-01-02 · CNY 100.00');
   for (const [seconds, gap] of [[0, '不足 1 秒'], [8, '8 秒'], [119, '1 分钟 59 秒'],
       [120, '2 分钟'], [121, '2 分钟 1 秒'], [3661, '1 小时 1 分钟 1 秒']]) {
     const entry = pair('gap', '2', '', seconds, null, {});

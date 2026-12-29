@@ -1276,6 +1276,8 @@ body:has(.funds-radial) .graph-asking-pulse { animation-play-state: paused; }
 .graph-legend { display: flex; flex-wrap: wrap; gap: 5px 15px; }
 .lg { display: flex; align-items: center; gap: 6px; color: var(--graph-ink); font-size: 12px; white-space: nowrap; }
 .dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.undecided-dot { position: absolute; width: 7px; height: 7px; margin: 5px 0 0 -10px; border: 1px solid #7a4b00; border-radius: 50%; background: #ffb81c; }
+.open-part { color: var(--state-warning, #8a5a00); font-weight: 500; font-variant-numeric: tabular-nums; }
 .dot.src { background: #d77d79; }
 .dot.mid { background: #63b69d; }
 .dot.sink { background: #7ca6d5; }
@@ -2028,6 +2030,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .node-stats > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .node-stats > div + div, .node-stats dl { border-left: 1px solid var(--border); padding-left: 16px; }
 .node-stats strong { color: var(--text-primary); font-size: 14px; line-height: 1.7; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.node-stats > p { grid-column: 1 / -1; margin: 0; }
 .node-stats dl { min-width: 0; font-size: 12px; }
 .node-stats dt { color: var(--muted); margin-bottom: 3px; }
 .node-stats dd { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

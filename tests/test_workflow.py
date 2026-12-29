@@ -93,8 +93,8 @@ def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monk
     assert list(ledger["付款账号"]) == ["000SYN-A", "000SYN-B"]
     assert set(ledger["流水ID"]) == {str(row["id"]) for row in query["rows"]}
     assert list(sheets["原始账簿观察"]["观察金额"]) == ["123.45", "67.89"]
-    assert sheets["资金统计"].to_dict("records") == [{"币种": "CNY", "交易笔数": "2",
-        "交易金额": "191.34", "所选原分录数": "2", "待认定组数": "0", "修订": query["analysis_revision"]}]
+    assert sheets["资金统计"].to_dict("records") == [{"币种": "CNY", "已确认笔数": "2", "已确认金额": "191.34", "待认定笔数": "0", "待认定金额": "0.00",
+        "交易笔数": "2", "交易金额": "191.34", "所选原分录数": "2", "待认定组数": "0", "修订": query["analysis_revision"]}]
     pending = sheets["待调取账号"]
     assert pending[["账号", "转出笔数", "转出金额", "转入笔数", "转入金额", "交易总额"]].to_dict("records") == [
         {"账号": "000SYN-B", "转出笔数": "1", "转出金额": "67.89", "转入笔数": "1", "转入金额": "123.45", "交易总额": "191.34"},
@@ -110,6 +110,7 @@ def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monk
             "保留原始流水中退出分析的笔数": "0", "已导入来源资金语义是否完整": "是",
             "未确定记录": "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。",
             "统计策略": "evidence-bounded-funds-v1",
+            "已确认与待认定": "已确认是无论待认定的答案如何都成立的笔数和金额；待认定是可能与别的同一笔、答案定下后可能减去的部分。两者相加即交易笔数和交易金额。",
             "解析修订": client.get(f"/api/v1/cases/{cid}/resolution").json()["resolution"]["revision"],
             "账务记录口径": "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内、同流水号或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。"}
 

@@ -75,7 +75,7 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
     generation: options.generation, transport, canWrite: options.canWrite, actions: createBrowserFundsActions({ caseId: options.caseId, name: options.name }, api),
     onWithdrawn: async (result, signal) => {
       if (result.trace_withdrawn?.steps) options.feedback({ id: 'trace-withdrawn:' + result.source_id, kind: 'toast',
-        operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+        operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条追踪的去向没有足够证明，已撤下。` });
       const again = result.import_again?.filenames;
       if (again?.length) options.feedback({ id: 'withdraw-again:' + result.source_id, kind: 'toast', operation: 'import', severity: 'warning',
         title: `${again.length === 1 ? `“${again[0]}”` : `“${again[0]}”等 ${again.length} 份文件`}曾与它一起核对，无法自动重新核对，请撤回后重新导入。` });
