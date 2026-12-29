@@ -139,6 +139,9 @@ def hub_drawer(page, n, added):
     assert page.evaluate("nodeWorkspace?.account==='A0' && ledgerLab.current.members.length") == 502 + int(
         added
     )
+    expected_order = sorted(expected, key=lambda k: min(map(int, expected[k])))
+    expected_members = sorted((k for group in expected.values() for k in group), key=int)
+    assert page.evaluate('ledgerLab.current.members') == expected_members
     page.locator('#labLedger [data-kind=relations]').press('Space')
     seen = set()
     target = None
@@ -163,6 +166,7 @@ def hub_drawer(page, n, added):
             tr.cells[3].textContent,edgeLabel(row),tr.cells[4].textContent,!!button,
             item?.getModel().data===row,parseFloat(getComputedStyle(tr.cells[3]).fontSize)];
         })""")
+        assert [entry[0] for entry in entries] == expected_order[50 * (number - 1) : 50 * number]
         for entry in entries:
             key, ids, source, destination, caption, truth, count, active, same, size = entry
             assert key in expected and key not in seen and key == f'{source}=>{destination}', entry

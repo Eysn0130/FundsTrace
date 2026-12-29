@@ -436,6 +436,8 @@ def browse(page, kind, account, expected, selected):
     assert first['phase'] == 'ready' and len(first['ids']) == len(target) and set(first['ids']) == target, (
         kind
     )
+    order = sorted(target, key=int)
+    assert first['ids'] == order and '按来源编号升序' in first['status']
     assert first['rows'] == min(len(target), 50)
     for mode in ['observations', 'events']:
         seen = set()
@@ -449,6 +451,8 @@ def browse(page, kind, account, expected, selected):
                 source:row.source_ledger?.direction
             }))""")
             assert len(rows) == min(50, len(target) - len(seen))
+            if mode == 'observations':
+                assert [r['id'] for r in rows] == order[50 * (step - 1) : 50 * step]
             for entry in rows:
                 key = entry['id']
                 assert key in target and key not in seen and entry['members'] == [key]

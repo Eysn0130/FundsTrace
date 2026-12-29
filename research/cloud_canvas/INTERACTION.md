@@ -287,3 +287,26 @@ Run `python -B "$R/detail_lab.py" --wasm "$W" --all-tools` with the applicationâ
 The companion `terminal_lab.py --count 51 --faults --source-faults --originals` case kept 57 tracked observations. The 12 pages contained 120 appearances across the two modes. All four native and both direction-unknown articles matched. All 21 account faults, 11 invalid registrations and 29 changed replies were denied. Supersession, reopening and switching to another node discarded late account reads, with 9.4, 15.5 and 6.5 ms from release through settling. The six delayed original stages took 8.3 to 43.8 ms from release. These are functional interruption controls.
 
 The rival run passed all three original articles and local rows. On three aggregate edges at 499, 500 and 501 and one 501-entry node it walked 84 pages with 4002 appearances in the two main views. All 501 relationship actions and captions were checked. The detached action did nothing, and the last relationship opened its expected row. The failure harness observed 44 denials including switched endpoints, missing targets, a foreign payer and a nested payee. It also rejected five stale completions. Interrupted removal and node confirmation recovered without a stale action. The log records 48 distinct fault and interruption cases. These checks do not exercise changing a non-representative observation inside an otherwise valid pair. That is measured separately.
+
+## Per-event evidence and exact page order
+
+Run the following against the disposable workbench and a V6 build. Each invocation gets its own synthetic case.
+
+```bash
+python -B "$R/page_order_lab.py" --wasm "$W"
+for fan in '' '--fan'
+do
+  python -B "$R/source_lab.py" --wasm "$W" --events 5 --challenge --all-tools $fan
+  python -B "$R/source_lab.py" --wasm "$W" --events 26 --challenge --history --align-menu --all-tools $fan
+done
+```
+
+On the M60 reader, an altered event response could move a non-representative source ID from one confirmed pair to another and move a second ID back. The counts, global set and both representatives were unchanged. This was possible on different incident relationships and on a single aggregate edge. Changing the event reference, booked amount, currency, raw amount and memo independently also bypassed the old page checks. The five-event control accepted all 12 altered replies. M61 preserves the failures.
+
+The research drawer now asks the native observation endpoint for **each proposed source ID** at the same canvas, analysis, resolution and membership, in batches of at most 50. The event's own projection is compared to the fact reference, amount and unit supplied by that endpoint. The representative's raw posting, balance and provenance are checked separately. Each observation's direction is compared to the indicated relationship or recorded single-side entry. Unresolved rows retain one source per listing. A confirmed event can own only one page. No new event calculation is performed. A pending page exposes no row actions. A valid retry is required after each denial. This has a cost, including a second observation request when a page contains 100 sources.
+
+On the node only, the private observation list is sorted by exact positive decimal ID. The relationship list uses the smallest member ID, followed by any empty lists ordered by relationship key. The page names the order. This is a repeatable browsing order with no chronology or identity inference. The event response controls its own order. No graph, incidence array, G6 container or source row is sorted in place.
+
+The wide test deliberately put two values indistinguishable as doubles in positions 50 and 51. The previous reader had all 108 IDs but different positions. After the correction these slots and the complete ordering passed before and after reload. All 54 directed relationships, including both directions with each of 27 peers, kept their graph, index and paint sequences while the test read the last page first and revisited earlier ones. The five-event controls rejected all six mutations in each view. All clean retries and checks against the generated sources passed.
+
+The 26-event fan and aggregate edge needed two source batches per complete event page. All six changed responses in each run were denied and each valid retry passed. Holding the second batch exposed no partial page. A newer observation request displayed the final two rows. Both old reads were cancelled and their withheld responses discarded, with 37.5 and 6.4 ms from release through two frames for fan and edge respectively. A fresh event read passed. The complete source walk, original checks, paired removal, undo, redo and final undo also passed with unchanged camera and surviving coordinates.

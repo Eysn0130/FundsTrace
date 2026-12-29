@@ -217,11 +217,14 @@ class OriginalVisits:
 def pages(page, expected, directions, kind, count, fan, visit=None):
     seen = set()
     refs = set()
+    order = sorted(expected, key=int)
     for n in range(1, (count + 49) // 50 + 1):
         ok = page.evaluate('([p,k])=>ledgerLab.current.read(p,k)', [n, kind])
         assert ok, page.locator('#labLedger p').inner_text()
         rows = page.evaluate('ledgerLab.current.rows')
         assert len(rows) == min(50, count - 50 * (n - 1))
+        if kind == 'observations' and fan:
+            assert [str(r['id']) for r in rows] == order[50 * (n - 1) : 50 * n]
         selector = '#edgeTbody tr[data-flow-id]' if kind == 'events' and not fan else '#labLedger tbody tr'
         assert page.locator(selector).count() == len(rows)
         for row in rows:
@@ -275,6 +278,12 @@ def follow_incidence(page, expected, directions, count):
     covered = set()
     peers = set()
     directed = set()
+    minima = {}
+    for key, (_, row) in expected.items():
+        ref = row['跨账簿事件参考号']
+        minima[ref] = min(minima.get(ref, int(key)), int(key))
+    order = sorted(minima.values())
+    assert len(order) == count
     for n in range(1, (count + 49) // 50 + 1):
         ok = page.evaluate("n=>ledgerLab.current.read(n,'relations')", n)
         assert ok, page.locator('#labLedger p').inner_text()
@@ -287,6 +296,8 @@ def follow_incidence(page, expected, directions, count):
               enabled:!!tr.querySelector('button:enabled') && tr.dataset.relation===edgeKey(edge)};
         })""")
         assert len(entries) == min(50, count - (n - 1) * 50)
+        assert [min(map(int, r['ids'])) for r in entries] == order[50 * (n - 1) : 50 * n]
+        assert '按最小来源编号升序' in page.locator('#labLedger p').inner_text()
         for entry in entries:
             ids = entry['ids']
             assert len(set(ids)) == len(ids) == 2 and not covered.intersection(ids)
@@ -588,6 +599,8 @@ def run(args):
                 checks = page.evaluate("fan=>checkEventSources(fan)", args.fan)
                 print('Original comparisons', checks, flush=True)
                 assert checks['issues'] == [] and len(checks['checked']) == 6
+                if len(expected) > 50:
+                    assert checks['hold']['reads'] == 2
             pages(page, expected, directions, 'events', args.events, args.fan)
             if args.visit_originals:
                 visits = OriginalVisits(page)

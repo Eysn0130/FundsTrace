@@ -3,6 +3,9 @@
 // The original review drawer remains responsible for originals and rivals.
 (() => {
   const size=50;
+  // Decimal tokens have already passed idKey. Even adjacent IDs above
+  // Number.MAX_SAFE_INTEGER must have a reproducible page and slot.
+  const compareId=(a,b)=>a.length-b.length || (a<b?-1:a>b?1:0);
   const stats={aborted:0,stale:0,denied:0};
   // IDs arrive as safe integers or original decimal tokens. Do not let
   // arrays, imprecise numbers or a coercible object own a source action.
@@ -63,11 +66,27 @@
       if (affected.has(id) && affected.get(id)!==route) throw Error('来源流水的流向不一致');
       ids.add(id);
       affected.set(id,route);
+      return id;
     };
     if (edge) for (const id of workspace.ids) register(id,workspace);
-    else for (const key of relations) {
-      const route=index.edgeByKey.get(key);
-      for (const id of route.ids) register(id,route);
+    else {
+      // Keep G6, the index and all source arrays in their published order.
+      // Only the node drawer's private copy is ordered for page navigation.
+      const minimum=new Map();
+      for (const key of relations) {
+        const route=index.edgeByKey.get(key);
+        let first;
+        for (const raw of route.ids) {
+          const id=register(raw,route);
+          if (first===undefined || compareId(id,first)<0) first=id;
+        }
+        if (first!==undefined) minimum.set(key,first);
+      }
+      relations.sort((a,b)=>{
+        if (minimum.has(a) && minimum.has(b)) return compareId(minimum.get(a),minimum.get(b));
+        if (minimum.has(a)!==minimum.has(b)) return minimum.has(a)?-1:1;
+        return a<b?-1:a>b?1:0;
+      });
     }
     // Subtotals and unoriented postings are on nodes without a connecting
     // edge. The exact-account read owns the selection. Only tracked IDs not
@@ -83,7 +102,8 @@
     }
     if (!ids.size && !absent) return;
     const empty=Object.freeze([]);
-    let members=absent?null:Object.freeze([...ids]);
+    const orderedMembers=()=>Object.freeze(edge?[...ids]:[...ids].sort(compareId));
+    let members=absent?null:orderedMembers();
     const endpoints=row=>[row.payer_account,row.payee_account,row.self_account,
       row.source_counter_id,row.own_transfer,row.source_ledger,row.trade_time,row.trade_no,
       row.raw_self_account,row.source_counter_account,row.summary];
@@ -107,7 +127,7 @@
     // Remember only identity, never row data or actions, across event pages.
     // A membership can have several observations per event. The frozen set
     // must be partitioned exactly once when all event pages have arrived.
-    const eventPages=new Map(), eventOwner=new Map();
+    const eventPages=new Map(), eventOwner=new Map(), eventLocation=new Map();
     let eventTotal;
     function checkEvents(value,next) {
       const count=value.total;
@@ -115,29 +135,39 @@
           count<=0 || count>members.length || (eventTotal!=null && count!==eventTotal) ||
           !Array.isArray(value.rows) || value.rows.length!==Math.min(size,count-(next-1)*size) ||
           !value.rows.length) throw Error('分页结果不完整');
-      const seen=new Set(), identity=[];
+      const seen=new Map(), confirmed=new Set(), identity=[];
       for (const row of value.rows) {
         const representative=checkFact(row,false), group=row.observation_ids.map(idKey);
         verifyDirection(representative,row);
         if (!group.includes(representative) || row.observation_count!==group.length)
           throw Error('缺少来源编号');
+        if (row.fact_status==='confirmed') {
+          const key=row.fact_event_id;
+          if (typeof key!=='string' || !key || key!==row.event_id || confirmed.has(key) ||
+              (eventLocation.has(key) && eventLocation.get(key)!==next))
+            throw Error('本页事件编号不一致');
+          confirmed.add(key);
+        } else if (row.fact_status!=='unresolved' || group.length!==1 || row.fact_event_id!==null) {
+          throw Error('未确认的观察不能合并');
+        }
         for (const id of group) {
           const key=String(id);
           if (!ids.has(key) || seen.has(key) || (eventOwner.has(key) && eventOwner.get(key)!==next))
             throw Error('来源集合不一致');
-          seen.add(key);
+          seen.set(key,row);
         }
-        identity.push([representative,group.sort()]);
+        identity.push([representative,group.sort(compareId),row.fact_event_id]);
       }
       const previous=eventPages.get(next), signature=JSON.stringify(identity);
       if (previous!==undefined && previous!==signature) throw Error('本页流水已变更');
       if (previous===undefined && eventPages.size+1===Math.ceil(count/size) &&
           eventOwner.size+seen.size!==members.length) throw Error('来源集合不完整');
-      return ()=>{
+      return {claims:seen,commit(){
         eventTotal=count;
-        for (const key of seen) eventOwner.set(key,next);
+        for (const key of seen.keys()) eventOwner.set(key,next);
+        for (const key of confirmed) eventLocation.set(key,next);
         eventPages.set(next,signature);
-      };
+      }};
     }
     const root=document.createElement('section');
     root.id='labLedger';
@@ -225,6 +255,28 @@
         return row;
       });
     }
+    // by-ids does not assert a canvas. Check every proposed observation
+    // against the native snapshot, including the other side of each pair.
+    // Compare the server's projected and original values separately.
+    async function confirmSources(claims,signal,token) {
+      const keys=[...claims.keys()];
+      for (let i=0;i<keys.length;i+=size) {
+        if (!valid(token)) return false;
+        await readObservations(keys.slice(i,i+size),signal,(key,row)=>{
+          verifyDirection(key,row);
+          const claim=claims.get(key);
+          if (row.fact_status!==claim.fact_status || row.fact_event_id!==claim.fact_event_id ||
+              row.fact_amount!==claim.amount || row.fact_currency!==claim.currency)
+            throw Error('事件与来源观察不一致');
+          if (key===String(claim.id) && (!sameFact(endpoints(row),endpoints(claim)) ||
+              row.amount!==claim.observation_amount || row.currency!==claim.observation_currency ||
+              row.balance!==claim.observation_balance || row.event_id!==claim.event_id ||
+              row.event_state!==claim.event_state))
+            throw Error('原观察与代表行不一致');
+        });
+      }
+      return valid(token);
+    }
     async function completeMembership(signal,token) {
       const staged=new Map(),seen=new Set(),aliases=new Map();
       const a=workspace.account, node=index.nodeById.get(a);
@@ -279,7 +331,7 @@
       }
       if (!valid(token)) return false;
       for (const [id,fields] of staged) {ids.add(id);terminals.set(id,fields);}
-      members=Object.freeze([...ids]);absent=null;
+      members=orderedMembers();absent=null;
       total=members.length;
       find('[data-kind=observations]').textContent='来源观察（'+total+' 条）';
       return true;
@@ -329,10 +381,9 @@
             ...jsonOpts({case_id:context.caseId,canvas_id:context.canvasId||0,flow_ids:members,page:next,size})});
           verify(value,false);
           if (!valid(token)) {stats.stale++;return false;}
-          commit=checkEvents(value,next);
-          // by-ids intentionally makes no canvas claim. Revalidate the
-          // membership and analysis snapshot on a canvas-bound read.
-          await observation([members[0]]);
+          const plan=checkEvents(value,next);
+          if (!await confirmSources(plan.claims,signal,token)) {stats.stale++;return false;}
+          commit=plan.commit;
           count=value.total;
           result=value.rows;
         }
@@ -433,6 +484,8 @@
         body.replaceChildren(...staged.children);
         page=next;kind=mode;total=count;rows=result;
         status.textContent=`第 ${page} / ${Math.ceil(total/size)} 页 · 共 ${total} ${linked?'个流向':kind==='events'?'笔':'条'} · 每页 50`;
+        if (!edge && kind!=='events')
+          status.textContent+=linked?' · 按最小来源编号升序':' · 按来源编号升序';
         for (const b of root.querySelectorAll('[data-kind]')) {
           b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
           b.classList.toggle('primary',b.dataset.kind===kind);

@@ -78,6 +78,8 @@ def pages(page, i, count, mode):
         assert ok, page.locator('#labLedger p').inner_text()
         rows = page.evaluate('ledgerLab.current.rows')
         assert len(rows) == min(50, count - (num - 1) * 50)
+        if i == 3 and mode == 'observations':
+            assert [str(r['id']) for r in rows] == sorted(expected, key=int)[50 * (num - 1) : 50 * num]
         selector = '#edgeTbody tr[data-flow-id]' if mode == 'events' and i != 3 else '#labLedger tbody tr'
         assert page.locator(selector).count() == len(rows)
         for row in rows:
@@ -115,6 +117,7 @@ def relations(page):
           });
         }""")
         assert len(result) == (50 if num <= 10 else 1)
+        assert [r[0] for r in result] == list(all_ids)[50 * (num - 1) : 50 * num]
         for key, ids, cells, label, active in result:
             assert key in all_ids and key not in seen and ids == [all_ids[key]], (key, ids)
             assert active and cells == ['查看流向', *key.split('=>'), label, '1'], (key, cells, label)

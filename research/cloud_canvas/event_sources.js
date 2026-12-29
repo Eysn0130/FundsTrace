@@ -57,5 +57,39 @@ window.checkEventSources=async fan=>{
   closeDrawer();
   if (fan) await showNodeDrawer(edge.source,state.graph.findById(edge.source));
   else await showEdgeDrawer(item.getModel(),item);
-  return {checked,issues};
+  // A page of 50 paired events has two batches of source observations.
+  // Deliver the second one after a newer observation view has already won.
+  const p=ledgerLab.current;
+  let hold=null;
+  if (!issues.length && p.members.length>50) {
+    const latch=Promise.withResolvers(), resume=Promise.withResolvers();
+    let signal,reads=0;
+    try {
+      window.fetch=async(url,init)=>{
+        const response=await real(url,init);
+        if (signal || !String(url).startsWith('/api/flows?') ||
+            !new URL(url,location.href).searchParams.has('ids') || ++reads!==2) return response;
+        const data=await response.json();
+        assert(data.rows.length>0,'empty second batch');
+        signal=init.signal;
+        latch.resolve();
+        await resume.promise;
+        return Response.json(data);
+      };
+      const pending=p.read(1,'events');
+      await Promise.race([latch.promise,pending.then(()=>{throw Error('no second proof');})]);
+      assert(!p.rows.length && !p.root.querySelector('tbody tr') &&
+        (fan || !document.querySelector('#edgeTbody tr[data-flow-id]')),'exposed partial proof');
+      assert(await p.read(2,'observations') && signal.aborted,'new page failed');
+      const visible=p.root.innerText,rows=p.rows,t=performance.now();
+      resume.resolve();
+      assert(!await pending,'accepted a late batch');
+      await new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)));
+      assert(ledgerLab.current===p && p.page===2 && rows===p.rows &&
+        visible===p.root.innerText && rows.length>0,'late proof replaced page');
+      hold={reads,settleMs:performance.now()-t};
+    } finally {resume.resolve();window.fetch=real;}
+    assert(await p.read(1,'events'),'fresh proof failed');
+  }
+  return {checked,issues,hold};
 };
