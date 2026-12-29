@@ -47,14 +47,30 @@ _OTHER_HOLDER = re.compile(
 # What is left of a heading that names no more than a number of some kind.
 _NOTHING_SAID = re.compile(
     r"(?:字段|列|栏目?|项目?|数据|信息|内容|备用|预留|扩展|其他|其它|未命名|unnamed|column|field|col|ext|reserved?|data|value)"
-    r"|银行|交易|业务|客户|资金|储蓄|存款|流水|明细|记录|bank|trade|txn|trans(?:action)?|customer|fund"
+    r"|银行|交易(?!对象)|业务|客户|资金|储蓄|存款|流水|明细|记录|bank|trade|txn|trans(?:action)?|customer|fund"
     r"|[账帐][号户]|卡号|户号|号码|编号|编码|代码|代号|标识|序号|号|码|account|acct|acc|card|number|num|no|id|code", re.I)
+# Somebody or something, without saying who: 对应方, 相关人, 涉及单位, 目标对象, 操作员.
+_NOBODY = re.compile(r"(?<!交易)对象|主体|单位|个人|企业|公司|机构|人员|[人方者员户的所卡次]|[一二三四五六七八九十甲乙丙丁]|[\W\d_]+|person|entity|object|user", re.I)
 # Words that tie the account to the payment without saying on which side it stands. A heading with nothing else is no
-# reading of the column (对应账号); beside any other word (对应收款账号) they take nothing away.
+# reading of the column (对应账号, 对应方账号); beside any other word (对应往来账号) they take nothing away.
 _VAGUE = re.compile(
-    r"相关|有关|涉及|所涉|涉案|另一(?!方)|对应|关系|参考|目标|指定|附加|该笔|本笔|匹配|映射|外部|内部|第二|补充|辅助|联动|挂接|归属"
-    r"|使用|操作|处理|相应|有效|实际|真实|最终|related|linked|associated|ref(?:erence)?|external|target|mapped|involved|second"
-    r"|other(?!party|side)", re.I)
+    r"相关|有关|涉及|所涉|涉案|另一(?!方)|对应|关系|参考|目标|指定|附加|该笔|本笔|本次|当前|匹配|映射|外部|内部|第二|补充|辅助|联动|挂接|归属|所属"
+    r"|使用|操作|处理|相应|有效|实际|真实|最终|related|linked|associated|corresponding|ref(?:erence)?|external|target|mapped|involved|second(?:ary)?"
+    r"|other(?![\W_]*(?:party|side))", re.I)
+# What happens to the money or what an account is for (划转, 周转, 货款, 专用), and the bookkeeping entry against it
+# (contra, 对方科目): no person, so nobody can say whose account it is.
+_PURPOSE = re.compile(
+    r"交割|划转|划拨|周转|清分|调拨|流转|挂账|转存|转账|落地|承接|扣账|扣款|出账|入账|记账|进账|到账|汇划|存放|核对|对账|回单|拆借|统筹|工程|项目|货款|贸易|专用|专户|一般|基本"
+    r"|渠道|交互|合作|集团|总行|分行|支行|联行|对公|对私|往账|来账|科目|结转|轧差|对冲|冲抵|缴费|充值|提现|消费|投资|理财|贷款|借款|融资"
+    r"|contra(?![\W_]*party)|offset|transfer(?!or|ee)|cash|payment|deposit|withdraw|channel|project|group|ledger|book|entry|special|general|loan|invest", re.I)
+# The side the money goes to, the side it comes from, and words that name both sides or the other one. A heading of one
+# side alone is the holder's own account on every second row.
+_TO = re.compile(r"收款|收方|收钱|转入|汇入|存入|付给|付往|付至|汇往|汇给|汇至|转给|转往|转至|转到|打给|打到|去向|去处|去路|流向|payee|benefi|recei|transferee|recipient|dest|credit|(?<![a-z])to(?![a-z])", re.I)
+_FROM = re.compile(r"付款|付方|转出|汇出|支出|打款|出款|来源|来自|来处|来路|汇自|转自|收自|payer|remit|sender|transferor|origin|source|debit|(?<![a-z])from(?![a-z])", re.I)
+_OTHER_SIDE = re.compile(r"对[方手端家面向]|相对|交易(?:另一)?方|往来|来往|彼|他方|另一方|收付|counter|oppo?s?|other[\W_]*(?:party|side)", re.I)
+# The characters of the lists above in traditional writing.
+_SIMPLER = str.maketrans("擔證質經辦機構介間過賬帳號戶碼編數據項標識欄內備預擴銀業務資儲記錄繫關係應參該筆實際處終補輔聯動掛歸屬單個員對與舊換變註銷",
+                         "担证质经办机构介间过账帐号户码编数据项标识栏内备预扩银业务资储记录系关系应参该笔实际处终补辅联动挂归属单个员对与旧换变注销")
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
@@ -140,12 +156,19 @@ def rivals(region, column):
 
 def heading_speaks(heading):
     """Whether a heading says anything a reader could tell the other party by, and names no other holder.
-    What it means is for the models: 字段7, a letter, 账号二 or 相关账号 tells nobody anything."""
-    plain = unicodedata.normalize("NFKC", str(heading or ""))
+    What it means is for the models: 字段7, a letter, 账号二 or 相关账号 tells nobody anything, 划转账号 or 货款账号 says
+    what the money does, and 付给谁的账号 names one side, which is the holder's own on the other rows."""
+    plain = unicodedata.normalize("NFKC", str(heading or "")).translate(_SIMPLER)
     if _OTHER_HOLDER.search(plain) or table_import._NO_PARTY_ACCOUNT.search(plain):
         return False
-    left = re.sub(r"[\W\d_]+|[一二三四五六七八九十甲乙丙丁]", "", _NOTHING_SAID.sub("", _VAGUE.sub(" ", plain)))
-    return len(re.findall(r"[\u3400-\u9fff]", left)) >= 1 or len(left) >= 3
+
+    def left(text):
+        rest = _NOBODY.sub("", _NOTHING_SAID.sub("", text))
+        return len(re.findall(r"[\u3400-\u9fff]", rest)) >= 1 or len(rest) >= 3
+    if not _OTHER_SIDE.search(plain) and bool(_TO.search(plain)) != bool(_FROM.search(plain)):
+        return False
+    # Each way, so that a vague word cut out of another one (项目标识) can only refuse a heading.
+    return left(plain) and left(_VAGUE.sub(" ", plain)) and left(_PURPOSE.sub(" ", _VAGUE.sub(" ", plain)))
 
 
 def _full(text):
@@ -276,16 +299,38 @@ def names_against(region, column, holders, proved=()):
 
 
 def another_each_time(region, column, proved=()):
-    """Whether, on the rows no second book proves, the column writes another number each time it names somebody again, on
-    `LEAST_ROWS` such rows or more: a number of the payment, not of the people. An account comes back with its holder."""
-    seen, again, proved = defaultdict(set), 0, set(proved)
-    for row, number, name in zip(region.rows, map(_full, region.cells[column]), _texts(region, "counter_name") or ()):
-        if number and row not in proved and _somebody(name) and "*" not in (plain := _name(name)):
-            again += bool(seen[plain])
-            if number in seen[plain]:
-                return False
-            seen[plain].add(number)
-    return again >= LEAST_ROWS
+    """Whether, on the rows no second book proves, the column writes another number nearly each time it names somebody
+    again, on `LEAST_ROWS` such payments or more: a number of the payment, not of the people. An account comes back with
+    its holder. A payment that the table prints twice is one."""
+    seen, payments, again, known, proved = defaultdict(set), set(), 0, 0, set(proved)
+    told = [texts for use in ("trade_no", "trade_time", "time_part", "direction", "amount", "income_amt", "expense_amt")
+            if (texts := _texts(region, use))]
+    for index, (row, number, name) in enumerate(zip(region.rows, map(_full, region.cells[column]), _texts(region, "counter_name") or ())):
+        if not number or row in proved or not _somebody(name) or "*" in (plain := _name(name)):
+            continue
+        payment = (plain, number, *(str(texts[index] or "").strip() for texts in told))
+        if told and payment in payments:
+            continue
+        payments.add(payment)
+        again += bool(seen[plain])
+        known += number in seen[plain]
+        seen[plain].add(number)
+    # One known number in ten, of a payment sent back or of a counter that starts anew, says nothing of an account:
+    # in the books counted on real tables it was never less than seven in ten.
+    return again - known >= LEAST_ROWS and known * TWO_NAMES < again
+
+
+def writes_own(case_id, region, column):
+    """Whether the column writes on some row an account that the case's register joins with the row's own: the holder's
+    card beside the holder's account. `possible` compares only how the two are written."""
+    own = [region.cells[n] for n, role in region.decided.items() if role in ("self_account", "self_card")]
+    written = [(index, str(text).strip()) for index, text in enumerate(region.cells[column]) if _full(text)]
+    register = second_book._register(case_id, {str(text).strip() for texts in (region.cells[column], *own) for text in texts if text})
+
+    def subject(text):
+        text = str(text).strip()
+        return register.get(text) or table_import._party_key(text)
+    return any(subject(text) == subject(cells[index]) for index, text in written for cells in own if str(cells[index] or "").strip())
 
 
 def verify(case_id, region, column, *, partners=None, holders=None):
@@ -303,7 +348,7 @@ def verify(case_id, region, column, *, partners=None, holders=None):
         return refused("insufficient", UNREADABLE)
     if not heading_speaks(region.headings.get(column, "")):
         return refused("insufficient", HEADING)
-    if not possible(region, column):
+    if not possible(region, column) or writes_own(case_id, region, column):
         return refused("refuted", SHAPE)
     if rivals(region, column):
         return refused("insufficient", BESIDE)

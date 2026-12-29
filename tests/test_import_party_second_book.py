@@ -168,6 +168,41 @@ def test_another_account_column_that_is_not_settled_leaves_the_question_to_the_u
     assert (list(questions) == ["C4"]) is asks and (asks or questions == {})
 
 
+@pytest.mark.parametrize("numbers,names,proved,refused", [
+    # (numbers written, whom the rows name): four new numbers beside a returning name, three only.
+    ("abcde", "11111", "", True), ("abcd", "1111", "", False),
+    # One number that comes back among ten says nothing of an account; one among nine may be a second account.
+    ("abcdefghijka", "111111111111", "", True), ("abcdefghija", "11111111111", "", False), ("abcdea", "111111", "", False),
+    # Rows a second book proves, and names under a mask or not written, are left out.
+    ("abcde", "11111", "12", False), ("abcde", "*****", "", False), ("abcde", "     ", "", False)])
+def test_a_number_that_changes_with_each_payment_is_told_from_an_account(numbers, names, proved, refused):
+    region = evidence_import.region("t", 1, {1: "本方账号", 2: "收货人账户", 3: "对方户名"},
+                                    [(at, {1: OWN, 2: account(ord(one) - 90), 3: {"1": "合成甲", "*": "合*甲", " ": ""}[name]})
+                                     for at, (one, name) in enumerate(zip(numbers, names), 1)], decided={1: "self_account", 3: "counter_name"})
+    assert import_party_proof.another_each_time(region, 2, {int(row) for row in proved}) is refused
+
+
+def test_a_payment_printed_twice_is_one_and_brings_no_number_back():
+    """Five payments to one person, each under a new number, the whole list printed twice: still another number each time."""
+    made = [(at, account(at), f"SYNB{at}") for at in range(5)] * 2
+    region = evidence_import.region("t", 1, {1: "本方账号", 2: "收货人账户", 3: "对方户名", 4: "交易流水号"},
+                                    [(at, {1: OWN, 2: number, 3: "合成甲", 4: serial}) for at, (_, number, serial) in enumerate(made, 1)],
+                                    decided={1: "self_account", 3: "counter_name", 4: "trade_no"})
+    assert import_party_proof.another_each_time(region, 2)
+    # Another payment under each number is a return of it.
+    apart = region._replace(cells={**region.cells, 4: tuple(f"SYNC{at}" for at in range(10))})
+    assert not import_party_proof.another_each_time(apart, 2)
+
+
+def test_a_card_the_case_joins_with_the_rows_own_account_is_the_rows_own(client, make_case):
+    """The holder's own card on the rows no book proves. Unless the case knows whose it is, nothing tells it from an account."""
+    card, own = "6217000020000009", lambda at, party: account(party) if party < 3 else "6217000020000009"
+    case = make_case()
+    assert asked(client, case, MADE, (0, 1, 2), cell=own, named=lambda at, party: f"合成{min(party, 3)}")[1]
+    db.q("insert into resolution_subject_aliases(case_id,raw_account,account) values (?,?,?)", [int(case), card, OWN])
+    assert not asked(client, case, MADE, (), cell=own, named=lambda at, party: f"合成{min(party, 3)}")[1]
+
+
 def test_the_rival_is_looked_for_again_before_an_answer_is_used():
     """An answer given before the rule existed, or before a neighbouring column lost its meaning, is refused by the proof."""
     def region(**decided):
@@ -187,14 +222,27 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
                                 "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号", "对应账号", "相关账号", "参考账号", "目标账号",
                                 "对应客户账号", "实际使用账号", "linked_account", "target_acct")),
-    *((word, True) for word in ("对应收款账号", "对应账户方账号", "另一方账号", "对应付款卡号", "other_party_acct"))])
+    *((word, True) for word in ("对应往来账号", "交易对象账号", "另一方账号", "other_party_acct", "other_side_acct", "OTHER SIDE ACCOUNT NO")),
+    # One side of the payment alone: the holder's own account on every second row.
+    *((word, False) for word in ("对应收款账号", "对应付款卡号", "钱款去处账号", "付给谁的账号", "转入账号", "转出卡号", "汇往账号", "来源账号", "beneficiary_acct", "payer_account", "to_account")),
+    *((word, True) for word in ("收付对象账号", "收付款对象卡号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct", "对方收款账号")),
+    # What the money does or an account is for, and the bookkeeping entry against it.
+    *((word, False) for word in ("划转账号", "周转账号", "货款账号", "专用账号", "交割账号", "渠道账号", "集团账号", "拆借賬號", "contra_account", "transfer_account", "cash_account", "offset account")),
+    *((word, True) for word in ("货款往来对象账号", "contra_party_account", "transfer_counterparty_account", "彼端卡号", "far_end_account", "remote_acct_no", "交易相对人账号")),
+    *((word, False) for word in ("相关人账号", "涉案人账号", "对应方账号", "目标对象账号", "涉及单位账号", "操作员账号", "本次账号", "对应账户方账号", "銀行賬號", "交易賬號",
+                                "單位賬號", "经办人账号", "項目標識", "项目标识", "栏目标识", "对应的账号", "所对应账号", "目标卡", "對應賬號", "相關帳號", "secondary_acct", "corresponding_acct", "擔保人賬號"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
     assert import_party_proof.heading_speaks(heading) is speaks
+
+
+@pytest.mark.parametrize("heading", ["对应往来账号", "另一方账号", "other_side_acct"])
+def test_a_vague_word_beside_another_leaves_a_heading_that_may_be_asked(heading):
+    assert import_party_proof.heading_speaks(heading) and heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several")
 
 
 @pytest.mark.parametrize("heading", ["资金去向号码", "收款人账号"])
