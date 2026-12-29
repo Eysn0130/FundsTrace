@@ -15,24 +15,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M27 Add scoped Rust control for registered reviews and exact embedding reuse
-Parent 9e654f75a18b265c6dcdea3eb208ca6a8081d1bf. Verify this candidate with git rev-parse HEAD and remote.
-Current control uses M26 verified Skill and original registered gateway.
-Serial session 84677 registered_ab started 15:49 UTC then registered_ba
-in /workspace/ft5/ft25. Read back both with ft25/summary.py. Preserve
-each native-*.json in private scratch. Only public safe summaries to Git.
-Legacy v1 BA 607.26 s window terminal, issuer blind only. Cloud 2
-6b38d2f2f7802d07f70e3afe10da746139240a47 confirms AB classification.
-V2 Rust SHA 2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81
-built separately with old lock pins, 15 Rust and 16 Python tests, CLI
-smoke both modes. First Clippy owned comparison corrected. No candidate
-model outcome yet. Keep M22, M24, M26 and v2 code pinned. See ft25/PLAN.md.
-After registered controls run reference BA then AB, pinned AB then BA,
-same executable, only new Qwen process inherits first four cores when
-pinned. Verify adapter via proof_v2. Embedding control/cache/cache/control
-and independent mixed case scheduling next. Keep kb_stage.py. Resume
-mixed reverse, profiles, final faults, pilot then fresh panel and other
-M22 commitments. No adoption. CPU only.
+### M28 Seal the mixed foreground lease protocol and verify release boundaries
+Parent 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Verify this candidate with git rev-parse HEAD and remote.
+M27 Rust executable and M26 registered drivers unchanged. Verified
+M22 foreground byte identity. 22 Python tests including six protocol
+checks, no live v3 credit. See ft25/MIXED.md after ft25/PLAN.md.
+Active 84677 registered_ab window complete 645.50 s, 8 tool results,
+4,829 final prompt tokens, 236.61 s prefill and 3.65 s decode.
+Unmatched later deliveries. Issuer entered investigation. Next verify
+registered_ab and registered_ba in /workspace/ft5/ft25, summarize
+with ft25/summary.py. Preserve v1 Skill failures. Last counterpart
+a6e3b7a9bc6f87d03870bf378046a9b2355a6fb1. Run reference BA then AB,
+pinned AB then BA, vectors then mixed foreground in fixed order. Keep
+kb_stage.py. Continue M22 reverse mixed and profiles, recovery, pilot,
+fresh commitment and paired runs. No business credit. CPU only.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -552,3 +548,22 @@ CARGO_TARGET_DIR=/workspace/ft5/ft25/target and locked offline Cargo after
 current trial. No other target changes. Implement bridge_v2 and proof_v2.
 Preserve prior kb_stage.py. Resume M22 mixed reverse, profiles, faults,
 public panel then fresh commitment. No adoption or hardware claims.
+
+### M27 Add scoped Rust control for registered reviews and exact embedding reuse
+Parent 9e654f75a18b265c6dcdea3eb208ca6a8081d1bf. Verify this candidate with git rev-parse HEAD and remote.
+Current control uses M26 verified Skill and original registered gateway.
+Serial session 84677 registered_ab started 15:49 UTC then registered_ba
+in /workspace/ft5/ft25. Read back both with ft25/summary.py. Preserve
+each native-*.json in private scratch. Only public safe summaries to Git.
+Legacy v1 BA 607.26 s window terminal, issuer blind only. Cloud 2
+6b38d2f2f7802d07f70e3afe10da746139240a47 confirms AB classification.
+V2 Rust SHA 2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81
+built separately with old lock pins, 15 Rust and 16 Python tests, CLI
+smoke both modes. First Clippy owned comparison corrected. No candidate
+model outcome yet. Keep M22, M24, M26 and v2 code pinned. See ft25/PLAN.md.
+After registered controls run reference BA then AB, pinned AB then BA,
+same executable, only new Qwen process inherits first four cores when
+pinned. Verify adapter via proof_v2. Embedding control/cache/cache/control
+and independent mixed case scheduling next. Keep kb_stage.py. Resume
+mixed reverse, profiles, final faults, pilot then fresh panel and other
+M22 commitments. No adoption. CPU only.
