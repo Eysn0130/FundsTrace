@@ -25,21 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M59 Separate public build receipts from local artifact comparison
-Verified parent d55c094d366ae1d8604166a093ab1c84e5352e47.
-M58 verified. See DSH_RUNTIME.md and ft25/release_readback.py.
-All 162 FT25 Python controls passed. Test suite wall 7.098 s during
-spread BA, retain this possible interference. No build or trial edit.
-Peer 9988890fdc3bd612dc63c6f6e5ff4148c1783bef has unchanged handoff.
-M43 spread BA active. Next verify it, then packed BA. Keep both
-1800 s failures, bounded prefixes, observer errors and measured 721
-denials distinct. Preserve launcher, original targets and chronology.
-After V4 closes use V5, then M57 batch and device offline builds.
-Require a new private label for any follow-up and preserve first
-failures. Verify each clean pair locally and bind its public digest
-before use. No inference or hardware credit from a build. Linux Lite,
-M22 reverse mixed, profiles, faults, pilot, public commitment before
-fresh scoring and V6 remain.
+### M60 Lock independent offline placement and recovery expectations
+Verified parent 515432fdd8434d9394823714326ce5e7536c263f.
+Five reader tests pass. See WINDOWS.md for two separate schedules
+of 62 and 8 traces, distinct from the M56 internal 624-profile
+matrix. No compilation, hardware observation or inference claim yet.
+M43 spread BA window live after an observed issuer 721 event. Verify
+only after seal. Packed BA next, preserve original controls, all
+failures, cutoffs and timeouts. No competing build, probe or job.
+Peer 641f12c591f56315b5404f1fe36a01b84dc386a2 records separate
+currency work, no change of runtime scope. After V4 exit use V5,
+M57 clean pairs and M59 comparison before simulated replay or V6.
+Then Linux Lite, M22 mixed reverse, profiles, fault checks, public
+pilot and published fresh commitment before scoring. Preserve all
+prior binaries. Hardware and business verification remain separate.
 
 ## Permanent priority · ordinary Windows laptops
 

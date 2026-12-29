@@ -205,3 +205,45 @@ grants, deadline exhaustion and cancellation after reply have separate
 [tests](ft25/device/src/tests.rs). Keep the advertised laptop capacities,
 compatibility references and hardware validation limits above. No
 offload choice from these examples is a deployment recommendation.
+
+### Independent input and recovery checks
+
+The [external reader](ft25/device_replay.py) is limited to a locally
+rechecked, normalized build of the offline simulator. It does not query
+hardware. The numbers in this section are **predeclared expectations**.
+The Rust matrix has 624 offers. Each inventory row should allow ten CPU
+examples, since two 16 GiB dual-slot scenarios per row lack host headroom.
+Four GiB cards have six assumed fits per applicable accelerator family
+and larger cards ten. The simulated GTX 10 row excludes CUDA 13.5.
+That gives 436 fits and 188 denials, 5,324 negative transitions and 306
+pre-input retries. This arithmetic concerns illustrative envelopes.
+
+The reader independently supplies two sets of ordered JSON traces through
+stdin. It fixes budgets before the first input. It neither reads the Rust
+generator nor derives its expectations from the simulator's replies.
+
+* 62 admission and allocation traces, ten expected to complete. Check
+  every layer split represented in the simulator, both physical slot
+  counts, context, exact byte ceilings and one-byte overruns. Vary live
+  headroom by one MiB at fixed reservations. Challenge identity, AC,
+  driver and image support, scope, cancellation, retuning and cleanup.
+  Schedule with expectations SHA-256
+  `49d597413a9ea682606532855de7811305f46e96602988ef86af1bddf3487f61`.
+* Eight recovery traces, one expected completion. Reap before fresh
+  CPU admission after a simulated health failure. Ignore a stale
+  callback. Compare every receipt field, including the retained first
+  error and remaining time. The variants cover a late reply, withdrawn
+  owner, changed grant, exhausted commit, OOM, cancellation and failure
+  after dispatch. Schedule SHA-256
+  `6cd7bea39f73009cea3e09cb6fe4a882e936b94f7f1f205c3f55a4b29d4f8d63`.
+
+Five Python checks passed on the schedules and reader alone. Real
+hardware remains deferred. For offline replay use the corresponding
+[build record](DSH_RUNTIME.md#how-to-read-a-published-clean-pair),
+its digest from the verified branch and both retained local roots.
+Do not rebuild into an existing target.
+
+```sh
+python3 -B "$P/ft25/test_device_replay.py"
+python3 -B "$P/ft25/device_replay.py" "$R" "$label" "$candidate" "$receipt" "$expected"
+```

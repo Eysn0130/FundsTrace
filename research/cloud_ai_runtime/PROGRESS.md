@@ -25,6 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M60 Lock independent offline placement and recovery expectations
+Verified parent 515432fdd8434d9394823714326ce5e7536c263f.
+Five reader tests pass. See WINDOWS.md for two separate schedules
+of 62 and 8 traces, distinct from the M56 internal 624-profile
+matrix. No compilation, hardware observation or inference claim yet.
+M43 spread BA window live after an observed issuer 721 event. Verify
+only after seal. Packed BA next, preserve original controls, all
+failures, cutoffs and timeouts. No competing build, probe or job.
+Peer 641f12c591f56315b5404f1fe36a01b84dc386a2 records separate
+currency work, no change of runtime scope. After V4 exit use V5,
+M57 clean pairs and M59 comparison before simulated replay or V6.
+Then Linux Lite, M22 mixed reverse, profiles, fault checks, public
+pilot and published fresh commitment before scoring. Preserve all
+prior binaries. Hardware and business verification remain separate.
+
 ### M59 Separate public build receipts from local artifact comparison
 Verified parent d55c094d366ae1d8604166a093ab1c84e5352e47.
 M58 verified. See DSH_RUNTIME.md and ft25/release_readback.py.
