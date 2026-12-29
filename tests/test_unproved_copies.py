@@ -402,17 +402,18 @@ def test_a_payroll_split_in_halves_over_two_accounts_is_asked(client, make_case,
 PAYROLLS = [(pace, 15, 1, number, True) for pace in ("one second", "seconds", "minutes", "days alone") for number in (True, False)]
 PAYROLLS += [("all day", 40, 4, False, True), ("seconds", 15, 4, False, True), ("seconds", 20, 6, True, True), ("days alone", 20, 6, False, True), ("minutes", 20, 6, True, False)]
 # Three paydays at three hours, and six at six: the run takes its hour with it.
-PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True)]
+PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True), ("another hour, to the minute", 15, 6, False, True)]
 # A firm of two or three people: no run (review of 2026-12-29).
 PAYROLLS += [("another hour", 2, 6, False, True), ("another hour", 2, 12, True, True), ("another hour", 3, 12, False, True)]
-PACE = {"another hour": timedelta(seconds=1), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
+PACE = {"another hour": timedelta(seconds=1), "another hour, to the minute": timedelta(), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
 
 
 def payroll(index, pace, people, months, number, named):
     """One of two accounts a company funds alike and pays its people half from: the other is the same in every cell."""
     rows, held = [], 70_123 + index
     for month in range(months):
-        start = DAY + timedelta(days=30 * month, hours=2 + (month if pace == "another hour" else 0))
+        start = DAY + timedelta(days=30 * month, hours=2 + (month if pace.startswith("another hour") else 0))
+        start = start.replace(second=0) if pace.endswith("minute") else start
         paid = [3000 + 317 * person + 53 * month + index for person in range(people)]
         for amount, peer, way in [(sum(paid) + 211 * month, f"6000990000000{970 + month % 2}", "贷"), *(
                 (amount, f"6000990000000{400 + person}" if named else "", "借") for person, amount in enumerate(paid))]:
