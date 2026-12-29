@@ -3831,10 +3831,13 @@ def _own_prints(case_id, folds, rows):
 
 
 def rebuild(case_id):
-    """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
+    """Recompute groups, pair states and folds from the active rows; True when counts or groups changed, or the pairs of
+    two books are to be read again."""
     from . import case_derivation
     case_derivation.require(case_id)
     from . import assumed_currency
+    # What the two-book rules read of rows without a currency goes with this and has to be read again.
+    lent = any(row["lent"] or row["file"] for row in assumed_currency.state(case_id))
     assumed_currency.take_back(case_id)
     unstated, _ = _in_assumed_currency(case_id)
     assumed_currency.store(case_id, unstated.compared)
@@ -3919,7 +3922,7 @@ def rebuild(case_id):
         # Records judged one payment inside an account share the way one of them states.
         from . import own_transfers
         own_transfers.refresh(db.con(), case_id)
-    return before != after
+    return lent or before != after
 
 
 def backfill(case_id):
