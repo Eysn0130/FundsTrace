@@ -61,8 +61,10 @@ def test_the_answer_turns_the_whole_table_and_can_be_taken_back(client, make_cas
 
 @pytest.mark.parametrize("title", ["", "其他应付款明细账", "信用卡交易明细", "虚构甲公司与虚构乙公司往来明细账"])
 def test_a_ledger_that_may_be_a_debt_and_writes_no_direction_asks_once(title):
+    """The row no balance reaches waits for its own direction; the rows that count put one question between them."""
     raw = (title and title + "\n").encode() + table(ONE_DAY)
     plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
-    asked = [record for record in plan["records"] if record["details"].get("amount_sign_question")]
-    hangs_on = [record["details"].get("direction_asked_by") for record in plan["records"] if record["disposition"] == "accepted"]
+    counted = [record["details"] for record in plan["records"] if record["disposition"] == "accepted"]
+    asked = [details for details in counted if details.get("amount_sign_question")]
+    hangs_on = [details.get("direction_asked_by") for details in counted]
     assert len(asked) == 1 and hangs_on == [None, "3" if title else "2"]
