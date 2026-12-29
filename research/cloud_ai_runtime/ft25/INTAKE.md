@@ -94,3 +94,33 @@ general load distribution from a deliberately saturated queue.
 Any new loss, displacement, contamination or changed vector precludes
 a recommendation. Rollback uses the original M22 producer and unchanged
 scheduler.
+
+## Producer implementation
+
+The separate [Rust crate](intake/src/lib.rs) retains offer metadata
+and no model output. Its [host pipe](intake/src/main.rs) shares
+the existing M53 process verifier. It checks the live M22 supervisor,
+adapter and embedding worker before admitting a burst and at every
+result. A fresh binding covers purpose, complete original scope,
+source, ordered request digest, role, arrival, serving contract,
+worker, weights, supervisor, controller and boot. The host remains
+responsible for original authorization, literal input bytes, checking
+native vectors and applying withdrawal to any in-flight worker.
+
+The first dispatch list differs between modes. Deferred work can
+move only from its owner's FIFO when the matching physical and
+logical job returns. A reply from a withdrawn generation, a replayed
+challenge, a busy refusal with waiting siblings or a late callback
+cannot release that capacity. Withdrawal returns both submitted
+physical IDs and deferred tickets to the host. The same monotonic
+origin applies to all burst deadlines. Reject an incomplete account
+on close. A returned response digest indicates transport only.
+
+The [lockfile](intake/Cargo.lock) differs from the M53 lock only by
+one local package. SHA-256
+`ea84ca4368713806cc86c598608dd4e249465e2bc86dbca52e9ef70a606e2a01`.
+Offline dependency resolution and formatting passed. Seven
+[synthetic Rust controls](intake/src/tests.rs) are part of this
+source checkpoint. Compilation, validation against a real supervisor
+and the outcomes of the four positions are pending. Keep both
+existing dependency crates and their measured targets unchanged.

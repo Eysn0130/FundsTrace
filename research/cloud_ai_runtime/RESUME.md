@@ -25,22 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M63 Bind the third measured prefix to its own exchange
-Verified parent 22840285be1abfecc1978475a6a99b7f809a5b2d.
-M43 spread BA sealed. M46 projection independently reproduced, 24
-checks pass. Initial mutation selected a different case, corrected
-by case and sequence in the new test. Window ninth response stopped
-at 131073 bytes, no ninth parser, original observer refused. Issuer
-721 at 758570 ns belongs to this attempt only. Preserve every prior
-timeout and cut. See ft25/TOPOLOGY.md for exact observations.
-Peer 0970199c726cd28ba527dc213ff29277414fbf4c unchanged.
-Packed BA active, only remaining V4 position. Next verify closing
-stamp, observer, worker births, costs and both directions in
-ft25/paired_trials.py. Do not re-run or rebuild earlier trials.
-After V4 exit, V5, M57 clean pairs, M59 checks, M60 offline replay,
-Linux Lite, M22 mixed reverse, profiles, faults, development pilot
-and published commitment before fresh scoring. V6 then M62 V7.
-No hardware approval or business verification.
+### M64 Bound outstanding index submissions per synthetic owner
+Verified parent dc2ec1bf6f669718e465ff3590878b150c796e4c.
+M62 schedule unchanged. See ft25/INTAKE.md for the new isolated
+Rust admission crate. Lock and formatting passed. The three Python
+schedule checks passed again. Seven Rust tests not yet compiled.
+Still needs real host, isolated build identity and V7 trials after V6.
+M43 packed BA active, issuer at chat seven. Verify stamp and original
+observer after exit, use M46 only for an observed bounded prefix.
+Keep all earlier timeouts, bounded streams, test and observer errors.
+Peer 6bfadfde3c13913a4bd0f9088b101a9b49334c3b independently checked
+the M63 handoff. Matching Git blob and SHA256, report-level only.
+Next close both placement orders and run V5 relay after cleanup.
+Then M57 paired offline builds, M59 verification, M60 simulation,
+Linux Lite, M22 mixed reverse, profiles, faults, public pilot and
+published fresh commitment before scoring. No competing probes,
+builds or inference. Keep measured targets immutable.
 
 ## Permanent priority · ordinary Windows laptops
 
