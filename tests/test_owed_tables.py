@@ -706,3 +706,13 @@ def test_a_banks_export_with_voucher_numbers_does_not_ask_whose_account_it_is(cl
             for number, row in enumerate(rows, 1)]
     _, waits, _, records, _ = _read(client, make_case, [["户名：合成贸易有限公司"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
     assert waits == [] and _fields(records) == {}
+
+
+@pytest.mark.parametrize("title,head,signed", [("", "交易类型", True), ("供应商对账单", "交易类型", True), ("月结单", "业务类型", True), ("", "交易类型", False)])
+def test_a_payment_class_does_not_tell_money_held_from_a_debt_to_a_supplier(client, make_case, title, head, signed):
+    """付款 lowers what is owed to a supplier and what stands on an account alike."""
+    moves = [("进货" if money[0] == "-" else "付款", money) for _, money in PLAIN]
+    headers, rows = _each_row(_rows(moves, DEBT, signed=signed), BANK, ["日期", head, "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [[title]] if title else [], headers, rows)
+    # The first row of an unsigned table waits by an older rule; the rows that count ask as well.
+    assert set(_fields(records)) - set(waits)
