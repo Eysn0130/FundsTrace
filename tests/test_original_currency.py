@@ -461,7 +461,7 @@ def test_an_undated_total_only_hands_its_balance_on(word, at):
     assert flows(plan) == [(value, "CNY") for value in column(rows, "变动金额")] and not questions(plan)
 
 
-@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账户编号：{}", "账户编号：{}|9000.00"))
+@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号：NRA{}", "账户编号：{}", "账户编号：{}|9000.00"))
 def test_every_way_to_state_the_next_account_parts_the_book(title):
     first, second = ledger(), ledger(rows=6, equal=False)
     for row in second[1:]:
@@ -472,6 +472,19 @@ def test_every_way_to_state_the_next_account_parts_the_book(title):
             *([row[0], *row[2:]] for row in second[1:])]
     plan = read(rows)
     assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+
+
+@pytest.mark.parametrize("title", ("账号为{}", "账号【{}】"))
+def test_the_next_account_in_other_words_makes_the_rows_below_wait(title):
+    """Which account they belong to is asked (PR 920); before, they counted under the account above."""
+    first, second = ledger(), ledger(rows=6, equal=False)
+    for row in second[1:]:
+        row[-1] = ""
+    plan = read([[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in first), [title.format(OTHER), *[""] * 6],
+                 *([row[0], *row[2:]] for row in second[1:])])
+    assert flows(plan) == [(value, "CNY") for value in column(first, "变动金额")]
+    assert Counter(record["reason_code"] for record in plan["records"])["missing_identity"] == 6
+    assert [item["field"] for item in questions(plan)] == ["account"]
 
 
 def test_an_amount_beside_the_next_account_leaves_both_its_sides_to_nobody():

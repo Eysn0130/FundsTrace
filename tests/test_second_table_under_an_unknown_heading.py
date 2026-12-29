@@ -518,6 +518,10 @@ def test_accounts_that_change_on_the_way_are_no_sign_of_another_table(payers, ta
         lines.append([own, f"2024-03-{n + 5:02d} 09:30:0{n}", amount, way, other, f"虚构{n}公司", "" if balance == "none" else f"{left:.2f}"])
     if balance == "own" and (payers, takers) == ("many", "one"):
         return  # Written just like the other party's own book below this one: it waits (none-accounts above).
+    if balance == "breaks" and payers == "many" and after == 5:
+        # One balance runs on across four numbers and not under the one that comes again: it is asked whose they are (PR 920).
+        assert read(HEAD, *lines)[0] == []
+        return
     assert read(HEAD, *lines)[0] == [(line[0], line[2]) for line in lines]
 
 
@@ -550,6 +554,41 @@ def test_a_signature_line_with_the_name_of_a_branch_is_a_page_foot(line, foot):
     ("作废,虚构甲,虚构乙,虚构丙,虚构丁", 8), ("冲正标志,作废标志,虚构甲,虚构乙", 8), ("作废,作废,作废,数额(美元)", 8)])
 def test_a_row_struck_out_over_its_columns_is_no_heading(line, counted):
     assert len(read(HEAD, *ledger(OWN), line.split(","), *ledger(OWN, year=2025))[0]) == counted
+
+
+def questions(plan):
+    return {int(record["source_row"]): json.loads(asked) for record in plan["records"] if (asked := record["details"].get("amount_sign_question"))}
+
+
+@pytest.mark.parametrize("form", ["words", "none"])
+def test_rows_that_wait_as_another_table_ask_once(form):
+    head = [UNKNOWN[form]] if UNKNOWN[form] else []
+    lines = [HEAD, *ledger(OWN), *head, *ledger(LATER, 7000, swap="money")]
+    plan = table_import.parse(io.BytesIO("\n".join(map(",".join, lines)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    waits = [record["source_row"] for record in plan["records"] if record["disposition"] == "unresolved"]
+    asked = questions(plan)
+    assert len(waits) >= len(MOVES) - 1 and len(asked) == 1 and asked.keys() <= set(waits)
+    [question] = asked.values()
+    assert question["field"] == "status" and "另一张表" in question["reason"]
+
+
+def test_a_table_that_goes_on_asks_nothing():
+    """An account emptied each time beside one that writes nought: every payment of the upload counts (152 rows)."""
+    left, rows, sums = Decimal(5000), [], []
+    for at in range(36):
+        amount = 100 + 37 * at % 800
+        left += amount if at % 3 else -amount
+        rows.append([OWN, amount, "进" if at % 3 else "出", 11 + at % 7, left])
+        sums.append(amount)
+    for at in range(58):
+        amount = 1000 + 7919 * at % 80000
+        rows += [[LATER, 0, "进", 40, 777], [OWN, amount, "进", 11 + at % 7, amount]]
+        sums.append(amount)
+    lines = [HEAD, *([own, f"2025-{3 + at // 28:02d}-{at % 28 + 1:02d} 09:30:00", f"{amount}.00", way, f"600099000000000{other:04d}", f"虚构{other}公司", f"{balance}.00"]
+                     for at, (own, amount, way, other, balance) in enumerate(rows))]
+    plan = table_import.parse(io.BytesIO("\n".join(map(",".join, lines)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert sorted(int(Decimal(str(row["amount"]))) for row in plan["rows"] if Decimal(str(row["amount"]))) == sorted(sums)
+    assert not [record for record in plan["records"] if record["reason_code"] == "ambiguous_region_header"]
 
 
 @pytest.mark.parametrize("cell", ["六百", "三万", "USD", "美元", "万元", ""])

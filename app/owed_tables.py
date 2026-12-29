@@ -252,7 +252,7 @@ def names_debt(rows, movements):
     """Whether the title of the table or the words of its rows speak of a debt or of dealings with another party."""
     moved = _moved(rows, movements)
     return bool(rows[0].get("titled") in {PARTY, CARD, SHOPS} or rows[0].get("owed") or rows[0].get("balance_kind") in {"owed", "unclear"}
-                or contradicted(rows, moved) or classed(rows, moved))
+                or contradicted(rows, moved) or classed(rows, moved) or traded(rows, moved))
 
 
 def classed(rows, moved):
