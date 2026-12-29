@@ -42,7 +42,8 @@ def booked(client, case, count):
     """(the other party's number, its name, whether the row still asks) of every payment, in the order of the table."""
     rows = db.q_raw("select payer_account,payer_name,payee_account,payee_name,amount from flows where case_id=? order by trade_time", [case])
     marked = {row["source_row"] for row in db.q_raw(
-        f"select source_row from import_records where case_id=? and contains(details_json,'\"{MARK}\"')", [case])}
+        f"""select source_row from import_records r where case_id=? and contains(details_json,'"{MARK}"')
+            and exists (select 1 from import_source_operations o where o.case_id=r.case_id and o.source_id=r.source_id and o.active)""", [case])}
     found = []
     for n, row in enumerate(rows):
         own, other = ("payee", "payer") if n % 2 == 0 else ("payer", "payee")
@@ -194,3 +195,26 @@ def test_each_of_two_open_columns_has_its_own_question(client, make_case):
     assert [(column["use"], column["waiting"]) for column in asked(second)] == [("account", 0), ("none", 0), ("name", 0)]
     complete(client, case, second, ready=True)
     assert booked(client, case, 3) == [(A, "虚构甲", False), (B, B, False), ("", "虚构丙", False)]
+
+
+def test_a_finished_import_takes_the_answer_and_keeps_it_when_reviewed_again(client, make_case):
+    """What the import dialog offers after booking: the earlier batch stays until the new reading is confirmed, then it is replaced."""
+    def review(view):
+        return client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply", json={
+            "manual_review": True, "ready_revision": view["ready_evidence"]["revision"], "preview_only": True}).raise_for_status().json()["preview"]
+
+    case = make_case()
+    view = preview(client, case, as_csv(table(["对方"], MIXED)), "table.csv")
+    assert view["automatic"] is True
+    complete(client, case, view, ready=True)
+    told = reread(client, case, review(view), party_columns=says("both")).raise_for_status().json()
+    assert booked(client, case, 7)[0] == ("", "", True)
+    complete(client, case, told, ready=True)
+    both = [(A, "", False), ("", "虚构乙", False), ("", "", False), ("", "", False), (B, "虚构丙", False), (C, "", False), ("", "", True)]
+    assert booked(client, case, 7) == both
+    again = review(told)
+    assert (asked(again)[0]["use"], asked(again)[0]["waiting"]) == ("both", 1)
+    turned = reread(client, case, again, party_columns=says("none")).raise_for_status().json()
+    complete(client, case, turned, ready=True)
+    assert booked(client, case, 7) == [("", "", False)] * 7
+    assert db.q_raw("select count(*) n from import_source_operations where case_id=? and active", [case]) == [{"n": 1}]
