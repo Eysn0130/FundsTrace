@@ -529,3 +529,28 @@ def test_a_currency_named_between_two_parts_is_never_lost(lines, gap, again):
     table = [HEAD, *ledger(OWN), *([[""] * 7] if gap else []), *(line.split(",") for line in lines), *([HEAD] if again else []), *ledger(OWN, year=2025)]
     plan = table_import.parse(io.BytesIO("\n".join(map(",".join, table)).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
     assert "CNY" not in {row["currency"] for row in plan["rows"]}
+
+
+@pytest.mark.parametrize("cell", ["六百", "三万", "USD", "美元", "万元", ""])
+def test_a_payment_whose_amount_is_in_words_waits_alone(cell):
+    """It has its own time: a word in its amount is no unit of the rows below it."""
+    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
+    lines[2] = [*lines[2][:at], cell, *lines[2][at + 1:]]
+    assert len(read(HEAD, *lines)[0]) == len(lines) - 1
+
+
+@pytest.mark.parametrize("unit", ["万元", "美元", "USD"])
+def test_a_unit_on_a_line_without_a_payment_still_makes_the_rows_below_wait(unit):
+    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "金额" in name)
+    assert len(read(HEAD, *lines[:3], [*[""] * at, unit, *[""] * (len(HEAD) - at - 1)], *lines[3:])[0]) == 3
+
+
+@pytest.mark.parametrize("line, goes_on", [
+    (["户名", "账号", "开户行", "币种"], True), (["账号", OWN, "户名", "虚构甲", "币种", ""], True), (["本页小计", "收入", "5.00", "支出", "10.00"], True),
+    (["本页小计", "收入", "5.00", "单位", "万元"], False)])
+def test_a_block_s_title_without_values_and_a_plain_sum_hold_nothing(line, goes_on):
+    """Without a balance that runs on across the line. Each payment names its own account;
+    another unit is asked about."""
+    lines, at = ledger(OWN), next(at for at, name in enumerate(HEAD) if "余额" in name)
+    lines = [[*row[:at], "", *row[at + 1:]] for row in lines]
+    assert len(read(HEAD, *lines[:3], [*line, *[""] * (len(HEAD) - len(line))], *lines[3:])[0]) == (len(lines) if goes_on else 3)

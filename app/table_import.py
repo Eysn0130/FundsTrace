@@ -5584,6 +5584,9 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         written, value = [text for text in texts if text and not _no_entry(text)], False
         if len(set(written)) == 1 and re.fullmatch(r"[空同上略续（）()]{1,4}", written[0]) or not any(map(str.isalnum, "".join(written))):
             return True
+        if table_structure_reading.total_cell(written[0]) and any(_PLAIN_MONEY.fullmatch(text) for text in written) and not any(
+                _NAMED_UNIT.search(text) or _currency_mention().search(text) for text in written):
+            return True  # 本页小计 | 收入 | 5.00 | 支出 | 10.00.
         for text in written:
             says = table_structure_reading.footer_word(text) or table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text)
             words = text.split(maxsplit=1)
@@ -5647,22 +5650,34 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         return None if len(into) + len(out) != 1 or (into or out)[0] < 0 else into[0] if into else -out[0]
 
     def account_block(index):
-        """Whether this line and the next are an account's own heading and values (开户日期, 账号, 户名, 账户币种, 余额), and the
-        payments below go on under the heading above: each names its own account there, and none is a further account."""
-        if index + 1 >= len(rows) or not _account_currency_row(rows[index - 1] or (), rows[index]):
-            return False
+        """The last line of an account's own heading and values (开户日期, 账号, 户名, 账户币种, 余额), or of such a heading without
+        values, where the payments below go on under the heading above: each names its own account there, and none is a
+        further account. Else None."""
+        if index >= len(rows):
+            return None
+        last = index if any(_time(_value(rows[index] or (), item)) is not None for item in times) else index + 1
+        if last > index and (last >= len(rows) or not _account_currency_row(rows[index - 1] or (), rows[index])):
+            return None
         names = [_norm(_simplified(_text(cell))) for cell in rows[index - 1]]
-        if not all(name in _BLOCK_LABELS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name):
-            return False
+        label = [bool(name) and (name in _BLOCK_LABELS or _currency_heading(name) or bool(_BLOCK_WORDS.fullmatch(name))) for name in names]
+        if last == index and sum(label) > 1:
+            # 账号 | … | 户名 | … | 币种: a value right behind its label is no word of a heading, unless it is a currency.
+            if any(name and not label[place] and (not place or not label[place - 1] or _currency_codes(_simplified(_text(rows[index - 1][place])))) for place, name in enumerate(names)):
+                return None
+            names = [name if label[place] else "" for place, name in enumerate(names)]
+        if not all(name in _BLOCK_LABELS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name) or last == index and not (
+                len(set(filter(None, names))) > 2 and any(name in _BLOCK_LABELS and re.search("[账帐卡]号|[账帐]户$", name) for name in names)):
+            return None
         written = [place for place, name in enumerate(names) if _currency_heading(name)]
         below = []
-        for row in rows[index + 1:]:
+        for row in rows[last:]:
             if not row or not any(_cell_present(cell) for cell in row) or not any(_time(_value(row, item)) is not None for item in times):
                 break
             below.append(row)
-        kept = {item["index"] for item in items("currency")}
-        return bool(below) and all(sum(map(str.isdigit, number(row, owns))) >= 8 and any(money(row, item) is not None for item in moneys) and not any(
-            place not in kept and place < len(row) and _currency_codes(_simplified(_text(row[place]))) for place in written) for row in below)
+        kept = {item["index"] for item in items("currency", "direction")}  # A flag may write its currency too (借-美元).
+        above = {entry.own for entry in entries if isinstance(entry, table_second_part.Row) and entry.own}
+        return last if below and all((sum(map(str.isdigit, own := number(row, owns))) >= 8 or own in above) and any(money(row, item) is not None for item in moneys) and not any(
+            place not in kept and place < len(row) and _currency_codes(_simplified(_text(row[place]))) for place in written) for row in below) else None
 
     entries, again, seen, block_values = [], set(), [], set()
     for index in range(header_row + 1, len(rows) + 1):
@@ -5694,11 +5709,13 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         if index in stated or known(row):
             break
-        if account_block(index):
+        if last := account_block(index):
             entries.append((table_second_part.GAP, index))
-            block_values.add(index + 1)
+            block_values.add(last)
             continue
-        if other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
+        # 六百 or USD as the amount of a payment with its own time is that row's matter and no unit of the rows below.
+        paid = len([text for text in texts if text]) > 2 and any(_time(_value(row, item)) is not None for item in times)
+        if not paid and other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
             # A unit always counts, in however few cells and right below the heading.
             entries += [(table_second_part.GAP, index), (table_second_part.HEADING, index, False)]
         elif head := may_head(texts):
