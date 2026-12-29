@@ -395,6 +395,32 @@ def test_money_drawn_shows_money_held_and_the_steps_whose_word_借_is(client, ma
     assert waits == [] and ways == _truth(moves)
 
 
+LINE = [("提款", "-5000.10"), ("归还", "1200.40"), ("提款", "-310.00"), ("归还", "45.00"), ("提款", "-2230.55"), ("归还", "19.99"),
+        ("提款", "-640.00"), ("归还", "88.80"), ("提款", "-77.70"), ("归还", "901.25")]
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_a_credit_line_is_known_by_what_raises_its_balance(client, database, make_case, signed):
+    """提款 raises what is owed and 归还 lowers it: the rows wait with one question, whose answer settles them all."""
+    ways, waits, questions, _, case = _read(client, make_case, [["账户明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
+                                            _rows(LINE, DEBT, "1200.00", signed))
+    assert ways == {} and len(waits) == len(LINE)
+    assert set(questions.values()) == {owed_tables.REASONS[owed_tables.WAITS[owed_tables.CARD]]}
+    settle(client, database, int(case), "in", row=5)
+    booked, truth = _booked(client, case), _truth(LINE)
+    assert len(booked) >= len(LINE) - 1 and booked == {amount: truth[amount] for amount in booked}
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_the_same_words_on_money_held_ask_nothing(client, make_case, signed):
+    """There 提款 lowers the balance, and so does a loan paid back."""
+    moves = [("归还" if number in {5, 8} else "提款" if Decimal(money) < 0 else "转账", money) for number, (_, money) in enumerate(PLAIN)]
+    ways, waits, _, records, _ = _read(client, make_case, [["账户明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
+                                       _rows(moves, signed=signed))
+    counted = _truth(moves[1 if waits else 0:])  # Without a sign the first row has no step of its own.
+    assert waits in ([], [4]) and ways == counted and not any(owed_tables.WAITS["held"] in item["details"].get(table_amount_sign.QUESTION, "") for item in records.values())
+
+
 @pytest.mark.parametrize("received", SIDES)
 def test_a_ledger_named_银行往来_may_be_a_companys(client, make_case, received):
     ways, waits, _, records, _ = _read(client, make_case, [["银行往来"], [f"账号：{OWN}"]], *_split(PLAIN, received))

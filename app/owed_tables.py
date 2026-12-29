@@ -42,7 +42,7 @@ WAITS = {
 _ONCE = "；全表只问这一次，回答对同表余额能核对的各行一并生效"
 REASONS = {
     WAITS[PARTY]: "标题写明是往来账，记的是双方欠款的增减，不是银行账户自己的流水，不能按金额正负或余额认定收付" + _ONCE,
-    WAITS[CARD]: "表里的写法像信用卡账（消费使余额增加、还款使余额减少，或标题写明是卡而没有凭据说明余额），余额可能是欠款，不能按存款余额认定收付" + _ONCE,
+    WAITS[CARD]: "表里的写法像信用卡账（消费、提款使余额增加、还款使余额减少，或标题写明是卡而没有凭据说明余额），余额可能是欠款，不能按存款余额认定收付" + _ONCE,
     WAITS["side"]: "余额旁一列整列都写借或 OD，余额可能是透支欠款，不能按存款余额认定收付" + _ONCE,
 }
 # Where the original writes a direction itself, its rows count as written, and the first asks for all
@@ -96,8 +96,9 @@ _CARD_NUMBER = re.compile(r"(?<!借记)卡号|card\s?(?:no|number|ending)", re.I
 _SHOP = re.compile(r"商店|超市|便利店|餐厅|餐饮|饭店|酒店|宾馆|药店|药房|加油站|影城|影院|百货|商场|专卖|咖啡|书店|面包|火锅|外卖|\b(?:store|market|mart|cafe|restaurant|hotel|pharmacy)\b", re.I)
 _MERCHANT = re.compile(r"商户|特约商店|merchant", re.I)
 
-_SPENT = re.compile(r"消费|消費|签[账帐]|簽賬|\bpurchases?\b", re.I)
-_REPAID = re.compile(r"还款|還款|缴款|\brepayments?\b|\bpayment\b.*\b(?:received|thank)|\bautopay\b", re.I)
+# On a credit line 提款 raises what is owed and 归还 lowers it; drawn from money held, 提款 lowers the balance.
+_SPENT = re.compile(r"消费|消費|签[账帐]|簽賬|提款(?!机)|支用|\bpurchases?\b", re.I)
+_REPAID = re.compile(r"还款|還款|归还|歸還|缴款|\brepayments?\b|\bpayment\b.*\b(?:received|thank)|\bautopay\b", re.I)
 # A refund, a reversal, a loan and an instalment say something else of the money.
 _OTHERWISE = re.compile(r"退|撤|冲|沖|返|减免|抵扣|贷|分期|金融|失败|未|\brefund|\brevers|\breturn", re.I)
 
@@ -148,7 +149,7 @@ def received(text):
 
 def drawn(text):
     """Whether the row says what a holder spends or draws: a debt rises by it, money held falls."""
-    return bool(re.search(r"消费|消費|购物|购買|取现|取現|取款|年费|purchase|withdrawal|\batm\b", text or "", re.I)) and not re.search(
+    return bool(re.search(r"消费|消費|购物|购買|取现|取現|取款|提款|年费|purchase|withdrawal|\batm\b", text or "", re.I)) and not re.search(
         "退|返|冲|沖|撤|refund|revers", text, re.I)
 
 
