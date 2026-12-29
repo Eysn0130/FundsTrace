@@ -9,7 +9,7 @@
 
 Nothing is suggested where a balance closes as well for another meaning: a debt, a running total, a balance that is not
 plainly money on an account, a further figure beside the payment (units, interest, points), a balance from before the
-posting, or a heading that says the other way in plain words. There the words have to be asked (table_question).
+posting, a unit or a side printed for the balance, or a heading that says the other way in plain words. There the words have to be asked (table_question).
 """
 import re
 
@@ -67,7 +67,7 @@ def columns(rows, profile, at):
     if shape is None or shape.header != at or not _alone(shape, rows, profile):
         return {}
     reading = shape.reading
-    if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 100 or not table_question.money_held(
+    if shape.owed or shape.one_way or reading.before or reading.fee or reading.scale != 100 or table_question.doubt(shape, rows) or not table_question.money_held(
             shape, rows, shape.moved) or set(table_question.figures(shape, rows)) - {
             reading.amount, reading.received, reading.paid, reading.balance}:
         return {}

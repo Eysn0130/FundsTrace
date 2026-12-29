@@ -14,7 +14,9 @@ MOVED = [way * Decimal(text) for text, way in SUMS]
 
 def checked(sheet, said, *, reviewed=...):
     """With the review of one mind with the judges, unless said otherwise."""
-    return question.check(table_shape.read(sheet), sheet, said, reviewed=said if reviewed is ... else reviewed)
+    book = {} if said is None or question.DOCUMENT in said else {question.DOCUMENT: "CARD" if "OWED" in said.values() else "BANK"}
+    said = said and {**book, **said}
+    return question.check(table_shape.read(sheet), sheet, said, reviewed=said if reviewed is ... else reviewed and {**book, **reviewed})
 
 
 def titled(columns, *args, title="合成银行 账号：甲", **more):
@@ -134,6 +136,10 @@ OTHER, OTHER_IN, OTHER_OUT, STOCK = beside(MONEY)
 TOTAL = lambda text, way, before, after, place: str(Decimal(text) + Decimal(MONEY[place][0]))
 DEBT = lambda text, way, before, after, place: str(Decimal("50000.00") - after)
 # What a careful reader says of each heading, and what moved on the account: MOVED, or nothing that is an account's.
+WORD = lambda right, wrong: lambda text, way, before, after, place: (right if way > 0 else wrong)
+ONE = lambda word: lambda text, way, before, after, place: word if place == 3 else "货款"
+MARK = lambda word: lambda *_: word
+
 KINDS = {
     "fund units": ("理财账户 账号：甲", {"确认份额": OTHER, "份额余额": STOCK, "确认金额": SUM}, ["OTHER", "OTHER", "SUM"], None),
     "loan, remaining principal": ("贷款账户 账号：甲", {"本金": OTHER, "利息": SUM, "合计金额": TOTAL, "剩余本金": STOCK}, ["OTHER", "OTHER", "SUM", "OWED"], None),
@@ -149,23 +155,63 @@ KINDS = {
     "credit card, 余额": ("合成银行 信用卡 卡号：甲", {"支出": OUT, "收入": IN, "余额": DEBT}, ["OUT", "IN", "OWED"], MOVED),
     "receivables, debit and credit": ("客户往来明细", {"借方": IN, "贷方": OUT, "余额": AFTER}, [None, None, "OWED"], None),
     "receivables, named": ("合成公司", {"应收增加": IN, "收回": OUT, "余额": AFTER}, ["OTHER", "IN", "OWED"], None),
-    "net paid so far": ("合成银行 账号：甲", {"金额": SUM, "净支出累计": DEBT}, ["SUM", "OTHER"], MOVED),
+    "overdrawn, side printed": ("合成银行 账号：甲", {"金额": SUM, "余额": DEBT, "借贷": MARK("借")}, ["SUM", "HELD"], MOVED),
+    "overdrawn, OD printed": ("Bank account no. A", {"Amount": SUM, "Balance": DEBT, "Side": MARK("OD")}, ["SUM", "HELD"], MOVED),
+    "overdrawn, named columns": ("合成银行 账号：甲", {"支出": OUT, "收入": IN, "余额": DEBT, "方向": MARK("借")}, ["OUT", "IN", "HELD"], MOVED),
+    "in ten thousand yuan": ("合成银行 账号：甲 单位：万元", {"金额": SUM, "余额": AFTER}, ["SUM", "HELD"], None),
+    "in fen": ("合成银行 账号：甲", {"金额(分)": SUM, "余额(分)": AFTER}, ["SUM", "HELD"], None),
+    "in thousands": ("Bank account no. A, RMB '000", {"Amount": SUM, "Balance": AFTER}, ["SUM", "HELD"], None),
+    "a supplier's statement": ("往来对账单 收款银行：合成银行 账号：甲", {"送货": SUM, "余额": DEBT}, ["SUM", "OWED"], MOVED),
+    "a customer's ledger": ("合成公司 客户往来明细账 开户银行：合成银行", {"发生额": SUM, "余额": DEBT}, ["SUM", "OWED"], MOVED),
+    "a card by its product": ("合成银行 白金卡 卡号：甲", {"金额": SUM, "余额": DEBT}, ["SUM", "OWED"], MOVED),
+    "a card by its scheme": ("合成银行 VISA 卡号：甲", {"支出": OUT, "收入": IN, "余额": DEBT}, ["OUT", "IN", "OWED"], MOVED),
+    "a row that names a return": ("合成 明细", {"金额": SUM, "余额": DEBT, "说明": ONE("转账支出退回")}, ["SUM", "OWED"], MOVED),
+    "a row that names a certificate": ("合成 明细", {"金额": SUM, "余额": DEBT, "说明": ONE("存款证明工本费")}, ["SUM", "OWED"], MOVED),
+    "lent to an employee": ("合成银行 员工借支明细", {"支出": OUT, "收回": IN, "余额": DEBT}, ["OUT", "IN", "OWED"], MOVED),
+    "goods": ("合成公司 存货明细", {"收入": IN, "发出": OUT, "结存": AFTER}, ["OTHER", "OTHER", "OTHER"], None),
+    "a guarantee": ("合成银行 保函 账号：甲", {"占用": OUT, "释放": IN, "余额": AFTER}, ["OTHER", "OTHER", "OTHER"], None),
+    "net paid so far": ("合成银行 账号：甲", {"金额": SUM, "净支出累计": DEBT}, ["SUM"], MOVED),
 }
 
 
+BOOKS = {"FUND": ("fund", "shares"), "LOAN": ("loan",), "CARD": ("card",), "OTHER": ("goods", "guarantee"),
+         "PARTY": ("receivables", "supplier", "customer", "employee", "a row that")}
+
+
 @pytest.mark.parametrize("kind", KINDS)
-def test_no_two_wrong_answers_turn_or_invent_a_payment(kind):
-    """Another chain than the account's money closes in each. The judges and the review err alike, in every way."""
+def test_no_three_wrong_answers_turn_or_invent_a_payment(kind):
+    """Another chain than the account's money closes in each, or its balance is printed without its sign or unit. The
+    judges and the review err alike, in every way."""
     title, columns, right, moved = KINDS[kind]
-    sheet, asked = titled(columns, title=title), {at: said for at, said in enumerate(right, 2) if said}
+    book = next((code for code, words in BOOKS.items() if any(word in kind for word in words)), "BANK")
+    sheet = titled(columns, title=title)
+    asked = {question.DOCUMENT: book, **{at: said for at, said in enumerate(right, 2) if said}}
     shape, true = table_shape.read(sheet), dict(zip(range(3, 11), moved or ()))
     assert shape.reading
-    for answers in product([*question.MEANINGS, None], repeat=len(asked)):
+    for answers in product([*question.DOCUMENTS, None], *[[*question.MEANINGS, None]] * (len(asked) - 1)):
         said = dict(zip(asked, answers))
-        if sum(said[at] != asked[at] for at in asked) > 2:
+        if sum(said[at] != asked[at] for at in asked) > 3:
             continue
         found = question.check(shape, sheet, said, reviewed=said)
         assert all(sum_ is None or sum_ == true.get(row) for row, sum_ in found.moved.items()), said
+
+
+def test_whose_book_it_is_is_asked_without_a_figure_and_settled_by_all_three():
+    sheet = titled({**NAMES, "说明": lambda text, way, before, after, place: f"货款{place} {text}"})
+    ask = question.ask_document(table_shape.read(sheet), sheet)
+    assert ask.column == question.DOCUMENT and "合成银行" in ask.material and "说明" in ask.material
+    assert not any(text in ask.material for text, _ in SUMS) and set(ask.options) == set(question.DOCUMENTS)
+    assert list(question.ask_document(table_shape.read(sheet), sheet, "backward").options) == list(ask.options)[::-1]
+    for other in (*question.DOCUMENTS, None):
+        for one, two in ((other, "BANK"), ("BANK", other), (other, other)):
+            found = checked(sheet, {**SAID, question.DOCUMENT: one}, reviewed={**SAID, question.DOCUMENT: two})
+            assert (found.state == "supported") == (one == two == "BANK")
+    assert checked({**sheet, 1: {1: "合成公司 银行存款日记账 账号：甲"}}, {**SAID, question.DOCUMENT: "CASH"}).state == "supported"
+
+
+def test_a_side_beside_each_payment_has_to_go_with_the_balance():
+    for word, state in (({1: "贷", -1: "借"}, "supported"), ({1: "借", -1: "贷"}, "suggest"), ({1: "贷", -1: "贷"}, "supported"), ({1: "借", -1: "借"}, "suggest")):
+        assert checked(titled({**NAMES, "标志": lambda text, way, *_: word[way]}), SAID).state == state
 
 
 def test_a_balance_under_an_unknown_heading_counts_where_the_rows_state_their_way():

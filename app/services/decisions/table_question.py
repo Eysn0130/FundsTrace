@@ -17,23 +17,37 @@ from typing import NamedTuple
 
 from . import shown_text, table_shape
 
-VERSION = "table-question-v1|" + table_shape.VERSION + "|" + shown_text.VERSION
+VERSION = "table-question-v2|" + table_shape.VERSION + "|" + shown_text.VERSION
 QUESTION = "这个表头说的是什么金额？只按表头的字面意思选一项。"
 MEANINGS = {
     "IN": "收到的钱：记入本账户的金额",
     "OUT": "付出的钱：从本账户付出的金额",
-    "SUM": "这笔交易的金额，表头没有说是收到还是付出",
+    "SUM": "这笔交易本身的金额（成交额、发生额、合计金额都算），表头没有说是收到还是付出",
     "HELD": "这笔交易以后账户里有的钱：余额",
     "BEFORE": "这笔交易以前账户里有的钱",
     "OWED": "还欠着的钱：欠款、应还款、已用的额度",
-    "OTHER": "别的数：手续费、可用额度、份额、单价、成交额、累计合计等",
+    "OTHER": "不是这笔钱本身的数：手续费、可用额度、份额、数量、单价、从头累计的数等",
 }
+# Whose book the table is, asked before the headings: a balance runs on in every one of these, and in most of them the
+# other way round. A printed bank name decides nothing: a supplier prints its bank for payment, a card its issuer.
+DOCUMENT = "document"
+DOCUMENT_QUESTION = "这张表是谁记的、记的是什么账？按标题、全部表头和行内文字选一项。"
+DOCUMENTS = {
+    "BANK": "银行或支付机构给账户本人的收支流水：余额是本人存在账户里的钱",
+    "CARD": "信用卡或透支账户的账单：余额是欠银行的钱",
+    "LOAN": "贷款、借款的还款或放款明细：余额是还没还的钱",
+    "FUND": "基金、理财、股票、积分、分红等的份额或数量明细",
+    "PARTY": "一家单位记的与某个客户、供应商、员工之间的往来账或对账单：余额是应收或应付",
+    "CASH": "单位自己记的现金或银行日记账",
+    "OTHER": "别的表：存货、保函、工资表、费用清单、汇总表等",
+}
+ROW_TEXTS = 8
 HEADING_CHARS, LINES_CHARS = 60, 200
 # Debit and credit name a side of a ledger, and whose ledger it is no heading says: a bank's debit is money out, a
 # company's own cash book writes money in there. Not asked; the balance alone tells which side is which.
 LEDGER = re.compile(r"借方|贷方|貸方|借记|贷记|(?<![a-z])(?:debits?|credits?|dr|cr)(?![a-z])", re.I)
 # A printed sign that the balance is a debt, in a heading or a line above the table. "信用卡" alone is a kind of card.
-DEBT = re.compile(r"欠款|欠付|透支|应还|應還|已用额度|信用额度|信用額度|贷款余额|amount owed|outstanding|credit limit", re.I)
+DEBT = re.compile(r"欠款|欠付|透支|应还|應還|已用额度|信用额度|信用額度|贷款余额|amount owed|outstanding|credit limit|overdrawn|overdraft|(?<![a-z])od(?![a-z])", re.I)
 # A balance whose heading says no more than money on an account. Any other (本期余额, New Balance, 净支出累计) may be a
 # card's debt or a count of something else, which closes as well with every way turned.
 HELD = re.compile(r"(?:账面|帐面|账户|帐户|戶口|本次|资金|当前|交易后|交易後|期后|后)?(?:余额|餘額|结余|結餘|结存|結存|资金额)|(?:running|account|ledger|book)?balance", re.I)
@@ -41,14 +55,26 @@ HELD = re.compile(r"(?:账面|帐面|账户|帐户|戶口|本次|资金|当前|�
 OWN_BOOK = re.compile(r"账号|帐号|賬號|戶口號碼|卡号|卡號|开户|開戶|银行|銀行|信用社|(?:活期|储蓄|結算|结算|资金|存款|监管|专用)(?:账户|帐户|戶口)|bank|account n|a/c", re.I)
 OWN_COLUMN = re.compile(r"(?:本方|我方|本人|查询|所属|签约)\S*(?:账|帐|卡)")
 OTHER_BOOK = re.compile(r"应收|應收|应付|應付|预收|预付|积分|積分|receivable|payable|points", re.I)
+# The same in the lines above the table, where 往来账号 is no heading of the other party.
+OTHER_TITLE = re.compile(r"往来(?:明细|对账|對賬|账(?!号|户)|帐(?!号|户))|(?:客户|供应商|供應商|供货商|员工|职工)\S{0,4}(?:往来|对账|對賬)|借支|备用金"
+                         r"|supplier|vendor|customer (?:account|statement|ledger)", re.I)
+CASH_BOOK = re.compile(r"(?:现金|銀行|银行|存款|出纳)\S{0,4}日记[账帐]|日记[账帐]|cash ?book|bank ?book", re.I)
+# A card's bill that doesn't call itself one.
+CARD = re.compile(r"信用卡|贷记卡|白金卡|金卡|钻石卡|普卡|消费明细|visa|master\s?card|amex|american express|platinum|credit card", re.I)
+# The side a balance or a payment stands on, printed in a column of its own.
+SIDES = {"借": -1, "借方": -1, "d": -1, "dr": -1, "od": -1, "透支": -1, "贷": 1, "貸": 1, "贷方": 1, "c": 1, "cr": 1}
+UNIT_WORD = re.compile(r"[百千万亿萬億]元|单位\s*[:：]?\s*(?:人民币|人民幣)?\s*[分角百千万亿萬億]|[（(\[【/]\s*(?:人民币|人民幣)?\s*[分角百千万亿萬億]\s*(?:[）)\]】]|$)"
+                       r"|(?<![积積])[分角]$|'000|(?<![a-z])(?:thousands?|millions?|cents?|k|mn)(?![a-z])", re.I)
 # Words of a row that state its way by themselves. 工资, 退款, 消费 and the like do not.
+# A return, a fee or a certificate names the payment it is about, and moves the other way or for another reason.
+SAYS_NOTHING = re.compile(r"退|返|冲|沖|撤|费|費|证明|證明|失败|失敗|refund|return|revers|fee|charge|certificate", re.I)
 SAYS_IN, SAYS_OUT = re.compile(r"收入|转入|轉入|汇入|匯入|存款|transfer in\b", re.I), re.compile(r"支出|转出|轉出|汇出|匯出|取款|取现|取現|withdrawal|transfer out\b", re.I)
 _UNIT = re.compile(r"[（(][^（）()]*[）)]|\s")
 _OPENING = re.compile(r"期初|承上|上期|上页|上頁|承前|opening|brought forward|b/f", re.I)
 
 
 class Ask(NamedTuple):
-    column: int
+    column: int | str  # a column, or DOCUMENT
     material: str
     question: str
     options: dict
@@ -98,6 +124,27 @@ def asks(shape, rows, order="forward"):
         asked.append(Ask(column, f"{shown_text.PREFACE}一张账户流水表，每行是一笔交易。表上方写着：{quote(above, LINES_CHARS) if above else '（没有文字）'}。"
                                  f"全部表头依次是：{names}。\n现在只问其中一个表头：{quote(name, HEADING_CHARS)}。", QUESTION, dict(options)))
     return asked
+
+
+def ask_document(shape, rows, order="forward"):
+    """The question whose book the table is, from its words alone: the lines above, the headings and some of the rows'
+    texts, quoted as data. No figure, date or number is shown."""
+    options = DOCUMENTS if order == "forward" else dict(reversed(DOCUMENTS.items()))
+    guard = (*DOCUMENTS, *DOCUMENTS.values())
+    quote = lambda text, limit: shown_text.as_data(" ".join(str(text).split()), options=guard, limit=limit).text
+    read, texts = {*shape.dates, *figures(shape, rows)}, []
+    for row in shape.postings:
+        for column, cell in sorted(rows[row].items()):
+            text = " ".join(str(cell or "").split())
+            if (column not in read and text and text not in texts and not re.search(r"\d{3}|\d[.,]\d|^[\W\d]+$", text)
+                    and not shown_text.steers(text, guard)):
+                texts.append(text)
+    step = max(1, len(texts) // ROW_TEXTS)
+    above = _above(shape, rows)
+    return Ask(DOCUMENT, f"{shown_text.PREFACE}一张有余额的表。表上方写着：{quote(above, LINES_CHARS) if above else '（没有文字）'}。\n"
+                         f"全部表头依次是：{'、'.join(quote(name, HEADING_CHARS) for _, name in sorted(shape.headings.items()))}。\n"
+                         f"行内文字举例：{'、'.join(quote(text, HEADING_CHARS) for text in texts[::step][:ROW_TEXTS]) or '（没有文字）'}。",
+               DOCUMENT_QUESTION, dict(options))
 
 
 def _expected(shape):
@@ -155,8 +202,9 @@ def _above(shape, rows):
 def _plain(shape, rows):
     """Whether the balance is by its heading money on an account, and nothing beside it says another book or a debt."""
     name = _UNIT.sub("", shape.headings.get(shape.reading.balance, "").split("·")[-1])
-    return bool(HELD.fullmatch(name)) and not shape.owed and not OTHER_BOOK.search(
-        f"{_above(shape, rows)} {' '.join(shape.headings.values())}")
+    words = f"{_above(shape, rows)} {' '.join(shape.headings.values())}"
+    return bool(HELD.fullmatch(name)) and not shape.owed and not OTHER_BOOK.search(words) and not (
+        OTHER_TITLE.search(_above(shape, rows)) or CARD.search(words))
 
 
 def _own_book(shape, rows):
@@ -164,15 +212,40 @@ def _own_book(shape, rows):
 
 
 def _rows_say(shape, rows, moved):
-    """Whether the rows' own words bear out the ways: at least one states its way, and none states the other."""
+    """How many different texts of the rows state the way the row moved, and how many the other one."""
     read = {*shape.dates, *figures(shape, rows)}
-    told = set()
+    told = {True: set(), False: set()}
     for row, sum_ in moved.items():
         text = " ".join(str(cell) for column, cell in rows[row].items() if cell and column not in read)
         came, went = bool(SAYS_IN.search(text)), bool(SAYS_OUT.search(text))
-        if sum_ and came != went:
-            told.add(came == (sum_ > 0))
-    return told == {True}
+        if sum_ and came != went and not SAYS_NOTHING.search(text):
+            told[came == (sum_ > 0)].add(row)
+    return len(told[True]), len(told[False])
+
+
+def doubt(shape, rows):
+    """Why the figures may not be the money they look like, whatever a heading is said to mean, or None.
+
+    A unit named for the table or its balance multiplies every sum. A side printed beside the balance (借, OD) says
+    that the account is overdrawn; one beside each payment has to go the way the balance went."""
+    reading = shape.reading
+    above = [text for row, cells in rows.items() if row < shape.header for text in cells.values() if text]
+    if any(UNIT_WORD.search(str(text).strip()) for text in (*above, *(shape.headings.get(column, "") for column in (
+            reading.balance, *(() if reading.scale != 100 else (reading.amount, reading.received, reading.paid)))))):
+        return "unit_named"
+    both = len({sum_ > 0 for sum_ in shape.moved.values() if sum_}) == 2
+    for column in {column for row in shape.postings for column in rows[row]}:
+        marks = {row: SIDES.get(str(rows[row].get(column) or "").strip().casefold()) for row in shape.postings}
+        written = [str(rows[row].get(column) or "").strip() for row in shape.postings]
+        if not any(marks.values()) or any(text and mark is None for text, mark in zip(written, marks.values())):
+            continue
+        found = set(marks.values()) - {None}
+        if (both and found == {-1}) or len(found) == 2 and any(
+                sum_ and marks[row] and (sum_ > 0) != (marks[row] > 0) for row, sum_ in shape.moved.items()):
+            return "side_against_the_balance"
+        if not both and any(sum_ and marks[row] and (sum_ > 0) != (marks[row] > 0) for row, sum_ in shape.moved.items()):
+            return "side_against_the_balance"
+    return None
 
 
 def money_held(shape, rows, moved):
@@ -182,14 +255,17 @@ def money_held(shape, rows, moved):
     reading = shape.reading
     named = reading.kind == "split" and not any(LEDGER.search(shape.headings.get(column, ""))
                                                for column in (reading.received, reading.paid))
-    return _plain(shape, rows) and (named or _own_book(shape, rows)) or _rows_say(shape, rows, moved)
+    agree, against = _rows_say(shape, rows, moved)
+    # A single row that states the other way may be a slip of the text; two are the table's own voice.
+    return against < 2 and (_plain(shape, rows) and (named or _own_book(shape, rows)) or agree >= 2 and not against)
 
 
 def check(shape, rows, said, *, reviewed=None):
-    """``said``: {column: the one meaning both judges give in both orders, or None}; ``reviewed``: the same of the review.
+    """``said``: {column: the one meaning both judges give in both orders, or None}, and under ``DOCUMENT`` whose book
+    they say it is; ``reviewed``: the same of the review.
 
     A debt turns every way and shows in no figure, and so do another party's ledger, a card's balance under a neutral
-    heading and a running net. So the review always says as well what the balance is; a debt needs a printed sign, and
+    heading and a running net. So the review always says as well what the balance is and whose book; a debt needs a printed sign, and
     anything but plain money on an account needs rows that state their way in words."""
     if not shape or not shape.reading:
         return Checked("suggest", "no_balance_closes", {})
@@ -200,12 +276,17 @@ def check(shape, rows, said, *, reviewed=None):
         return Checked("open", "day_and_month_untold", {})
     if not shape.day_orders:
         return Checked("open", "dates_out_of_line", {})
+    if reason := doubt(shape, rows):
+        return Checked("suggest", reason, {})
     reading, expected = shape.reading, _expected(shape)
     ledger = {column for column in expected if column != reading.balance and LEDGER.search(shape.headings.get(column, ""))}
     balance = said.get(reading.balance)
     debt = balance == "OWED"
     if not reviewed or reviewed.get(reading.balance) != balance:
         return Checked("suggest", "balance_needs_the_review", {})
+    book = said.get(DOCUMENT)
+    if not book or reviewed.get(DOCUMENT) != book or book not in (("CARD", "LOAN") if debt else ("BANK", "CASH") if CASH_BOOK.search(_above(shape, rows)) else ("BANK",)):
+        return Checked("suggest", "document_unsettled" if not book or reviewed.get(DOCUMENT) != book else "not_an_accounts_book", {})
     # Units with their stock, points, frozen sums and a loan's principal close a chain of their own beside the money.
     for column in figures(shape, rows):
         # Beside a debt any further figure may be part of the payment (interest beside principal), whatever it is called.
