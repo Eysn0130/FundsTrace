@@ -116,6 +116,18 @@ def test_what_is_two_payments_stays_two_and_nobody_is_asked_without_a_reason(cli
         add(f"late by their distance {seed}", (rows, "the same", says), (rows, "41 s", says), want)
     rows = book(64, TIMES)
     add("one row alone in the other file", (rows, "the same", both), (rows[1:2], "41 s", both), (4, 0))
+    # One sum to several payees: a late row meets another payee's row at its moment.
+    payees = [f"60009{turn:03}0000000{turn:04}" for turn in range(12)]
+    for seed, apart, says, want in ((70, 1, neither, (12, 12)), (71, 41, neither, (24, 12)), (72, 41, both, (12, 0)), (73, 0, neither, (24, 12))):
+        rows = [{**row, "peer": peer} for row, peer in zip(book(seed, [DAY + timedelta(seconds=apart * turn) for turn in range(12)], equal=True), payees)]
+        add(f"to twelve payees {seed}", (rows, "the same", says), (rows, "1 s" if apart == 1 else "41 s", says), (24, 12) if apart == 1 else want)
+    # Two payments of one second in the one file, of which the other writes one late.
+    rows = book(74, [DAY, DAY, DAY + timedelta(hours=5)], equal=True)
+    add("one of two of a second", (rows, "the same", neither), ([rows[0], {**rows[1], "at": DAY + timedelta(seconds=41)}, rows[2]], "the same", neither), (4, 2))
+    # A clock that is late lands on midnight, which else says that no time is known.
+    for seed, says, want in ((75, both, (3, 0)), (76, number, (6, 3)), (77, neither, (6, 3))):
+        rows = book(seed, [datetime(2025, 3, 3 + turn, 23, 59, 59) for turn in range(3)])
+        add(f"late on midnight {seed}", (rows, "the same", says), (rows, "1 s", says), want)
     # One file lists two of them, the other one.
     six = book(16, minute, equal=True)
     add("one of two", (six, "the same", neither), (six[1:], "41 s", neither), (5, 2))
@@ -132,10 +144,11 @@ def test_what_is_two_payments_stays_two_and_nobody_is_asked_without_a_reason(cli
         add(kind, (rows, "the same", both), (rows, "41 s", both), (8, 4))
         rows = book(seed + 1, TIMES, numbers=kind)
         add(kind + ", an hour apart, other balances", rows, [{**row, "at": row["at"] + timedelta(hours=1), "balance": row["balance"] - 5} for row in rows], (8, 0))
-    # The clocks of the two files agree in all else: what each lists alone is its own.
+    # That the clocks of the two files agree in all else keeps a pair that each lists alone not quiet.
     shared = book(5, twenty)
     lone = [payment(DAY + timedelta(days=8, minutes=5 * turn), 77, 500_000 - 77 * turn, f"90417{turn}8823305517") for turn in range(2)]
-    add("clocks agree", ([*shared, lone[0]], "the same", neither), ([*shared, lone[1]], "the same", neither), (26, 0))
+    add("clocks agree", ([*shared, lone[0]], "the same", neither), ([*shared, lone[1]], "the same", neither), (26, 1))
+    add("far apart", ([*shared, lone[0]], "the same", neither), ([*shared, {**lone[1], "at": lone[1]["at"] + timedelta(minutes=30)}], "the same", neither), (26, 0))
     shared, late = book(8, twenty), {**lone[0], "at": lone[1]["at"]}
     add("clocks agree, one number", ([*shared, lone[0]], "the same", number), ([*shared, late], "the same", number), (26, 1))
     # Another counterparty, without a number; the next export of the account.
@@ -149,6 +162,22 @@ def test_what_is_two_payments_stays_two_and_nobody_is_asked_without_a_reason(cli
     brought(client, case, *files)
     found = counted(case)
     assert [(said[0], found[own]) for own, said in truth.items()] == list(truth.values())
+
+
+def test_hundreds_of_equal_payments_of_one_second_are_all_asked(client, make_case):
+    case, files, truth = make_case("SYN bulk"), ({}, {}), {}
+    for index, (count, apart) in enumerate(((260, 0), (600, 0), (300, 1))):
+        own, rows = account(980 + index), book(80 + index, [DAY + timedelta(seconds=apart * turn) for turn in range(count)], equal=True)
+        files[0][own], files[1][own] = table(own, rows, says=()), table(own, rows, "41 s", ())
+        # Of payments a second apart those of the late file meet later ones at their moment; the rest are asked.
+        truth[own] = count * 2 if not apart else count + 41
+    brought(client, case, *files)
+    found = counted(case)
+    # A group of more than 64 rows is one question.
+    asked = {row["own"]: row["n"] for row in db.q_raw("""select f.self_account own,count(*) n from same_side_group_members m
+        join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? group by 1""", [case])}
+    assert {own: paid for own, (paid, _) in found.items()} == truth
+    assert [asked[own] for own in truth] == [520, 1200, 82]
 
 
 def test_three_files_and_three_clocks_make_one_payment(client, make_case):

@@ -76,7 +76,7 @@ from .services.import_posting_overlap import vector_relation
 # v23 (2026-12-29): two spellings of one own number whose rows bear one transaction number are asked, balances or none
 # (``_one_number_written_two_ways``).
 # v24 (the same day): their digits tell which two cells may write one number, not a list of spellings (``account_keys.one_by_writing``).
-# v25 (the same day): two files that print one payment at times up to a quarter of an hour apart (``near_times``).
+# v25 (the same day): two files that print one payment at different times, up to a day apart (``near_times``).
 POLICY = "same-side-pending-v25"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
@@ -2335,7 +2335,7 @@ def _groups(case_id, printed=None):
     alike, alike_rows = alike | written, {**written_rows, **alike_rows}
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
-    once, open_near, near_rows = _nearly_timed(case_id, groups, full | links.keys(), {**held_rows, **rows})
+    once, open_near, near_rows = _nearly_timed(case_id, groups, full, links.keys(), {**held_rows, **rows})
     full, held_rows = full | once, {**near_rows, **held_rows}
     links.update(dict.fromkeys(open_near, "unproved"))
     if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
@@ -2350,20 +2350,23 @@ def _groups(case_id, printed=None):
     return groups, rows
 
 
-def _nearly_timed(case_id, groups, met, rows):
-    """``(full, partial, rows)`` of ``near_times.compared``, but for a row that is joined or asked already beside a row of
-    the same file (``met``, ``groups``), and a payment of several files asked beside one of them, not beside each."""
+def _nearly_timed(case_id, groups, one_payment, linked, rows):
+    """``(full, partial, rows)`` of ``near_times.compared``, but for a row that is joined (``one_payment``) or asked
+    (``linked``, ``groups``) already beside a row of the same file, and a payment of several files asked beside one of them,
+    not beside each. Two rows of one file that are asked beside each other may be two: each may still have its second print."""
     from . import near_times
     once, asked, found = near_times.compared(case_id)
     if not found:
         return set(), set(), {}
     beside, joined = defaultdict(set), _Classes()
-    pairs = {*met, *((left, right) for group in groups if not found.keys().isdisjoint(group["members"]) for left in group["members"]
+    pairs = {*one_payment, *linked, *((left, right) for group in groups if not found.keys().isdisjoint(group["members"]) for left in group["members"]
                      for right in group["members"] if left != right and (group["signature"][left], group["signature"][right]) in group["relation"])}
     for left, right in pairs:
         for one, other in ((left, right), (right, left)):
             if one in found and (stated := rows.get(other) or found.get(other)):
-                beside[one] |= _files({other: stated}, [other])
+                places = _files({other: stated}, [other])
+                if (left, right) in one_payment or places.isdisjoint(_files(found, [one])):
+                    beside[one] |= places
     order = {flow_id: _stable(stated) for flow_id, stated in found.items()}
     full, partial = set(), set()
     for pair in sorted(once | asked, key=lambda pair: (pair not in once, sorted((order[flow_id], flow_id) for flow_id in pair))):

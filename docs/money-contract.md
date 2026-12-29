@@ -90,7 +90,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 9. As 7, but both rows write a summary and the summaries differ | two | yes |
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
-**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v25`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has a row of its own moment in the other file that its number and balance allow to be the same. They meet one to one, those that write most alike first.
+**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v25`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first.
 
 | What the two rows write | Payments | Question |
 | --- | --- | --- |
@@ -99,12 +99,14 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | One issued number and no two balances to compare, or one balance and no two numbers, less than a day apart | two | yes |
 | One issued number and two balances, or one balance and two numbers | two | yes |
 | Two numbers, or two balances without an issued number in common | two | none |
-| Neither a number nor a balance that tells, at most 15 minutes apart, both within the time the other file covers, the counterparties may be one | two | yes, unless the clocks of the two files agree |
+| Neither a number nor a balance that tells, at most 15 minutes apart, both within the time the other file covers, the counterparties may be one | two | yes |
 
 - A counter's number, a batch's and one that its file writes on several rows are no issued number. They prove nothing here, not even beside one balance: then the balance alone asks.
-- The clocks of two files agree where they write at least ten payments of the account at the very same moment for each one that only comes near. A payment that one of them lists alone is then its own.
+- That two files agree on every other payment keeps no pair quiet: each of them should list both payments, so a lone one in each, minutes apart, is most likely one.
+- A row has its twin in the other file where that file writes a row at the very moment whose number, balance and counterparty do not tell the two apart. One row is the twin of one: of two payments of a second beside one, the second is compared further.
+- Of more rows than can be weighed in every order (`ORDERED`), each meets the first that it may be. None is dropped. A group of more than 64 rows is one question.
 - Several equal payments within minutes in one file are payments of their own and are never compared with each other. Two of one minute that both files print stay two.
-- Cost: 15 minutes and one day are choices. Without number and balance, a payment printed more than 15 minutes apart counts twice without a question; so does one between files whose clocks agree otherwise, and one that a file which starts or ends more than 15 minutes away prints. A payment made again within 15 minutes, each print in one file only, is asked about. Rows that write the day alone, or midnight, follow the rule on half-written times below.
+- Cost: 15 minutes and one day are choices. Without number and balance, a payment printed more than 15 minutes apart counts twice without a question; so does one that a file prints which starts or ends more than 15 minutes away. A payment made again within 15 minutes, each print in one file only, is asked about. A row that writes the day alone, or midnight, is compared here with rows of the day before and after; with those of its own day by the rule on half-written times below.
 - An existing case gets the rule by comparing again; no file is read again.
 
 - Rows 2 to 4 are proof, the others are not. What is not proved is counted. A summary, a branch or a bank name proves neither one payment nor two.

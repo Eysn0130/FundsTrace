@@ -15,14 +15,18 @@ Two numbers and one balance, or the reverse            the same
 Two numbers, or two balances and no number of the      two payments, nothing is asked
 bank's own in common
 Neither tells, the counterparties may be one           both count, and are asked, a quarter of an hour apart at most
-                                                       and where the files overlap, unless their clocks agree
+                                                       and where the files overlap
 One second, which one of the two writes more finely    as two rows of one second: one payment, but for what differs
 =====================================================  ================================================================
 
 Rows of two files meet one to one, those that write most alike first. What one file lists several times within minutes are
-payments of their own and are never compared with each other."""
-from collections import defaultdict
-from datetime import timedelta
+payments of their own and are never compared with each other. That two files agree otherwise keeps no pair quiet: each
+of them should list both payments."""
+from collections import defaultdict, deque
+from datetime import time, timedelta
+from functools import lru_cache
+from heapq import merge
+from itertools import combinations, islice
 from typing import NamedTuple
 
 from . import account_identity, db
@@ -33,11 +37,9 @@ WITHIN = timedelta(days=1)
 # Rows that share no more than their facts are asked about so far apart. Farther apart a question would mostly meet
 # payments of one amount that are made again.
 CLOSE = timedelta(minutes=15)
-# Two files whose clocks agree: this many payments at the very same moment in both, and this many for each that is not.
-# The time alone is then no reason to take two rows for one.
-AGREED = 10
-# Rows of one amount, side and account within reach of each other that are weighed in every order; of more, in turn.
-WEIGHED = 200
+# Rows of one number or balance that are weighed against each row, and pairs of rows that are weighed in every order; what
+# is more is paired in the order of time.
+WEIGHED, ORDERED = 200, 250_000
 
 NUMBER, BALANCE, TIME = "number", "balance", "time"
 BOTH = "number and balance"
@@ -50,7 +52,6 @@ class Pair(NamedTuple):
     kind: str
     one: bool
     apart: timedelta
-    clocks_agree: bool = False
 
 
 # The files whose rows state a flow; the sheets of one workbook are one file.
@@ -65,35 +66,32 @@ _FILES = """select distinct l.id,case when regexp_full_match(r.member_path,'(|.+
 
 def _legs(case_id):
     """``(rows, {id: files})``: the flows with another of their own account, side, amount and currency within reach, in a
-    file that writes no such row at the very moment of the first."""
+    file that does not write as many such rows at the very moment of the first."""
     from .same_side_pairs import _book, _spelled, _standing_flows
     reach = """(partition by own,currency,paid,amount,utc order by moment
                 range between interval 1 day preceding and interval 1 day following)"""
     legs = db.q_raw(f"""
             with legs as materialized (
               select id,self_account own,coalesce(currency,'') currency,payer_account=self_account paid,amount,balance,
-                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,trim(coalesce(trade_no,'')) number,
+                     coalesce(balance::varchar,'') held,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,trim(coalesce(trade_no,'')) number,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other,
                      coalesce(trim(case when payer_account=self_account then payee_name else payer_name end),'') called,
                      trim(coalesce(summary,'')) summary
               from {_spelled(case_id, _book(case_id))} where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and trade_time is not null and self_account in (payer_account,payee_account)
                 and coalesce(payer_account,'')<>coalesce(payee_account,'')
-                -- What states no time of its day is compared by the day (``same_side_pairs._dated``, ``_half_timed``).
-                and (trade_time_utc is not null or trade_time<>date_trunc('day',trade_time))
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
             ), wanted as materialized (
-              select id,own,currency,paid,amount,utc,moment,number,balance from legs window reach as {reach}
+              select id,own,currency,paid,amount,utc,moment,number,held,other,called from legs window reach as {reach}
               qualify min(moment) over reach<>max(moment) over reach
             ), filed as materialized ({_FILES}
             ), stated as (
-              select distinct own,currency,paid,amount,utc,moment,number,coalesce(balance::varchar,'') held,file from wanted join filed using(id)
+              select own,currency,paid,amount,utc,moment,number,held,other,called,file,count(*) n from wanted join filed using(id) group by all
             ), reached as (select *,count(distinct file) over reach files from stated window reach as {reach}
             ), alone as (
-              select * exclude(file,files) from reached group by all having any_value(files)>count(*)
+              select * exclude(file,files,n) from reached group by all having any_value(files)>count(*) or min(n)<max(n)
             )
-            select l.*,f.files from legs l join alone a on a.own=l.own and a.currency=l.currency and a.paid=l.paid and a.amount=l.amount
-              and a.utc=l.utc and a.moment=l.moment and a.number=l.number and a.held=coalesce(l.balance::varchar,'')
+            select l.* exclude(held),f.files from legs l join alone using(own,currency,paid,amount,utc,moment,number,held,other,called)
             join (select id,list(file order by file) files from filed group by id) f on f.id=l.id""", [case_id, case_id, case_id])
     return legs, {row["id"]: set(row.pop("files")) for row in legs}
 
@@ -107,52 +105,87 @@ def _finer(one, other):
     return _second(one) == _second(other) and (one["moment"].microsecond == 0) != (other["moment"].microsecond == 0)
 
 
-def _reached(legs, files):
-    """Pairs of legs in reach of each other of which no file states both and neither has its twin in a file of the other:
-    those of one number or balance, and those close in time."""
-    slots = defaultdict(list)
-    for row in legs:
-        slots[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
+def _dated(row):
+    """Whether the row states no time of its day."""
+    return not row["utc"] and row["moment"].time() == time.min
 
-    def differs(one, other, field):
-        return one[field] not in ("", None) and other[field] not in ("", None) and one[field] != other[field]
 
-    for slot in slots.values():
-        if len(set().union(*(files[row["id"]] for row in slot))) < 2:
-            continue
-        slot.sort(key=lambda row: (row["moment"], row["id"]))
-        beside, alike = defaultdict(list), defaultdict(list)
-        for row in slot:
-            beside[row["moment"]].append(row)
-            for kind, value in (("number", row["number"].lstrip("0")), ("balance", row["balance"])):
-                if value:
-                    alike[kind, value].append(row)
+def _comparable(one, other):
+    """Whether the times of two rows, the earlier first, are two and less than a day apart. A row that states only its day
+    is compared with the rows of that day elsewhere (``same_side_pairs._dated``, ``_half_timed``)."""
+    return timedelta(0) < other["moment"] - one["moment"] < WITHIN and (
+        one["moment"].date() != other["moment"].date() or not _dated(one) or _finer(one, other))
 
-        def twin(row, other):
-            # Another payment may stand at the moment of the row where the one clock is late by just their distance.
-            return any(not files[beside_it["id"]].isdisjoint(files[other["id"]])
-                       and not differs(row, beside_it, "number") and not differs(row, beside_it, "balance") for beside_it in beside[row["moment"]])
 
-        found = set()
-        for reach, listed in ((CLOSE, slot), *((WITHIN, listed) for listed in alike.values())):
-            for at, row in enumerate(listed):
-                for later in listed[at + 1:at + 1 + WEIGHED]:
-                    if (apart := later["moment"] - row["moment"]) > reach or apart >= WITHIN:
-                        break
-                    if (apart and (row["id"], later["id"]) not in found and files[row["id"]].isdisjoint(files[later["id"]])
-                            and not twin(row, later) and not twin(later, row)):
-                        found.add((row["id"], later["id"]))
-                        yield row, later
+class _Slot:
+    """The rows of one own account, side, amount and currency, and in which files each has its twin: a row of the very same
+    moment that may be it. One row is the twin of one: two payments of a second beside one leave the second alone."""
+
+    def __init__(self, rows, files):
+        self.rows, self.files = sorted(rows, key=lambda row: (row["moment"], row["id"])), files
+        self.twins = defaultdict(set)
+        moments = defaultdict(lambda: defaultdict(list))
+        for row in self.rows:
+            for file in files[row["id"]]:
+                moments[row["moment"]][file].append(row)
+        for placed in moments.values():
+            for here, there in combinations(sorted(placed), 2):
+                left = [row for row in placed[here] if there not in files[row["id"]]]
+                right = [row for row in placed[there] if here not in files[row["id"]]]
+                self._pair(left, right, here, there)
+
+    def _pair(self, left, right, here, there):
+        free = defaultdict(list)
+        for row in reversed(right):
+            free[_mark(row)].append(row)
+        rest = []
+        for row in left:
+            if free.get(_mark(row)):
+                self._meet(row, free[_mark(row)].pop(), here, there)
+            else:
+                rest.append(row)
+        for row in rest:
+            if beside := next((rows for rows in free.values() if rows and _alike(row, rows[-1])), None):
+                self._meet(row, beside.pop(), here, there)
+
+    def _meet(self, row, other, here, there):
+        self.twins[row["id"]].add(there)
+        self.twins[other["id"]].add(here)
+
+    def loose(self, row, other):
+        """Whether no file states both rows and neither has its twin in a file of the other."""
+        ours, theirs = self.files[row["id"]], self.files[other["id"]]
+        return ours.isdisjoint(theirs) and self.twins[row["id"]].isdisjoint(theirs) and self.twins[other["id"]].isdisjoint(ours)
+
+    def open(self):
+        """Whether rows of two files are left that have no twin in the other."""
+        places = {file for row in self.rows for file in self.files[row["id"]]}
+        left = {(file, there) for row in self.rows for file in self.files[row["id"]]
+                for there in places - self.files[row["id"]] - self.twins[row["id"]]}
+        return any((there, here) in left for here, there in left)
+
+
+def _mark(row):
+    return row["number"], row["balance"], row["other"], row["called"]
+
+
+@lru_cache(maxsize=100_000)
+def _party(one, other):
+    return account_identity.same_party(one, other)
+
+
+def _alike(one, other):
+    """Whether nothing that both rows write tells them apart."""
+    return not any(one[field] not in ("", None) and other[field] not in ("", None) and one[field] != other[field]
+                   for field in ("number", "balance")) and _party((one["other"], one["called"]), (other["other"], other["called"])) != "apart"
 
 
 class _Books:
     """What the files of the accounts in question show as a whole."""
 
-    def __init__(self, case_id, pairs, files):
+    def __init__(self, case_id, slots):
         from .same_side_pairs import _book, _spelled, _standing_flows
-        owns = sorted({one["own"] for one, _ in pairs})
-        wanted = sorted({(one["own"], *sorted((left, right))) for one, other in pairs
-                         for left in files[one["id"]] for right in files[other["id"]]})
+        owns = sorted({slot.rows[0]["own"] for slot in slots})
         setup = f"""
             with wanted as materialized (
               select id,self_account own,coalesce(currency,'') currency,payer_account=self_account paid,amount,balance,
@@ -168,14 +201,7 @@ class _Books:
             self.spans[row["own"], row["file"], row["utc"]] = row["first"], row["last"]
             if row["balances"] > 1 or row["n"] == 1:
                 self.moves.add((row["own"], row["file"]))
-        # Payments both files write at the very same moment.
-        self.agreed = {(row["own"], row["one"], row["other"]): row["n"] for row in db.q_raw(setup + """,
-              couples as (select unnest(?::varchar[]) own,unnest(?::varchar[]) one,unnest(?::varchar[]) other)
-              select c.own,c.one,c.other,count(distinct (a.currency,a.paid,a.amount,a.utc,a.moment)) n
-              from couples c join placed a on a.own=c.own and a.file=c.one
-              join placed b on b.own=c.own and b.file=c.other and b.currency=a.currency and b.paid=a.paid and b.amount=a.amount
-                and b.utc=a.utc and b.moment=a.moment group by all""", [*given, *map(list, zip(*wanted))])} if wanted else {}
-        numbered = sorted({one["own"] for one, other in pairs if one["number"] and other["number"]})
+        numbered = sorted({slot.rows[0]["own"] for slot in slots if any(row["number"] for row in slot.rows)})
         lists = defaultdict(list)
         for row in db.q_raw(setup + " select own,file,moment,paid,number from placed where number<>''",
                             [case_id, numbered, case_id, case_id]) if numbered else ():
@@ -191,8 +217,11 @@ class _Books:
         for row in db.q_raw(setup + """ select distinct p.own,p.currency,p.paid,p.amount,p.moment from placed p
                 join (select unnest(?::varchar[]) own,unnest(?::boolean[]) paid,unnest(?::decimal(38,2)[]) amount) k
                   on k.own=p.own and k.amount=p.amount and k.paid<>p.paid""",
-                            [*given, *map(list, zip(*sorted({(one["own"], one["paid"], one["amount"]) for one, _ in pairs})))]):
+                            [*given, *map(list, zip(*sorted({(slot.rows[0]["own"], slot.rows[0]["paid"], slot.rows[0]["amount"]) for slot in slots})))]):
             self.back[row["own"], row["currency"], not row["paid"], row["amount"]].append(row["moment"])
+
+    def moving(self, row, files):
+        return any((row["own"], file) in self.moves for file in files[row["id"]])
 
     def overlap(self, one, other, files):
         """Whether each of the two rows lies within the time a file of the other covers, but for the reach."""
@@ -208,13 +237,14 @@ class _Books:
 
 
 def _tell(one, other, books, files):
-    """(what the two rows share, whether it proves one payment), or None for two payments."""
+    """(what the two rows share, whether it proves one payment), or None for two payments. ``one`` is the earlier. How
+    far apart rows may be that share the time alone is told in ``_matched``."""
     from .same_side_pairs import _number_text
     numbers = _number_text(one["number"], other["number"])
-    balances = [row["balance"] if any((row["own"], file) in books.moves for file in files[row["id"]]) else None for row in (one, other)]
+    balances = [row["balance"] if books.moving(row, files) else None for row in (one, other)]
     apart = None not in balances and balances[0] != balances[1]
     even = None not in balances and balances[0] == balances[1] != 0
-    party = account_identity.same_party((one["other"], one["called"]), (other["other"], other["called"]))
+    party = _party((one["other"], one["called"]), (other["other"], other["called"]))
     real = numbers == "same" and all(any(row["number"] in books.issued.get((row["own"], file), ()) for file in files[row["id"]])
                                      for row in (one, other))
     if numbers == "distinct":
@@ -228,60 +258,113 @@ def _tell(one, other, books, files):
     if _finer(one, other) and not apart:
         # As two rows of one second: what only one of them writes, or both write otherwise, is asked.
         return kind, party == "same" and (kind != TIME or not (
-            numbers != "same" and (one["number"] or other["number"]) or balances != [None, None] or one["summary"] and other["summary"] and one["summary"] != other["summary"]))
-    return (kind, False) if kind != TIME or other["moment"] - one["moment"] <= CLOSE and books.overlap(one, other, files) else None
+            numbers != "same" and (one["number"] or other["number"]) or balances != [None, None]
+            or one["summary"] and other["summary"] and one["summary"] != other["summary"]))
+    return kind, False
 
 
-def _one_to_one(found, files):
-    """Of the pairs in reach each row's one partner in each other file: those that share most first, the nearest of them;
-    rows that share the time alone in the order of their times, so that a clock that is late meets its own rows."""
-    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2, TIME: 3}
-    met, chosen, later = set(), [], defaultdict(list)
+def _matched(slot, books):
+    """``(one, other, kind, whether it is proved)``: of the rows of a slot each one's partner in each other file: those
+    that share most first, the nearest of them; rows that share the time alone in its order, so that a clock that is late
+    meets its own rows."""
+    files, met, chosen, alike = slot.files, set(), [], defaultdict(list)
 
-    def ends(one, other):
-        return [(one["id"], file) for file in files[other["id"]]] + [(other["id"], file) for file in files[one["id"]]]
+    def take(one, other, told):
+        ends = {*((one["id"], file) for file in files[other["id"]]), *((other["id"], file) for file in files[one["id"]])}
+        if met.isdisjoint(ends):
+            met.update(ends)
+            chosen.append((one, other, *told))
 
-    def take(entry):
-        if met.isdisjoint(at := ends(*entry[:2])):
-            met.update(at)
-            chosen.append(entry)
+    for row in slot.rows:
+        if any(row["number"] in books.issued.get((row["own"], file), ()) for file in files[row["id"]]):
+            alike["number", row["number"].lstrip("0")].append(row)
+        if row["balance"] and books.moving(row, files):
+            alike["balance", row["balance"]].append(row)
+    found = {}
+    for listed in alike.values():
+        for at, row in enumerate(listed):
+            weighed = 0
+            for later in islice(listed, at + 1, None):
+                if later["moment"] - row["moment"] >= WITHIN or weighed == WEIGHED:
+                    break
+                if _comparable(row, later) and slot.loose(row, later):
+                    weighed += 1
+                    if (told := _tell(row, later, books, files)) and told[0] != TIME:
+                        found[row["id"], later["id"]] = row, later, told
+    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2}
+    for entry in sorted(found.values(), key=lambda entry: (rank[entry[2][0]], not entry[2][1], entry[1]["moment"] - entry[0]["moment"],
+                                                           entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
+        take(*entry)
 
-    for entry in sorted(found, key=lambda entry: (rank[entry[2]], not entry[3], entry[1]["moment"] - entry[0]["moment"],
-                                                  entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
-        if entry[2] != TIME:
-            take(entry)
-        else:
-            one, other = entry[:2]
-            here, there = min(files[one["id"]]), min(files[other["id"]])
-            later[one["own"], one["currency"], one["paid"], one["amount"], one["utc"], min(here, there), max(here, there)].append(entry)
-    for (*_, first_file, _), entries in sorted(later.items(), key=lambda item: item[0]):
-        entries = [entry for entry in entries if met.isdisjoint(ends(*entry[:2]))]
-        for entry in _in_line(entries, first_file, files):
-            take(entry)
+    places = defaultdict(list)
+    for row in slot.rows:
+        for file in files[row["id"]]:
+            places[file].append(row)
+    said = {}
+
+    def told(one, other):
+        """What two rows close in time share, or None. What they write is weighed once for all rows that write it."""
+        first, second = (one, other) if (one["moment"], one["id"]) <= (other["moment"], other["id"]) else (other, one)
+        if not _comparable(first, second) or second["moment"] - first["moment"] > CLOSE:
+            return None
+        if _finer(first, second):
+            return (found := _tell(first, second, books, files)) and found[0] == TIME and found or None
+        key = _mark(first), _mark(second), first["placed"], second["placed"]
+        if key not in said:
+            said[key] = (found := _tell(first, {**second, "moment": first["moment"]}, books, files)) and found[0] == TIME and (TIME, False) or None
+        return said[key] and books.overlap(first, second, files) and said[key] or None
+
+    for here, there in combinations(sorted(places), 2):
+        left, right = ([row for row in places[one] if other not in files[row["id"]] and other not in slot.twins[row["id"]]
+                        and (row["id"], other) not in met] for one, other in ((here, there), (there, here)))
+        for ours, theirs in (part for payees in _by_party(left, right) for part in _stretches(*payees)):
+            for one, other in (_in_line if len(ours) * len(theirs) <= ORDERED else _in_turn)(ours, theirs, told):
+                first, second = (one, other) if (one["moment"], one["id"]) <= (other["moment"], other["id"]) else (other, one)
+                take(first, second, told(one, other))
     return chosen
 
 
-def _in_line(entries, first_file, files):
+def _by_party(left, right):
+    """The rows of two files in parts whose counterparties are shown to be others: each part keeps an order of its own."""
+    parts = []
+    for party in dict.fromkeys((row["other"], row["called"]) for row in (*left, *right)):
+        near = [part for part in parts if any(_party(party, other) != "apart" for other in part)]
+        parts = [part for part in parts if part not in near] + [{party}.union(*near)]
+    if len(parts) == 1:
+        return [(left, right)]
+    place = {party: at for at, part in enumerate(parts) for party in part}
+    sides = [([], []) for _ in parts]
+    for at, rows in enumerate((left, right)):
+        for row in rows:
+            sides[place[row["other"], row["called"]]][at].append(row)
+    return [part for part in sides if all(part)]
+
+
+def _stretches(left, right):
+    """The rows of two files in parts farther than ``CLOSE`` from each other."""
+    part, last = ([], []), None
+    for row, side in merge(((row, 0) for row in left), ((row, 1) for row in right), key=lambda entry: entry[0]["moment"]):
+        if last is not None and row["moment"] - last > CLOSE:
+            if all(part):
+                yield part
+            part = [], []
+        part[side].append(row)
+        last = row["moment"]
+    if all(part):
+        yield part
+
+
+def _in_line(left, right, told):
     """The most pairs of two files' rows that keep the order of both, and of those the nearest together."""
-    sides, joined = ({}, {}), {}
-    for entry in entries:
-        pair = entry[:2] if min(files[entry[0]["id"]]) == first_file else entry[1::-1]
-        for side, row in zip(sides, pair):
-            side[row["id"]] = row
-        joined[pair[0]["id"], pair[1]["id"]] = entry
-    left, right = (sorted(side.values(), key=lambda row: (row["moment"], row["id"])) for side in sides)
-    if max(len(left), len(right)) > WEIGHED:
-        return sorted(entries, key=lambda entry: (entry[1]["moment"] - entry[0]["moment"], entry[0]["moment"], entry[0]["id"]))
     # best[j]: (pairs, less their distance, the pairs) of the rows so far of the one file and the first j of the other.
     best = [(0, timedelta(0), None)] * (len(right) + 1)
     for one in left:
         line = [best[0]]
         for at, other in enumerate(right):
             now = max(line[at], best[at + 1], key=lambda state: state[:2])
-            if entry := joined.get((one["id"], other["id"])):
+            if best[at][0] + 1 >= now[0] and told(one, other):
                 count, less, before = best[at]
-                with_it = (count + 1, less - (entry[1]["moment"] - entry[0]["moment"]), (entry, before))
-                now = max(now, with_it, key=lambda state: state[:2])
+                now = max(now, (count + 1, less - abs(other["moment"] - one["moment"]), ((one, other), before)), key=lambda state: state[:2])
             line.append(now)
         best = line
     taken, chain = [], best[-1][2]
@@ -291,14 +374,36 @@ def _in_line(entries, first_file, files):
     return taken[::-1]
 
 
-def pairs(case_id, *, everything=False):
-    """Every ``Pair`` of the case. ``everything``: those too that ask nothing because the clocks of their files agree."""
+def _in_turn(left, right, told):
+    """Each row of the one file with the first of the other that it may be and that is still free: for rows too many to
+    weigh in every order. No row is left alone beside a free one it may be."""
+    waiting, at, taken = {}, 0, []
+    for one in left:
+        while at < len(right) and right[at]["moment"] - one["moment"] <= CLOSE:
+            waiting.setdefault((_mark(right[at]), right[at]["placed"]), deque()).append(right[at])
+            at += 1
+        for mark, rows in list(waiting.items()):
+            while rows and one["moment"] - rows[0]["moment"] > CLOSE:
+                rows.popleft()
+            if not rows:
+                del waiting[mark]
+        fitting = [rows for rows in waiting.values() if told(one, rows[0])]
+        if fitting:
+            taken.append((one, min(fitting, key=lambda rows: (rows[0]["moment"], rows[0]["id"])).popleft()))
+    return taken
+
+
+def pairs(case_id):
+    """Every ``Pair`` of the case."""
     from .same_side_pairs import _filled, _vouched, _zeros_alone
     legs, files = _legs(case_id)
-    near = list(_reached(legs, files))
-    if not near:
+    listed = defaultdict(list)
+    for row in legs:
+        listed[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
+    slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
+    if not slots:
         return []
-    rows = {row["id"]: row for pair in near for row in pair}
+    rows = {row["id"]: row for slot in slots for row in slot.rows}
     _filled(case_id, list(rows.values()))
     zeros = _zeros_alone(case_id, {row["id"] for row in rows.values() if row["balance"] == 0})
     vouched = _vouched(case_id, {row["id"] for row in rows.values() if row["number"]})
@@ -306,21 +411,13 @@ def pairs(case_id, *, everything=False):
         number = import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
         row["number"] = number if number.strip("0") and row["id"] not in vouched else ""
         row["balance"] = None if row["id"] in zeros else row["balance"]
-    books = _Books(case_id, near, files)
-    found = [(one, other, *told) for one, other in near
-             if (told := _tell(one, other, books, files))]
-    chosen = _one_to_one(found, files)
-    couples = lambda one, other: {(one["own"], *sorted((left, right))) for left in files[one["id"]] for right in files[other["id"]]}
-    moved = defaultdict(int)
-    for one, other, *_ in chosen:
-        for couple in couples(one, other):
-            moved[couple] += 1
-    result = []
-    for one, other, kind, proved in chosen:
-        agree = kind == TIME and not proved and any(books.agreed.get(couple, 0) >= AGREED * moved[couple] for couple in couples(one, other))
-        if everything or not agree:
-            result.append(Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"], agree))
-    return result
+        row["placed"] = frozenset(files[row["id"]])
+    slots = [slot for one in slots if (slot := _Slot(one.rows, files)).open()]
+    if not slots:
+        return []
+    books = _Books(case_id, slots)
+    return [Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"])
+            for slot in slots for one, other, kind, proved in _matched(slot, books)]
 
 
 def compared(case_id):
