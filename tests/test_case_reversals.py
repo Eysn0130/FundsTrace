@@ -969,3 +969,37 @@ def test_a_reversal_that_may_be_of_another_row_waits_in_two_files_as_in_one(clie
         _import(client, cid, f"{at}.csv", _csv(head, part))
     assert len(_money_flows(client, cid)) == left, why
     assert left == 1 or source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1, why
+
+
+SAID = {  # What a second print writes five minutes later, and how many of the two rows count and are asked about.
+    "冲正": (0, 0), "转账冲正": (0, 0), "冲正交易": (0, 0), "抹账": (0, 0),
+    "": (2, 1), "冲正后重发": (2, 1), "冲正重发": (2, 1), "已冲正重汇": (2, 1), "冲正业务手续费": (2, 1), "冲销借款": (2, 1), "冲账": (2, 1)}
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_only_a_row_that_says_the_reversal_alone_is_no_late_print(client, make_case, order):
+    """A wording that also stands on payments keeps the question whether the two rows are one: no payment is taken back,
+    and none counts twice, without a word of it. Each wording is an account of its own."""
+    from app import account_identity
+    cid, files, owns = make_case("只写冲正"), {"a": [], "b": []}, {}
+    for turn, word in enumerate(SAID):
+        own, number = f"6200990{turn * 7919 + 13:012}", f"3100202601031{turn * 7919 + 10081:08}"
+        owns[own] = word
+        files["a"] += [_row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", f"3100202601020{turn * 6007 + 321:08}", own),
+                       _row("01-10 10:00:08", "出", "100.00", "0.00", B, "", number, own)]
+        files["b"] += [_row("01-10 10:05:09", "出", "100.00", "0.00", B, word, number, own),
+                       _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", f"3100202601041{turn * 5003 + 456:08}", own)]
+    # Of a payment two days before and its 冲正, printed once more without the word, one number says that three rows are two.
+    early = "6200990900000000013"
+    files["a"] += [_row("01-08 10:00:08", "出", "100.00", "0.00", B, "", "310020260109900001234", early),
+                   _row("01-10 10:05:09", "出", "100.00", "0.00", B, "", "310020260109900001234", early)]
+    files["b"] += [_row("01-10 10:09:41", "出", "100.00", "0.00", B, "冲正", "310020260109900001234", early)]
+    _load(client, cid, **{name: files[name] for name in order})
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    flows = _money_flows(client, cid)
+    asked = {row["own"]: row["n"] for row in db.q_raw("""select f.self_account own,count(*) n from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id=p.left_id where p.case_id=? and p.judged is null group by 1""", [int(cid)])}
+    seen = {word: (sum(flow[0] == own and flow[2] == "100.00" for flow in flows), asked.get(own, 0)) for own, word in owns.items()}
+    assert seen == SAID
+    assert asked.get(early) == 1
