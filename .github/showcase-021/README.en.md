@@ -66,9 +66,9 @@ Follow outgoing payments to see where a path branches. Trace incoming payments t
 
 Replay transactions in time order. A separate cycle search finds paths that return to the starting account.
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="A full-window replay adds transfers to the graph as each transaction time is reached." width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="A full-window replay adds transfers to the graph as each transaction time is reached." width="1200"></picture></a></p>
 
-<p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/timeline.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Watch the recording</a></sub></p>
+<p align="center"><sub>Replay transfers in order to see when each connection first appeared.<br><a href="assets/dates.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Watch the recording</a></sub></p>
 
 A connected path alone cannot establish that the same funds moved through every account or what the payments were for. Path and cycle searches are limited by scope, hop count and a cap on results.
 
@@ -100,7 +100,7 @@ Once you confirm that a debit and a credit represent the same transfer, FundsTra
 
 <p align="center"><sub>Compare each mapped field with the heading on the original statement.</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="The full window shows the case table with accounts, transaction times, directions and amounts." width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="The full window shows the case table with accounts, transaction times, directions and amounts." width="1200"></a></p>
 
 <p align="center"><sub>The table retains the debit or credit direction of each transfer.</sub></p>
 

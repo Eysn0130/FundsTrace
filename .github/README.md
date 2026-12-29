@@ -66,9 +66,9 @@
 
 按时间回放，核对转账的先后顺序。用环路检测找出回到起点的路径。
 
-<p align="center"><a href="showcase-021/assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/playback.webp"><img src="showcase-021/assets/timeline.webp" alt="时间播放的完整桌面窗口。每到一个交易时刻，图上就补入截至当时的转账。" width="1200"></picture></a></p>
+<p align="center"><a href="showcase-021/assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/chronology.webp"><img src="showcase-021/assets/dates.webp" alt="时间播放的完整桌面窗口。每到一个交易时刻，图上就补入截至当时的转账。" width="1200"></picture></a></p>
 
-<p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/timeline.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/playback.webp?raw=1">操作录像</a></sub></p>
+<p align="center"><sub>按交易时刻累计回放，观察关系出现的先后。<br><a href="showcase-021/assets/dates.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/chronology.webp?raw=1">操作录像</a></sub></p>
 
 路径相连不代表流转的是同一笔钱，也不能据此判断资金性质。路径和环路的结果受搜索范围、跳数和结果上限约束。
 
@@ -100,7 +100,7 @@
 
 <p align="center"><sub>导入回执里可以逐列对照原始表头。</sub></p>
 
-<p align="center"><a href="showcase-021/assets/ledger.webp?raw=1"><img src="showcase-021/assets/ledger.webp" alt="案件与导入页面在完整桌面窗口中按行列出账户、交易时间、方向和金额。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/register.webp?raw=1"><img src="showcase-021/assets/register.webp" alt="案件与导入页面在完整桌面窗口中按行列出账户、交易时间、方向和金额。" width="1200"></a></p>
 
 <p align="center"><sub>案件流水表保留每笔转账的收付方向。</sub></p>
 

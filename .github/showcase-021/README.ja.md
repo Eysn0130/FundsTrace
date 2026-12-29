@@ -66,9 +66,9 @@
 
 時系列で再生すると振込の前後関係がわかります。出発点に戻る経路は循環検出で探せます。
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="時系列再生中のウィンドウ全体。各取引の時刻になるとグラフに振込が追加されます。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="時系列再生中のウィンドウ全体。各取引の時刻になるとグラフに振込が追加されます。" width="1200"></picture></a></p>
 
-<p align="center"><sub>取引時刻の順に再生して、どの関係が先に現れたかを確認します。<br><a href="assets/timeline.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">操作を見る</a></sub></p>
+<p align="center"><sub>取引時刻の順に再生して、どの関係が先に現れたかを確認します。<br><a href="assets/dates.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作を見る</a></sub></p>
 
 経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。
 
@@ -100,7 +100,7 @@
 
 <p align="center"><sub>取り込み結果で、元の列名と項目の対応を確認できます。</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="案件と取り込みの画面に口座、取引時刻、入出金区分、金額が並んでいます。" width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="案件と取り込みの画面に口座、取引時刻、入出金区分、金額が並んでいます。" width="1200"></a></p>
 
 <p align="center"><sub>取引一覧には、各振込の入出金区分が残ります。</sub></p>
 

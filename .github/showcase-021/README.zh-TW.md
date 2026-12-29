@@ -66,9 +66,9 @@
 
 依交易時間重播，核對轉帳的先後順序。也可用迴路偵測找出回到起點的路徑。
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="完整桌面視窗依交易時間重播，逐步加入當時已發生的轉帳。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="完整桌面視窗依交易時間重播，逐步加入當時已發生的轉帳。" width="1200"></picture></a></p>
 
-<p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/timeline.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">操作錄影</a></sub></p>
+<p align="center"><sub>依交易時間累計重播，查看各段關係出現的順序。<br><a href="assets/dates.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">操作錄影</a></sub></p>
 
 路徑相連，無法證明沿途流動的是同一筆錢，也不能據此認定款項性質。路徑與迴路搜尋受範圍、跳數及結果筆數上限限制。
 
@@ -100,7 +100,7 @@
 
 <p align="center"><sub>在匯入結果中逐欄比對原始欄名。</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="案件與匯入頁面在完整視窗中列出帳戶、交易時間、收支方向與金額。" width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="案件與匯入頁面在完整視窗中列出帳戶、交易時間、收支方向與金額。" width="1200"></a></p>
 
 <p align="center"><sub>交易明細表保留每筆轉帳的收支方向。</sub></p>
 

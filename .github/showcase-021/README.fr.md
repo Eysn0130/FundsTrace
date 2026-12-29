@@ -66,9 +66,9 @@ Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez l
 
 Rejouez les opérations dans l’ordre chronologique. La recherche de cycles repère les trajets qui reviennent au compte de départ.
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="Relecture en plein cadre. Les virements s’ajoutent au graphe à mesure que leur heure est atteinte." width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Relecture en plein cadre. Les virements s’ajoutent au graphe à mesure que leur heure est atteinte." width="1200"></picture></a></p>
 
-<p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/timeline.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Voir l’enregistrement</a></sub></p>
+<p align="center"><sub>Rejouez les virements pour repérer les premiers échanges entre comptes.<br><a href="assets/dates.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Voir l’enregistrement</a></sub></p>
 
 Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements. La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.
 
@@ -100,7 +100,7 @@ Après confirmation que le débit et le crédit correspondent au même virement,
 
 <p align="center"><sub>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="L’écran des dossiers et des imports aligne les comptes, les dates, les heures, le sens et les montants." width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="L’écran des dossiers et des imports aligne les comptes, les dates, les heures, le sens et les montants." width="1200"></a></p>
 
 <p align="center"><sub>Le tableau conserve le sens de chaque virement.</sub></p>
 

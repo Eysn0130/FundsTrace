@@ -66,9 +66,9 @@
 
 시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="시간순으로 재생 중인 전체 창. 거래 시각에 맞추어 이체가 그래프에 추가됩니다." width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="시간순으로 재생 중인 전체 창. 거래 시각에 맞추어 이체가 그래프에 추가됩니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/timeline.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">화면 녹화 보기</a></sub></p>
+<p align="center"><sub>시간순으로 재생하며 계좌 간 거래가 처음 나타난 순서를 확인합니다.<br><a href="assets/dates.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">화면 녹화 보기</a></sub></p>
 
 경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
 
@@ -100,7 +100,7 @@
 
 <p align="center"><sub>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="전체 사건 및 가져오기 화면에 계좌, 거래 시각, 입출금 방향, 금액이 행별로 보입니다." width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="전체 사건 및 가져오기 화면에 계좌, 거래 시각, 입출금 방향, 금액이 행별로 보입니다." width="1200"></a></p>
 
 <p align="center"><sub>거래 목록에는 각 이체의 입출금 방향이 남습니다.</sub></p>
 

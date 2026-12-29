@@ -66,9 +66,9 @@ Siga as setas para ver como os pagamentos se distribuem. No sentido inverso, loc
 
 Reproduza as transferências em ordem cronológica. A busca por ciclos identifica caminhos que voltam à conta de partida.
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="Janela inteira durante a reprodução. O grafo recebe novas transferências conforme chega a hora de cada uma." width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Janela inteira durante a reprodução. O grafo recebe novas transferências conforme chega a hora de cada uma." width="1200"></picture></a></p>
 
-<p align="center"><sub>Reproduza as transferências em sequência para ver quando cada conexão surgiu.<br><a href="assets/timeline.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Ver gravação</a></sub></p>
+<p align="center"><sub>Reproduza as transferências em sequência para ver quando cada conexão surgiu.<br><a href="assets/dates.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Ver gravação</a></sub></p>
 
 A continuidade de um caminho, por si só, não comprova que o mesmo dinheiro passou por todas as contas nem determina a natureza dos pagamentos. A pesquisa de caminhos e ciclos tem limites de escopo, número de saltos e quantidade de resultados.
 
@@ -100,7 +100,7 @@ Quando o débito e o crédito são confirmados como a mesma transferência, o Fu
 
 <p align="center"><sub>Confira cada campo reconhecido com o cabeçalho do extrato original.</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="A página de casos e importação mostra contas, horários das operações, direção e valores em linhas." width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="A página de casos e importação mostra contas, horários das operações, direção e valores em linhas." width="1200"></a></p>
 
 <p align="center"><sub>A tabela mantém o sentido de entrada ou saída de cada transferência.</sub></p>
 

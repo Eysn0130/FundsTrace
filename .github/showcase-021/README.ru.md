@@ -66,9 +66,9 @@
 
 Воспроизведите операции по времени. Поиск циклов покажет пути, которые возвращаются к исходному счёту.
 
-<p align="center"><a href="assets/playback.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/playback.webp"><img src="assets/timeline.webp" alt="Полное окно при воспроизведении операций. При наступлении времени очередного перевода он добавляется на граф." width="1200"></picture></a></p>
+<p align="center"><a href="assets/chronology.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/chronology.webp"><img src="assets/dates.webp" alt="Полное окно при воспроизведении операций. При наступлении времени очередного перевода он добавляется на граф." width="1200"></picture></a></p>
 
-<p align="center"><sub>Воспроизведите платежи по времени, чтобы увидеть порядок появления связей.<br><a href="assets/timeline.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/playback.webp?raw=1">Запись действий</a></sub></p>
+<p align="center"><sub>Воспроизведите платежи по времени, чтобы увидеть порядок появления связей.<br><a href="assets/dates.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/chronology.webp?raw=1">Запись действий</a></sub></p>
 
 Связность пути сама по себе не доказывает, что через все счета прошли одни и те же средства, и не определяет назначение платежей. Поиск путей и циклов ограничен областью поиска, числом переходов и максимальным количеством результатов.
 
@@ -100,7 +100,7 @@
 
 <p align="center"><sub>Сверьте каждое распознанное поле с заголовком в выписке.</sub></p>
 
-<p align="center"><a href="assets/ledger.webp?raw=1"><img src="assets/ledger.webp" alt="В окне дела и импорта по строкам перечислены счета, время операций, направления и суммы." width="1200"></a></p>
+<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="В окне дела и импорта по строкам перечислены счета, время операций, направления и суммы." width="1200"></a></p>
 
 <p align="center"><sub>В таблице для каждого перевода сохраняется признак зачисления или списания.</sub></p>
 
