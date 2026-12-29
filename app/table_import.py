@@ -3721,6 +3721,8 @@ _UNSORTED_RANK = 10 ** 9
 
 
 _TELLS_A_PAYMENT = re.compile("对方|对手|对端|借贷|收付|收支|进出|标志|标识|方向")
+# What a total line writes in the place of an account (共2笔, Page 1, 截至2024-03-31), as a cell without a digit does.
+_NO_ACCOUNT_CELL = re.compile(r"\d\s*[笔条页项]|^page|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}", re.I)
 
 
 def _main_account_place(names, own, times, region_rows):
@@ -3730,16 +3732,21 @@ def _main_account_place(names, own, times, region_rows):
     main, beside, differs = names.index("主账号"), defaultdict(set), False
     rows, first = region_rows[:2] if region_rows is not None else ((), 0)
     moves = [index for index, name in enumerate(names) if index != main and index not in own and _TELLS_A_PAYMENT.search(name)]
+    def dated(row):
+        return row and len(row) == len(names) and any(_posted_day(_value(row, item)) is not None for item in times)
+
+    if not any(_states_someone(_text(row[index])) for row in rows[first:] if dated(row) for index in moves):
+        moves = []  # Nobody filled them in: they tell nothing of any row.
     for row in rows[first:]:
         # Only a payment says how its accounts are numbered: it has a day and, where the table has a column for them, a
         # direction or another party. A total has neither (合计, 共2笔), and a cell that states nothing (-, 无) names none.
-        if (not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times)
-                or moves and not any(_states_someone(_text(row[index])) for index in moves)
+        if (not dated(row) or moves and not any(_states_someone(_text(row[index])) for index in moves)
                 or any(table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text) for text in map(_text, row) if text)):
             continue
         whole = _full_number(_text(row[main])) if _states_someone(_text(row[main])) else ""
         # A payment that writes a main account tells whether 001 is a number of its own.
-        for number in {_full_number(text) for index in own if any(map(str.isdigit, whole)) and _states_someone(text := _text(row[index]))}:
+        for number in {_full_number(text) for index in own if any(map(str.isdigit, whole)) and _states_someone(text := _text(row[index]))
+                       and any(map(str.isdigit, text)) and not _NO_ACCOUNT_CELL.search(text)}:
             if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
                 return None
             if whole:
@@ -10536,11 +10543,15 @@ def _short_day(text):
 
 
 def _spells_day(text, posted):
-    """Whether bare figures write a posting day or one of the three days before it: 1109, 091124, 241109, 11092322."""
+    """Whether bare figures write a posting day or one shortly before it: 1109, 091124, 241109, 110924, 11092322. A
+    workbook drops the leading nought and adds .0."""
+    text = re.sub(r"\.0+$", "", unicodedata.normalize("NFKC", text))
+    text = text.zfill(len(text) + len(text) % 2)
     if not re.fullmatch(r"\d{4}|\d{6}|\d{8}", text):
         return False
-    days = [posted - dt.timedelta(days=back) for back in range(4)]
-    return any(text in (f"{day:%m%d}", f"{day:%d%m%y}", f"{day:%y%m%d}") or len(text) == 8 and text[:4] == f"{day:%m%d}" and table_financial.clock(text[4:] + "00")
+    # Four figures are more often a clock: the three days before the posting. Others, over a week of holidays.
+    days = [posted - dt.timedelta(days=back) for back in range(4 if len(text) == 4 else 9)]
+    return any(text in (f"{day:%m%d}", f"{day:%d%m%y}", f"{day:%y%m%d}", f"{day:%m%d%y}") or len(text) == 8 and text[:4] == f"{day:%m%d}" and table_financial.clock(text[4:] + "00")
                for day in days)
 
 

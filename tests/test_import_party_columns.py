@@ -317,8 +317,30 @@ def test_a_dated_total_beside_the_main_account_changes_no_own_account(client, ma
 
 
 @pytest.mark.parametrize("text, spells", [("1109", True), ("1107", True), ("1106", False), ("1110", True), ("1111", False), ("091124", True), ("241109", True),
-                                          ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False)])
+                                          ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False),
+                                          ("091124.0", True), ("91124", True), ("110924", True), ("１１０９", True), ("0930", False), ("1101", False), ("241102", True)])
 def test_figures_that_write_the_posting_day_are_no_clock(text, spells):
     from datetime import datetime
 
     assert bool(table_import._spells_day(text, datetime(2024, 11, 10))) is spells
+
+
+def own_accounts(client, case, rows, heads):
+    from test_import_balance_rule import preview
+
+    return {item["self_account"] for item in preview(client, case, (heads + "\n" + "\n".join(rows) + "\n").encode())["preview"] if item["amount"] in ("100.25", "40.00")}
+
+
+@pytest.mark.parametrize("short", ["001", "活期001"])
+@pytest.mark.parametrize("party", ["", "-"])
+def test_two_customers_stay_apart_where_nobody_fills_the_other_party(client, make_case, short, party):
+    rows = [f"6200990000000000001,{short},{party},2024-03-01 09:30:05,,100.25,利息", f"6200990000000000002,{short},{party},2024-03-02 09:30:05,40.00,,取现"]
+    assert own_accounts(client, make_case(), rows, "主账号,账号,对方账号,交易时间,借方金额,贷方金额,摘要") == {"6200990000000000001", "6200990000000000002"}
+
+
+@pytest.mark.parametrize("total", ["共2笔", "Total", "期末余额", "Page 1", "截至2024-03-31"])
+def test_a_dated_total_without_a_party_or_flag_column_changes_no_own_account(client, make_case, total):
+    rows = ["1100990000000000077,6200990000000000001,2024-03-01 09:30:05,,100.25,利息", "1100990000000000077,6200990000000000001,2024-03-02 09:30:05,40.00,,取现",
+            f"1100990000000000077,{total},2024-03-31,40.00,100.25,"]
+    assert "6200990000000000001" in own_accounts(client, make_case(), rows, "主账号,账号,交易时间,借方金额,贷方金额,摘要")
+    assert "1100990000000000077" not in own_accounts(client, make_case("more"), rows, "主账号,账号,交易时间,借方金额,贷方金额,摘要")
