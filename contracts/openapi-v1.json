@@ -625,6 +625,11 @@
               }
             ]
           },
+          "ledgers_pending": {
+            "default": false,
+            "title": "Ledgers Pending",
+            "type": "boolean"
+          },
           "resolution": {
             "anyOf": [
               {

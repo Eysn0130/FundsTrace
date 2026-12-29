@@ -150,7 +150,7 @@ def account_count(case_id):
 
 @analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
-    from app import evidence_resolution, event_resolution, funds_projection
+    from app import account_identity, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
@@ -168,6 +168,7 @@ def stats(case_id):
         row["accounts"] = account_count(cid)
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
         resolution = evidence_resolution.summary(cid)
+        waiting = upgrade_reread.unjudged_count(cid)
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
                 "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
@@ -175,7 +176,9 @@ def stats(case_id):
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
                 "answered_rows": len(source_ledger.answered_rows(cid)),
-                "unjudged_files": upgrade_reread.unjudged_count(cid),
+                "unjudged_files": waiting,
+                # Payments that no file states have no second print to be compared with.
+                "ledgers_pending": waiting > 0 and account_identity.unread(cid) == "pending",
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage}

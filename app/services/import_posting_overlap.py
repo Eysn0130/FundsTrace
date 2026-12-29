@@ -1224,7 +1224,10 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # balance after two rows of one file proves one payment where they write one other party or another number of their own.
 # v18 (ruling of 2026-12-27): an account whose table lists every row equally often counts once where its rows taken once
 # run in one chain of balances and could not run twice (posting_prints.listed_whole), whatever its clock says.
-POSTING_IDENTITY_VERSION = 18
+# v20 (2026-12-28; v19 was a candidate that did not join): two rows of one number, moment, amount and balance are two
+# postings where the balance the next moment goes on from needs both, as after a payment, its return and the payment again
+# (import_reprints._times).
+POSTING_IDENTITY_VERSION = 20
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

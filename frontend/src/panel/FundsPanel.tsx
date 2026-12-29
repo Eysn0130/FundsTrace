@@ -7,7 +7,7 @@ import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
 import { RowDirectionsDialog } from '../features/RowDirections';
 import { FlowSources } from '../features/FlowSources';
 import { FUNDS_PANEL_VERSION, type FundsPanelHostV1, type FundsPanelSessionV1 } from './host';
-import { linkAbortSignal, runUnlessAborted } from './cancellation';
+import { linkAbortSignal, runUnlessAborted, waitForNextPoll } from './cancellation';
 import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 
@@ -129,6 +129,26 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       .finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
     return () => { live = false; unlink(); controller.abort(); };
   }, [client, context.caseId, filters, reload, session.signal, active, revision]);
+  // While the service still compares the books, the figures and the files to be checked again change by themselves. Only the
+  // summary is asked for; the page is read again once it has settled, and not under an open dialog.
+  const settling = active && !!stats?.ledgers_pending && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
+  useEffect(() => {
+    if (!settling) return;
+    const controller = new AbortController();
+    const unlink = linkAbortSignal(session.signal, controller);
+    const watch = async () => {
+      for (let turn = 0; ; turn++) {
+        await waitForNextPoll(turn < 5 ? 2000 : 10000, controller.signal);
+        try {
+          const next = await runUnlessAborted(controller.signal, () => client.stats(controller.signal));
+          if (controller.signal.aborted) return;
+          if (next.case_id === context.caseId && !next.ledgers_pending) { setReload(value => value + 1); return; }
+        } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
+      }
+    };
+    void watch().catch(() => { /* The session or the page ended. */ });
+    return () => { unlink(); controller.abort(); };
+  }, [settling, client, context.caseId, session.signal]);
   useEffect(() => {
     if (ledger.current) ledger.current.scrollTop = 0;
   }, [filters]);

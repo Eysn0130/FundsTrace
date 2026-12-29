@@ -2039,6 +2039,15 @@ def con():
                         from {kept} f
                         {endpoint_joins}
                         {key_joins}""")
+                # The own number alone, of every row: for a reader of a few days of a book that may be most of a case
+                # (interval_walk), which cannot afford the other two ends either.
+                own_joins = [line for joins in (endpoint_joins, key_joins) for line in joins.split("left join ") if line.split()[1:2] in (
+                    ["se"], ["ss"], ["sp"], ["sa"])]
+                if len(own_joins) != 4:
+                    raise RuntimeError("ledger_own_numbers: the keyed views no longer join the own number by four tables")
+                candidate.execute(f"""create or replace view ledger_own_numbers as
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.case_id,f.id,{self_key} self_account from flows f left join {" left join ".join(own_joins)}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -2267,6 +2276,10 @@ def _stated(connection):
     return counts
 
 
+class ReadEnded(RuntimeError):
+    """An open ``raw_rows`` was read on after another statement on its connection had ended it."""
+
+
 @contextmanager
 def raw_rows(sql, params=None, *, frames=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
@@ -2295,7 +2308,7 @@ def raw_rows(sql, params=None, *, frames=False):
             nonlocal exhausted
             while True:
                 if counts[id(connection)] != turn:
-                    raise RuntimeError("another statement ended an open read of rows")
+                    raise ReadEnded("another statement ended an open read of rows")
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True

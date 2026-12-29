@@ -228,7 +228,10 @@ def test_complete_summary_dto_matches_frozen_z(client, database, make_case, acco
 
 
 def test_public_stats_and_tail_details_avoid_casewide_payload_and_unused_balances(client, database, make_case, monkeypatch):
+    from app import account_identity
     cid, _, first, tail = many_case(client, database, make_case, paged=True)
+    # Files wait to be checked until their books are compared (tests/test_ledger_identity.py): read once that has ended.
+    assert account_identity.wait_idle(60)
     with monkeypatch.context() as old:
         old.setattr(source_ledger, 'summary', frozen_summary)
         expected_legacy = client.get('/api/stats', params={'case_id': cid}).json()

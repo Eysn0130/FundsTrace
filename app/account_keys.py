@@ -25,6 +25,7 @@ import unicodedata
 from collections import defaultdict
 from decimal import Decimal
 from functools import lru_cache
+from itertools import combinations
 
 from . import db
 
@@ -96,6 +97,14 @@ def full_number(value):
     return key if key is not None and _whole_digits(key) else value
 
 
+def sql_full_number(expression):
+    """``full_number`` in SQL, for the spellings tables use: blanks, hyphens, quotes, and a formula's sign around a number."""
+    bare = f"""regexp_replace({expression},'[\\s\\pZ''"=-]','','g')"""
+    # Nearly every number is digits alone and is left as it stands.
+    return (f"case when not regexp_full_match({expression},'[0-9]*') and regexp_full_match({bare},'[0-9]{{{FULL_DIGITS},}}') "
+            f"then {bare} else {expression} end")
+
+
 # A bank may write the ledger of one currency as the account's number, the currency's code and a digit.
 CURRENCY_CODES = frozenset(("CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD NZD CHF KRW THB MYR MOP TWD RUB INR BRL ZAR AED SAR SEK "
                             "NOK DKK PLN CZK HUF TRY IDR PHP VND MXN ILS").split())
@@ -108,6 +117,55 @@ def currency_ledger(value):
     key = (spelling_key(value) or "").upper()
     found = _CURRENCY_LEDGER.fullmatch(key)
     return (key, found[1]) if found and found[2] in CURRENCY_CODES else None
+
+
+_HIDDEN = re.compile(r"[*×●•xXyY]+|…+|\.{2,}")
+_ENDING = re.compile(r"([0-9]{%d,})([A-Z]{3})[0-9]?" % FULL_DIGITS)
+
+
+@lru_cache(maxsize=65536)
+def written_number(value):
+    """``(digits, currency)`` of an account number without what one export may write and another leave out: the zeros a
+    number column puts behind a decimal point, the zeros before it, the code of the currency behind it ("" where none is
+    named). Hidden digits are one ``*``. None where the cell states no such number."""
+    text = visible(unicodedata.normalize("NFKC", value)) if isinstance(value, str) else ""
+    text = re.sub(r"(?<=[0-9*])\.0+$", "", _unwrapped(text)) if text else ""
+    if masked(text):
+        shown = _HIDDEN.sub("*", _DECORATION.sub("", text))
+        return (shown, "") if re.fullmatch(r"[0-9]*\*[0-9]*", shown) and len(shown) > 4 else None
+    key, currency = (spelling_key(text) or "").upper(), ""
+    if (found := _ENDING.fullmatch(key)) and found[2] in CURRENCY_CODES:
+        key, currency = found[1], currency_code(found[2])
+    return (key.lstrip("0"), currency) if _whole_digits(key) and key.strip("0") else None
+
+
+def _shows(hidden, full):
+    """Whether a number with hidden digits may be ``full``, or another with hidden digits."""
+    head, tail = hidden.split("*")
+    if "*" in full:
+        start, end = full.split("*")
+        return (start.startswith(head) or head.startswith(start)) and (end.endswith(tail) or tail.endswith(end))
+    return len(full) >= len(head) + len(tail) + 2 and full.endswith(tail) and (full.startswith(head) or full.startswith(head.lstrip("0")))
+
+
+def one_by_writing(values):
+    """The pairs of different account cells that may write one number (``written_number``), one that a spreadsheet turned into
+    scientific notation included (``partial_number``)."""
+    whole, hidden, damaged = defaultdict(list), [], []
+    for value in sorted(set(values)):
+        if (number := written_number(value)) is not None:
+            hidden.append((value, number[0])) if "*" in number[0] else whole[number[0]].append((value, number[1]))
+        elif (partial := partial_number(value)) and partial[0] == "damaged":
+            damaged.append((value, partial[2]))
+    found = {(one, other) for cells in whole.values() for (one, unit), (other, currency) in combinations(cells, 2)
+             if not (unit and currency) or unit == currency}
+    for place, (one, shown) in enumerate(hidden):
+        others = [value for full, cells in whole.items() if _shows(shown, full) for value, _ in cells]
+        others += [value for value, also in hidden[place + 1:] if _shows(shown, also)]
+        found.update((min(one, other), max(one, other)) for other in others)
+    for one, fits in damaged:
+        found.update((min(one, other), max(one, other)) for full, cells in whole.items() if fits(full) for other, _ in cells)
+    return found
 
 
 def currency_code(value):

@@ -5,8 +5,11 @@ the case; a case decided by another rule version is marked too. The canvas
 reports it, and the next start or opening of the case decides it again and
 clears the mark. A restored case is current: a restore is no re-decision.
 """
+import time
+
 import pytest
 
+from app import foreground
 from app.services import tracing
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 
@@ -163,6 +166,11 @@ def restored_from(client, cid):
 
 
 def refreshed(client, cid):
+    # An import says "done" shortly before its thread ends; until then a refresh answers that the case still waits.
+    deadline = time.monotonic() + 30
+    while foreground.importing():
+        assert time.monotonic() < deadline, "the thread of an import did not end"
+        time.sleep(.01)
     assert client.post("/api/track/refresh", json={"case_id": cid}).status_code == 200
 
 
@@ -334,7 +342,6 @@ def test_owed_drawing_completed_while_the_competitor_stands_is_drawn_once_it_goe
 
 def settled(client, cid, seconds=120):
     """The canvas once the background refresh is done; nobody asks for it."""
-    import time
     deadline = time.monotonic() + seconds
     while graph(client, cid)["trace_stale"]:
         assert time.monotonic() < deadline, "the background refresh did not finish"
@@ -703,7 +710,6 @@ def refreshes_over():
 def test_a_refresh_ends_between_two_chunks_when_the_program_does(client, database, make_case, monkeypatch):
     """Nothing is read or written after ``stop``, though it gave up waiting; the next start ends as a complete pass."""
     import threading
-    import time
     whole = two_waiting_cases(client, database, make_case, "SYN whole before the end")
     refreshed(client, whole)
     expected = canvas(client, database, whole)

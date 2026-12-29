@@ -347,6 +347,9 @@ from .cases import ServiceError
 #      otherwise, if the balance returns exactly to what stood before the payment and every row between belongs to a
 #      pair that cancels out, or if both bear one issued number and what they write may be one party; formerly both
 #      counted. A row printed twice beside a reversal, or one missing before it, no longer turns the way it moved.
+#  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
+#      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
+#      (82, posting-identity-v19, was a candidate that did not join.)
 #  84  table-structure-reading-v24, import-balance-proof-v3: 存入金额 beside 转出金额, and every other pair in which one
 #      heading names money in and one money out, are both read; formerly the rows of one side were passed over as zero
 #      amounts. The reread adds the missing side by itself where every row counted before stays exactly as it was
@@ -366,7 +369,7 @@ REREAD_GENERATION = 85
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {85: "55d25ffa0a1c9311743288f86493bc99"}
+READINGS_PINNED = {85: "bbc51b1949e03672ae78ea27e4473098"}
 
 
 def readings_digest():
@@ -2478,7 +2481,13 @@ def list_unjudged(case_id, kept, again=()):
 
 
 def unjudged_count(case_id):
-    """How many files of the case count as they were judged beside one withdrawn since."""
+    """How many files of the case count as they were judged beside one withdrawn since. All that state payments, while the
+    comparison of their books runs or where it broke off (``account_identity.unread``): what several of them print may
+    count more than once."""
+    from .. import account_identity
+    if account_identity.unread(case_id):
+        return db.q_raw("""select count(distinct op.source_id) n from import_source_operations op
+            join flow_sources fs on fs.case_id=op.case_id and fs.source_id=op.source_id where op.case_id=? and op.active""", [case_id])[0]["n"]
     listed = [item["source_id"] for item in _unjudged(_row(case_id))]
     return db.q_raw("""select count(distinct source_id) n from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0
