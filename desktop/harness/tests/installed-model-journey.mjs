@@ -11,12 +11,14 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import { largeImport, requireLarge, rowsAsked } from './installed-large-import.mjs';
+import { oldCase, oldRowsAsked } from './installed-derivation.mjs';
 
 assert.equal(process.platform,'win32');
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 const largeRows=rowsAsked(process.env.FT_LARGE_IMPORT_ROWS);
 if(largeRows)console.log('FTQA large original bytes',requireLarge(largeRows));
 assert.equal(process.env.GITHUB_ACTIONS,'true');
+const oldRows=oldRowsAsked(process.env.FT_OLD_CASE_ROWS);
 const install=path.join(process.env.RUNNER_TEMP,'FTModelTest');
 const root=path.join(process.env.LOCALAPPDATA,'FundsTrace','models');
 const files=JSON.parse(await fs.readFile('desktop/model-manifest.json','utf8')).files;
@@ -79,9 +81,16 @@ async function start() {
     });
   });
   page=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
+  const answered=Date.now();
   phase('waiting for model controls');
   await until(()=>evaluate("document.readyState==='complete' && !!document.querySelector('#graphContainer') && !!window.FundsDesktopModels"));
   await until(async()=>!['verifying','unavailable'].includes((await snapshot()).phase));
+  return {answered};
+}
+// Put a file of this computer into the page, as window.ftFile.files[0].
+async function hold(file) {
+  const {result}=await send('Runtime.evaluate',{expression:"window.ftFile=Object.assign(document.createElement('input'),{type:'file'})"},page);
+  await send('DOM.setFileInputFiles',{files:[file],objectId:result.objectId},page);
 }
 async function snapshot(){
   state=await evaluate('window.FundsDesktopModels.state()');
@@ -322,6 +331,8 @@ async function run() {
   await checkFrozenBackend();
   // Only when asked for: a large synthetic import beside the loaded models, for computers below 24 GiB.
   if(largeRows)await largeImport({rows:largeRows,evaluate,until,phase});
+  // Only when asked for: a large case an earlier version left, opened again. Run it without the import above.
+  if(oldRows)await oldCase({rows:oldRows,python:process.env.FT_DUCKDB_PYTHON,start,stop,hold,evaluate,until,phase});
   await stop();
   phase('passed');
 }

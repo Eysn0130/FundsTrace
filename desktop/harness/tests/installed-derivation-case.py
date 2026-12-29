@@ -1,0 +1,54 @@
+"""The stored case of a closed synthetic profile: make its version marks old, and state what its tables hold.
+
+    python installed-derivation-case.py age|marks|digest <fund.duckdb> <case id>
+
+Only for the disposable profile of installed-derivation.mjs, with the DuckDB version of the application.
+"""
+import json
+import sys
+
+import duckdb
+
+# What an earlier version leaves, as in tests/test_case_waits.py; the accounts and the number cells as well, so that every
+# step of the derivation runs (case_derivation._steps).
+MARKS = (("resolution_projection_versions", "card_version"), ("same_side_state", "policy"),
+         ("same_side_state", "numbers_version"), ("mirror_state", "policy"))
+# They differ between any two derivations (test_case_waits._VARYING).
+VARYING = ("revision", "generation", "basis", "source_generation", "index_generation")
+
+
+def marks(connection, case_id):
+    return {f"{table}.{column}": (connection.execute(f"select {column} from {table} where case_id=?", [case_id]).fetchone() or [None])[0]
+            for table, column in MARKS}
+
+
+def age(connection, case_id):
+    if None in marks(connection, case_id).values():
+        raise SystemExit("a mark is missing: the case was not derived yet")
+    connection.execute("begin")
+    for table, column in MARKS:
+        connection.execute(f"update {table} set {column}='earlier' where case_id=?", [case_id])
+    connection.execute("commit")
+    return marks(connection, case_id)
+
+
+def digest(connection, case_id):
+    """{table: [rows, a sum over the rows that no order changes]}, without when they were written."""
+    found = {}
+    for table, in connection.execute("""select t.table_name from information_schema.tables t
+            join information_schema.columns c on c.table_name=t.table_name and c.column_name='case_id'
+            where t.table_type='BASE TABLE' order by 1""").fetchall():
+        columns = [name for name, in connection.execute("""select column_name from information_schema.columns
+            where table_name=? and data_type not like 'TIMESTAMP%' order by ordinal_position""", [table]).fetchall() if name not in VARYING]
+        listed = ",".join(f'"{name}"' for name in columns)
+        rows, total = connection.execute(f'select count(*),coalesce(sum(hash({listed})::hugeint),0)::varchar from "{table}" where case_id=?',
+                                         [case_id]).fetchone()
+        if rows:
+            found[table] = [rows, total]
+    return found
+
+
+if __name__ == "__main__":
+    task, path, case_id = sys.argv[1:]
+    with duckdb.connect(path, read_only=task != "age") as opened:
+        print(json.dumps({"age": age, "marks": marks, "digest": digest}[task](opened, int(case_id))))
