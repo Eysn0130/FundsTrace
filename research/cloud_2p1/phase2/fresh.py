@@ -24,7 +24,7 @@ AUTH = ("engine.py", "composition.py", "scopes.py", "inventory.py", "intake.py",
         "routes.py", "columns_audit.py", "issuer_audit.py", "routes_audit.py", "material.py", "measure.py",
         "linux_review.py", "linux_runtime.py", "linux_pins.py", "acquire.py", "loopback.cjs", "fresh.py",
         "compare.py", "observe.py", "readback.py", "commitment.json", "linux_pins.json",
-        "compact.py", "candidate.py", "seal.py", "holdbacks.py", "freeze.py", "scoring.py")
+        "compact.py", "matrix.py", "candidate.py", "seal.py", "holdbacks.py", "freeze.py", "scoring.py")
 
 
 def binary(data):
