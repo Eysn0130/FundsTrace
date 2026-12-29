@@ -339,6 +339,12 @@ def exported_nulls():
     return _FIXED.get() is True or _FIXED.get() >= 21
 
 
+def days_before_clocks():
+    """Whether 2026年3月2日10:00:00 is the 2nd at ten and never the 21st, and 2024-1-112:05 no time (F91): closed bank
+    layouts included; only a replay of an earlier version reads them as it did."""
+    return not _ACTIVE.get() or _since(15)
+
+
 def dashed_stamps():
     """Whether 2020-01-02-03.04.05.123456 is read (F91); a replay of an earlier version leaves it out."""
     return not _ACTIVE.get() or _since(15)
@@ -449,6 +455,8 @@ _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 # of headers, totals and notes: a source of one records them with the
 # amount-sign reading (table_amount_sign), which reads the same layouts. False, or the version read: True, 12-20.
 _FIXED = ContextVar("table_fixed_headings", default=False)
+# Whether a parse runs at all: _ACTIVE is off both inside one that keeps its own reading and where none runs.
+_PARSING = ContextVar("table_structure_parsing", default=False)
 
 
 @contextmanager
@@ -457,7 +465,7 @@ def reading(enabled, source_name="", fixed=None):
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)), (_PARSING, _PARSING.set(True)))
     try:
         yield
     finally:
@@ -472,6 +480,11 @@ def source_name():
 def active():
     """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
+
+
+def parsing():
+    """Whether a parse, or a replay of one, decides how a cell is read."""
+    return _PARSING.get() or bool(_ACTIVE.get())
 
 
 def pause(fixed=False):
