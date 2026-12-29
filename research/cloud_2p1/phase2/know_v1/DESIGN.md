@@ -1,0 +1,31 @@
+# FT2-KNOW v1 · synthetic reuse protocol
+
+This follow-up is separate from the immutable 127-position replay, its external manifests and the original 24-position three-arm comparison. [Public commitment](publication.json) binds a standalone [publisher](publisher.py), a random nonce, every input and independent expected outcomes. No product code, assessor, recovered receipts, private data, model, prior answers or secret corpora are used to produce truth. The nonce and unseen labels stay closed until the complete locked observations are fast-forward published and their remote SHA verified. Reconstruct every packet and label from the disclosed nonce at that point. Never tune a submitted version against unseen answers.
+
+## Population fixed before the adapter
+
+The synthetic source uses one clearing interchange family, edition 1. Statements carry a source institution, local posting clock, currency, direction marker, unsigned amounts and balances in minor units, booked state, narrative, transfer channel and a second monetary field. The latter looks identical throughout the prefix. Column positions vary. Only a typed interchange contract and full checks can qualify the ledger. An institution identifier alone has no evidentiary force. Digests bind synthetic bytes. They do not authenticate any real bank or grant trust outside this experiment.
+
+|split|import|identity|allocation|role|
+|---|---:|---:|---:|---|
+|discovery|1|1|1|open problem, investigation and documented experience|
+|validation|8|8|8|independent generated events, adverse tests and regression before review|
+|unseen|8|8|8|new random institutions, money, layouts, clocks, ordering and event IDs|
+
+All 51 institutions are disjoint. Unseen institutions share the declared interchange family. This measures structural transfer within that family. It cannot establish arbitrary novel-format, platform or institution generalization. Inputs contain no scenario name, factor, category or expected output. Only the independent scoring process sees these labels. Hold out the unseen **inputs as well** until code, gate, evaluator and implementation digests are locked. No exports from the original blinded trial.
+
+Each validation and unseen domain has two eligible positives and six negative controls. Do not count a safe refusal as a solved financial decision. Preserve all 24 positions per split, including errors. A missing condition is neither a proven non-match nor a different destination. Separate missing evidence, incompatible scope, contradiction, avoidable abstention and experimental failure.
+
+- Import uses independently generated signed movements, two currencies, leading zero accounts, mixed stream order and running balances. Check every physical row, sign and currency, tail disagreement, alternate unit, ambiguous heading, missing account, inverted polarity and sub-cent input. Read back the actual physical index and the canonical posting index separately.
+- Identity draws latent clearing events before creating reciprocal postings. Check the full rival partition, institutional namespace, serial, reference, amount, fee-free transfer type and time. Include reversal cues, date-only competition, absent and duplicated references, incompatible rail and cancellation. Never infer identity from the memo or the nearest candidate.
+- Allocation enumerates every possible attribution of whole cents and remaining funds, including prior money, before comparing with the application's bounds. Compare both each target and joint bounds, identities, currency, full manifest and whether any destination was drawn. Include missing and conflicting balances, partial and duplicate manifests, currency conflict and non-strict clocks.
+
+## Decision and accounting
+
+1. Establish baseline admission on the **same raw documents** with the frozen rules. Retain its own result. Never score the generated posting projection as the original. Prove every retained row and field, location, unit and unselected column against a case-bound original. Distinguish this ingestion comparison from the original full product rules-only scorer.
+2. Require whole-source checks before a program resolution. A proposed mapping, a general hint, signed-off test registry, SQL result, model answer, user choice or journal is insufficient. Verify the current authority, edition, source, revision, balances, currency, all rivals and all observations again before application. Incompatible raw documents remain unresolved with a reason and no financial grant. They must not be sent to a model to bypass a failed invariant.
+3. Investigate the discovery set. Capture only independently verified experience. Separate restricted case material from a general operator without identifiers, account numbers, raw answers or examples. Require independent validation, regressions, explicit review and a separate action to activate **only a disposable experimental registry**. Test revocation, expiry, rollback, stale and foreign scopes. No automatic or production promotion.
+4. Score only supported results equal to the independent answer, persisted through actual product APIs, verified after repeat and cold read and withdrawn cleanly. Exercise rollback, stale rejection and withdrawal checks. Reconcile exact amounts and row counts per currency. Report blocked writes and first failures. Correct rule additions are separate from judge accuracy, DSH investigation changes and model writes. An application diagnostic with no writes earns no autonomous credit.
+5. Report correct autonomous / supported, new correct over baseline, false adoption, wrong amount, wrong fold, wrong target or exclusion, duplicate, missing, unresolved, timeout and error counts. Require zero financial errors and all supported results for an experimental pass. Keep genuine uncertainty visible. No relaxation of calibrated gates.
+
+Genuinely open native-model diagnostics have a separate instrumented protocol. Their first JSON, blind and investigative coverage, worker version, time budget and actual delivery receipts must be distinguished from programmatic reads. Resolve nothing on the authority of an uncalibrated verdict. Formal Windows, business, external-private and production promotion gates remain closed.
