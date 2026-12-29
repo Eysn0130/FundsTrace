@@ -58,3 +58,15 @@ def test_no_provable_option_means_no_delivery():
                                     {}, {}, {}, lambda: True, reject, inquiry=inquiry, precheck=True)
         assert checked == ["R2", "R3"] and status == "proof_failed"
         assert not any(recorded.values())
+
+
+def test_status_contract_separates_missing_and_contradicted_evidence():
+    from app.services.decisions import claims
+    from . import harness, windows
+    with pytest.raises(ValueError, match="^unregistered verification status$"):
+        claims.checked("unsupported")
+    cases = windows.sample()
+    for code, status in {"RANGE": "supported", "R1": "refuted", "R2": "refuted",
+                         "ALL": "refuted", "DEFER": "insufficient"}.items():
+        assert claims.checked(harness.window_check(cases["t02"], code)).status == status
+        assert claims.checked(harness.window_check(cases["t04"], code)).status == "insufficient"

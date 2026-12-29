@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from app.services import official_review_runtime as runtime, official_review_wire as protocol
 from app.services.official_review_gateway import OfficialReviewProvider
-from app.services.decisions import card_queue, evidence, procedures
+from app.services.decisions import card_queue, claims, evidence, procedures
 from . import cards, windows, wire, tracing
 
 ROOT = Path(__file__).resolve().parent
@@ -53,7 +53,19 @@ class FixtureHost:
             return done
 
 
-def exercise(answer="RANGE", *, lookup=True, cells=True):
+def window_check(window, code):
+    """Only this complete mixed window can refute the proposed full amounts."""
+    result = tracing.trace(window)
+    if result["status"] != "range":
+        return claims.Verified("insufficient")
+    if code == "RANGE":
+        return claims.Verified("supported")
+    if code in {"R1", "R2", "ALL"}:
+        return claims.Verified("refuted")
+    return claims.Verified("insufficient")
+
+
+def exercise(answer="RANGE", *, lookup=True, cells=True, _invalid_control=False):
     sys.path.insert(0, str(PROJECT / "tests"))
     import test_official_review_mcp as gate
     from test_official_review_tools import calls
@@ -89,8 +101,11 @@ def exercise(answer="RANGE", *, lookup=True, cells=True):
         return evidence.OriginalCells(raw, {"rows": 3}, places, False)
 
     def verify(code):
-        result = tracing.trace(window)
-        return "supported" if code == "RANGE" and result["status"] == "range" else "refuted"
+        # The negative control deliberately replays the first faulty fixture
+        # through the real CLI. It must fail inside claims.checked.
+        if _invalid_control:
+            return "unsupported"
+        return window_check(window, code)
 
     tool = evidence.Tool(1500, read, "Read all original records of this synthetic window.", schema)
     votes = [("R1", .9131), ("R2", .8321)]
@@ -107,8 +122,11 @@ def exercise(answer="RANGE", *, lookup=True, cells=True):
         if len(seen) != len(replies):
             raise ValueError((provider.last_review_stage, result.gate, result.review_gate))
         blind, disclosed = [json.dumps(turn, ensure_ascii=False) for turn in seen[:2]]
-        if len(set(record[0][1] for record in captured.values())) != 1:
-            raise AssertionError("judges saw different requests")
+        from app.services import desktop_model_trial as trial
+        expected = trial._first_packet(packet.text, packet.question, packet.options)
+        if set(captured) != {"d1-2b", "d3-nano"} or any(
+                records != [("/v1/systemone", expected)] for records in captured.values()):
+            raise AssertionError("first native delivery changed")
         receipt = provider.official_review_receipt
         def strings(item):
             if isinstance(item, str):
@@ -117,6 +135,8 @@ def exercise(answer="RANGE", *, lookup=True, cells=True):
                 for part in item.values() if isinstance(item, dict) else item:
                     yield from strings(part)
         return {"version": runtime.VERSION, "scripted": True, "stage": provider.last_review_stage,
+                "native_request_sha256": sha256(expected).hexdigest(),
+                "adopted": result.payload is not None, "first_gate": result.gate._asdict(),
                 "blind": result.review, "review_gate": result.review_gate._asdict(),
                 "blind_isolated": all(str(c) not in blind for _, c in votes),
                 "both_disclosed": all(str(c) in disclosed for _, c in votes),
@@ -134,6 +154,21 @@ def exercise(answer="RANGE", *, lookup=True, cells=True):
                 "tools": [entry["function"]["name"] for entry in seen[1]["tools"]],
                 "calls": [item["tool"] for item in receipt["tool_calls"]],
                 "mcp": receipt["mcp_methods"], "terminal": receipt["terminal_tool"]}
+
+
+def status_regression():
+    import traceback
+    try:
+        exercise(_invalid_control=True)
+    except ValueError as exc:
+        frames = traceback.extract_tb(exc.__traceback__)
+        if (str(exc) != "unregistered verification status"
+                or [(Path(frame.filename).name, frame.name) for frame in frames[-3:]] != [
+                    ("card_queue.py", "_answer"), ("card_queue.py", "supported"), ("claims.py", "checked")]):
+            raise
+        return {"fixture": "unsupported", "error": str(exc),
+                "validator": "claims.checked", "registered": list(claims.STATUSES)}
+    raise AssertionError("unregistered callback unexpectedly succeeded")
 
 
 def suite():
@@ -155,4 +190,9 @@ def suite():
 
 
 if __name__ == "__main__":
-    print(json.dumps(suite(), indent=2))
+    if sys.argv[1:] == ["status-regression"]:
+        print(json.dumps(status_regression(), indent=2))
+    elif not sys.argv[1:]:
+        print(json.dumps(suite(), indent=2))
+    else:
+        raise SystemExit("expected no arguments or status-regression")
