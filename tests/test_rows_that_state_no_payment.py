@@ -464,6 +464,16 @@ def test_only_a_payment_of_the_same_book_day_and_amount_explains_such_a_balance(
         assert 3 in counted and not waits and asked(records).get(3) == "status", other
 
 
+def test_the_payments_of_a_day_must_lead_from_the_day_before_to_the_day_after(book):
+    """77.00 stood there the evening before: out and in again leave 77.00, and the line below them is no second receipt."""
+    def of(number, way, amount, balance, name="虚构公司"):
+        return [OWN, f"2024-03-{number:02d}", amount, way, PARTY if name else "", name, balance, ""]
+    rows = [of(7, "进", "77.00", "77.00"), of(8, "出", "77.00", "0.00"), of(8, "进", "77.00", "77.00"), of(8, "进", "77.00", "77.00", ""), of(9, "进", "50.00", "127.00")]
+    for lines, at in ((rows, 5), (rows[::-1], 3)):
+        counted, waits, records = book(lines)
+        assert not waits and len(counted) == 5 and asked(records) == {at: "status"}
+
+
 def test_a_printed_clock_fixes_the_order_of_a_day(book):
     def at(clock, way, balance, name="虚构公司"):
         return [OWN, f"2024-03-08 {clock}", "77.00", way, PARTY if name else "", name, balance, ""]

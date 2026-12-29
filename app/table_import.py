@@ -5183,10 +5183,12 @@ _DAY_ROWS = 200  # rows either way among which the payment that explains a balan
 def _explained_beside(row, candidates, balance, ledger, rows):
     """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: a file
     without clocks may print the payments of a day in another order than they were made (in, in, out for in, out, in).
-    The balances of the next day must run on from this row: else the day ended elsewhere, and the row may be a line."""
+    The balances of the next day must run on from this row, and all payments of the day lead to it from the day before:
+    else the day ended elsewhere, and the row may be a line."""
     def clocked(line):
         return bool(set(re.findall(r"\d{1,2}:\d{2}(?::\d{2})?", " ".join(map(str, _entry_clock(line, candidates))))) - {"00:00", "0:00", "00:00:00", "0:00:00"})
     moved, day, balances, back, later = _movement(row, candidates)[0], str(_row_time(row, candidates))[:10], candidates["balance"][0], False, {}
+    earlier, total = {}, Decimal(0)
     if clocked(row):
         return False
     for other in rows:
@@ -5196,10 +5198,12 @@ def _explained_beside(row, candidates, balance, ledger, rows):
         if str(when)[:10] == day:
             if clocked(other):
                 return False
-            back = back or came == -moved and left == balance - moved
+            back, total = back or came == -moved and left == balance - moved, total + came
         elif str(when)[:10] > day and came and left is not None:
             later.setdefault(str(when)[:10], []).append(left - came)
-    return back and bool(later) and balance in later[min(later)]
+        elif came and left is not None:
+            earlier.setdefault(str(when)[:10], []).append(left)
+    return back and bool(later) and balance in later[min(later)] and (not earlier or balance - total in earlier[max(earlier)])
 
 
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(), others=lambda: ()):
