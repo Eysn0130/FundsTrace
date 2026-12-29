@@ -93,3 +93,11 @@ def test_postfreeze_twins():
     assert len(predictions) == 24 and predictions == labels
     assert len({mapping.material(s).text for s in tasks.values()}) == 12
     assert len({mapping.full_packet(s).text for s in tasks.values()}) == 24
+
+
+def test_coverage_experiment_rejects_any_budget_loss():
+    from app.services.decisions import import_columns
+    from dataclasses import replace
+    # Target fits, other columns do not. Production reports the omission.
+    too_long = replace(examples.MIX, rows=examples.MIX.rows * 15)
+    assert mapping.full_packet(too_long) == import_columns.OVER_BUDGET

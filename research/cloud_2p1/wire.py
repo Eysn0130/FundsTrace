@@ -50,7 +50,8 @@ def scripted(choices):
 
 def probe(packet, choices, blind=None):
     with scripted(choices) as (provider, captured):
-        decision = import_columns.answer(provider, packet) if isinstance(packet, import_columns.ColumnMaterial) else card_answer(provider, packet)
+        column = isinstance(packet, import_columns.ColumnMaterial)
+        decision = import_columns.answer(provider, packet) if column else card_answer(provider, packet)
         expected = trial._first_packet(packet.text, packet.question, packet.options)
         for tag, records in captured.items():
             if records != [("/v1/systemone", expected)]:
@@ -65,7 +66,8 @@ def probe(packet, choices, blind=None):
             provider.host = SimpleNamespace(available=lambda: None)
             provider.review_counterparty = answer
             decision = review.with_review(provider, decision, packet.text, packet.question, packet.options,
-                                          threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN if isinstance(packet, import_columns.ColumnMaterial) else "DEFER",))
+                                          threshold=import_columns.THRESHOLD,
+                                          abstain=(import_columns.ABSTAIN if column else "DEFER",))
             if "blind" in out:
                 out["review_gate"] = decision.review_gate._asdict()
                 out["blind_choice"] = decision.review

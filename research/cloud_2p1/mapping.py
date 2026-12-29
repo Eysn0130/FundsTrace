@@ -86,7 +86,12 @@ def verify(source):
 
 def full_packet(source):
     """One-factor control: change sample coverage only. No grant to clip evidence."""
-    return material(source, tuple(range(2, len(source.rows)+2)))
+    packet = material(source, tuple(range(2, len(source.rows)+2)))
+    if isinstance(packet, str):
+        return packet
+    if packet.counts["columns_omitted"]:
+        return import_columns.OVER_BUDGET
+    return packet
 
 
 def bound(case, binding):
@@ -96,7 +101,7 @@ def bound(case, binding):
     Neither the upload nor any existing mapping is mutated here.
     """
     from .examples import Statement
-    from app.services import imports, import_ready_evidence
+    from app.services import imports, import_ready_evidence, import_column_decision
     import json
 
     def reread():
@@ -105,6 +110,7 @@ def bound(case, binding):
         request = json.loads(session["request_json"])
         if (session["sha256"] != binding["source_sha256"] or session["mode"] != "B"
                 or session["suffix"] != ".csv" or request.get("_table_overrides")
+                or request.get(import_column_decision.KEY)
                 or (request.get(imports.READINGS_KEY) or {}) != binding["readings"]
                 or len(manifest["layout_members"]) != 1):
             raise import_proofs.Stale()
