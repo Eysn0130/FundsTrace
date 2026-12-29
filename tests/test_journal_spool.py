@@ -15,6 +15,7 @@ import pytest
 
 from app import case_packages, import_preview_cache, import_staging, table_import
 from app.services import imports
+from app.services.decisions import trace_route  # noqa: F401  Draws an identifier when first loaded: before the test counts them.
 from test_folder_evidence import account, complete, preview, table, transaction
 from test_import_chunk_transactions import snapshot
 from test_table_cancellations import round_trip, source
