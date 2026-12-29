@@ -8,7 +8,7 @@ import zlib
 
 from PIL import Image
 
-from focus_order_lab import MODEL, changed, complete_rows, describe, pixels
+from focus_order_lab import MODEL, changed, complete_rows, describe, item_sets, pixels
 
 
 def surface(*edges):
@@ -99,6 +99,24 @@ class FocusTest(unittest.TestCase):
                 changed(surface(a), right, 'surface', set(), set())
         with self.assertRaises(AssertionError):
             changed(surface(), surface(), 'surface', set(), set(), 1)
+
+    def test_count_first_and_passive_overlap_by_data_key_not_slot(self):
+        def record(first, passive):
+            kind = dict(first=first, passive=passive, total=3)
+            return dict(nodes=kind, edges=kind)
+
+        a = dict(initial=record('a', ['b', 'c']), current=record('a', ['c']))
+        b = dict(initial=record('b', ['a', 'c']), current=record('a', ['a']))
+        sets, info = item_sets(a, b, 3)
+        self.assertEqual(info['initial_nodes'], dict(firstChanged=True, passive=[2, 2], different=2))
+        left, right = [
+            surface(*[dict(id=k, selected=k in selected) for k in 'abc']) for selected in ['ab', 'a']
+        ]
+        out = changed(left, right, 'surface', set(), set(), indices=sets)['edges']
+        self.assertEqual(out['initial'], dict(first=1, passive=1))
+        self.assertEqual(out['current'], dict(first=0, passive=0))
+        with self.assertRaises(AssertionError):
+            item_sets(a, dict(b, current=record('b', ['c', 'c'])), 3)
 
     def test_count_colour_only_and_alpha_only_changes(self):
         a = picture((6, 2, 1, 255))

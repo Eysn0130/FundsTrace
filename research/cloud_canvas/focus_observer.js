@@ -4,11 +4,23 @@
 window.focusObserver=(()=>{
   let pending=null,fan,kind;
   const pages=[];
+  // Static graph-scene installs one native example per eligible kind
+  // before compact items. Observe actual identities and passive state.
+  function items() {
+    const g=state.graph;
+    function members(list,key) {
+      const first=key(list[0].getModel());
+      const passive=list.filter(item=>item.passive).map(item=>key(item.getModel()));
+      return {first,passive,total:list.length};
+    }
+    return {nodes:members(g.getNodes(),m=>m.id),edges:members(g.getEdges(),edgeKey)};
+  }
   async function read(posture) {
     const v=state.graphView,g=state.graph,graph=state.lastGraph;
     const incident=[...v.index.incidentEdges.get(fan)];
     const focused=[...v.focusedEdges],muted=[...v.mutedEdges];
     const viewport=v.clipResult;
+    const current=items();
     const scene=await sceneDigest(),view=await auditVisibleFrame();
     const model=await sceneDigest(true);
     const surface=window.describeFocusSurface();
@@ -17,7 +29,7 @@ window.focusObserver=(()=>{
       throw Error('retired or obstructed focus sample');
     const again=await sceneDigest();
     if (JSON.stringify(scene)!==JSON.stringify(again)) throw Error('unstable focus sample');
-    return {incident,focused,muted,scene,view,model,surface,png,posture,
+    return {incident,focused,muted,current,scene,view,model,surface,png,posture,
       dense:v.edgeDensityMode,local:!!viewport?.localDirections,clarity:clarity()};
   }
   function install(account) {
@@ -54,5 +66,5 @@ window.focusObserver=(()=>{
     pending=null;
     return current;
   }
-  return {install,take,after:()=>read(pagingProbe.coordinates().posture)};
+  return {items,install,take,after:()=>read(pagingProbe.coordinates().posture)};
 })();

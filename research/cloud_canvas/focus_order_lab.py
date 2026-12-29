@@ -97,6 +97,7 @@ def inspect(page, args, fixture, orders, label, replay, base, url):
     page.add_script_tag(
         content='window.describeFocusSurface=(\n' + (HERE / 'surface.js').read_text() + '\n);'
     )
+    initial = page.evaluate('focusObserver.items()')
     leaf = page.evaluate('o=>pagingProbe.setup(o)', dict(accounts=accounts, peers=peers, number=number))
     idle(page)
     nodes, edges = oracle(accounts.copy(), records, peers, number, leaf)
@@ -144,6 +145,8 @@ def inspect(page, args, fixture, orders, label, replay, base, url):
     assert page.evaluate(
         "!ledgerLab.current && ledgerLab.stats.denied===0 && !state.graphLoading && !document.querySelector('#labOriginal')"
     )
+    for sample in samples.values():
+        sample['initial'] = initial
     closing = full(page, records, nodes, edges, base)
     for field in ['content', 'models', 'nodes', 'edges', 'ids', 'streams', 'frame', 'updates']:
         assert opening[field] == closing[field], field
@@ -187,7 +190,25 @@ def fields(a, b, prefix=''):
             yield field
 
 
-def changed(left, right, kind, current, history, expected=None):
+def item_sets(a, b, expected):
+    indices = {}
+    report = {}
+    for phase in ['initial', 'current']:
+        for name in ['nodes', 'edges']:
+            x, y = a[phase][name], b[phase][name]
+            left, right = set(x['passive']), set(y['passive'])
+            for record, keys in [(x, left), (y, right)]:
+                assert len(keys) == len(record['passive']) <= record['total'] == expected
+            first = {x['first']} ^ {y['first']}
+            diff = left ^ right
+            indices[phase, name] = first, diff
+            report[phase + '_' + name] = dict(
+                passive=[len(left), len(right)], firstChanged=bool(first), different=len(diff)
+            )
+    return indices, report
+
+
+def changed(left, right, kind, current, history, expected=None, indices=None):
     result = {}
     for name, a, b in zip(['nodes', 'edges'], unpack(left, kind), unpack(right, kind), strict=True):
         assert a.keys() == b.keys(), 'item identity changed'
@@ -204,6 +225,11 @@ def changed(left, right, kind, current, history, expected=None):
             values = dict(items=len(keys), fields=dict(sorted(counts.items())))
             if name == 'edges':
                 values.update(inCurrent=len(keys & current), outsideSeen=len(keys - history))
+            if indices is not None:
+                for phase in ['initial', 'current']:
+                    first, passive = indices[phase, name]
+                    assert (first | passive) <= a.keys()
+                    values[phase] = dict(first=len(first & keys), passive=len(passive & keys))
             result[name] = values
     return result
 
@@ -250,8 +276,11 @@ def compare(label, left, right):
                 delta[attr] = True
         if set(x['muted']) != set(y['muted']):
             delta['muted'] = len(set(x['muted']) ^ set(y['muted']))
+        indices, report = item_sets(x, y, a['nodes'])
+        if any(r['firstChanged'] or r['different'] for r in report.values()):
+            delta['items'] = report
         for kind in ['model', 'surface']:
-            detail = changed(x[kind], y[kind], kind, current, history, a['nodes'])
+            detail = changed(x[kind], y[kind], kind, current, history, a['nodes'], indices)
             if kind == 'model':
                 for group, key in [('nodes', 'nodeHash'), ('edges', 'edgeHash')]:
                     assert (group in detail) == (x['scene'][key] != y['scene'][key]), (

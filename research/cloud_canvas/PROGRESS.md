@@ -131,3 +131,9 @@ The reversed 7999 block continues with the same code and protocol. Next verify t
 Both strict reports exited 1. Both blocks had the same 127 field differences, including every fan image. Two fan centers were blocked. Observed orders, first-walk changes and 235 repeat differences per arm are retained. A separate inspection of the report text initially failed to parse the last table when the strict exit message and the table were delivered together. Reading the same result with ordered output verified both complete lists. No inputs were rerun.
 
 The 8000 test started after 7999 finished. Next verify the full stream and reference counts and matched outcomes at 8000 and 8001. The direct caption checks, order diagnostic, account contract test and remaining V6 visual, edit, gesture, memory and regression work follow serially.
+
+## M75 · 2026-12-29 UTC · 8000 first block and item state
+
+[The first paired profiles at 8000](PAGING.md#first-natural-block-at-8000) matched all page and article checks. They had 170 visual and order differences. Both model digests differed on every view. All fan images differed. Later-page p95 reached 2194.2 ms for full JS and 2685.8 ms for Rust. Three profiles so far have verified one opening stream and two reference replies apiece, each reusing 7999 node and all 8000 edge rows.
+
+The new compact item overlap check passed alongside all eight prior comparator tests and the five projection tests. The live order control remains pending. Next validate the reversed block, the full 8001 trial and the subsequent access checks. The ongoing timing profiles are unchanged. The remaining diagnostic, visual, edit, interaction, memory and regression plan continues.
