@@ -1324,14 +1324,38 @@ def balances_close(case_id, account, currency, rows, start, end, others=None):
     return balance_chain.closed_by_time(case_id, [(*key, min(written), max(written))], index=index, rebuilt=_once("rebuilt", dict))[0]
 
 
+# A whole number and which of several under it: "6222000011112222_1". Its digits before the mark are read with the others'.
+_NUMBERED_WITHIN = re.compile(f"[0-9]{{{account_keys.FULL_DIGITS},}}[_-][0-9]{{1,2}}")
+
+
+def _declared_under(case_id):
+    """{subaccount: the numbers of the account it is declared under, and of those above that one}. One declared under
+    itself is an account of its own. None is given for one declared under two, or under one nothing is known above of."""
+    above = {row["entity_id"]: row for row in db.q_raw("""select e.entity_id,e.kind,e.account_number number,
+        json_extract_string(e.details_json,'$.parent_entity_id') parent from resolution_entities e where e.case_id=?""", [case_id])}
+    found = {}
+    for entity, row in above.items():
+        numbers, seen = [], set()
+        while row["kind"] == "subaccount" and row["parent"] in above and row["entity_id"] not in seen:
+            seen.add(row["entity_id"])
+            top = row["parent"] == row["entity_id"]
+            row = above[row["parent"]]
+            numbers.append(row["number"] or "")
+            if top or row["kind"] == "account":
+                found[entity] = tuple(numbers)
+                break
+    return found
+
+
 def unsettled_may_be(case_id, account, entries):
     """Whether posted rows whose own account is not settled may be of this account, one answer an entry: True for one of
     it, or of one it shares a number with, that writes a part of its number, or that may be one book with it; None for
     one that does not say whose it is; else False.
 
     ``entries``: the entity of the row, its kind, and how the row was read and what numbers it writes. An account number
-    written whole is another account's unless the case ties the two. A card alone, or a number not known to be an
-    account's, is nobody's yet."""
+    written whole is another account's unless the case ties the two. So is a subaccount's own whole number, where a source
+    declares whose it is and that account is written whole and is another one (``_declared_under``). A card alone, or a
+    number not known to be an account's, is nobody's yet."""
     if not entries:
         return []
     numbers = maybe_one(case_id, own_numbers(case_id, account))
@@ -1346,7 +1370,8 @@ def unsettled_may_be(case_id, account, entries):
         if _written_in(number, numbers):
             return True
         if (not number.strip("-—–/\\ ") or number.startswith("fte_")  # The program's own key of an entity.
-                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS):
+                or account_keys.partial_number(number) is not None or _whole(number) and len(number) >= account_keys.FULL_DIGITS
+                or _NUMBERED_WITHIN.fullmatch(number)):
             return False
         ending = re.search(r"([0-9]{3,})[^0-9]*$", number)  # The last digits, however the others are left out.
         if ending and any(whole.endswith(ending[1]) for whole in numbers):
@@ -1362,7 +1387,11 @@ def unsettled_may_be(case_id, account, entries):
     def answer(entry):
         if (tie := tied(entry["entity_id"], entry["account"], entry["card"], entry["own"])) is not False:
             return tie
-        stated = (entry["kind"] == "account" and entry["state"] in ("conflict", "unscoped", "resolved")
+        above = _of_case("declared under", case_id, lambda: _declared_under(case_id)).get(entry["entity_id"], ()) \
+            if entry["kind"] == "subaccount" else ()
+        stated = ((entry["kind"] == "account" or bool(above) and all(
+                      _whole(number) and len(number) >= account_keys.FULL_DIGITS and fits(number) is False for number in above))
+                  and entry["state"] in ("conflict", "unscoped", "resolved")
                   and entry["reason"] != "mixed_identifier_undetermined" and _whole(entry["account"] or ""))
         return False if stated and _whole(account) else None
 
