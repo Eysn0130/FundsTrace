@@ -169,7 +169,7 @@ class Gate:
         resp=ask(encode(x))
         check(self.active(),'revoked on return')
         text,call,usage=terminal(resp['raw'])
-        self.events.append(dict(native=sha(body.encode()),usage=usage,**{k:v for k,v in resp.items() if k!='raw'}))
+        self.events.append(dict(native=sha(body.encode()),usage=usage,**{k:v for k,v in resp.items() if k not in ('raw','answer','usage')}))
         check(usage['prompt_tokens']+x['max_tokens'] <= (32768 if self.front else 16384),'context')
         if call:
             check(self.source and not self.pending,'unexpected tool')

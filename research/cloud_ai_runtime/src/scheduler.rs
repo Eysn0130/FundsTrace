@@ -153,6 +153,16 @@ impl Queue {
         {
             return Err("busy");
         }
+        let queued: usize = self
+            .items
+            .iter()
+            .flat_map(|m| m.values())
+            .flatten()
+            .map(|j| j.body.len())
+            .sum();
+        if queued + j.body.len() > (32 << 20) {
+            return Err("busy");
+        }
         self.items[j.lane.priority()]
             .entry(j.scope.session)
             .or_default()

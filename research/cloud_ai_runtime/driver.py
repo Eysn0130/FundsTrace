@@ -2,10 +2,8 @@
 import collections
 import os
 from pathlib import Path
-import select
 import subprocess
 import sys
-import threading
 
 from worker import CLOCK, FIRST, check, decode, encode, sha
 
@@ -15,23 +13,6 @@ CAP = {'pair':180000,'review':360000,'chat':240000,'index':600000,'lookup':24000
 def scope(session, case=1, epoch=1, **overrides):
     return dict(dict(session=session, case=case, epoch=epoch, revision=1,
                      grant=1, canvas=0, edition=1), **overrides)
-
-
-def tree_kib(pid):
-    procs = [pid]
-    total = 0
-    for p in procs:
-        d = Path('/proc')/str(p)
-        try:
-            for th in (d/'task').iterdir():
-                try:
-                    procs.extend(int(n) for n in (th/'children').read_text().split())
-                except OSError:
-                    continue
-            total += int((d/'statm').read_text().split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-    return total * os.sysconf('SC_PAGE_SIZE') // 1024
 
 
 class Client:
@@ -45,15 +26,7 @@ class Client:
         self.order = []
         self.proc = subprocess.Popen([exe,root,mode]+(['scoped'] if cache else []),
             env={'PATH':os.environ['PATH']},stdin=-1, stdout=-1,**kwargs)
-        self.stop = threading.Event()
         self.peak, self.samples = 0, 0
-        self.thread = threading.Thread(target=self._sample,daemon=True)
-        self.thread.start()
-
-    def _sample(self):
-        while not self.stop.wait(.1):
-            self.peak = max(self.peak,tree_kib(self.proc.pid))
-            self.samples += 1
 
     def __enter__(self):
         return self
@@ -65,9 +38,10 @@ class Client:
                 pass
             check(self.proc.wait(timeout=25)==0, 'daemon exited')
         finally:
-            self.stop.set()
-            self.thread.join()
             self.proc.stdout.close()
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
 
     def send(self,op,**data):
         self.proc.stdin.write((encode(dict(op=op,**data))+'\n').encode())
@@ -78,6 +52,8 @@ class Client:
         check(line.endswith(b'\n'), 'daemon lost or frame too large')
         v = decode(line)
         check('error' not in v, 'bad host command')
+        if v.get('ack')=='status':
+            self.peak, self.samples = v['sampled_rss_kib'],v['samples']
         if 'id' in v:
             check(v['id'] not in self.order,'duplicate result')
             self.order.append(v['id'])
@@ -127,7 +103,7 @@ class Client:
         return run
 
     def footprint(self):
-        return dict(binary=self.binary,mode=self.mode,samples=self.samples,tree_peak_kib=self.peak)
+        return dict(binary=self.binary,mode=self.mode,samples=self.samples,sampled_rss_kib=self.peak)
 
 
 def run(root,inputs,output,mode):

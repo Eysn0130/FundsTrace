@@ -37,6 +37,14 @@ enum Request {
         on: bool,
     },
     Status,
+    Reserve {
+        mib: u64,
+    },
+    Accept {
+        id: u64,
+        scope: Scope,
+        response: String,
+    },
     Shutdown,
 }
 enum Event {
@@ -52,12 +60,21 @@ fn fail(id: u64, reason: &str) {
     emit(json!({"id":id,"status":reason}));
 }
 
+struct Prefix {
+    scope: Scope,
+    payload: String,
+    answer: String,
+    id: u64,
+    response: String,
+    accepted: bool,
+}
+
 struct Worker {
     child: Child,
     generation: u64,
     info: Option<Value>,
     since: Instant,
-    prefix: Option<(Scope, String)>,
+    prefix: Option<Prefix>,
     pending: Option<(u64, String)>,
 }
 impl Drop for Worker {
@@ -136,6 +153,9 @@ struct Runtime {
     idle: Duration,
     cache: bool,
     failures: u32,
+    reserve_mib: u64,
+    rss_peak: u64,
+    samples: u64,
 }
 
 fn read(path: &str) -> Option<u64> {
@@ -168,6 +188,38 @@ fn cpu_ok() -> bool {
     p > 0 && q / p >= 4 && thread::available_parallelism().is_ok_and(|v| v.get() >= 4)
 }
 impl Runtime {
+    // Count only this process and children whose pids we own. Do not assume
+    // CONFIG_CHECKPOINT_RESTORE or rely on unrelated processes in /proc.
+    fn sample(&mut self) {
+        if self.workers.is_empty() {
+            return;
+        }
+        let mut rss = 0;
+        let mut pids = vec![std::process::id() as u64];
+        for worker in self.workers.values() {
+            pids.push(worker.child.id() as u64);
+            let Some(pid) = worker.info.as_ref().and_then(|v| v["pid"].as_u64()) else {
+                return;
+            };
+            pids.push(pid);
+        }
+        for pid in pids {
+            let Ok(s) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+                return;
+            };
+            let Some(kib) = s
+                .lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            else {
+                return;
+            };
+            rss += kib;
+        }
+        self.rss_peak = self.rss_peak.max(rss);
+        self.samples += 1;
+    }
+
     fn end(&mut self, reason: &str) {
         let Some(a) = self.active.take() else { return };
         for r in a.job.lane.roles() {
@@ -201,7 +253,10 @@ impl Runtime {
                 let ok = self.queue.bind(scope, lane);
                 if ok {
                     for w in self.workers.values_mut() {
-                        if w.prefix.as_ref().is_some_and(|p| p.0.session == session) {
+                        if w.prefix
+                            .as_ref()
+                            .is_some_and(|p| p.scope.session == session)
+                        {
                             w.prefix = None
                         }
                     }
@@ -213,7 +268,7 @@ impl Runtime {
                 let ok = self.queue.revoke(&scope);
                 if ok {
                     for w in self.workers.values_mut() {
-                        if w.prefix.as_ref().is_some_and(|p| p.0 == scope) {
+                        if w.prefix.as_ref().is_some_and(|p| p.scope == scope) {
                             w.prefix = None
                         }
                     }
@@ -259,10 +314,39 @@ impl Runtime {
                 }
                 emit(json!({"ack":"hold","held":on}))
             }
+            Request::Reserve { mib } => {
+                self.reserve_mib = mib;
+                if let Some((total, used)) = mem() {
+                    if used.saturating_add(mib).saturating_add(1024) >= total {
+                        self.end("pressure");
+                        self.workers.clear();
+                    }
+                }
+                emit(json!({"ack":"reserve","mib":mib}))
+            }
+            Request::Accept {
+                id,
+                scope,
+                response,
+            } => {
+                let ok = self
+                    .workers
+                    .get_mut(Q)
+                    .and_then(|w| w.prefix.as_mut())
+                    .is_some_and(|p| {
+                        if p.scope == scope && p.id == id && p.response == response && !p.accepted {
+                            p.accepted = true;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                emit(json!({"ack":"accept","ok":ok}))
+            }
             Request::Status => {
                 let ws:Vec<_>=self.workers.iter().map(|(role,w)|json!({"role":role,"generation":w.generation,"pid":w.info.as_ref().map(|v|&v["pid"]),"adapter":w.child.id()})).collect();
                 emit(
-                    json!({"ack":"status","workers":ws,"held":self.held,"active":self.active.as_ref().map(|a|a.job.id),"starts":self.next}),
+                    json!({"ack":"status","workers":ws,"held":self.held,"active":self.active.as_ref().map(|a|a.job.id),"starts":self.next,"sampled_rss_kib":self.rss_peak,"samples":self.samples,"reserve_mib":self.reserve_mib}),
                 )
             }
             Request::Shutdown => return false,
@@ -309,8 +393,20 @@ impl Runtime {
                 return;
             }
             let a = self.active.take().unwrap();
-            if r == Q && self.cache {
-                w.prefix = Some((a.job.scope.clone(), a.job.body.clone()));
+            if r == Q && self.cache && a.job.lane == Lane::Chat {
+                let reply = &a.replies[Q]["result"];
+                if let (Some(ans), Some(response)) =
+                    (reply["answer"].as_str(), reply["response"].as_str())
+                {
+                    w.prefix = Some(Prefix {
+                        scope: a.job.scope.clone(),
+                        id,
+                        answer: ans.into(),
+                        payload: a.job.body.clone(),
+                        response: response.into(),
+                        accepted: false,
+                    });
+                }
             }
             if a.job.lane.priority() == 0 {
                 self.grace = Instant::now() + Duration::from_secs(20)
@@ -349,7 +445,7 @@ impl Runtime {
             self.end("unknown_limit");
             return;
         };
-        if used + 1024 >= total || !cpu_ok() {
+        if used.saturating_add(self.reserve_mib).saturating_add(1024) >= total || !cpu_ok() {
             self.end("pressure");
             self.workers.clear();
             return;
@@ -374,7 +470,7 @@ impl Runtime {
                 .sum::<u64>()
                 / 1024;
             let other = mem().map(|m| m.1).unwrap_or(total).saturating_sub(current);
-            if !admit(total, other, roles) {
+            if !admit(total, other.saturating_add(self.reserve_mib), roles) {
                 self.end("insufficient_memory");
                 return;
             }
@@ -440,7 +536,7 @@ impl Runtime {
                     }
                 }
             }
-            let cmd = json!({"body":body,"timeout":a.job.deadline.saturating_duration_since(Instant::now()).as_secs_f64()});
+            let cmd = json!({"body":body,"review":a.job.lane==Lane::Review,"timeout":a.job.deadline.saturating_duration_since(Instant::now()).as_secs_f64()});
             if writeln!(w.child.stdin.as_mut().unwrap(), "{cmd}").is_err() {
                 self.end("send_failed");
                 return;
@@ -455,29 +551,31 @@ impl Runtime {
 
 // Cache permission only for an unchanged nonempty transcript prefix in a
 // completed request under the same grant. Effective token hits are measured separately.
-fn authorize_chat(
-    body: &str,
-    previous: Option<&(Scope, String)>,
-    scope: &Scope,
-) -> Option<(String, bool)> {
+fn authorize_chat(body: &str, previous: Option<&Prefix>, scope: &Scope) -> Option<(String, bool)> {
     let mut x: Value = serde_json::from_str(body).ok()?;
     if x.get("cache_prompt") != Some(&Value::Bool(false)) {
         return None;
     }
-    if let Some((prev, s)) = previous {
-        if prev == scope {
-            let old: Value = serde_json::from_str(s).ok()?;
-            let messages = x["messages"].as_array()?;
-            let prefix = old["messages"].as_array()?;
-            if !prefix.is_empty()
-                && messages.starts_with(prefix)
-                && messages.len() > prefix.len()
-                && old.get("tools") == x.get("tools")
-                && old.get("json_schema") == x.get("json_schema")
-            {
-                x["cache_prompt"] = Value::Bool(true);
-                return Some((x.to_string(), true));
-            }
+    if let Some(p) = previous.filter(|p| p.accepted && &p.scope == scope) {
+        let mut old: Value = serde_json::from_str(&p.payload).ok()?;
+        let mut envelope = x.clone();
+        let next = envelope.as_object_mut()?.remove("messages")?;
+        let last = old.as_object_mut()?.remove("messages")?;
+        let messages = next.as_array()?;
+        let prefix = last.as_array()?;
+        if !prefix.is_empty()
+            && old == envelope
+            && !p.answer.is_empty()
+            && old.get("tools").is_none()
+            && old.get("json_schema").is_none()
+            && messages.starts_with(prefix)
+            && messages.len() == prefix.len() + 2
+            && messages[prefix.len()] == json!({"role":"assistant","content":p.answer})
+            && messages.last()?["role"] == "user"
+            && messages.last()?["content"].is_string()
+        {
+            x["cache_prompt"] = Value::Bool(true);
+            return Some((x.to_string(), true));
         }
     }
     Some((body.into(), false))
@@ -529,6 +627,9 @@ fn main() {
         idle: Duration::from_secs(300),
         cache,
         failures: 0,
+        reserve_mib: 0,
+        rss_peak: 0,
+        samples: 0,
     };
     loop {
         match rx.recv_timeout(Duration::from_millis(25)) {
@@ -559,10 +660,108 @@ fn main() {
             Err(_) => break,
         }
         rt.step();
+        rt.sample();
     }
     rt.end("closed");
     while let Some(j) = rt.queue.pop(false) {
         fail(j.id, "closed")
     }
     rt.workers.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn record() -> (Prefix, Value) {
+        let scope = Scope {
+            session: 1,
+            case: 5,
+            grant: 6,
+            epoch: 8,
+            edition: 10,
+            canvas: 3,
+            revision: 2,
+        };
+        let mut x = json!({"cache_prompt":false,"messages":[{"role":"user","content":"first"}]});
+        let p = Prefix {
+            scope,
+            payload: x.to_string(),
+            accepted: true,
+            id: 2,
+            response: String::new(),
+            answer: "one".into(),
+        };
+        x["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":"one"}),
+            json!({"role":"user","content":"next"}),
+        ]);
+        (p, x)
+    }
+    #[test]
+    fn acknowledged_exact_continuation() {
+        let (mut p, x) = record();
+        let y = x.to_string();
+        assert!(authorize_chat(&y, Some(&p), &p.scope).unwrap().1);
+        assert!(!authorize_chat(&y, None, &p.scope).unwrap().1);
+        p.accepted = false;
+        assert!(!authorize_chat(&y, Some(&p), &p.scope).unwrap().1);
+        p.accepted = true;
+        p.answer = "changed".into();
+        assert!(!authorize_chat(&y, Some(&p), &p.scope).unwrap().1);
+    }
+    #[test]
+    fn invalidated_authority() {
+        let (p, x) = record();
+        for s in [
+            Scope {
+                session: 2,
+                ..p.scope.clone()
+            },
+            Scope {
+                epoch: 9,
+                ..p.scope.clone()
+            },
+            Scope {
+                grant: 11,
+                ..p.scope.clone()
+            },
+            Scope {
+                case: 2,
+                ..p.scope.clone()
+            },
+            Scope {
+                edition: 15,
+                ..p.scope.clone()
+            },
+            Scope {
+                canvas: 1,
+                ..p.scope.clone()
+            },
+            Scope {
+                revision: 3,
+                ..p.scope.clone()
+            },
+        ] {
+            assert!(!authorize_chat(&x.to_string(), Some(&p), &s).unwrap().1);
+        }
+        for k in [
+            "temperature",
+            "tools",
+            "json_schema",
+            "seed",
+            "max_tokens",
+            "model",
+        ] {
+            let mut v = x.clone();
+            v[k] = json!(1);
+            assert!(
+                !authorize_chat(&v.to_string(), Some(&p), &p.scope)
+                    .unwrap()
+                    .1
+            );
+        }
+        let mut v = x;
+        v["cache_prompt"] = Value::Bool(true);
+        assert!(authorize_chat(&v.to_string(), Some(&p), &p.scope).is_none());
+    }
 }

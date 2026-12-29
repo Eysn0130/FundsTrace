@@ -69,7 +69,7 @@ def native(root,inputs,out):
             log(ready=server.info)
             for mode,gate in [('blind',blind(packets[0])),('front',foreground(DOCS[kb['ranks'][0][0]]))]:
                 try:
-                    log(mode=mode,result=gate.run(root,lambda body:server.ask(body,360)))
+                    log(mode=mode,result=gate.run(root,lambda body:server.ask(body,360,mode=="blind")))
                 except Exception as exc:
                     log(mode=mode,error=str(exc),methods=gate.methods,events=gate.events)
                     raise

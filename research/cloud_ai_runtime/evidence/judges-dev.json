@@ -1,0 +1,609 @@
+{
+  "dataset": {
+    "records": 36,
+    "totals_minor_units": {
+      "EUR": 4000000000000067035,
+      "CNY": 4000000000000089068,
+      "USD": 1000000000000022499
+    },
+    "currency_scale": 2,
+    "tasks": 12,
+    "packets": 24,
+    "must_abstain": 18,
+    "inputs_sha256": "042940dab75fff5b51cc81ec976e09363ac3dc274a85d846656c76cc8340bb28",
+    "truth_sha256": "fd3db742c61a896a6497bd136d55b20b4693b4d5ded6b9b6b5addc690f608abe"
+  },
+  "reference": "control",
+  "runs": {
+    "control": {
+      "file_sha256": "21993f0f7f63c14a33006ab70e557e397dba077364470b16b8c83d2938634e99",
+      "wall_ms": 281655.463,
+      "native_span_warm_ms": {
+        "p50": 11153.499,
+        "p95": 14760.991
+      },
+      "first_native_span_ms": 10100.982,
+      "overlap_ms": {
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "overlaps": 0,
+      "both_correct": 14,
+      "valid_per_min": 5.1126,
+      "both_correct_per_min": 2.9824,
+      "routing": {
+        "proposal": 6,
+        "disagree": 6,
+        "weak": 4,
+        "abstain": 7,
+        "weak_abstain": 1
+      },
+      "wrong_proposal_indices": [],
+      "formal_adoptions": 0,
+      "unresolved": 24,
+      "timeouts": 0,
+      "roles": {
+        "d1-2b": {
+          "correct": 18,
+          "correct_indices": [
+            0,
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            22,
+            23
+          ],
+          "reversal_flips": [],
+          "unknown": 12,
+          "native_ms": {
+            "p50": 2418.569,
+            "p95": 3250.177
+          },
+          "input_tokens": 4908,
+          "output_tokens": 0,
+          "peak_kib": 1882924,
+          "worker": {
+            "pid": 4086,
+            "birth": "239087",
+            "threads": 4,
+            "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 1423.371,
+          "load_ms": 2795.021,
+          "responses_sha256": "40f74522a2e3aa2b66a3da976f6d0f3cc3e72ebb4d8d1eea5a4c5ab0df8ae624"
+        },
+        "d3-nano": {
+          "correct": 14,
+          "correct_indices": [
+            0,
+            1,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            22,
+            23
+          ],
+          "reversal_flips": [
+            2,
+            6
+          ],
+          "unknown": 8,
+          "native_ms": {
+            "p50": 8756.303,
+            "p95": 10111.918
+          },
+          "input_tokens": 9864,
+          "output_tokens": 0,
+          "peak_kib": 2761876,
+          "worker": {
+            "pid": 4122,
+            "birth": "239656",
+            "threads": 4,
+            "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 2890.198,
+          "load_ms": 978.48,
+          "responses_sha256": "a5595f5071c0b92120a712952fe292ae985758471264e12d9831d34d106f9c4a"
+        }
+      }
+    },
+    "serial2": {
+      "file_sha256": "bd7cece05d55b72d5ffedbd026d197361311e2d21923cdc4a545f55e02f2ae56",
+      "wall_ms": 265980.736,
+      "native_span_warm_ms": {
+        "p50": 10322.629,
+        "p95": 11831.761
+      },
+      "first_native_span_ms": 11420.612,
+      "overlap_ms": {
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "overlaps": 0,
+      "both_correct": 14,
+      "valid_per_min": 5.4139,
+      "both_correct_per_min": 3.1581,
+      "routing": {
+        "proposal": 6,
+        "disagree": 6,
+        "weak": 4,
+        "abstain": 7,
+        "weak_abstain": 1
+      },
+      "wrong_proposal_indices": [],
+      "formal_adoptions": 0,
+      "unresolved": 24,
+      "timeouts": 0,
+      "roles": {
+        "d1-2b": {
+          "correct": 18,
+          "correct_indices": [
+            0,
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            22,
+            23
+          ],
+          "reversal_flips": [],
+          "unknown": 12,
+          "native_ms": {
+            "p50": 2042.983,
+            "p95": 2642.284
+          },
+          "input_tokens": 4908,
+          "output_tokens": 0,
+          "peak_kib": 1882752,
+          "worker": {
+            "pid": 4863,
+            "birth": "280446",
+            "threads": 4,
+            "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 1743.28,
+          "load_ms": 4600.698,
+          "responses_sha256": "40f74522a2e3aa2b66a3da976f6d0f3cc3e72ebb4d8d1eea5a4c5ab0df8ae624"
+        },
+        "d3-nano": {
+          "correct": 14,
+          "correct_indices": [
+            0,
+            1,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            22,
+            23
+          ],
+          "reversal_flips": [
+            2,
+            6
+          ],
+          "unknown": 8,
+          "native_ms": {
+            "p50": 7934.992,
+            "p95": 9863.149
+          },
+          "input_tokens": 9864,
+          "output_tokens": 0,
+          "peak_kib": 2761452,
+          "worker": {
+            "pid": 4877,
+            "birth": "281297",
+            "threads": 4,
+            "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 3903.532,
+          "load_ms": 1632.129,
+          "responses_sha256": "a5595f5071c0b92120a712952fe292ae985758471264e12d9831d34d106f9c4a"
+        }
+      },
+      "diff": {
+        "d1-2b": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "d3-nano": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "0.75": {
+          "route_changes": [],
+          "crossings": []
+        },
+        "0.9204599109258311": {
+          "route_changes": [],
+          "crossings": []
+        }
+      }
+    },
+    "paired": {
+      "file_sha256": "d1d9ef3e5bbd56bed579c58ee725ea263f025be01818490bb958deb5400f823f",
+      "wall_ms": 284716.979,
+      "native_span_warm_ms": {
+        "p50": 11124.12,
+        "p95": 14459.841
+      },
+      "first_native_span_ms": 10993.564,
+      "overlap_ms": {
+        "p50": 4281.781,
+        "p95": 4884.821
+      },
+      "overlaps": 24,
+      "both_correct": 14,
+      "valid_per_min": 5.0577,
+      "both_correct_per_min": 2.9503,
+      "routing": {
+        "proposal": 6,
+        "disagree": 6,
+        "weak": 4,
+        "abstain": 7,
+        "weak_abstain": 1
+      },
+      "wrong_proposal_indices": [],
+      "formal_adoptions": 0,
+      "unresolved": 24,
+      "timeouts": 0,
+      "roles": {
+        "d1-2b": {
+          "correct": 18,
+          "correct_indices": [
+            0,
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            22,
+            23
+          ],
+          "reversal_flips": [],
+          "unknown": 12,
+          "native_ms": {
+            "p50": 4281.817,
+            "p95": 4884.905
+          },
+          "input_tokens": 4908,
+          "output_tokens": 0,
+          "peak_kib": 1881812,
+          "worker": {
+            "pid": 5330,
+            "birth": "308267",
+            "threads": 2,
+            "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+            "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 1368.829,
+          "load_ms": 4278.717,
+          "responses_sha256": "40f74522a2e3aa2b66a3da976f6d0f3cc3e72ebb4d8d1eea5a4c5ab0df8ae624"
+        },
+        "d3-nano": {
+          "correct": 14,
+          "correct_indices": [
+            0,
+            1,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            22,
+            23
+          ],
+          "reversal_flips": [
+            2,
+            6
+          ],
+          "unknown": 8,
+          "native_ms": {
+            "p50": 11037.869,
+            "p95": 14459.833
+          },
+          "input_tokens": 9864,
+          "output_tokens": 0,
+          "peak_kib": 2760816,
+          "worker": {
+            "pid": 5340,
+            "birth": "308395",
+            "threads": 2,
+            "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+            "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 2644.748,
+          "load_ms": 1825.338,
+          "responses_sha256": "a5595f5071c0b92120a712952fe292ae985758471264e12d9831d34d106f9c4a"
+        }
+      },
+      "binary": "6d6d8d4e7fbe2c1aee042cf5369e097b2bafc98d65e43e68de87e6678ee042da",
+      "mode": "paired",
+      "sample_warning": "M7 /proc children unavailable. Use per-server HWM only.",
+      "queue_ms": {
+        "p50": 0.007,
+        "p95": 0.045
+      },
+      "cold_job_ms": 16730.042,
+      "warm_job_ms": {
+        "p50": 11125.31,
+        "p95": 14460.527
+      },
+      "diff": {
+        "d1-2b": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "d3-nano": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "0.75": {
+          "route_changes": [],
+          "crossings": []
+        },
+        "0.9204599109258311": {
+          "route_changes": [],
+          "crossings": []
+        }
+      }
+    },
+    "rust_serial": {
+      "file_sha256": "7ecd64b584418ef61931f3c581cb0838bd9f1a06b68a93d8c88964636a7fcf11",
+      "wall_ms": 249895.708,
+      "native_span_warm_ms": {
+        "p50": 9930.024,
+        "p95": 11599.186
+      },
+      "first_native_span_ms": 10405.765,
+      "overlap_ms": {
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "overlaps": 0,
+      "both_correct": 14,
+      "valid_per_min": 5.7624,
+      "both_correct_per_min": 3.3614,
+      "routing": {
+        "proposal": 6,
+        "disagree": 6,
+        "weak": 4,
+        "abstain": 7,
+        "weak_abstain": 1
+      },
+      "wrong_proposal_indices": [],
+      "formal_adoptions": 0,
+      "unresolved": 24,
+      "timeouts": 0,
+      "roles": {
+        "d1-2b": {
+          "correct": 18,
+          "correct_indices": [
+            0,
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            22,
+            23
+          ],
+          "reversal_flips": [],
+          "unknown": 12,
+          "native_ms": {
+            "p50": 2013.073,
+            "p95": 2599.848
+          },
+          "input_tokens": 4908,
+          "output_tokens": 0,
+          "peak_kib": 1882780,
+          "worker": {
+            "pid": 5665,
+            "birth": "337109",
+            "threads": 4,
+            "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 2382.602,
+          "load_ms": 2974.947,
+          "responses_sha256": "40f74522a2e3aa2b66a3da976f6d0f3cc3e72ebb4d8d1eea5a4c5ab0df8ae624"
+        },
+        "d3-nano": {
+          "correct": 14,
+          "correct_indices": [
+            0,
+            1,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            14,
+            15,
+            16,
+            17,
+            22,
+            23
+          ],
+          "reversal_flips": [
+            2,
+            6
+          ],
+          "unknown": 8,
+          "native_ms": {
+            "p50": 7901.427,
+            "p95": 9106.666
+          },
+          "input_tokens": 9864,
+          "output_tokens": 0,
+          "peak_kib": 2761416,
+          "worker": {
+            "pid": 5675,
+            "birth": "337229",
+            "threads": 4,
+            "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+            "params": "5ac94e3a8252f4b5858a71ab60c3e5d5a913f0b398ddbf029b705d154f13e41e",
+            "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+            "build": "b12548-f8caa5ea3",
+            "context": 8192
+          },
+          "verify_ms": 3586.956,
+          "load_ms": 1605.809,
+          "responses_sha256": "a5595f5071c0b92120a712952fe292ae985758471264e12d9831d34d106f9c4a"
+        }
+      },
+      "binary": "6d6d8d4e7fbe2c1aee042cf5369e097b2bafc98d65e43e68de87e6678ee042da",
+      "mode": "serial",
+      "sample_warning": "M7 /proc children unavailable. Use per-server HWM only.",
+      "queue_ms": {
+        "p50": 0.007,
+        "p95": 0.098
+      },
+      "cold_job_ms": 15870.97,
+      "warm_job_ms": {
+        "p50": 9932.855,
+        "p95": 11602.987
+      },
+      "diff": {
+        "d1-2b": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "d3-nano": {
+          "tokens": [],
+          "digest": [],
+          "choice": [],
+          "confidence": [],
+          "probabilities": [],
+          "ok": [],
+          "max_abs_confidence": 0.0,
+          "max_abs_probability": 0.0
+        },
+        "0.75": {
+          "route_changes": [],
+          "crossings": []
+        },
+        "0.9204599109258311": {
+          "route_changes": [],
+          "crossings": []
+        }
+      }
+    }
+  }
+}

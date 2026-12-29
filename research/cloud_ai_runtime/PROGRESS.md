@@ -5,18 +5,20 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M7 Dispatch real CPU workers under the isolated Rust supervisor
-Parent b8e0ea0641496b6aa1b6cc87d1dad6508d312a7f. Verify this candidate with git rev-parse HEAD and remote.
-Serial repeat dev/serial2 at 4 threads took 265.981 s. All 48 native responses
-byte-identical to M6 despite overlapping build activity. Serial dev/product1
-ranked 3/3 knowledge targets first. Real CLI blind incorrectly abstained
-(26.69 s), foreground delivered one scoped MCP call and correct R1 citation
-(61.52 s). No settlement. Official DSH in a disposable network namespace.
-Eight Rust tests passed. First Rust paired run dev/paired in progress
-(session 65708). Job 1 overlapped by 3611 ms on two verified processes.
-Binary SHA256 6d6d8d4e7fbe2c1aee042cf5369e097b2bafc98d65e43e68de87e6678ee042da.
-Next score all rows including probability and gate drift, repeat Rust serial,
-exercise knowledge and CLI via Rust and test failure recovery.
+### M8 Verify paired and serial judge parity and guard chat reuse
+Parent c56c3f95c258a1ee82e31dfb029496165f50a944. Verify this candidate with git rev-parse HEAD and remote.
+M7 binary in evidence/judges-dev.json. All 4 runs match 48/48 native
+responses. Direct controls 281.66/265.98 s, Rust serial 249.90 s, Rust
+paired 284.72 s with 24/24 intervals overlapping. Both right on 14/24.
+No speed conclusion from this non-interleaved trace. No formal adoption.
+First tree sampler saw only parent RSS (absent /proc task children).
+Discarded that metric. Now Rust samples known child PIDs after readiness.
+Ten Rust and nine Python tests passed. Preflight checks budget and exact
+rendered usage. Prefix permission requires host ack and verbatim continuation.
+Separate b13368 CPU archive verified against upstream v1.2.0 marker, unrun.
+Active dev/rust_product session 42736, binary e77ce3681029f728affdd0c093168712995973de853f4b16135ea4e87091fc2f.
+Next inspect real CLI and KB receipts, run faults.py, then CPU ablations,
+scoped dialogues, source readback and independent fresh holdout.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -211,3 +213,16 @@ First run overlapped staging. Five Python checks, four Rust simulations
 and two real CLI predispatch denials passed. No adoption.
 Next inspect /workspace/ft5/dev/product1 and products1.log (serial knowledge
 and DSH job started), implement Rust dispatch and controlled comparisons.
+
+### M7 Dispatch real CPU workers under the isolated Rust supervisor
+Parent b8e0ea0641496b6aa1b6cc87d1dad6508d312a7f. Verify this candidate with git rev-parse HEAD and remote.
+Serial repeat dev/serial2 at 4 threads took 265.981 s. All 48 native responses
+byte-identical to M6 despite overlapping build activity. Serial dev/product1
+ranked 3/3 knowledge targets first. Real CLI blind incorrectly abstained
+(26.69 s), foreground delivered one scoped MCP call and correct R1 citation
+(61.52 s). No settlement. Official DSH in a disposable network namespace.
+Eight Rust tests passed. First Rust paired run dev/paired in progress
+(session 65708). Job 1 overlapped by 3611 ms on two verified processes.
+Binary SHA256 6d6d8d4e7fbe2c1aee042cf5369e097b2bafc98d65e43e68de87e6678ee042da.
+Next score all rows including probability and gate drift, repeat Rust serial,
+exercise knowledge and CLI via Rust and test failure recovery.

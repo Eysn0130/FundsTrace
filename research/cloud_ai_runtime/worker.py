@@ -70,7 +70,12 @@ def verify_server(root):
 
 
 def owner(pid, port):
-    inodes = {os.readlink(f) for f in Path(f'/proc/{pid}/fd').iterdir() if f.is_symlink()}
+    inodes=set()
+    for f in Path(f'/proc/{pid}/fd').iterdir():
+        try:
+            inodes.add(os.readlink(f))
+        except FileNotFoundError:
+            continue
     listeners = [row.split() for row in Path(f'/proc/{pid}/net/tcp').read_text().splitlines()[1:]
                  if row.split()[1].endswith(f':{port:04X}') and row.split()[3] == '0A']
     check(len(listeners) == 1 and listeners[0][1].startswith('0100007F:')
@@ -110,7 +115,12 @@ def validate(role, body):
           and obj.keys() <= {'model','messages','stream','stream_options','store','temperature',
                              'seed','cache_prompt','chat_template_kwargs','max_tokens','tools',
                              'parallel_tool_calls','json_schema','tool_choice'}
-          and obj.get('parallel_tool_calls') is not True, 'chat contract')
+          and obj.get('parallel_tool_calls',False) is False and obj.get('store') is False
+          and obj.get('stream_options')=={'include_usage':True}
+          and type(obj.get('max_tokens')) is int and 0<obj['max_tokens']<=7680
+          and obj.get('chat_template_kwargs')=={'enable_thinking':False}
+          and obj.get('temperature')==0 and obj.get('seed')==20261122
+          and type(obj.get('cache_prompt')) is bool, 'chat contract')
     return '/v1/chat/completions'
 
 
@@ -235,19 +245,72 @@ class Server:
         finally:
             conn.close()
 
-    def ask(self,body,timeout=180):
+    def preflight(self,x,review,timeout):
+        window=16384 if review else 32768
+        predict=x['max_tokens']
+        texts=[]
+        for m in x['messages']:
+            if m.get('content'):
+                texts.append(m['content'])
+            for call in m.get('tool_calls',[]):
+                texts.append(call['function']['name']+call['function']['arguments'])
+        if 'tools' in x:
+            texts.append(encode([tool['function'] for tool in x['tools']]))
+        estimate=sum((len(t.encode('utf-16-le'))+6)//7 for t in texts)
+        check(estimate<=window-predict-4096,'client budget')
+        def post(path,data):
+            status,raw,_=self.http(path,encode(data).encode(),min(timeout,10))
+            check(status==200,'preflight '+path+' '+str(status))
+            return decode(raw)
+        def count(t,special):
+            values=post('/tokenize',dict(content=t,add_special=special,parse_special=special))['tokens']
+            check(isinstance(values,list) and values and all(type(i) is int for i in values),'tokenizer')
+            return len(values)
+        n=count('\n'.join(texts),False)
+        check(n+predict+512<=window,'template budget')
+        prompt=post('/apply-template',x)['prompt']
+        check(isinstance(prompt,str) and prompt,'template')
+        length=count(prompt,True)
+        check(length+predict<=window,'rendered context')
+        return dict(window=window,estimate=estimate,material=n,rendered=length,
+                    prompt_sha256=sha(prompt.encode()),reserved=predict)
+
+    def ask(self,body,timeout=180,review=False):
         path=validate(self.role,body)
         wire=body.encode()
+        extra={}
+        before=CLOCK()
+        if self.role==QWEN:
+            extra['budget']=self.preflight(decode(body),review,timeout)
         start=CLOCK()
+        timeout-=(start-before)/1e9
+        check(timeout>0,'preflight deadline')
         status,raw,first=self.http(path,wire,timeout)
         end=CLOCK()
         check(status==200, f'HTTP {status}')
         if self.role in FIRST:
             choice(self.role,body,raw)
+        if self.role==QWEN:
+            from harness import terminal
+            answer,call,u=terminal(raw.decode())
+            check(type(u['prompt_tokens']) is int and u['prompt_tokens']==extra['budget']['rendered'],
+                  'rendered prompt usage')
+            check(type(u['completion_tokens']) is int and 0<u['completion_tokens']<=extra['budget']['reserved']
+                  and u['total_tokens']==u['prompt_tokens']+u['completion_tokens'],'completion usage')
+            check(decode(body)['cache_prompt'] or
+                  u.get('prompt_tokens_details',{}).get('cached_tokens',0)==0,'unauthorized prefix')
+            extra['answer']=answer
+            extra['usage']=u
+            extra['preflight_ms']=(start-before)/1e6
+            for line in raw.splitlines():
+                if line.startswith(b'data:') and line[5:].strip()!=b'[DONE]':
+                    part=decode(line[5:])
+                    if 'timings' in part:
+                        extra['timings']=part['timings']
         check(end-start<=timeout*1e9,'deadline')
         return dict(start_ns=start,end_ns=end,ms=(end-start)/1e6,bytes=len(wire),request=sha(wire),
                     response=sha(raw),raw=raw.decode(),first_ms={k:(v-start)/1e6 for k,v in first.items()},
-                    peak_kib=usage(self.proc.pid),pid=self.proc.pid)
+                    peak_kib=usage(self.proc.pid),pid=self.proc.pid,**extra)
 
 
 if __name__=='__main__':
@@ -258,6 +321,6 @@ if __name__=='__main__':
         print(encode(server.info),flush=True)
         for line in sys.stdin:
             cmd=decode(line)
-            print(encode(server.ask(cmd['body'],cmd['timeout'])),flush=True)
+            print(encode(server.ask(cmd['body'],cmd['timeout'],cmd['review'])),flush=True)
     finally:
         server.close()
