@@ -755,17 +755,20 @@ FLAG_OUT = frozenset(("取", "汇出", "往账", "-"))
 WORD_PAIRS = (("来", "去"), ("来", "往"), ("来款", "去款"), ("来款", "往款"), ("来账", "去账"), ("流入", "流出"), ("划入", "划出"),
               ("拨入", "拨出"), ("进款", "出款"), ("进方", "出方"), ("入方", "出方"), ("收到", "付出"), ("收到", "支付"), ("收进", "付出"),
               ("进来", "出去"))
+# What the balance does (增, 减): in and out on an account that holds money, the other way round on one that owes.
+RISES = (("增", "减"), ("增加", "减少"), ("增", "減"), ("增加", "減少"))
 
 
-def word_pair(values):
-    """{word: its direction} where a flag column writes the two words of one pair and, blanks apart, nothing else."""
+def word_pair(values, rises=False):
+    """{word: its direction} where a flag column writes the two words of one pair and, blanks apart, nothing else.
+    ``rises``: also what the balance does, for a table that nothing calls a debt."""
     found = set()
     for value in values:
         if value := letter_code(value).replace("帐", "账"):
             found.add(value)
             if len(found) > 2:
                 return {}
-    return next((dict(zip(pair, ("in", "out"))) for pair in WORD_PAIRS if found == set(pair)), {})
+    return next((dict(zip(pair, ("in", "out"))) for pair in (*WORD_PAIRS, *(RISES if rises else ())) if found == set(pair)), {})
 
 
 STATED_CONVENTION = "收付标志的含义由用户指定"
