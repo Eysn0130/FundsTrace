@@ -838,6 +838,8 @@ def _paths(receipt):
     return {**reasoning, **({"review_text_dropped": dropped} if dropped else {}),
             # Hand-ins given back once: before any original was read, or on a basis that doesn't carry the answer.
             **{f"review_handed_back_{code}": 1 for code in receipt.get("verdict_handed_back") or ()},
+            # A basis the review named only after a hand-in was refused.
+            **({"review_basis_added": 1} if receipt.get("verdict_basis_added") is True else {}),
             "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
             # Results kept out of a full window, calls that could not be answered (of a tool that only locates

@@ -71,13 +71,13 @@ def cited_counts(cited):
     return {f"review_cited_{code.lower()}": 1 for code in cited}
 
 
-def adoptable(basis, handed_back=()):
+def adoptable(basis, corrected=False):
     """Whether an answer of the review may be adopted without the user, as far as its basis goes.
 
     Never on the heading alone: on 90 practice looks at money headings (2026-12-29) all 14 wrong answers that passed
-    rested on it. Nor where a first basis did not carry the answer and was given back: what the review names after
-    being told so is no evidence of its own. Such an answer still stands as an offer, which the user confirms."""
-    return bool(set(basis) - {HEADING}) and "basis_unsupported" not in handed_back
+    rested on it. Nor where the basis was ``corrected``: what the review names after a hand-in came back is no evidence
+    of its own. Such an answer still stands as an offer, which the user confirms."""
+    return bool(set(basis) - {HEADING}) and not corrected
 
 
 def refusal(lines, cited, needed):

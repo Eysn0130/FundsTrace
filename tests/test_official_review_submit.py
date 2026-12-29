@@ -484,6 +484,14 @@ def test_a_basis_that_does_not_carry_its_answer_is_given_back_once_with_what_wou
         assert answer == {"answer": "HELD", "basis": ["SIGN", "HEADING"]}
         assert seen[2]["messages"][-1]["content"] == investigate.HANDED_BACK["basis_unsupported"]
         assert provider.official_review_receipt["verdict_handed_back"] == ["basis_unsupported"]
+    # A basis named only after a refusal of any kind is marked, one that stays as it was isn't.
+    for first, added in (([], True), (["FOO"], True), ("SIGN", True), (["HEADING", "SIGN", "FOO"], None)):
+        answer, provider, _seen = _review([calls(GROUP, "G1"), say(first, "call_2"), say(["HEADING", "SIGN"], "call_3")],
+                                          (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
+        assert answer == {"answer": "HELD", "basis": ["SIGN", "HEADING"]}
+        receipt = provider.official_review_receipt
+        assert receipt["verdict_refused"] == 1 and receipt.get("verdict_basis_added") is added
+        assert investigate._paths(receipt).get("review_basis_added") == (1 if added else None)
     # The second time it is taken as it came: the domain refuses the answer, and the look isn't lost.
     answer, provider, _seen = _review([calls(GROUP, "G1"), say(["HEADING", "SIGN", "CLOSE"], "call_2"), say(["HEADING", "SIGN", "CLOSE"], "call_3")],
                                       (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))

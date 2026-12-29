@@ -119,6 +119,7 @@ class _ReviewExchange:
         self.submit = next((tool for tool in self.tools if tool.name == wire.SUBMIT), None)
         self.verdict = None
         self.verdict_refused = 0
+        self.first_basis = None  # the codes of the first hand-in that was read, whatever became of it
         self.verdict_refusal = None
         # A hand-in with text beside it before any original was read: nothing is accepted until one is (`_submit`).
         self.read_owed = False
@@ -975,6 +976,9 @@ class _ReviewExchange:
                                         or answer is not None and investigate.unsupported(answer, self.submit.submission)) else None)
         if back == "read_first" and back in self.handed_back:
             self._refuse("native_stream_rejected", "Final answer without the original it was asked to read")
+        if self.first_basis is None and back != "read_first":
+            named = arguments.get("basis")
+            self.first_basis = {code for code in named if isinstance(code, str)} if isinstance(named, list) else set()
         if back is not None and back not in self.handed_back:
             self.handed_back.append(back)
             answer, code, text = None, back, investigate.HANDED_BACK[back]
@@ -1116,6 +1120,9 @@ class _ReviewExchange:
                 proof["verdict_handed_back"] = list(self.handed_back)
             if self.verdict_refusal is not None:
                 proof["verdict_first_refusal"] = self.verdict_refusal
+            # A basis named only after a hand-in was refused, whatever the refusal said and however the answer came then.
+            if self.verdict is not None and self.first_basis is not None and set(self.verdict.get("basis") or ()) - self.first_basis:
+                proof["verdict_basis_added"] = True
             if self.verdict is not None:
                 proof["verdict_sha256"] = investigate.verdict_digest(self.verdict)
                 proof["comment_chars"] = len(self.verdict.get("comment") or "")
