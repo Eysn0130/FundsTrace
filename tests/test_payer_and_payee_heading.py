@@ -132,6 +132,8 @@ def test_a_cell_that_is_no_number_stays_as_it_is_written_beside_the_numbers():
     plan = read("往来单位卡号", [CELLS[0], "备付金专户", ""])
     assert plan["rows"][0]["payer_account"] == CELLS[0] and "6000" not in str(plan["rows"][1]["payee_account"]) and plan["rows"][2]["payer_account"] == ""
     assert "counter_account" not in read("往来单位卡号", ["甲", "乙", "丙"])["documents"][0]["mapping"]
+    mixed = read("往来单位卡号", [CELLS[0], CELLS[1] + " 虚构丙", CELLS[2]])["documents"][0]
+    assert "counter_account" not in mixed["mapping"] and mixed["party_columns"][0]["heading"] == "往来单位卡号"
 
 
 def test_two_such_columns_are_both_left_to_the_user():
@@ -168,20 +170,19 @@ def test_one_transfer_to_oneself_among_others_does_not_hold_the_column_back():
 
 
 @pytest.mark.parametrize("heading", ["收付方账号", "收/付方账号", "收(付)款人账号", "收款人/付款人账号", "付款方账号/收款方账号", "来源/去向账号", "Payer/Payee Account No."])
-def test_a_heading_that_names_payer_or_payee_takes_the_same_proofs(heading):
+def test_a_heading_that_names_payer_or_payee_is_suggested_and_never_read(heading):
+    def column(plan):
+        assert "counter_account" not in plan["documents"][0]["mapping"]
+        assert not any(row["payer_account"] and row["payee_account"] for row in plan["rows"])
+        found, = plan["documents"][0]["party_columns"]
+        assert found["heading"] == heading and found["waiting"]
+        return found.get("suggested")
     plan = read(heading, CELLS)
-    assert [(row["payer_account"], row["payee_account"]) for row in plan["rows"]] == [(CELLS[0], OWN), (OWN, CELLS[1]), (CELLS[2], OWN)]
-    plan = read(heading, [CELLS[0], OWN, CELLS[2]])
-    assert "counter_account" not in plan["documents"][0]["mapping"] and plan["documents"][0]["party_columns"][0]["heading"] == heading
-    assert [record["disposition"] for record in read(heading, CELLS, flags=("收", "", "付"))["records"]] == ["accepted", "unresolved", "accepted"]
+    assert column(plan) == {"use": "account", "numbers": 3} and len(plan["rows"]) == 3
+    # The own account in the column, or one number alone, speaks against it or says nothing.
+    assert column(read(heading, [CELLS[0], OWN, CELLS[2]])) is None and column(read(heading, [CELLS[0]] * 3)) is None
 
 
 @pytest.mark.parametrize("heading", ["收付款账号", "收款人/收款方账号", "收款人账号", "收付方", "收付方名称", "收付方开户行账号", "收付方式"])
 def test_one_side_or_none_is_no_such_heading(heading):
     assert not party_sides.names_either_side(heading)
-
-
-def test_a_heading_that_names_either_side_above_one_number_alone_is_left_to_the_user():
-    plan = read("收付方账号", [CELLS[0]] * 3)
-    assert "counter_account" not in plan["documents"][0]["mapping"] and plan["documents"][0]["party_columns"][0]["heading"] == "收付方账号"
-    assert len(plan["rows"]) == 3

@@ -3711,11 +3711,11 @@ def _said_party(headers, found, region_rows):
     question is asked; a row whose direction is not proved waits for that. The column is left to the user, who is told
     and may choose (``_open_parties``), where something speaks against it: the row's own account may stand in it,
     however spelled, or no own account is known to tell; two such headings, or another column of the other party's
-    account; a heading that names either side above one number alone; or no cell that writes a number."""
+    account; or no cell that writes a number. A heading that names either side (收付方账号) is always left to the user."""
     if any(found.get(field) for field in ("payer_account", "payee_account")) or not found.get("trade_time"):
         return
-    if (either := found.get("counter_account")) and all("index" in item and party_sides.names_either_side(_text(headers[item["index"]])) for item in either):
-        del found["counter_account"]  # An older alias read 收付方账号 as it stands; it takes the proofs below.
+    if (older := found.get("counter_account")) and all("index" in item and party_sides.names_either_side(_text(headers[item["index"]])) for item in older):
+        del found["counter_account"]  # An older alias read 收付方账号 as it stands; the user says what it holds.
     placed = {item.get("index") for items in found.values() for item in items}
     named = [index for index, header in enumerate(headers) if index not in placed and (text := _text(header)) and (
         party_sides.names_payer_and_payee(text) or party_sides.names_the_other_party(text) or party_sides.names_either_side(text))]
@@ -3748,6 +3748,8 @@ def _said_party(headers, found, region_rows):
         if any(party_sides.may_be_one_number(text, _text(_value(row, item))) for item in own) or any(
                 party_sides.may_be_one_number(text, number) for number in above):
             return
+        if (parts := _party_parts(text)) and all(parts):
+            return  # A number and a name in one cell: the user says so, and each is read as what it is.
         numbers += _party_number(text) or party_sides.writes_number(text)
         told.add(_spelling_key(text) or text)
         same = others if same is None else same
@@ -3762,9 +3764,13 @@ def _said_party(headers, found, region_rows):
         # The holder's own card: another column that names no party repeats it, the holder's name stands beside it on
         # every row, or one number stands beside several people. Nor is it a column of accounts where most cells write names.
         return
-    if party_sides.names_either_side(_text(headers[column])) and len(told) < 2:
-        return  # 收付方账号 does not say which side it means: only numbers that change beside a known own account tell.
-    if numbers or either and same is not None and not words:  # Under the older alias a short code (SYN-0002) was read before.
+    if party_sides.names_either_side(_text(headers[column])):
+        # 收付方账号 does not say which side it means. Numbers that change beside an own account that never stands among
+        # them speak for the other party, but nothing proves it: shown as a suggestion, the user's answer settles it.
+        if numbers and len(told) > 1:
+            found["trade_time"][0]["suggested_party"] = column, len(told)
+        return
+    if numbers:
         found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
 
@@ -5358,7 +5364,7 @@ def _watch_moves(watch, record, row, candidates, headers):
     if table_structure_reading.clocks_and_parties():
         # A posting day beside a clock orders nothing within that day.
         days = {_date_only(_value(row, item)) for item in candidates.get("trade_time", ()) if _time(_value(row, item)) is not None}
-        steps = watch.setdefault("steps", {}).setdefault(ledger, {"way": 0, "zeros": [], "blank": []})
+        steps = watch.setdefault("steps", {}).setdefault(ledger, {"way": 0, "fit": 0, "zeros": [], "blank": []})
         here = balance, zero, time, movement, days
         if before is None:
             steps["last"] = None
@@ -5392,7 +5398,9 @@ def _watch_steps(steps, above, below):
     if later and above[4] != below[4] and times[0].date() == times[1].date():
         later = 0
     down, up = bool(change and _moves_by(change, below[3])), bool(change and _moves_by(-change, above[3]))
-    steps["way"] += later or down - up
+    steps["way"] += down - up or later
+    if above[1] is None and below[1] is None:
+        steps["fit"] += 1 if down or up else -1  # Whether the balances are those of these payments at all.
     # A zero row knows the step on either side of it, whether the payment there explains it, and which row is the later one.
     if below[1] is not None:
         steps["zeros"].append((below[1][0], {"above": (change, up, later)}))
@@ -5408,14 +5416,15 @@ def _settle_steps(watch):
     row before it in time. Not where the rows beside it explain it as they stand: one has its balance, the other's own payment is the step."""
     for steps in watch.get("steps", {}).values():
         _close_blank(steps)
-        for record, sides in steps["zeros"]:
+        for record, sides in steps["zeros"] if steps["fit"] >= 0 else ():
             if record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount":
                 continue
             if len(sides) == 2 and any(not one[0] and (not other[0] or other[1]) for one, other in (tuple(sides.values()), tuple(sides.values())[::-1])):
                 continue
             for side, (change, explained, later) in sides.items():
-                later = later or (steps["way"] > 0) - (steps["way"] < 0) if side == "above" else later or (steps["way"] < 0) - (steps["way"] > 0)
-                if change and (later > 0 or not later and not explained):
+                way = (steps["way"] > 0) - (steps["way"] < 0) if side == "above" else (steps["way"] < 0) - (steps["way"] > 0)
+                # Where the clock calls the row before it in the table the later one, that row's own payment has to be the step.
+                if change and ((later or way) > 0 or not explained and (not (later or way) or way > 0)):
                     record["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
                                              reason=f"读到的金额为零，而本行余额与上一笔相差 {abs(change):,.2f}，本行不按零金额略过。")
                     record.update(disposition="unresolved", reason_code="missing_amount")
@@ -19723,6 +19732,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if _states_someone(_text(_value(money_row, {"index": column}))):
                             place = sheet["path"], first_header(headers), column + 1, _text(headers[column])
                             found = seen_parties.setdefault(place, {"rows": 0, "waiting": 0, "use": party_uses.get(column)})
+                            if suggested := next((item["suggested_party"] for item in row_money_candidates.get("trade_time", ()) if "suggested_party" in item), None):
+                                if suggested[0] == column:
+                                    found["suggested"] = {"use": "account", "numbers": suggested[1]}
                             found["rows"] += 1
                             found["waiting"] += any(cell["role"] == "party" and cell["column"] == column + 1 for cell in asked)
                 if adopted and adopted["direction"]:
