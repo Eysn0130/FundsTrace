@@ -82,7 +82,8 @@ from .services.import_posting_overlap import vector_relation
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
-POLICY = "same-side-pending-v28"
+# v29 (the same day): one answer about a row that one table lists under two numbers holds for every row of the couple (``_by_listing``).
+POLICY = "same-side-pending-v29"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -2280,6 +2281,8 @@ class _Classes:
         self.placed = set()
         # Pairs a rule would join against the user's "separate" (``_told_two``): open until answered again.
         self.contested = set()
+        # Pairs that the answer about another row of their couple decides (``_by_listing``).
+        self.carried = frozenset()
 
     def find(self, item):
         if item not in self.parent:
@@ -3227,6 +3230,49 @@ def _told_two(case_id, rows, standing, cliques, pairs, copied=frozenset()):
     return told, lambda x, y: all(fresh(found, x, y) for found in answers(x, y))
 
 
+def _by_listing(case_id, groups, standing):
+    """``standing`` with one answer carried over the whole couple where one table lists the same rows under two own numbers, one
+    for one (coordinator ruling of 2026-12-29): one printed payment that is another's copy shows the list to be the other's, and
+    one that is not shows two books. So the user is asked once for the couple, and takes it back on any row. Answers about the
+    couple that differ are each about their own rows. Returns the pairs added as well."""
+    answered = {tuple(sorted(pair)): told for pair, told in standing.items() if told[0] in ("same", "separate")}
+    if not answered:
+        return standing, frozenset()
+    asked = sorted({flow_id for group in groups for flow_id in group["members"]} | {flow_id for pair in answered for flow_id in pair})
+    own = {row["id"]: row["own"] for row in db.q_raw(
+        "select id,self_account own from flows where case_id=? and coalesce(self_account,'')<>'' and id in (select unnest(?::bigint[]))", [case_id, asked])}
+    couples = defaultdict(list)
+    for pair, told in answered.items():
+        if len(couple := frozenset(map(own.get, pair)) - {None}) == 2:
+            couples[couple].append(told)
+    couples = {couple: max(told, key=lambda one: one[2]) for couple, told in couples.items() if len({verdict for verdict, *_ in told}) == 1}
+    keys = sorted(set().union(*couples))
+    listed, tables, cells = defaultdict(Counter), defaultdict(set), {}
+    for row in db.q_raw("""select id,self_account own,trade_time,trade_time_utc,amount,balance,coalesce(currency,'') currency,payer_account=self_account paid,
+              trim(coalesce(trade_no,'')) number,case when payer_account=self_account then payee_account else payer_account end peer
+            from ledger_book_flows where case_id=? and self_account in (select unnest(?::varchar[]))""", [case_id, keys]) if keys else ():
+        cells[row["id"]] = tuple(value for name, value in row.items() if name not in ("id", "own"))
+        listed[row["own"]][cells[row["id"]]] += 1
+    for row in db.q_raw("""select distinct f.self_account own,fs.source_id,r.member_path from flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row and r.disposition in ('imported','duplicate')
+            where f.case_id=? and f.self_account in (select unnest(?::varchar[]))""", [case_id, keys]) if keys else ():
+        tables[row["own"]].add((row["source_id"], row["member_path"]))
+    found = {}
+    for group in groups if keys else ():
+        if len(group["members"]) > GROUP_LIMIT:
+            continue
+        for left, right in combinations(sorted(group["members"]), 2):
+            couple = frozenset((own.get(left), own.get(right)))
+            if (couple in couples and frozenset((left, right)) not in standing and cells.get(left) is not None and cells[left] == cells.get(right)
+                    and _pair_relation(group, left, right) is not None):
+                one, other = couple
+                # A row that stands twice in the list may be either: it keeps its question.
+                if listed[one] == listed[other] and tables[one] == tables[other] and listed[one][cells[left]] == 1:
+                    found[frozenset((left, right))] = couples[couple]
+    return {**standing, **found}, frozenset(found)
+
+
 def _resolve(case_id, groups, rows):
     """Apply the standing facts in the order given: ``(classes, apart, standing, notes)``.
 
@@ -3238,9 +3284,11 @@ def _resolve(case_id, groups, rows):
     answer stands and the pair is asked again (``classes.contested``).
     """
     standing, cliques, notes = _standing(case_id, rows)
+    standing, carried = _by_listing(case_id, groups, standing)
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
+    classes.carried = carried
     apart.runs = _proved_apart(case_id, in_group)
     vouched = _vouched(case_id, {flow_id for group in groups if "shared" in group.get("links", {}).values() for flow_id in group["members"]})
     # Two observations of one payment a related number links (F47 ruling
@@ -4394,6 +4442,9 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
             if _pair_relation(group, left, right) is None:
                 raise ServiceError(422, "same_side_pair_invalid", "这两条记录的编号已能区分，不是待核的一对")
             current = standing.get(frozenset((left, right)), ("open", None, None))
+            if verdict == "separate" and current[0] == "same" and frozenset((left, right)) in classes.carried:
+                # The answer stands on another row of the couple: that one is taken back first.
+                current = ("open", None, None)
             joined = classes.find(left) == classes.find(right)
             if verdict == "separate" and joined and current[0] != "same":
                 chain = [decision_id for decision_id, first, _ in classes.joined if classes.find(first) == classes.find(left)]
