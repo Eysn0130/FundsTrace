@@ -621,7 +621,6 @@ def test_a_threefold_yes_enters_alone_only_where_the_units_reviews_were_measured
     assert import_queue.settle(client.app, 30)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
-    assert reason is None or decision["agreement"]["reason"] == reason
 
 
 @pytest.mark.parametrize("came_back,admission,reason", [
@@ -640,6 +639,7 @@ def test_a_yes_on_a_basis_that_was_corrected_is_offered_and_never_adopted_alone(
     assert import_queue.settle(client.app, 30)
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (decision["field"], decision["admission"]) == ("counter_account", admission)
+    assert reason is None or decision["agreement"]["reason"] == reason
 
 
 def test_a_held_out_run_counts_such_a_yes_as_an_offer_only(client, make_case, models, reviewer, monkeypatch):
