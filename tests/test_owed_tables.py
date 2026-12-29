@@ -716,3 +716,14 @@ def test_a_payment_class_does_not_tell_money_held_from_a_debt_to_a_supplier(clie
     _, waits, _, records, _ = _read(client, make_case, [[title]] if title else [], headers, rows)
     # The first row of an unsigned table waits by an older rule; the rows that count ask as well.
     assert set(_fields(records)) - set(waits)
+
+
+def test_rows_printed_again_below_wait_with_the_table_and_take_its_answer(client, database, make_case):
+    """Nothing but shops and a rising balance waits; three of its rows under a header of their own show no more."""
+    headers = ["交易日", "商户", "金额", "余额"]
+    rows = [[f"2025-03-{day:02d}", "合成商店" + "甲乙丙丁戊"[day % 5], f"{10 + day}.00", f"{1200 + sum(10 + at for at in range(1, day + 1))}.00"]
+            for day in range(1, 11)]
+    _, waits, questions, _, case = _read(client, make_case, [["交易明细"], [f"账号：{OWN}"]], headers, [*rows, headers, *rows[4:7]])
+    assert len(waits) == 13 and set(questions.values()) == {owed_tables.REASONS[owed_tables.WAITS[owed_tables.CARD]]}
+    settle(client, database, int(case), "out", row=5)
+    assert set(_booked(client, case).values()) == {"out"}

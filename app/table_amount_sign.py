@@ -5392,7 +5392,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 elif any(now[3:]):
                     outcomes[key] = now[:3]
             continue
-        for fact in rows:
+        # A row printed again, under a header of its own too, waits and is told with its first print.
+        there = {(fact["path"], fact["row"]) for fact in rows}
+        copies = [by_key[key] for key, row in folded.items() if (key[0], row) in there and key not in there | paired.keys()
+                  and by_key[key].get("own") == by_key[key[0], row].get("own")]
+        ways.update({fact["row"]: ways[row] for fact in copies if (row := folded[fact["path"], fact["row"]]) in ways})
+        for fact in [*rows, *copies]:
             key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
             way = ways.get(fact["row"]) if key not in (answers or {}) else None
             outcomes[key] = ("direction", way, FOLLOWED_BASIS) if way else ("question", reason)
