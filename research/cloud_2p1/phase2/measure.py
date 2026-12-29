@@ -136,7 +136,8 @@ def _observe(provider, log, q, first, events):
     lent = receipt.get("tools_lent", [])
     require(all(c["tool"] in lent for c in calls) and sorted(lent) == checked.get("offered", []),
             "unlent tool")
-    served = [dict(name=c["tool"], refused=bool(c["summary"].get("refused")),
+    served = [dict(name=c["tool"], refused=bool(c["summary"].get("refused")
+                                          or c["summary"].get("accepted") is False),
                    result_sha256=c.get("result_sha256")) for c in calls]
     require(receipt.get("tools_executed", 0) == receipt.get("tools_forwarded", 0),
             "tool response never forwarded")
@@ -161,7 +162,8 @@ def _single(provider, q, log, ports):
     require(set(provider.first_transport) == {role} and item["output_tokens"] == 0
             and item["request_sha256"] == digest(q.body) and item["request_bytes"] == len(q.body),
             "single transport")
-    return dict(first={role: dict(**item, **proposal._asdict(), response_sha256=digest(event.response.encode()))})
+    return dict(first={role: dict(**item, **proposal._asdict(), response_json=event.response,
+                                  response_sha256=digest(event.response.encode()))})
 
 
 def _two(provider, q, log, ports):
@@ -173,6 +175,9 @@ def _two(provider, q, log, ports):
     pair, = empty.values()
     log.check_first(q, ports)
     first = exchange(provider, q, pair=pair)
+    for role, response in pair.responses.items():
+        # Retain only the actual system-one JSON accepted by the native response contract.
+        first[role]["response_json"] = response
     gate = gates.first_agreement(pair.answers, threshold=q.threshold, abstain=(q.abstain,))
     eligible = gates.reviewable(pair.answers, gate, threshold=q.threshold, abstain=(q.abstain,))
     events = provider.host.events[previous:]
@@ -203,8 +208,10 @@ def observe(runtime, q, arm):
             and arm in ("single", "two") and q.active(), "unauthorized measurement")
     roles = models.FIRST[:1] if arm == "single" else models.FIRST
     result = {"request_sha256": digest(q.body), "request_bytes": len(q.body), "arm": arm}
+    start = monotonic()
     with runtime.lease(roles) as provider:
         provider.begin_decision()
+        result["lease_setup_s"] = round(monotonic()-start, 2)
         ports = [provider.endpoints[r][1] for r in roles]
         require(len(set(ports)) == len(roles), "not independent ports")
         with WireLog() as log:

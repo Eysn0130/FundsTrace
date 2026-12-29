@@ -21,10 +21,10 @@ ARMS = ("rules", "single", "two")
 ROOT = HERE.parents[2]
 BASE = PRIVATE / "experiments"
 AUTH = ("engine.py", "composition.py", "scopes.py", "inventory.py", "intake.py", "columns.py", "issuer.py",
-        "routes.py", "columns_audit.py", "issuer_audit.py", "routes_audit.py", "material.py", "measure.py",
+        "routes.py", "ordinary.py", "postings.py", "columns_audit.py", "issuer_audit.py", "routes_audit.py", "material.py", "measure.py",
         "linux_review.py", "linux_runtime.py", "linux_pins.py", "acquire.py", "loopback.cjs", "fresh.py",
-        "compare.py", "last_reopen.py", "observe.py", "readback.py", "commitment.json", "linux_pins.json",
-        "compact.py", "matrix.py", "candidate.py", "seal.py", "holdbacks.py", "freeze.py", "scoring.py")
+        "compare.py", "settlement.py", "last_reopen.py", "observe.py", "readback.py", "commitment.json", "linux_pins.json",
+        "compact.py", "matrix.py", "packet_audit.py", "candidate.py", "seal.py", "holdbacks.py", "freeze.py", "scoring.py")
 
 
 def binary(data):
@@ -91,18 +91,21 @@ def git(*args):
 
 def sources():
     rust = HERE.parent / "rust"
+    parent = HERE.parent
     files = [HERE / name for name in AUTH] + [rust / "Cargo.toml", rust / "Cargo.lock",
-                                              *sorted((rust / "src").glob("*.rs"))]
+                *sorted((rust / "src").rglob("*.rs")), *sorted(parent.glob("*.py")), parent/"evidence.json"]
     names = [str(file.relative_to(ROOT)) for file in files]
     require(not git("status", "--porcelain", "--", *names), "unpublished build changes")
     require(git("branch", "--show-current") == "codex/cloud-2p1-evidence", "branch")
-    require(not git("diff", "--name-only", "53e757aacd565097c9736a8427621f932a6ffa74",
-                    "--", "app", "desktop", "tests"), "changed product")
+    product = ("app", "desktop", "tests", ":(glob)research/cloud_2p1/*.py","research/cloud_2p1/evidence.json")
+    require(not git("diff", "--name-only", "53e757aacd565097c9736a8427621f932a6ffa74", "--", *product)
+            and not git("status","--porcelain","--",*product), "changed product or frozen prior source")
     return {n: digest((ROOT / n).read_bytes()) for n in names}
 
 
 def fingerprint():
     return dict(source_sha256=digest(binary(sources())), binary_sha256=digest(BINARY.read_bytes()),
+                product_trees={k:git("rev-parse","HEAD:"+k) for k in ("app","desktop","tests")},
                 experiment=PIN, policies=POLICY, arms=list(ARMS))
 
 

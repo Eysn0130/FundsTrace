@@ -2,8 +2,8 @@
 
 In this revision the same-payment and trace model paths are closed. The
 calibration registry has no unit permitting an automatic model write. Model
-observations have no financial authority and are joined by original digest
-only after the business runs. Each arm must independently pass the product
+observations have no financial authority. The live measurement is bound by
+source digest at each phase. Each arm must independently pass the product
 lifecycle. No outcome is inferred from a response or a local journal.
 """
 from argparse import ArgumentParser
@@ -53,6 +53,18 @@ def authorization():
     return "no_model_write_authority"
 
 
+def registered(trial, key, sample, arm):
+    """Validate the live comparator without replaying any model response into another case."""
+    if arm == "rules":
+        return None
+    from .seal import arm_reference, check_model
+    loc = fresh.folder(trial)
+    record = fresh.read(loc / f"native-{key}.json")
+    require(record == fresh.read(loc / "observed.json")[key], "different measurement")
+    check_model(record, sample)
+    return arm_reference(record, arm)
+
+
 def worker(folder, stage):
     check(folder)
     sys.path.insert(0, str(Path.cwd() / "tests"))
@@ -67,10 +79,12 @@ def worker(folder, stage):
         permission = authorization()
         records = {}
         for key, sample in tasks.items():
+            locator = registered(plan["trial"], key, sample, arm)
             path = folder / f"{stage}-{key}.json"
             if path.exists():
                 complete = fresh.read(path)
-                require(complete["sources"] == sample.identity() and complete["stage"] == stage,
+                require(complete["sources"] == sample.identity() and complete["measurement"] == locator
+                        and complete["stage"] == stage,
                         "changed completed record")
                 records[key] = fresh.digest(fresh.binary(complete))
                 continue
@@ -94,7 +108,8 @@ def worker(folder, stage):
                     # A second fresh interpreter checks the effects of the withdrawal.
                     result = exercise.revoked(client, sample, prior)
             require(result["status"] == answer["status"] and authorization() == permission, "different admission")
-            entry = dict(sources=sample.identity(), stage=stage, answer=answer, audit=result, authority=permission)
+            entry = dict(sources=sample.identity(), stage=stage, answer=answer, audit=result, authority=permission,
+                         measurement=locator)
             records[key] = fresh.save(path, entry)
             print("done", stage, arm, kind, key, flush=True)
     fresh.save(folder / (stage + ".complete"), records)
@@ -114,10 +129,17 @@ def completed(folder):
             item = fresh.read(folder / f"{stage}-{key}.json")
             require(fresh.digest(fresh.binary(item)) == checked[key] and item["stage"] == stage
                     and item["sources"] == sample.identity(), "changed observation")
-            data = dict(sources=item["sources"], answer=item["answer"], authority=item["authority"])
+            locator = registered(plan["trial"],key,sample,plan["arm"])
+            require(item.get("measurement") == locator and ("measurement" in item or plan["trial"]=="pilot"),
+                    "different arm measurement")
+            data = dict(sources=item["sources"], answer=item["answer"], authority=item["authority"],
+                        measurement=locator)
             require(results.setdefault(key, data) == data, "inconsistent lifecycles")
             if stage == "revoked":
-                data["checks"] = [*item["audit"].get("checks", []), "cold_after_final_withdrawal"]
+                from . import settlement
+                data["receipt"] = item["audit"]
+                data["checks"] = [*item["audit"].get("checks", []), settlement.LAST]
+                settlement.check(sample, data)
                 results[key] = data
     return results
 
@@ -174,6 +196,7 @@ def main():
     elif args.worker:
         worker(RUNS / args.worker[0], args.worker[1])
     elif args.pilot:
+        require(args.arm == "rules", "pilot has no measured comparison")
         for kind in args.pilot:
             rows = campaign("pilot", kind, args.arm)
             require(sorted(v["answer"]["status"] for v in rows.values()) == ["supported", "withheld"], "pilot")

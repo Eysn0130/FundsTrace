@@ -45,6 +45,7 @@ def register(runtime, client, home, key, sample, *, pilot=False):
         with question(client, runtime, sample) as q:
             admitted = True
             packet = dict(**fixed, request_sha256=digest(q.body), request_bytes=len(q.body),
+                          request_json=q.body.decode("utf-8"),
                           abstain=q.abstain, threshold=q.threshold, targets=q.targets,
                           options=list(q.options), presentation=q.presentation())
             if pilot:
@@ -92,6 +93,12 @@ def main():
             home = fresh.folder(args.trial)
             tasks = fresh.verify(home)
             require(not (home / "observed.json").exists(), "already sealed")
+            from .seal import prior_rules
+            compare = prior_rules(home,tasks)
+            locked = home/"before-inference.json"
+            if not locked.exists():
+                fresh.save(locked, compare)
+            require(fresh.read(locked) == compare, "changed baseline")
         else:
             home = folder
             cases = development()
@@ -104,7 +111,7 @@ def main():
             for key, sample in tasks.items():
                 register(runtime, client, home, key, sample, pilot=not args.trial)
         if args.trial:
-            require(fresh.verify(home) == tasks, "changed trial")
+            require(fresh.verify(home) == tasks and prior_rules(home,tasks) == compare, "changed trial")
             files = {key:fresh.read(home / f"native-{key}.json") for key in tasks}
             print("observed", fresh.save(home / "observed.json", files), flush=True)
 
