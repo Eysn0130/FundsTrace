@@ -278,3 +278,37 @@ with a separate failure reason. Initial tests are mutations only. They
 cover text changes, grant withdrawal, repeated calls, reordered or
 partial readback, changed chunks, model identity and denial of an
 unoffered operation. Wait for the verified engine build for real results.
+
+### V5 public readback procedure
+
+The [public reader](relay_public.py) consumes a completed original V5
+observer result. It launches no model. Its operating scope is the M31
+`relay_first` position at `86a5bc5096dfd14b0c8f2bbf7f999e822e231e01`.
+Preserve the private observer, including its original worker identities.
+Validate actual worker generations and process births before publishing
+ordinals. Compare the unmodified registered source, then check every
+native digest, source edition, response, negative status and rival
+ordering. An intentionally revoked query still has a real model time
+and response digest. Its `delivered` field must be null and both ranking
+and citation arrays must be empty.
+
+Run the following once after the box step, from the repository root.
+The import path is required when invoking the script directly. It is
+independent of the model process's own private namespace. The first
+standalone test invocation lacked this path. The next loaded without
+running the tests until a direct entry point was added. All four
+projection tests subsequently passed. These are protocol checks only.
+
+```sh
+set -eC
+export PYTHONPATH=.
+py="$R/ft25/venv/bin/python"
+"$py" -B "$P/ft25/relay_readback.py" "$R" relay_first > "$R/ft25/relay_first.json"
+"$py" -B "$P/ft25/relay_public.py" "$R" relay_first > "$R/ft25/relay_release.json"
+"$py" -B "$P/ft25/relay_public.py" verify "$R/ft25/relay_release.json"
+```
+
+Treat source indexing, a retrieval grant, first response delivery,
+independent rank checking and business disposition as different
+observations. This protocol never promotes a search result. A novel
+position, different worker or changed producer requires its own review.

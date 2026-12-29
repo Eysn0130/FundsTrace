@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M50 Bind public V5 readback to the unmodified M31 relay
+Verified parent be635eceaa7f22bb86bb309932c94c604f8e46a1.
+M22, M28, M31 and M43 unchanged. Mixed serial BA active. After its
+reader exits, verify cleanup, probe only against the M44 commitment
+and launch V4 in the declared order. Preserve observer refusals.
+Finish mixed paired_trials.py and its six checks from the exact
+published receipts. Then V5 with the repository on PYTHONPATH.
+M31 observer stays private. See ft25/KNOWLEDGE.md and relay_public.py.
+120 local FT25 checks including pending comparison tests. After two
+standalone setup failures, four direct tests passed again. No live
+V5 claim. Peer 9d042389a00a231ebfda42d13494cb52677a6cc3 checked.
+Reference conformance SHA 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83
+reproduced, 24 join and 29 additional denial and six live-binding
+controls. No mixed aliases. Next Lite build and M22 profiles, fault,
+dialogue and pilot. Publish the fresh commitment before collection.
+
 ### M49 Verify both resident orders without pooling different tasks
 Verified parent 6181cea5f2e6462d7fb9567a2d4099518210cb78.
 M28 unchanged. Resident BA captured at 70c64d08. Receipt

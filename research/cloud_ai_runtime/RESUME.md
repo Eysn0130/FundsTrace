@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M49 Verify both resident orders without pooling different tasks
-Verified parent 6181cea5f2e6462d7fb9567a2d4099518210cb78.
-M28 unchanged. Resident BA captured at 70c64d08. Receipt
-663ed993b069935d52a733d673eb2c3372d547fd4b35c0e26778260d65d627e5.
-Six judge byte matches, 13 accepted reads and two correct citations.
-Issuer mixed stream rejected. Window terminal matched but failed proof.
-No adoption or score. M46 cutoff remains a separate failure.
-120 FT25 tests including six comparison and four relay observer controls
-in progress. Direct relay test initially lacked the repository import
-path then lacked a test entry point. Run the M31 observer with
-PYTHONPATH set to the repository root. Save relay_public.py separately.
-Peer 9d042389a00a231ebfda42d13494cb52677a6cc3 checked, replay unchanged.
-Last mixed serial BA active. Complete paired_trials.py after its stamp,
-probe V4 only after cleanup, then run V4, V5, Lite staging and M22.
-Preserve all first failures, publish the blind commitment before scoring.
+### M50 Bind public V5 readback to the unmodified M31 relay
+Verified parent be635eceaa7f22bb86bb309932c94c604f8e46a1.
+M22, M28, M31 and M43 unchanged. Mixed serial BA active. After its
+reader exits, verify cleanup, probe only against the M44 commitment
+and launch V4 in the declared order. Preserve observer refusals.
+Finish mixed paired_trials.py and its six checks from the exact
+published receipts. Then V5 with the repository on PYTHONPATH.
+M31 observer stays private. See ft25/KNOWLEDGE.md and relay_public.py.
+120 local FT25 checks including pending comparison tests. After two
+standalone setup failures, four direct tests passed again. No live
+V5 claim. Peer 9d042389a00a231ebfda42d13494cb52677a6cc3 checked.
+Reference conformance SHA 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83
+reproduced, 24 join and 29 additional denial and six live-binding
+controls. No mixed aliases. Next Lite build and M22 profiles, fault,
+dialogue and pilot. Publish the fresh commitment before collection.
 
 ## Permanent priority · ordinary Windows laptops
 
