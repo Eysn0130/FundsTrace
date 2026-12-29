@@ -15,21 +15,25 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M29 Publish registered AB timeout diagnosis and preserve rejected issuer stream
-Parent 914880643fb1dcfe8786678d87a712ca79fc9f50. Verify this candidate with git rev-parse HEAD and remote.
-Active session 84677 now registered_ba. Corrected AB collected with
-M26. Window terminal, gate proof_failed, 645.50 s. Issuer completed
-HTTP but native_stream_rejected after 510.53 s, no terminal, no retry.
-Original mismatched Skill failures retained. Two analysis failures
-legacy path and nested tokenizer corrected. 26 tests plus re-read AB
-and both legacy receipts. DSH_RUNTIME.md. Peer bba1df3bf5700eb56b19e161b3d168dc2fc402f2
-confirms legacy BA. Next collect BA then launch M27 ft25/box_v2.py
-with reference_ba reference issuer window, reference_ab reference
-window issuer, pinned_ab then pinned_ba. Use ft25/summary.py and
-crosscheck.py. Run vectors then mixed per M28. Do not change M22
-release, v1 or M26-M28 trials. Preserve kb_stage.py. Continue M22
-mixed reverse, profiles, faults, public panel, freeze and commit
-before fresh collection. No business credit or hardware claims.
+### M30 Reconcile both registered orders and charge full decision timings
+Parent c03aec8838c32b4bc706a906ea11d2dff41778a3. Verify this candidate with git rev-parse HEAD and remote.
+84677 completed. M29 AB read back by Cloud 2 at
+6e6b976776629b9092f8607c93e6f9be262b4267. Both registered orders
+12/12 native first replies exact. Issuer rejected stream at 510.53
+and 522.19 s. Window matched terminal at 645.50 and 623.87 s, proof
+failed. Preserve v1 mismatch, no adoption or controlled speedup.
+Active session 52155 M27 reference_ba started 16:30 UTC, firsts
+through Rust. Monitor /workspace/ft5/ft25/reference_ba/rust_trace.
+On success then reference_ab, pinned_ab, pinned_ba. All fresh v2
+runs with summary.py, crosscheck.py and metrics.py. Then vector_run,
+mixed v3 per MIXED.md. Do not alter live files. 30 committed Python
+checks plus 8 WIP reader/placement tests. WIP under ft25/placement and
+*_v4.py, topology.py and TOPOLOGY.md for optional equal-width L2
+placement plus precise pinned parser receipts. Locked offline deps,
+no build yet. Build with CARGO_TARGET_DIR=/workspace/ft5/ft25/placement-target
+when no heavy job. Save the probe before its trials. Preserve kb_stage.py
+and kb_build.py, 5 offline tests, network probe only. Stage serially.
+Continue M22 mixed reverse, profiles, faults, public and fresh panels.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -583,3 +587,19 @@ a6e3b7a9bc6f87d03870bf378046a9b2355a6fb1. Run reference BA then AB,
 pinned AB then BA, vectors then mixed foreground in fixed order. Keep
 kb_stage.py. Continue M22 reverse mixed and profiles, recovery, pilot,
 fresh commitment and paired runs. No business credit. CPU only.
+
+### M29 Publish registered AB timeout diagnosis and preserve rejected issuer stream
+Parent 914880643fb1dcfe8786678d87a712ca79fc9f50. Verify this candidate with git rev-parse HEAD and remote.
+Active session 84677 now registered_ba. Corrected AB collected with
+M26. Window terminal, gate proof_failed, 645.50 s. Issuer completed
+HTTP but native_stream_rejected after 510.53 s, no terminal, no retry.
+Original mismatched Skill failures retained. Two analysis failures
+legacy path and nested tokenizer corrected. 26 tests plus re-read AB
+and both legacy receipts. DSH_RUNTIME.md. Peer bba1df3bf5700eb56b19e161b3d168dc2fc402f2
+confirms legacy BA. Next collect BA then launch M27 ft25/box_v2.py
+with reference_ba reference issuer window, reference_ab reference
+window issuer, pinned_ab then pinned_ba. Use ft25/summary.py and
+crosscheck.py. Run vectors then mixed per M28. Do not change M22
+release, v1 or M26-M28 trials. Preserve kb_stage.py. Continue M22
+mixed reverse, profiles, faults, public panel, freeze and commit
+before fresh collection. No business credit or hardware claims.

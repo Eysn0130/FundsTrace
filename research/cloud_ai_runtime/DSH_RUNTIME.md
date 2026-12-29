@@ -289,3 +289,52 @@ The command names are for a clean scratch volume. The evidence files
 describe the original executions. On a repeat, new PIDs, times, call IDs,
 hashes and outcomes can differ. Reverse case order in an independent
 process for BA. Do not supply historical model replies or scorer output.
+
+## Reversed registered v2 control
+
+[Cloud 2's first-order verification](https://github.com/Eysn0130/FundsTrace/blob/6e6b976776629b9092f8607c93e6f9be262b4267/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+at `6e6b976776629b9092f8607c93e6f9be262b4267` independently confirms
+the proof failure and rejected issuer stream in Cloud 5
+`c03aec8838c32b4bc706a906ea11d2dff41778a3`.
+
+The [fresh BA receipt](evidence/ft25_registered_ba.json) has SHA-256
+`ef5716055ebaa8ec2c4520b4edf195d134e7b0c35ef792c2bd453766d330a3d1`.
+Its checkout was `914880643fb1dcfe8786678d87a712ca79fc9f50`. The
+registered code and procedure were unchanged. See the [paired equality
+and timing checks](evidence/ft25_orders.json) and [public numerical
+summary](evidence/ft25_orders_metrics.json).
+
+| BA case | Case wall s | Two-first elapsed s | Chats | Deliveries | Last prefill s | Last decode s | Outcome |
+|---|---:|---:|---:|---:|---:|---:|---|
+| issuer | 544.63 | 522.19 | 7 | 5 | 20.21 | 106.80 | Stream rejected |
+| window | 638.82 | 623.87 | 10 | 8 | 201.47 | 3.68 | Terminal matched, proof failed |
+
+Both issuer attempts reached the seventh chat with tools still present.
+BA delivered 274 text deltas and six tool deltas, 324 generated tokens,
+with 1,277.97 s left after the body. Both attempts lost the investigation
+at the native reader boundary. The 11 offered tool names agreed. Neither
+failure supplied a terminal `lent` record, so `same_grants` is unproven.
+No sixth result was delivered. Window BA processed 4,818 tokens after
+withdrawal, reused zero and generated 13. It matched AB's recorded blind
+proposal, investigation including confidence, review result, proof and
+three gate records. Neither case had identical ordered tool evidence in
+both runs. There was no deadline shutdown or eligibility change.
+
+All 12 native first replies across the two orders matched their archived
+bytes. Each order started two workers per role and reused each case's d1
+worker from single to paired. The first seven sends match per case, then
+the requests differ. All four observed reviews are in the denominator.
+Two matched investigations, two rejections, zero authorized adoptions.
+The BA process tree used 1,213.35 s wall, 4,442.68 s CPU, 10,762,524 KiB
+sampled peak RSS, with no cgroup limit events, OOM or survivors. The
+between-order variation is substantial even before a change. Keep these
+as individual observations. A paired elapsed time starts at the original
+decision clock. The case wall also charges single-control work, evidence
+preparation, lease setup and readback.
+
+```sh
+python3 -B "$P/ft25/box_v2.py" "$R" registered_ba registered issuer window
+python3 -B "$P/ft25/summary.py" "$R" registered_ba > "$R/ft25/registered_ba.json"
+python3 -B "$P/ft25/crosscheck.py" "$R" registered_ab registered_ba
+python3 -B "$P/ft25/metrics.py" "$P/evidence/ft25_registered_ab.json" "$P/evidence/ft25_registered_ba.json"
+```
