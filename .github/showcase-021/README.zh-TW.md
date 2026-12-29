@@ -31,6 +31,23 @@
 若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
 
 <details>
+<summary>從 4 月 22 日的派車單到結算定稿</summary>
+
+貨車夜間出發，簽收單卻寫著隔天的日期。這筆運費要算哪一天？
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="筆記下方的建議清單出現「跨日簽收的核對方法」。" width="1200"></a></p>
+
+<p align="center"><sub>在複核筆記輸入 <code>[[跨日</code>，選取〈跨日簽收的核對方法〉。<br><a href="assets/note-saved.webp?raw=1">查看儲存後的筆記</a></sub></p>
+
+這份合約按發車時間計價。在知識圖譜按「查关联」，就能從加派紀錄沿三條引用找到定稿。
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="三條引用串起加派紀錄、兩次加派的摘要、運費複核筆記及定稿摘要。" width="1200"></a></p>
+
+<p align="center"><sub>箭頭代表引用方向。筆記編輯器及圖譜以模擬資料實拍。</sub></p>
+
+</details>
+
+<details>
 <summary>知識庫與 Wiki 引文的查核路徑</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>

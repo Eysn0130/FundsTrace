@@ -31,6 +31,23 @@ Une fois le moteur documentaire installé et les modèles requis configurés, re
 Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume. <a href="../../docs/knowledge/background-lookup.md">Vérification des références</a>
 
 <details>
+<summary>Du départ du 22 avril à la facture définitive</summary>
+
+Le camion est parti de nuit. Le bon de réception a été signé le lendemain. Quelle date détermine le tarif ?
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="L’éditeur suggère la fiche existante sur les bons signés après minuit." width="1200"></a></p>
+
+<p align="center"><sub>Dans la note de contrôle, tapez <code>[[跨日</code> et choisissez la fiche sur les réceptions après minuit.<br><a href="assets/note-saved.webp?raw=1">Lire la note enregistrée</a></sub></p>
+
+Ici, le contrat retient l’heure de départ. Dans le graphe, la commande « 查关联 » relie la course supplémentaire à la facture définitive en trois étapes.
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Trois citations relient le départ, le récapitulatif des deux courses, la note de contrôle et le résumé de la facture définitive." width="1200"></a></p>
+
+<p align="center"><sub>Les flèches indiquent le sens des citations. Les captures de l’éditeur et du graphe utilisent des données fictives.</sub></p>
+
+</details>
+
+<details>
 <summary>Comment retrouver une référence du Wiki dans les pièces du dossier</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>

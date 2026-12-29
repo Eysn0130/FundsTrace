@@ -31,6 +31,23 @@
 場所を一意に特定できる場合は、元の行またはセルが開きます。特定できない場合は参照元ファイルで確認します。共通ライブラリは参考資料です。Wiki の要約は、元の資料とは別の独立した証拠にはなりません。 <a href="../../docs/knowledge/background-lookup.md">引用元の確認</a>
 
 <details>
+<summary>4 月 22 日の配車記録から請求確定まで</summary>
+
+夜に出発した便の受領書には、翌日の日付が入っています。運賃はどちらの日付で決まるのでしょうか。
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="メモの編集画面で、日付をまたぐ受領についての既存の項目が候補に表示されています。" width="1200"></a></p>
+
+<p align="center"><sub>照合メモで <code>[[跨日</code> と入力し、日付をまたいで受領した場合の確認方法を選びます。<br><a href="assets/note-saved.webp?raw=1">保存したメモを見る</a></sub></p>
+
+この契約では出発時刻が基準です。知識グラフの「查关联」で、増便記録から確定版までの 3 つのつながりをたどれます。
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="増便記録、増便 2 件のまとめ、運賃の照合メモ、確定版の要約を 3 本の引用線が結んでいます。" width="1200"></a></p>
+
+<p align="center"><sub>矢印は引用の向きです。メモの編集画面とグラフには架空の資料を使用しています。</sub></p>
+
+</details>
+
+<details>
 <summary>ナレッジベースと Wiki で引用元を確認する流れ</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/wiki-dark.svg"><img src="assets/figures/ja/wiki.svg" width="710" alt="Wiki の引用から場所を特定できれば元の行またはセルへ、できなければ参照元ファイルへ移ります。"></picture></p>

@@ -31,6 +31,23 @@
 위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
 
 <details>
+<summary>4월 22일 배차 기록에서 최종 청구서까지</summary>
+
+화물차는 밤에 출발했고 인수증에는 다음 날 서명했습니다. 어느 날짜를 기준으로 운임을 계산할까요?
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="편집기에 자정 이후 서명한 인수증에 관한 기존 항목이 추천됩니다." width="1200"></a></p>
+
+<p align="center"><sub>검토 메모에 <code>[[跨日</code>을 입력하고 자정 이후에 서명한 인수증을 확인하는 방법을 선택합니다.<br><a href="assets/note-saved.webp?raw=1">저장한 메모 보기</a></sub></p>
+
+이 계약에서는 출발 시각이 기준입니다. 지식 그래프에서 ‘查关联’을 선택하면 추가 배차 기록에서 최종 청구서까지 세 단계로 연결됩니다.
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="추가 배차 기록, 두 차례의 배차 요약, 운임 검토 메모, 최종 청구서 요약이 인용선 세 개로 이어집니다." width="1200"></a></p>
+
+<p align="center"><sub>화살표는 인용 방향을 나타냅니다. 메모 편집기와 그래프는 가상 자료로 촬영했습니다.</sub></p>
+
+</details>
+
+<details>
 <summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>

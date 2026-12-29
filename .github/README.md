@@ -31,6 +31,23 @@
 引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
 
 <details>
+<summary>从 4 月 22 日的派车单到结算定稿</summary>
+
+车在夜里发出，回单却签在第二天。这次结算按哪一天核价？
+
+<p align="center"><a href="showcase-021/assets/note-link.webp?raw=1"><img src="showcase-021/assets/note-link.webp" alt="笔记下方的建议列表里出现《跨日签收的核对方法》。" width="1200"></a></p>
+
+<p align="center"><sub>在复核笔记里输入 <code>[[跨日</code>，选中《跨日签收的核对方法》。<br><a href="showcase-021/assets/note-saved.webp?raw=1">查看写入后的笔记</a></sub></p>
+
+本次按发车时间核价。在知识图谱里点「查关联」，三步就能从加派记录找到定稿。
+
+<p align="center"><a href="showcase-021/assets/note-path.webp?raw=1"><img src="showcase-021/assets/note-path.webp" alt="加派记录、两次加派的汇总、运费复核笔记和定稿摘要由三条引用连接。" width="1200"></a></p>
+
+<p align="center"><sub>箭头表示引用方向。这里用合成材料实拍笔记编辑和图谱组件。</sub></p>
+
+</details>
+
+<details>
 <summary>知识库与 Wiki 的引文路径示意</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>

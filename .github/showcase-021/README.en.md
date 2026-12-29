@@ -31,6 +31,23 @@ With the knowledge engine installed and the required models configured, search c
 A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
 
 <details>
+<summary>From the April 22 dispatch to the final bill</summary>
+
+The truck left at night. The receipt was signed the next day. Which date sets the rate?
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="The editor suggests the existing note about receipts signed after midnight." width="1200"></a></p>
+
+<p align="center"><sub>Type <code>[[跨日</code> in the review note and select the entry on receipts signed after midnight.<br><a href="assets/note-saved.webp?raw=1">Read the saved note</a></sub></p>
+
+This contract uses departure time. In the knowledge graph, select “查关联” to see the three links between the extra trip and the final bill.
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Three citations connect the dispatch record, a summary of two extra trips, the review note and the final bill summary." width="1200"></a></p>
+
+<p align="center"><sub>Arrows show which entries cite others. The editor and graph are shown with synthetic records.</sub></p>
+
+</details>
+
+<details>
 <summary>How citations in the knowledge base and Wiki work</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>

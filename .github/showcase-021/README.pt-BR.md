@@ -31,6 +31,23 @@ Com o mecanismo da base de conhecimento instalado e os modelos necessários conf
 Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume. <a href="../../docs/knowledge/background-lookup.md">Verificação de citações</a>
 
 <details>
+<summary>Da saída de 22 de abril à fatura final</summary>
+
+O caminhão saiu à noite. O recibo foi assinado no dia seguinte. Qual data define a tarifa?
+
+<p align="center"><a href="assets/note-link.webp?raw=1"><img src="assets/note-link.webp" alt="O editor sugere o tópico existente sobre recibos assinados após a meia-noite." width="1200"></a></p>
+
+<p align="center"><sub>Digite <code>[[跨日</code> na nota de conferência e escolha o tópico sobre recibos assinados após a meia-noite.<br><a href="assets/note-saved.webp?raw=1">Ler a nota salva</a></sub></p>
+
+Neste contrato vale o horário de saída. No grafo de conhecimento, a opção “查关联” liga a viagem extra à fatura final em três passos.
+
+<p align="center"><a href="assets/note-path.webp?raw=1"><img src="assets/note-path.webp" alt="Três referências ligam o registro de saída, o resumo das duas viagens extras, a nota de conferência e o resumo da fatura final." width="1200"></a></p>
+
+<p align="center"><sub>As setas mostram a direção das citações. As telas do editor e do grafo usam registros fictícios.</sub></p>
+
+</details>
+
+<details>
 <summary>Como verificar as citações da Wiki e da base de conhecimento</summary>
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/wiki-dark.svg"><img src="assets/figures/pt-BR/wiki.svg" width="710" alt="Quando a posição é única, a citação da Wiki leva à linha ou à célula original. Nos demais casos, ela leva ao arquivo de origem."></picture></p>
