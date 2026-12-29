@@ -2007,13 +2007,19 @@ def _table_summary(plan, filename=None):
     headerless = {document["member_path"]: document for document in plan["documents"]
                   if "role" not in document and document.get("header_row") is None
                   and (document.get("sheet") or table_archive.archived_text(document, filename))}
-    # Tables of a file or sheet whose own heading the rules do not know: their rows wait, and the list says where.
+    # Tables of a file or sheet whose own heading the rules do not know: their rows wait, and the list says where. One that
+    # stands beside a table that was read is named by its columns, whether the row it shares counts or not.
     regions = {}
-    if stats["reason_counts"].get("ambiguous_region_header"):
-        for record in (records.select(disposition="unresolved") if isinstance(records, StagedSequence) else records):
-            if record["reason_code"] == "ambiguous_region_header":
-                found = regions.setdefault(record["member_path"], {
-                    "member_path": record["member_path"], "source_row": int(record["source_row"]), "rows": 0})
+    beside = {(path, line): columns for path, line, *columns in plan.get(table_import.table_structure_reading.BESIDE, ())}
+    if beside or stats["reason_counts"].get("ambiguous_region_header"):
+        for record in (records.select(disposition="unresolved") if isinstance(records, StagedSequence) and not beside else records):
+            waits = record["reason_code"] == "ambiguous_region_header"
+            columns = beside.get((record["member_path"], int(record["source_row"]))) if beside and (
+                waits or record["disposition"] == "accepted") else None
+            if waits or columns:
+                found = regions.setdefault((record["member_path"], *(columns or ())), {
+                    "member_path": record["member_path"], "source_row": int(record["source_row"]), "rows": 0,
+                    **({"columns": [column + 1 for column in columns]} if columns else {})})
                 found["rows"] += 1
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)

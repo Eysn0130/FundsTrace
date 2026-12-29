@@ -2504,6 +2504,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
             counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
             plan[counted] = plan.get(counted, 0) + questions
+        beside = table_import.table_structure_reading.BESIDE
+        for old_path, *place in part.get(beside, ()):
+            plan.setdefault(beside, []).append((prefix if old_path in {"table.csv", prefix} else f"{prefix}/{old_path}", *place))
         # Rows the same-class identity reading marks, counted per member (I1).
         for field, count in (part.get(table_import.identity_complement.QUESTION_COUNTS) or {}).items():
             marks = plan.setdefault(table_import.identity_complement.QUESTION_COUNTS, {})

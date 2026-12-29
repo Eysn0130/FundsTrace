@@ -80,7 +80,7 @@ def test_one_answer_settles_the_column(client, make_case, carrier, use, expected
     name, content = ("table.csv", as_csv(rows)) if carrier == "csv" else ("table.xlsx", as_xlsx(rows)[1])
     view = preview(client, case, content, name)
     [column] = asked(view)
-    assert column == {"header_row": 1, "column": 5, "heading": "对方", "rows": 5, "waiting": 5, "use": None}
+    assert column == {"header_row": 1, "column": 5, "heading": "对方", "rows": 5, "waiting": 1, "use": None}
     member = view["table_summary"]["documents"][0]["member_path"]
     case = make_case("SYN-2")
     _first, second = answered(client, case, name, content, use, member=member)
@@ -89,10 +89,14 @@ def test_one_answer_settles_the_column(client, make_case, carrier, use, expected
     assert booked(client, case, 7) == [(number, who, bool(mark)) for number, who, mark in expected]
 
 
-def test_without_an_answer_every_row_counts_and_asks(client, make_case):
+# Cell by cell, as the rule reads such a column; the cell nobody can split is kept whole as the name and asks.
+BY_CELL = [(A, "", False), ("", "虚构乙", False), ("", "", False), ("", "", False), (B, "虚构丙", False), (C, "", False), ("", TWO, True)]
+
+
+def test_without_an_answer_every_row_counts_and_the_cell_nobody_can_split_asks(client, make_case):
     case = make_case()
     complete(client, case, preview(client, case, as_csv(table(["对方"], MIXED))), ready=True)
-    assert booked(client, case, 7) == [("", "", bool(mark)) for mark in (1, 1, 0, 0, 1, 1, 1)]
+    assert booked(client, case, 7) == BY_CELL
 
 
 def test_the_answer_fills_and_never_replaces_what_a_rule_reads(client, make_case):
@@ -152,14 +156,14 @@ def test_leaving_the_answer_out_takes_it_back_and_a_wrong_place_is_refused(clien
     third = reread(client, case, second).raise_for_status().json()
     assert asked(third)[0]["use"] == "both"
     fourth = reread(client, case, third, party_columns=[]).raise_for_status().json()
-    assert (asked(fourth)[0]["use"], asked(fourth)[0]["waiting"]) == (None, 5)
+    assert (asked(fourth)[0]["use"], asked(fourth)[0]["waiting"]) == (None, 1)
     for wrong in (says("both", column=2), says("name", column=4), says("both", header_row=2), says("both", member="other.csv")):
         refused = reread(client, case, fourth, party_columns=wrong)
         assert (refused.status_code, refused.json()["error"]["code"]) == (422, "party_columns_invalid"), refused.text
     twice = reread(client, case, fourth, party_columns=[*says("both"), *says("name")])
     assert twice.status_code == 422
     complete(client, case, fourth, ready=True)
-    assert booked(client, case, 7) == [("", "", bool(mark)) for mark in (1, 1, 0, 0, 1, 1, 1)]
+    assert booked(client, case, 7) == BY_CELL
 
 
 def test_naming_the_column_in_the_mapping_ends_the_answer(client, make_case):
@@ -233,7 +237,7 @@ def test_a_finished_import_takes_the_answer_and_keeps_it_when_reviewed_again(cli
     assert view["automatic"] is True
     complete(client, case, view, ready=True)
     told = reread(client, case, review(view), party_columns=says("both")).raise_for_status().json()
-    assert booked(client, case, 7)[0] == ("", "", True)
+    assert booked(client, case, 7) == BY_CELL
     complete(client, case, told, ready=True)
     both = [(A, "", False), ("", "虚构乙", False), ("", "", False), ("", "", False), (B, "虚构丙", False), (C, "", False), ("", "", True)]
     assert booked(client, case, 7) == both

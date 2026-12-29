@@ -167,12 +167,14 @@ export const refusedMember = (summary: TableSummaryData, failure: NonNullable<Ta
   `未导入：${isSheet(failure.member_path) ? failure.reason
     : `${summary.member_names?.[failure.member_path] ?? failure.member_path}（${failure.reason}）`}`;
 
-/** Where rows of a file or sheet wait because their own heading is not known. */
+/** Where rows of a file or sheet wait because their own heading is not known, or a table beside the one read was left out. */
 export const unreadRegions = (summary: TableSummaryData) => (summary.unread_regions ?? []).map(region => {
   const file = region.member_path.replace(/(^|\/)worksheets\/\d{4}$/, '');
   const sheet = isSheet(region.member_path) ? summary.documents?.find(document => document.member_path === region.member_path)?.sheet : '';
   const place = [file && (summary.members.length > 1 || file !== region.member_path) ? `${summary.member_names?.[file] ?? file} ` : '', sheet ? `工作表「${sheet}」` : ''].join('');
-  return `未计入：${place}第 ${region.source_row} 行起 ${region.rows.toLocaleString('zh-CN')} 行（表头认不出）`;
+  const rows = `未计入：${place}第 ${region.source_row} 行起 ${region.rows.toLocaleString('zh-CN')} 行`;
+  const [first, last] = region.columns ?? [];
+  return first ? `${rows}的第 ${first}${last !== first ? ` 至 ${last}` : ''} 列（可能是并排的另一张表）` : `${rows}（表头认不出）`;
 });
 
 export function TableSummary({ summary, complete = false, uncertain = false, duplicates }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean;

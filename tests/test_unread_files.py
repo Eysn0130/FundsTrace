@@ -118,7 +118,7 @@ def test_a_table_under_an_unclear_heading_below_a_good_one_is_named_with_its_pla
 @pytest.mark.parametrize("carrier", ["zip", "xlsx"])
 @pytest.mark.parametrize("gap", [0, 1])
 def test_a_table_beside_a_good_one_is_named_with_its_place(client, make_case, carrier, gap):
-    """No payment of either table is counted, so the import record says where they stand and that their rows wait."""
+    """The payments of the good table count; the import record names the columns beside them, and the case is not complete."""
     from test_second_table_under_an_unknown_heading import HEAD, LATER, OWN, ledger
     lines = [HEAD + [""] * gap + ["甲", "乙", "丙", "丁", "戊", "己", "庚"],
              *(left + [""] * gap + right for left, right in zip(ledger(OWN), ledger(LATER, year=2025, swap="money")))]
@@ -138,9 +138,27 @@ def test_a_table_beside_a_good_one_is_named_with_its_place(client, make_case, ca
     item = bring_in(client, case, name, content)
     summary = item["result"]["table_summary"]
     [place] = summary["unread_regions"]
-    assert (place["source_row"], place["rows"]) == (2, len(lines) - 1) and "member_failures" not in summary
+    assert (place["source_row"], place["rows"], place["columns"]) == (2, len(lines) - 1, [8 + gap, 14 + gap]) and "member_failures" not in summary
     case_figures, batches, cover = shown(client, case)
-    assert case_figures == (8, len(lines) - 1, 0) and batches == [case_figures] and not cover["financial_interpretation_complete"]
+    assert case_figures == (8 + len(lines) - 1, 0, 0) and batches == [case_figures] and not cover["financial_interpretation_complete"]
+    batch = client.get("/api/batches", params={"case_id": case}).json()[0]["id"]
+    bring_in(client, case, "c.csv", payments(3, 600).encode())
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": case}).status_code == 200
+    assert shown(client, case)[2]["financial_interpretation_complete"]
+
+
+@pytest.mark.parametrize("cells, columns", [(["2025-03-04 10:00:00", "77.10", "合成乙"], [8, 10]), (["", "31", ""], None), (["", "收款500元", ""], [9, 9])])
+def test_one_row_beside_a_table_is_named_and_a_column_of_figures_is_not(client, make_case, cells, columns):
+    """The place follows the question of the row: one payment or one sum in words beside the table, not row numbers or codes."""
+    from test_second_table_under_an_unknown_heading import HEAD, OWN, ledger
+    figures = [["", str(30 + n), ""] for n in range(8)]
+    beside = [cells if n == 3 else ["", "", ""] for n in range(8)] if columns else figures
+    lines = [HEAD + ["", "", ""], *(left + right for left, right in zip(ledger(OWN), beside))]
+    case = make_case("SYN one row")
+    summary = bring_in(client, case, "a.csv", ("\n".join(map(",".join, lines)) + "\n").encode())["result"]["table_summary"]
+    places = [(place["source_row"], place["rows"], place["columns"]) for place in summary.get("unread_regions", ())]
+    assert places == ([(5, 1, columns)] if columns else []) and summary["accepted"] == 8
+    assert shown(client, case)[2]["financial_interpretation_complete"] is not bool(columns)
 
 
 @pytest.mark.parametrize("packed", [False, True])

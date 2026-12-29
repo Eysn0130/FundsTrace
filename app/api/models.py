@@ -410,6 +410,8 @@ class ImportUnreadRegion(ContractModel):
     member_path: str
     source_row: int  # the first of them
     rows: int
+    # The first and last column of a table beside the one that was read, whose own rows may count.
+    columns: list[int] = Field(default_factory=list, exclude_if=lambda columns: not columns)
 
 
 class ImportMemberFailure(ContractModel):

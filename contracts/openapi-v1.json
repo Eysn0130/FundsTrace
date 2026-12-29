@@ -10324,6 +10324,13 @@
         "additionalProperties": false,
         "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
         "properties": {
+          "columns": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
           "member_path": {
             "title": "Member Path",
             "type": "string"

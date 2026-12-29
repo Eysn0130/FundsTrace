@@ -12159,12 +12159,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         _rival_marks(row, candidates, identities, asked) if source_roles and table_structure_reading.fixed_headings() else ())][:8]
     if marks:
         notes[identity_complement.CONFLICT_FIELD] = identity_complement.dumps(marks)
-    if not asked and (unsplit := next((item["unsplit_party"] for item in candidates.get("trade_time", ()) if "unsplit_party" in item), None)) and (
-            unsplit[0] < len(row) and _party_parts(text := _text(row[unsplit[0]])) is None):
-        notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
-            {f"column_{unsplit[0] + 1}"}, [{"role": "party", "column": unsplit[0] + 1, "heading": unsplit[1][:40], "raw": text[:80]}],
-            table_amount_sign.UNSPLIT_PARTY_REASON, field="party")
-    elif not asked and (question := _party_question(row, candidates, unnamed_party, party_uses, party_left)):
+    if not asked and (question := _party_question(row, candidates, unnamed_party, party_uses, party_left)):
         notes[table_amount_sign.PARTY_FIELD] = question
     if asked := asked[:8]:
         notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
@@ -14757,12 +14752,19 @@ OPEN_PARTIES = "party_columns"
 
 def _open_parties(candidates):
     """The columns of this region left open as the other party's: (index, heading, the fields its cells would fill, or
-    None for one no rule reads at all). One the mapping names is open no more."""
+    None for one no rule reads at all). One the mapping names is open no more; one read cell by cell stays open, as some
+    of its cells cannot be split (``unsplit_party``)."""
     found = [column for item in candidates.get("trade_time", ()) for column in (
         *((item["open_party"],) if "open_party" in item else ()),
         *((index, heading, None) for index, heading in item.get("unread_parties", ())))]
-    return tuple(column for column in found if not any(
-        item.get("index") == column[0] for items in candidates.values() for item in items)) if found else ()
+    unsplit = _unsplit_party(candidates)
+    found = [column for column in found if not any(
+        item.get("index") == column[0] for items in candidates.values() for item in items)]
+    return (*(((*unsplit, None),) if unsplit else ()), *found)
+
+
+def _unsplit_party(candidates):
+    return next((item["unsplit_party"] for item in candidates.get("trade_time", ()) if "unsplit_party" in item), None)
 
 
 def _stated_parties(path, header_row, candidates):
@@ -14860,7 +14862,8 @@ def _party_question(row, candidates, unnamed, uses, left):
                     and not _FIGURES_ELSE.fullmatch(re.sub(r"[ \-]", "", found[0])) and not _NUMBERS_ELSE.search(text) else ("", "")
             if account and name or not (parts is None or parts[0] and not account or parts[1] and not name):
                 continue
-            why = table_amount_sign.UNREAD_PARTY_REASON
+            why = (table_amount_sign.UNSPLIT_PARTY_REASON if parts is None and index not in uses and (_unsplit_party(unnamed) or (None,))[0] == index
+                   else table_amount_sign.UNREAD_PARTY_REASON)
         else:
             if (all(told) and not (sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text)))
                     or (_spelling_key(text) or text) in set().union(*told)):
@@ -18457,6 +18460,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                reason="本行可能是另一张表的表头，写法认不出；其下未能证明仍按上方表头排列的各行未计入资金统计。")
             elif index in second_parts:
                 above_it = second_parts[index]
+                if isinstance(above_it, tuple):
+                    plan.setdefault(table_structure_reading.BESIDE, []).append((sheet["path"], index, *above_it))
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason, reason=(
                     f"本行第 {above_it[0] + 1} 至 {above_it[1] + 1} 列另有内容，没有表头说明，可能是并排的另一张表；本行未计入资金统计。"
@@ -18732,6 +18737,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
+                    if (unsplit := _unsplit_party(candidates)) and unsplit[0] in party_uses:
+                        # What the user says of the column goes before what its own cells were read as.
+                        row_money_candidates = {field: kept for field, items in row_money_candidates.items() if (
+                            kept := [item for item in items if field not in ("counter_account", "counter_name") or item.get("index") != unsplit[0]]
+                            if isinstance(items, list) else items) or not items}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 if sign_reading and (sign_book is None or sign_book["header"] != document["header_rows"][-1:]):
                     # Another header, or the same one under a new title, starts another table.
@@ -18902,6 +18912,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if index in stands_beside and result is not None and disposition == "accepted":
                     # The payment counts; what stands beside it is named and asked about.
                     first, last = stands_beside[index]
+                    plan.setdefault(table_structure_reading.BESIDE, []).append((sheet["path"], index, first, last))
                     cells = [{"role": "beside", "column": place + 1, "heading": (_text(headers[place]) if place < len(headers) else "")[:40], "raw": text[:80]}
                              for place in range(first, min(last + 1, len(row))) if (text := _text(row[place]))][:8]
                     details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(

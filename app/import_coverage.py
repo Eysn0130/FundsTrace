@@ -486,8 +486,12 @@ def import_coverage(case_id, *, known_excluded=None):
         excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
-        event_conflicts = db.q_raw("""select count(*) n from event_members m join effective_flows f
-            on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict'""", [case_id])[0]['n']
+        # A table that was not read beside rows that count: no record of its own says so, the receipt of the import does.
+        apart = db.q_raw("""select (select count(*) from event_members m join effective_flows f
+                on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and m.status='conflict') event_conflicts,
+              exists (select 1 from import_sessions i left join import_source_operations o on o.case_id=i.case_id and o.source_id=i.import_id
+                where i.case_id=? and i.stage='done' and coalesce(o.active,true)
+                  and len(json_extract(i.result_json,'$.table_summary.unread_regions[*].columns'))>0) beside""", [case_id] * 2)[0]
         if row["table_proofs"]:
             conflicts = _table_cancellation_conflicts(case_id)
             if conflicts:
@@ -498,4 +502,4 @@ def import_coverage(case_id, *, known_excluded=None):
             "cancelled_records": row["cancelled_records"], "excluded_flows": row["excluded_flows"],
             # Files and sheets that were not read; a file kept as one unresolved record is among those too.
             **{key: row[key] for key in ("unread_files", "unread_sheets", "unread_file_records") if row[key]},
-            "financial_interpretation_complete": row["unresolved_records"] == 0 and event_conflicts == 0}
+            "financial_interpretation_complete": row["unresolved_records"] == 0 and apart["event_conflicts"] == 0 and not apart["beside"]}
