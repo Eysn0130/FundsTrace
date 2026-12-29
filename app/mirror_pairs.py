@@ -127,7 +127,8 @@ from .table_import import _ISO_CURRENCIES
 # sum (mirror_sums). v65 and v66 belong to other changes.
 # v69: a pair only its day joins stands where no other row of the amount that may be either half is left over within
 # PENDING_DAYS (proved, without_lone); it waits otherwise, and no later rule takes it up. v68 belongs to another change.
-POLICY = "ledger-mirror-pairs-v69"
+# v70: v69 joined with the comparison of whole books (PR 872, 878, 884); no rule of its own.
+POLICY = "ledger-mirror-pairs-v70"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
