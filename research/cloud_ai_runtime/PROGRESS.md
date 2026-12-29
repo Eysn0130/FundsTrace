@@ -15,22 +15,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M25 Verify frozen two-order CLI series and bind FT25 runtime readback
-Parent 781abcdfc90e3e31bb61e00fec85da95fe5459b1. Verify this candidate with git rev-parse HEAD and remote.
-M22 series 40934 exited. 78/78 scripted text answers unchanged, 9578
-same-scope prompt hits, none on transitions. 7.15 vs 27.32 s CLI median
-first text. Slower switch tail and B2 source-check overlap preserved.
-See RESULTS.md. 13 FT25 tests and numerical receipt readback passed.
-Cloud 2 fde8f0ab85b619586089ce4e1bf35e9eed2971b5 handoff unchanged.
-budget1 passed four Node guards. Session 47695 baseline_ab running at
-M24 781abcdfc90e3e31bb61e00fec85da95fe5459b1, /workspace/ft5/ft25.
-Window paired firsts 4.22/11.50 s, zero outputs and exact native response
-digests. Blind request also matches. No terminal yet. Keep v1 frozen.
-Next monitor timeline and read back with ft25/readback_v1.py, preserve
-failure if any, repeat with baseline_ba native issuer window. Only light
-independent work until idle. No M22 or M24 source or scorer changes.
-Prepare opt-in Rust follow-up, then resume mixed reverse, profiles,
-faults, public panel and fresh commitments. Keep kb_stage.py intact.
+### M26 Preserve blind-only issuer failures and require the pinned procedure mount
+Parent 66257edaeae83fffc0e8ab6d9b737fc394682700. Verify this candidate with git rev-parse HEAD and remote.
+v1 M24 AB complete, window 648.11 s terminal matched, divergent after
+seven sends, final 227.68 s prefill vs 6.31 s decode. Both issuer attempts
+stopped at missing procedure, 75.90/83.85 s. Blind match only. Keep v1
+and all failures. BA session 18714 window active. Cloud 2 handoff unchanged
+98aa56af1a98b60117f6c8387fefb37d6981e409. See DSH_RUNTIME.md.
+16 tests and stored AB readback verified. v2 projection now checks resource
+tree and exact registered Skill. Next collect 18714, safe BA summary, then
+box_v2.py preflight_v2 sources window issuer followed by registered_ab and
+registered_ba, both original modes. Serialize all heavy work. WIP Rust in
+ft25/engine uncommitted, formatted not yet compiled. Use external
+CARGO_TARGET_DIR=/workspace/ft5/ft25/target and locked offline Cargo after
+current trial. No other target changes. Implement bridge_v2 and proof_v2.
+Preserve prior kb_stage.py. Resume M22 mixed reverse, profiles, faults,
+public panel then fresh commitment. No adoption or hardware claims.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -516,3 +516,20 @@ binary, code and policy unchanged. Score cli_series, build safe timeline
 readback and a separate Rust adapter. Keep kb_stage.py and resume M22
 mixed reverse, profiles, faults and public pilot then commitment before
 any fresh collection. No Windows, GPU, adoption or calibration authority.
+
+### M25 Verify frozen two-order CLI series and bind FT25 runtime readback
+Parent 781abcdfc90e3e31bb61e00fec85da95fe5459b1. Verify this candidate with git rev-parse HEAD and remote.
+M22 series 40934 exited. 78/78 scripted text answers unchanged, 9578
+same-scope prompt hits, none on transitions. 7.15 vs 27.32 s CLI median
+first text. Slower switch tail and B2 source-check overlap preserved.
+See RESULTS.md. 13 FT25 tests and numerical receipt readback passed.
+Cloud 2 fde8f0ab85b619586089ce4e1bf35e9eed2971b5 handoff unchanged.
+budget1 passed four Node guards. Session 47695 baseline_ab running at
+M24 781abcdfc90e3e31bb61e00fec85da95fe5459b1, /workspace/ft5/ft25.
+Window paired firsts 4.22/11.50 s, zero outputs and exact native response
+digests. Blind request also matches. No terminal yet. Keep v1 frozen.
+Next monitor timeline and read back with ft25/readback_v1.py, preserve
+failure if any, repeat with baseline_ba native issuer window. Only light
+independent work until idle. No M22 or M24 source or scorer changes.
+Prepare opt-in Rust follow-up, then resume mixed reverse, profiles,
+faults, public panel and fresh commitments. Keep kb_stage.py intact.

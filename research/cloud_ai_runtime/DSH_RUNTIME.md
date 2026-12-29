@@ -1,6 +1,8 @@
 # FT25-DSH-1800 · runtime handoff v1
 
-**In progress.** This is a runtime diagnostic for two named public synthetic
+**In progress.** Use the v2 procedure mount below for both cases. The
+original Linux projection missed the issuer Skill. Preserve those trials
+as boundary failures. This is a runtime diagnostic for two public synthetic
 development failures. No candidate is ready for independent acceptance yet.
 The two clocks below are reconstructed from archived send events. They do
 not establish that the final generation stalled inside a model.
@@ -69,7 +71,7 @@ MCP and original blind and investigative passes can count as a full runtime
 observation. Binary-only probes, first-only runs and unmatched traces are
 separate. A terminal answer still needs independent verification.
 
-## Registered replay v1
+## Registered replay v1 · historical mount failure
 
 Cloud 2 [independently crosschecked the archive](https://github.com/Eysn0130/FundsTrace/blob/95a559f5b455a5c69af8e0f8d96db0fb309b52e6/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
 at `95a559f5b455a5c69af8e0f8d96db0fb309b52e6`. All 24 sends and six
@@ -99,8 +101,7 @@ python3 -B "$P/ft25/replay_deps.py" "$D" | cmp - "$P/evidence/ft25_sources.json"
 "$R/ft25/venv/bin/python" -B -m unittest discover -s "$P/ft25"
 python3 -B "$P/ft25/box_v1.py" "$R" check_csv sources window issuer
 python3 -B "$P/ft25/box_v1.py" "$R" check_transport budget window issuer
-python3 -B "$P/ft25/box_v1.py" "$R" baseline_ab native window issuer
-python3 -B "$P/ft25/box_v1.py" "$R" baseline_ba native issuer window
+# The original v1 native runs lacked the issuer procedure. See v2 below.
 ```
 
 The first source-only attempt needed an empty static mount for app startup.
@@ -123,3 +124,69 @@ explicit server fields. Chunk and delta counts describe transport progress
 including interruptions. They cannot substitute for token counts. No
 debug logging switch, sampling change, added request field, host timeout
 override or evidence shortening is part of this baseline.
+
+
+## First real Linux observations · M24 observer
+
+[Full synthetic receipts](evidence/ft25_v1_ab.json) bind
+`781abcdfc90e3e31bb61e00fec85da95fe5459b1` to both named requests in
+window then issuer order. No customer information, prompts, transcripts or
+reference answers. Both pairs and both single d1 replies were byte-identical
+to the public transport's native JSON. The paired first responses took
+4.22 / 11.50 s for window and 6.49 / 17.29 s for issuer, with zero generated
+tokens. All times below describe this run. No throughput comparison to
+the other machine is warranted.
+
+| Case | Two-first elapsed s | Chats | Deliveries | Product outcome |
+|---|---:|---:|---:|---|
+| window | 648.11 | 10 | 8 | Investigation matched, review vote unmeasured |
+| issuer | 75.90 | 1 | 0 | Blind match only, investigation blocked by missing procedure |
+
+Window matched the first seven sends and both host payload digests. The
+first result had the same schema, arguments and result digests, with a
+different live call ID. The next two calls had the original arguments and
+different result hashes. The fourth had different arguments. The archive
+lacks enough raw data to identify every cause. The actual fourth delivery
+had 1,517.74 s remaining, so the unchanged policy offered more tools.
+After eight calls it withdrew them with 1,387.98 s left and disabled
+prefix reuse. The final chat's headers took 38 ms and first keepalive took
+30.06 s. The first text arrived at 227.69 s. b12548 reported 4,829 uncached
+prompt tokens in 227.68 s, then 17 generated tokens in 6.31 s. The full
+10 chats reported 28,725 cached and 10,635 newly processed prompt tokens.
+The final reply's dominant cost on this machine was prefill. Keepalives
+show why a connected stream can look idle. This does not establish the
+missing internal timings of the archived failure.
+
+Issuer matched its first four sends. `procedures.block` then correctly
+refused the missing registered Skill before a second CLI launch. The
+transport's last `terminal_match` is true for the blind exchange only.
+`review_stage_procedure_mismatch=1` and `review_terminal_matched=0`
+control the full investigation result. The independent summary checks
+this distinction. A reversed run repeated that failure at 83.85 s.
+Preserve both attempts in the denominator. No outcome qualified for a
+business write. Read-only counterpart handoff unchanged at
+`98aa56af1a98b60117f6c8387fefb37d6981e409`.
+
+## Registered replay v2 · unchanged product with verified Skill
+
+The resource tree in both checkouts is
+`7f5b62511e120cd2758d05a8b5949fd1b8b4224e`. The only additional resource
+is `resources/review-skills/pair-correspondence/SKILL.md`, SHA-256
+`87ea1412c726174e78e920fc3123eed14c552470e115b1727b01a40eeddbcd62`.
+Mount it read-only, verify the app's exact procedure block before dispatch
+and keep the original inquiry policy. Window still has no Skill inquiry.
+Start from the dependencies and transport in the preceding sections.
+
+```sh
+python3 -B "$P/ft25/box_v2.py" "$R" preflight_v2 sources window issuer
+python3 -B "$P/ft25/box_v2.py" "$R" registered_ab registered window issuer
+python3 -B "$P/ft25/summary.py" "$R" registered_ab
+python3 -B "$P/ft25/box_v2.py" "$R" registered_ba registered issuer window
+python3 -B "$P/ft25/summary.py" "$R" registered_ba
+```
+
+The v2 registered control does not load a candidate. Compare complete
+evidence, terminal review and elapsed time for each order before considering
+a change. Preserve any tool, budget, answer or route differences. No
+retries outside the decision deadline. The new interpreter and synthetic
+store for each order constitute independent trials, never continuations.
