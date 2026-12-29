@@ -55,7 +55,7 @@ def search(given, books):
         # Outside the books there is nothing to miss.
         days = frozenset(day for a, b in given["when"] for day in range(max(a.toordinal(), low - 1), min(b.toordinal(), high) + 1))
     rest = {key: str(value) if key in ("over", "at_least", "under", "at_most") else value for key, value in given.items()
-            if key not in ("when", "clock_from", "clock_to", "sources")}
+            if key not in ("when", "weekly", "clock_from", "clock_to", "sources")}
     return Search(rest, days, given.get("clock_from"), given.get("clock_to"), books, month)
 
 

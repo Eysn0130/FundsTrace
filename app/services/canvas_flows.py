@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_asked, canvas_dates, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -25,6 +25,7 @@ ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", 
 MONEY = {"本方付出，别人收了本方的钱": "payer", "本方收入，别人给了本方钱": "payee"}
 _MOST = {"金额从大到小": "金额最大", "金额从小到大": "金额最小", "时间从早到晚": "最早", "时间从晚到早": "最晚"}
 GROUP_ROWS, LIST_ROWS, ORIGINALS = 40, 20, 3
+LINE = ["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"]
 EXPORT_ROWS = 20_000  # Of one file.
 MIDNIGHT = time()
 
@@ -72,6 +73,7 @@ class Flow:
     currency: str
     amount: Decimal | None
     state: str = ""
+    cells: tuple = ()  # As a line of any other table, with the place in the original.
 
 
 @dataclass(frozen=True)
@@ -181,6 +183,12 @@ class Facts:
     spoken: bool = False  # Whether an amount was named earlier in the session (canvas_limits).
     numbers: list = field(default_factory=list)  # Of payments, as the question names them (canvas_asked).
     only: bool = False  # It asks for nothing but these payments.
+    settled: set = field(default_factory=set)  # The program's own results that are the whole answer.
+    beside: set = field(default_factory=set)  # Its results for the other side of the payment that was named.
+    total: set = field(default_factory=set)  # Both ways together, where the model searched each by itself.
+    queries: list = field(default_factory=list)  # What the free queries behind `flows` asked for, as the person is told.
+    cut: str = ""  # What a free query left out of the time asked for, and is not shown for (canvas_free).
+    surnamed: bool = False  # 周五福 is a party, and the question names it.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
@@ -220,7 +228,7 @@ class Facts:
     def anew(self, cut):
         """Takes back the searches that stopped short, or what free queries showed where nothing else was read."""
         if not self.searches:
-            self.flows, self.nothing = {}, False
+            self.flows, self.nothing, self.queries = {}, False, []
         self.searches = [one for one in self.searches if one not in cut]
         kept = {one.block for one in self.searches}
         gone = {one.block for one in cut} - kept
@@ -586,10 +594,13 @@ def _where(given):
         add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?) or source_id in (select unnest(?::varchar[])))",
             [given["file"], given["file"], given.get("sources", [])], f"文件含“{given['file']}”")
     if "when" in given:
-        spans = given["when"]
-        add("(" + " or ".join(['"time"::date between ?::date and ?::date'] * len(spans)) + ")",
-            [str(day) for span in spans for day in span],
-            "时间：" + "、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in spans))
+        spans, weekly = given["when"], given.get("weekly")
+        days = [[str(day) for day, _ in spans]] if weekly else [str(day) for span in spans for day in span]
+        time = weekly or "、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in spans)
+
+        def within(day):
+            return f"list_contains(?::date[],{day})" if weekly else " or ".join([f"{day} between ?::date and ?::date"] * len(spans))
+        add(f"({within(chr(34) + 'time' + chr(34) + '::date')})", days, "时间：" + time)
     clocks = [given.get("clock_from"), given.get("clock_to")]
     if any(clocks):
         start, stop = clocks[0] or "00:00", clocks[1] or "23:59"
@@ -601,11 +612,9 @@ def _where(given):
         else:
             # A night belongs to the day it begins on.
             parts.pop(), said.pop()
-            days = params[-2 * len(given["when"]):]
-            within = " or ".join(["night between ?::date and ?::date"] * len(given["when"]))
-            add(f"""(select {within} from (select case when strftime("time",'%H:%M')>=? then "time"::date
+            add(f"""(select {within('night')} from (select case when strftime("time",'%H:%M')>=? then "time"::date
                     when strftime("time",'%H:%M')<=? then "time"::date - 1 end night))""", [], "")
-            said[-1] = ("、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in given["when"]) + f" 每晚 {start} 至次日 {stop}")
+            said[-1] = (time + (" 当晚" if weekly else " 每晚") + f" {start} 至次日 {stop}")
             params[-len(days):] = [*days, start, stop]
     same = given.get("at_least") is not None and given.get("at_least") == given.get("at_most")
     if same:
@@ -677,7 +686,7 @@ class Flows:
             self.facts.tied.add(block)
         if self.order:
             self.facts.orders[block] = self.order
-        self.facts.unshown = False
+        self.facts.unshown, self.facts.cut = False, ""
         database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
@@ -1143,10 +1152,19 @@ class Flows:
             try:
                 if not first:
                     raise canvas_dates.Unread("本案流水都没有登记时间，不能按时间查。")
-                day, start, stop = canvas_dates.clocks(given["when"])
+                day, week = given["when"], None
+                if not any(word in day for word in facts.weekdays) and (week := canvas_dates.weekly(day)):
+                    day = week[0]
+                    if not day and not week[1]:
+                        week = None
+                day, start, stop = canvas_dates.clocks(day) if day else ("", None, None)
                 if start:
                     given["clock_from"], given["clock_to"] = start, stop
-                if start and not day:
+                if week:
+                    spans = canvas_dates.ranges(day, first, last) if day else [(first, last)]
+                    given["weekly"] = canvas_dates.week_words(week[1]) + (f"（{'、'.join(f'{a} 至 {b}' for a, b in spans)}）" if day else "")
+                    given["when"] = [(one, one) for one in canvas_dates.on(week[1], spans, first, last)]
+                elif start and not day:
                     del given["when"]
                 else:
                     given["when"] = canvas_dates.ranges(day, first, last)
@@ -1759,16 +1777,14 @@ class Flows:
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
-            lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
-                          _text(currency), "未写" if amount is None else format(amount, ",f"),
-                          _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
+            lines.append(_cells(when, payer, payee, currency, amount, summary, state, trade, position))
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
                 one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(drill.Place(flow, source, record, sheet, line))
-        table = _table(["时间", "付款方", "收款方", "币种", "金额", "摘要", "交易流水号", "原件位置"], lines)
+        table = _table(LINE, lines)
         left = sum(many.values()) - len(rows)
         return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
@@ -1849,19 +1865,29 @@ class Flows:
         """The records a free query or a drill showed, with both sides as the ledger has them."""
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             scope(snap.connection, self.facts)
-            rows = snap.connection.execute(_BASE + """select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending from base
-                where flow_no in (select unnest(?::bigint[]))""", [list(flows)[:200]]).fetchall()
-        self.facts.unshown = False
-        for flow, when, payer, payee, currency, amount, conflicted, pending in rows:
+            # A payment that two ledgers tell of is one line, as in any other table.
+            rows = snap.connection.execute(_BASE + """, chosen as (select *,row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                    order by flow_no) rn from base where flow_no in (select unnest(?::bigint[])))
+                select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending,summary,trade_no,source_id,record_no,sheet,src_row
+                from chosen where rn=1""", [list(flows)[:200]]).fetchall()
+            stands = located(snap.case_id, [(row[10], row[11]) for row in rows])
+        self.facts.unshown, self.facts.cut = False, ""
+        for flow, when, payer, payee, currency, amount, conflicted, pending, summary, trade, source, record, sheet, line in rows:
+            state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
-                                          "冲突" if conflicted else "待核" if pending else "")
+                                          state, _cells(when, payer, payee, currency, amount, summary, state, trade, _linked(
+                                              stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)))
 
-    def queried(self, snap, columns, rows, sql=""):
-        """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown."""
-        self.facts.used = True
-        if "周" in self.facts.question and not self.facts.own:
-            with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
-                who(snap.connection, self.facts)
+    def queried(self, snap, result, sql):
+        """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown.
+        Returns what to tell the model where the query left out a part of the time that was asked for."""
+        columns, rows, self.facts.used = result.columns, result.rows, True
+        with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
+            who(snap.connection, self.facts)
+            self.facts.cut, said = canvas_free.look(snap.connection, self.facts, sql, result)
+        if self.facts.cut:
+            self.facts.unshown = True
+            return self.facts.cut
         if canvas_asked.by_weekday(self.facts, sql):
             return  # 周二 is a person of the case. What was paid on Tuesdays is no answer.
         names = [name.lower() for name in columns]
@@ -1869,6 +1895,7 @@ class Flows:
             self.facts.empties += 1
             self.facts.nothing = True
         elif "flow_no" in names:
+            self.facts.queries += [said] * (said not in self.facts.queries)
             self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
         else:
             self.facts.unshown = True
@@ -1890,6 +1917,17 @@ def times(db, given):
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 
+def other_side(db, number, side):
+    """The name or account to search the other party of a payment by, or None where it is not one, or is the case's own."""
+    rows = db.execute(_BASE + "select distinct payer_label,payee_label,payer_own,payee_own from base where upper(trim(trade_no))=?", [number]).fetchall()
+    if len(rows) != 1:
+        return None
+    payer, payee, paid, got = rows[0]
+    if side is None:
+        side = "payee" if paid and not got else "payer" if got and not paid else None
+    return {"payer": None if paid else payer, "payee": None if got else payee}.get(side)
+
+
 def scope(db, facts):
     """Who the own side is, of books that are now read for an answer."""
     facts.used = True
@@ -1905,8 +1943,14 @@ def who(db, facts):
             _BASE + """, others as (select case when payer_several then nullif(trim(payer_name),'') else payer_label end label from base where payer_key is not null and not payer_own
                 union all select case when payee_several then nullif(trim(payee_name),'') else payee_label end from base where payee_key is not null and not payee_own)
             select label from others where label is not null group by 1 order by count(*) desc,1 limit 20""").fetchall()]
-        facts.weekdays = canvas_asked.people(facts, [row[0] for row in db.execute(
-            "select distinct trim(name) from party_names where contains(name,'周')").fetchall()])
+        names = [row[0] for row in db.execute("select distinct trim(name) from party_names where contains(name,'周')").fetchall()]
+        facts.weekdays = canvas_asked.people(facts, names)
+        facts.surnamed = canvas_asked.surnamed(facts.question, names)
+
+
+def _cells(when, payer, payee, currency, amount, summary, state, trade, position):
+    return (str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定", _text(currency),
+            "未写" if amount is None else format(amount, ",f"), _text(summary) + (f"（{state}）" if state else ""), _text(trade), position)
 
 
 def listing(facts):
@@ -1915,7 +1959,8 @@ def listing(facts):
     rows = found[:LIST_ROWS]
     if not rows:
         return ""
-    return "**查到的流水**\n\n" + _table(["日期", "付款方", "收款方", "币种", "金额", "状态"], [
-        [f.day or "未写", _text(f.payer or "方向未定"), _text(f.payee or "方向未定"), _text(f.currency),
-         "未写" if f.amount is None else format(f.amount, ",f"), f.state] for f in rows]) + (
-             f"\n\n另有 {len(found) - len(rows)} 笔未列。" if len(found) > len(rows) else "")
+    told = "以下流水由模型自己写的查询得到，程序没有核对这些条件是不是所问的，不能当作已经查全。" + "".join(facts.queries) if facts.queries else ""
+    days = [one.day for one in found if one.day]
+    many = f"共 {len(found)} 笔" + (f"，时间 {min(days)} 至 {max(days)}" if days else "") + "。"
+    return "\n\n".join(filter(None, ["**查到的流水**", told, many, _table(LINE, [one.cells for one in rows])])) + (
+        f"\n\n另有 {len(found) - len(rows)} 笔未列。" if len(found) > len(rows) else "")

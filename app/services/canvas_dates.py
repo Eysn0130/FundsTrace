@@ -9,7 +9,12 @@ _POINT = (r"(?:(?P<y>\d{4})(?:年|[-/.](?=\d)))?(?:(?P<m>\d{1,2})(?:月份?|[-/.
 _PARTS = {"初": (1, 10), "上旬": (1, 10), "中旬": (11, 20), "下旬": (21, 31), "底": (21, 31), "末": (21, 31)}
 _QUARTER = re.compile(r"(?:(\d{4})年)?第?([1-4])季度")
 _HALF = re.compile(r"(?:(\d{4})年)?([上下])半年")
-SAMPLES = "如 三月、2026年3月5日、4月1日到4月15日、5月以后"
+SAMPLES = "如 三月、2026年3月5日、4月1日到4月15日、5月以后、每周二"
+_WEEK = r"(?:周|星期|礼拜)"
+_DAYS = "一二三四五六日"
+# 上周二 and 第一个周二 are single days, and 周一三五 is not read.
+_WEEKLY = re.compile(rf"(?<![上下本这])(?<![上下本这]个)(?<![第一二三四五六七八九十两几0-9]个)(?:每周(?=周)|每一?个?|每?逢|所有|全部|各个?)?的?{_WEEK}[一二三四五六日天末]"
+                     rf"(?:(?:[、,，和与及跟]|以及)(?:每个?)?{_WEEK}[一二三四五六日天末]|[到至]{_WEEK}?[一二三四五六日天](?![月日号笔千万百个点年次十]))*(?![一二三四五六七日天])(?:的?(?:全天|整天|当天|当日))?")
 
 
 class Unread(Exception):
@@ -200,6 +205,37 @@ def beyond(question, first, last):
     left = [word for word in _YEAR if first and last and word in years(question, first, last)]
     return "".join(f"{word}按电脑日期是 {today().year + _YEAR[word]} 年，本案流水" + (
         f"只到 {last}。" if last.year < today().year + _YEAR[word] else f"从 {first} 到 {last}。") for word in left)
+
+
+def weekly(text):
+    """(the words left, the days of the week named, 1 to 7, as written), or None where there are none or they cannot be read."""
+    plain = re.sub(r"\s+", "", text)
+    found = [*_WEEKLY.finditer(plain)]
+    if len(found) != 1:
+        return None
+    match, days = found[0], set()
+    rest = plain[:match.start()] + plain[match.end():]
+    if _WEEKDAY.search(rest):
+        return None
+    for one in re.finditer(rf"([一二三四五六日天末])(?:[到至]{_WEEK}?([一二三四五六日天]))?", re.sub("每一?个?|每?逢|所有|全部|各个?|周(?=[一二三四五六日天末])|星期|礼拜|的?(?:全天|整天|当天|当日)$|的", "", match[0])):
+        start, stop = (one[1] or "").replace("天", "日"), (one[2] or "").replace("天", "日")
+        if start == "末":
+            days |= {6, 7}
+        else:
+            low = _DAYS.index(start) + 1
+            high = _DAYS.index(stop) + 1 if stop else low
+            days |= {*range(low, high + 1)} if low <= high else {*range(low, 8), *range(1, high + 1)}
+    return rest, frozenset(days), match[0]
+
+
+def on(days, spans, first, last):
+    """Each day of the spans within the books that is one of these days of the week. The night before the books is one, too."""
+    start = first - timedelta(1)
+    return sorted({day for a, b in spans for at in range((min(b, last) - max(a, start)).days + 1) if (day := max(a, start) + timedelta(at)).isoweekday() in days})
+
+
+def week_words(days):
+    return "每" + "、".join("周" + _DAYS[day - 1] for day in sorted(days))
 
 
 def ranges(text, first, last):

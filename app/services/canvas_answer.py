@@ -81,6 +81,8 @@ def again(facts, text, described=False):
         return None
     if facts.nothing and not facts.found() and not facts.flows:
         return "这个条件没有查到。换成 case_db_summary 填条件再核对一次。" + _reminder(facts)
+    if facts.cut:
+        return facts.cut + _reminder(facts)
     if facts.unshown or not facts.blocks and not facts.flows:
         return "刚才查到的数不会显示给用户。用 case_db_summary 填条件再查，或者在 case_db_query 里带上 flow_no。" + _reminder(facts)
     if _ASKS.search(text) and facts.empties and not facts.found():
@@ -152,6 +154,8 @@ def _results(facts, cited, held=False):
     """The results that answer. The model's choice may add to them, but leaves out nothing of a short answer:
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
     numbered = canvas_asked.of_numbers(facts)
+    if facts.settled:
+        return "\n\n".join(one for one in facts.blocks if one in facts.settled)
     if facts.only and numbered:
         # Nothing but this payment was asked for. Whatever else was searched says nothing of it.
         return "\n\n".join(_whole(numbered, facts))
@@ -170,16 +174,19 @@ def _results(facts, cited, held=False):
     first |= canvas_named.first(facts) & {*every}
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
-    aside = [one for one in every if one not in facts.documents and canvas_claims.unasked(facts, one)]
+    unasked = canvas_asked.aside(facts)
+    aside = [one for one in every if one not in facts.documents and (one in unasked or canvas_claims.unasked(facts, one))]
     every = [one for one in every if one not in aside]
+    lead = {one.block for one in canvas_asked.none_that_day(facts)} if fits.isdisjoint(facts.found()) else set()
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
-            *first, *numbered}
+            *first, *numbered, *(lead & {*every}), *(facts.total & {*every})}
     if found and {*found} <= broad:
         kept |= {*[one for one in empty if one in fits][-SHOWN:]}
     shown = [one for one in every if one in kept]
-    if (listed := canvas_flows.listing(facts)) and canvas_claims.unasked(facts, listed):
+    # Beside the payments of 测试周二, a table of the model's own about others is none that was asked for.
+    if (listed := canvas_flows.listing(facts)) and (canvas_claims.unasked(facts, listed) or facts.weekdays and fits & {*found}):
         aside, listed = [*aside, listed], ""
     if listed:
         shown = [one for one in shown if one not in facts.documents and (found or one in fits)] + [listed] + [
@@ -187,7 +194,7 @@ def _results(facts, cited, held=False):
     # The two people the question names, and the way it asks about, come before all else.
     # So does the payment whose number it names. The whole case comes after what was named.
     apart = broad if any(one in fits for one in shown) else ()
-    shown.sort(key=lambda one: (one not in numbered, one not in first, one in apart))
+    shown.sort(key=lambda one: (one not in facts.total, one not in numbered, one not in lead, one not in first and one not in facts.beside, one in apart))
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [one for one in aside if one in facts.found() or one not in facts.blocks]
     for one in shown:
         room -= len(one.encode())
@@ -202,6 +209,8 @@ def _results(facts, cited, held=False):
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
     said += filter(None, (canvas_hours.told(facts), canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
+    if facts.cut:
+        said.append("模型自己写的一次查询漏掉了首日或末日的流水，那次的结果没有列出。")
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:

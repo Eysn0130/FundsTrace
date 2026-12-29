@@ -5,6 +5,7 @@ result is the whole answer, also where there is no such payment. A 周二 who is
 of the week. A result for the whole case never stands before one for what was named. A list is cut short only where the
 question says how many. All of it goes by the question's words and the books, never by the model's plan.
 """
+from datetime import date
 import re
 import unicodedata
 
@@ -37,8 +38,8 @@ _CURRENCY = re.compile("元|块|人民币|美元|港币")
 
 WEEK = "周[一二三四五六日天]"
 # 每周二, 所有周二, 5月的周二, 周二那天 and 周一到周五 are days.
-_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])({WEEK})(?![(（]\d|那天|这天|当天|晚|夜|早|上午|下午|中午|凌晨|白天|[到至]周)")
-_DATED = re.compile(r"\d[日号]|\d{1,4}[-./]\d{1,2}")
+_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])(?<!每周)(?<!个月)({WEEK})(?![(（]\d|那天|这天|当[天日]|[全整]天|\d{{1,2}}[:点时]|晚|夜|早|上午|下午|中午|凌晨|白天|[到至]周)")
+_DATED = re.compile(r"\d[日号]|\d{1,4}[-./]\d{1,2}(?![\d.]*[万千百亿元块%])")  # 3.5万 is no date.
 _BY_WEEKDAY = re.compile(r"dayname|dayofweek|isodow|weekday|yearweek|extract\s*\(\s*dow|date_part\s*\(\s*'(?:iso)?dow|\bdow\b|%[aAwu]", re.I)
 
 _NUMERAL = "[0-9一二两三四五六七八九十百]+"
@@ -102,6 +103,83 @@ def look(facts, run, held):
                 facts.back(kept)
 
 
+_BEYOND = re.compile(rf"({_WHO})[^,?。;]*?(?:{_MOVED}|往来|来往|[付转打汇收]了?|多少|明细)")
+_SIDES = {"收": "payee", "付": "payer"}
+
+
+def beyond(facts):
+    """(the number, the side, what the other party is searched as) where the question goes on to ask of the other party of the
+    one payment it names."""
+    if len(facts.numbers) != 1 or facts.only or not (match := _BEYOND.search(_even(facts.question))) or re.search("双方", match[1]):
+        return None
+    said = facts.numbers and {name for name, words in (("payer", "[付转打汇]了"), ("payee", "收[了到]")) if re.search(words, _even(facts.question)[match.start():])}
+    return facts.numbers[0], _SIDES.get(match[1][0]), next(iter(said)) if len(said) == 1 else "party"
+
+
+_NO_WEEK = re.compile(r"除了|除去|除开|以外|之外|不算|不含|不包括|不是|那天|这天|当天|当日")
+
+
+_TOWARDS = re.compile(r"(?P<payer>(?:付|转|支付|汇|打)了?给了?(?:N|谁)|[给向]N(?:付|转)(?!.*谁))|(?P<payee>收到?了?N|(?:N|谁)(?:付|转)了?给(?:本方|我))")
+
+
+def week(facts, whole=True):
+    """The search for the days of the week the question names, or None. `whole`: only where it is read to its last word, so
+    that the search is all that was asked."""
+    from . import canvas_flows
+    plain = re.sub(r"[零〇一二两三四五六七八九十]+(?=[点时])", lambda one: canvas_dates._digits(one[0]), _dates(_even(facts.question))).rstrip("?。!")
+    found = canvas_dates.weekly(plain)
+    if not found or facts.weekdays or facts.surnamed or _DATED.search(plain) or _NO_WEEK.search(found[0]) or whole and re.search("[他她它]|[这该]个?账户", plain):
+        return None
+    rest, days, word = found
+    clocks = [match[0] for match in canvas_dates._CLOCKS.finditer(rest)]
+    periods = canvas_limits._PERIOD.findall(canvas_dates._CLOCKS.sub("", rest))
+    if len(clocks) > 1 or len(periods) > 1:
+        return None
+    given = {"when": f"{periods[0] if periods else ''}{canvas_dates.week_words(days)}{clocks[0] if clocks else ''}", "order": "时间从早到晚", "limit": canvas_flows.LIST_ROWS}
+    rest = canvas_limits._PERIOD.sub("", canvas_dates._CLOCKS.sub("", rest))
+    people = []
+    for name in sorted(facts.parties, key=len, reverse=True):
+        if tail := next((name[at:] for at in range(len(name) - 1) if name[at:] in rest), None):
+            if sum(one.endswith(tail) for one in facts.parties) == 1:
+                people.append(name)
+                rest = rest.replace(tail, "N")
+    if len(people) == 1:
+        given["party"] = people[0]
+    way, unsure = canvas_flows._asked_way(plain, facts.own, facts.parties), False
+    if not way and (said := {name for name, words in (("payer", canvas_limits._OUT), ("payee", canvas_limits._IN)) if re.search(words, rest)}):
+        # 海港代理每周二付了多少 and 是谁付的 turn the way round, and are left to the model.
+        side = _TOWARDS.search(rest)
+        way = side.lastgroup if side else next(iter(said)) if whole and len(said) == 1 and not re.search("N|谁", rest) else None
+        unsure = not way and (len(said) == 1 or "N" in rest or "谁" in rest)
+    if way:
+        given[way] = "本方"
+        if "party" in given:
+            given["payee" if way == "payer" else "payer"] = given.pop("party")
+    left = re.sub("[都每,，、]", "", canvas_limits._WORDS.sub("", re.sub("每[次笔]", "", rest)))
+    return None if whole and (left or unsure or len(people) > 1 or rest.count("N") > 1) else given
+
+
+def of_week(facts):
+    """The days of the week that were asked for, in the books, or None."""
+    asked = week(facts, False)
+    if not asked or not facts.books or not all(facts.books):
+        return None
+    rest, days, _ = canvas_dates.weekly(asked["when"])
+    try:
+        day = canvas_dates.clocks(rest)[0] if rest else ""
+        spans = canvas_dates.ranges(day, *facts.books) if day else [tuple(facts.books)]
+    except canvas_dates.Unread:
+        return None
+    first, last = facts.books
+    return frozenset(one.toordinal() for one in canvas_dates.on(days, spans, first, last))
+
+
+def unsearched(facts):
+    """The search for the days of the week that were asked for, where none was made of them all."""
+    held = of_week(facts)
+    return None if held is None or any(one.days == held for one in facts.searches) else week(facts, False)
+
+
 def of_numbers(facts):
     """[the results for the numbers the question names], or [] where not each of them has one."""
     found = []
@@ -115,7 +193,7 @@ def of_numbers(facts):
 
 
 def answered(facts):
-    return facts.only and bool(of_numbers(facts))
+    return bool(facts.settled) or facts.only and bool(of_numbers(facts))
 
 
 def people(facts, names):
@@ -126,6 +204,12 @@ def people(facts, names):
     if _DATED.search(plain) or not all(asked.get(word) for word in re.findall(WEEK, plain)):
         return {}
     return asked
+
+
+def surnamed(question, names):
+    """Whether it names a party whose name goes on after what looks like a day of the week: 周五福."""
+    plain = re.sub(r"\s", "", question)
+    return any(name[at.start():at.end() + 1] in plain for name in names for at in re.finditer(f"{WEEK}(?=[一-鿿])", name))
 
 
 def person(facts):
@@ -168,6 +252,65 @@ def _conditions(one):
     return held, one.days is not None, one.timed
 
 
+# These may ask of the case as a whole beside what they name.
+_WHOLE = re.compile("全案|本案|全部|所有|总|共|合计|整个|占|比例|最|第|平均|还有|前后|[之以][前后]|比|其中|其他|其它|其余|别的|分别|各|谁|哪些人|哪些对方|哪[几个]")
+
+
+def _said(facts, one):
+    """Whether the side of the case is on is the one the question says."""
+    words = {"payer": canvas_limits._OUT, "payee": canvas_limits._IN}
+    return all(name not in one.given or one.given[name] != "本方" or re.search(words[name], facts.question) for name in words)
+
+
+def none_that_day(facts):
+    """The searches for the very days the question names, and for nothing else, that found none."""
+    return [one for one in facts.searches if one.days is not None and one.block not in facts.found() and named(facts, one) and _said(facts, one)]
+
+
+def _wider(facts):
+    """What was found once the days that were asked for had been let go."""
+    def rest(one):
+        return {(key, str(value)) for key, value in _conditions(one)[0].items()}
+    return {other.block for one in none_that_day(facts) for other in facts.searches
+            if other.block in facts.found() and (other.days is None or one.days < other.days) and rest(other) <= rest(one)}
+
+
+def both(facts):
+    """The search for both ways together, where the question asks for that as well and each way was searched by itself."""
+    if not re.search("一共|总共|合计|总计|共|加起来", facts.question):
+        return None
+
+    def rest(one, name=None):
+        return {key: value for key, value in one.given.items() if key not in (name, "money", "by", "order", "limit")}, one.days
+    for out in facts.searches:
+        if out.given.get("payer") != "本方" or out.timed or {"payee", "original", "sources"} & out.given.keys():
+            continue
+        same = rest(out, "payer")
+        if any(one.given.get("payee") == "本方" and not one.timed and rest(one, "payee") == same for one in facts.searches) and not any(
+                rest(one) == same and not one.timed for one in facts.searches):
+            given = {key: value if isinstance(value, str) else str(value) for key, value in same[0].items()}
+            if out.days is not None:
+                if not out.days or max(out.days) - min(out.days) + 1 != len(out.days):
+                    continue
+                given["when"] = "至".join(dict.fromkeys(str(date.fromordinal(day)) for day in (min(out.days), max(out.days))))
+            return given
+    return None
+
+
+def aside(facts):
+    """The results nobody asked for: of the whole case, where another one was searched by what was named, and of more days
+    than were asked for, where there is nothing on those."""
+    if _WHOLE.search(facts.question):
+        return set()
+    return _whole_case(facts) | _wider(facts)
+
+
+def _whole_case(facts):
+    if not any(one.block in facts.found() and named(facts, one) or one.block in facts.beside for one in facts.searches):
+        return set()
+    return {one.block for one in facts.searches if not {key for key in one.holds()} and one.days is None and not one.timed}
+
+
 def everything(one):
     """Whether it looked at the case as a whole."""
     held, days, timed = _conditions(one)
@@ -180,7 +323,10 @@ def named(facts, one):
     if not held and not days or timed:
         return False
     plain = re.sub(r"\s", "", facts.question)
-    if days:
+    if days and (week_days := of_week(facts)) is not None:
+        if one.days != week_days:
+            return False
+    elif days:
         spans = [match[0] for match in canvas_limits._PERIOD.finditer(_dates(plain))]
         try:
             found = canvas_dates.ranges(spans[0], *facts.books) if len(spans) == 1 else ()

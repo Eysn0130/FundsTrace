@@ -9,7 +9,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_asked, canvas_claims, canvas_flows, canvas_hours, canvas_limits, canvas_named, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_asked, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_limits, canvas_named, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -139,6 +139,14 @@ class _Task:
                 if not late:
                     for one in canvas_asked.person(self.facts):
                         self._run("case_db_summary", one)
+                    if one := canvas_asked.unsearched(self.facts):
+                        before = len(self.facts.blocks)
+                        self._run("case_db_summary", one)
+                        self.facts.beside.update(self.facts.blocks[before:])
+                    if (one := canvas_asked.both(self.facts)) is not None:
+                        before = len(self.facts.blocks)
+                        self._run("case_db_summary", one)
+                        self.facts.total.update(self.facts.blocks[before:])
                 settled = canvas_asked.answered(self.facts)
                 again = "" if settled or late or other or self.retried else canvas_answer.again(self.facts, said, self.described) or ""
                 hours, cut = ([], []) if settled or late or self.retried else canvas_hours.short(self.facts)
@@ -235,6 +243,17 @@ class _Task:
         self.looked = True
         try:
             canvas_asked.look(self.facts, self._run, lambda some: case_database_review.numbered(self.case_id, self.revision, self.facts, some))
+            if (asked := canvas_asked.beyond(self.facts)) and (name := case_database_review.beyond(self.case_id, self.revision, self.facts, *asked[:2])):
+                before = len(self.facts.blocks)
+                self._run("case_db_summary", {asked[2]: name, "order": "时间从早到晚", "limit": canvas_flows.LIST_ROWS})
+                self.facts.beside.update(self.facts.blocks[before:])
+            if not self.facts.numbers and canvas_dates.weekly(self.facts.question):
+                case_database_review.sides(self.case_id, self.revision, self.facts)
+                if asked := canvas_asked.week(self.facts):
+                    before = len(self.facts.blocks)
+                    self._run("case_db_summary", asked)
+                    if not self.facts.earlier:  # A follow-up may mean the person asked about before.
+                        self.facts.settled.update(self.facts.blocks[before:])
             self.facts.ahead.update(self.facts.blocks)
             if canvas_asked.answered(self.facts):
                 return self._told(False)

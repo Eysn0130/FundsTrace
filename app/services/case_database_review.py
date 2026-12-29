@@ -143,7 +143,8 @@ def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
         # Said with the result itself: the note in the full schema is no longer read first.
         result.text += case_database.next_page(result, ROW_LIMIT)
     if canvas:
-        canvas.queried(snap, result.columns, result.rows, target["sql"])
+        if cut := canvas.queried(snap, result, target["sql"]):
+            return evidence.Finding(cut, {"refused": 1}, (), False)
         # No row, or the one row a count and a total give over none.
         numbers["nothing"] = int(not result.total or result.empty)
     if canvas:
@@ -264,6 +265,19 @@ def numbered(case_id, revision, facts, numbers):
         with case_database.checked_read(snap, "select flow_no from ledger_rows"):
             return {row[0] for row in snap.connection.execute(
                 "select distinct upper(trim(trade_no)) from ledger_rows where upper(trim(trade_no)) in (select unnest(?::varchar[]))", [numbers]).fetchall()}
+    except case_database.SnapshotError as error:
+        raise evidence.Unavailable(error.code) from None
+
+
+def beyond(case_id, revision, facts, number, side):
+    """What to search the other side of the one payment of this number by, or None. `side`: payer, payee, or None for the one
+    that is not the case's own."""
+    snap = _snapshot(case_id, facts)
+    if snap.revision != revision or snap.closed:
+        raise evidence.Unavailable("stale")
+    try:
+        with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=canvas_flows.SECONDS):
+            return canvas_flows.other_side(snap.connection, number, side)
     except case_database.SnapshotError as error:
         raise evidence.Unavailable(error.code) from None
 
