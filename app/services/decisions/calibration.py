@@ -311,6 +311,8 @@ def _pick(group, model):
 # No entry for a remark or channel column (`summary`, `channel`) while `column_evidence`'s ONLY line ("no other column
 # has this use") counts as the one line an answer needs: it says nothing about the column itself. First it stops
 # counting, then a new sealed run is made on that version (coordinator's ruling, 2026-12-29).
+# Nor an entry from a run made before `evidence_lines.adoptable`: it counted answers that are offers now, and neither the
+# question nor the lines' version tells the two apart.
 ENTRIES: tuple[Entry, ...] = _table()
 
 
