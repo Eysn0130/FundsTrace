@@ -132,9 +132,12 @@ def test_an_original_that_cannot_be_read_proves_no_difference(client, make_case)
     """One table lists a book under two numbers with few balances, which only its cells show to be one. Without them the earlier
     answer stands; where there is none, each row counts and is asked."""
     case, rows = make_case("cells"), book(1, [DAY + timedelta(hours=9 * turn, seconds=7 * turn) for turn in range(120)])
-    rows = [{**row, "peer": f"60009900000000{100 + turn % 7:05}", "balance": 50000 + 100 * (turn % 5)} for turn, row in enumerate(rows)]
+    # The bank's number stands on fifteen rows, which leave five balances; the other rows bear none, and balances of their own.
+    # The last states no balance, so that the rule for two files finds no one book either.
+    rows = [{**row, "peer": f"60009900000000{100 + turn % 7:05}", **({"balance": 50000 + 100 * (turn // 8 % 5)} if turn % 8 == 0 else
+             {"balance": 60000 + 7 * turn, "number": ""})} for turn, row in enumerate(rows)]
     one, other = account(0), twin(0)
-    brought(client, case, {one: HEAD + lines(one, rows) + lines(other, rows)})
+    brought(client, case, {one: HEAD + (lines(one, rows) + lines(other, rows)).replace(",60833.00", ",")})
     paid = lambda: db.q_raw("select count(distinct coalesce(m.kept_id,f.id)) n from flows f left join fact_fold_members m "
                             "on m.case_id=f.case_id and m.flow_id=f.id where f.case_id=?", [case])[0]["n"]
     assert verdicts(case)[one][1].endswith("bar=row_for_row") and (paid(), questions(case)) == (120, [])
@@ -224,19 +227,20 @@ def test_five_equal_facts_alone_never_lose_a_payment(client, make_case):
 
 def dealings(kind, count, index, number=lambda index, turn: 815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)):
     """The rows two numbers of one table share, for ``test_only_the_holders_own_dealings_prove_one_book``."""
+    kind, once_a_day = kind.removesuffix(" at one hour"), kind not in OWN
     held, rows = {"opening": 70123 + index, "both ways": 70123 + index, "swept": 0}.get(kind, 0), []
     for turn in range(count):
         out = kind in ("both ways", "own payments", "swept", "one party paid") and turn % 2 == 1
         amount = rows[-1]["amount"] if out and kind == "swept" else 5000 + index + (turn if kind == "the amount" else 0) if kind in ("wages", "the amount", "still") else 1500 + index + 13 * turn - 700 * out
         held += -amount if out else amount
         peer = f"60009900000000{400 + (turn if kind == 'own payments' else 1 if out else 0) % 13:05}"
-        rows.append(payment(DAY + timedelta(days=turn, seconds=11 * turn), amount, amount if kind == "the amount" else 5000 if kind == "still" else held,
+        rows.append(payment(DAY + (timedelta(days=turn, seconds=11 * turn) if once_a_day else timedelta(hours=5 * turn)), amount, amount if kind == "the amount" else 5000 if kind == "still" else held,
                             str(number(index, turn)), peer, "借" if out else "贷"))
     return rows
 
 
-# A batch may do all of these to two accounts of one holder; the last two it cannot.
-BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", "one party paid")
+# A batch may do all of these to two accounts of one holder, or a standing order once a day; what is paid at many hours it cannot.
+BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", "one party paid", "own payments at one hour", "both ways at one hour")
 OWN = ("own payments", "both ways")
 
 
@@ -248,14 +252,14 @@ NUMBERED = {"issued": lambda index, turn: 815_000_000_000_000_000 + 7_919_000_03
 @pytest.mark.parametrize("number", NUMBERED)
 def test_only_the_holders_own_dealings_prove_one_book(client, make_case, number):
     """What one table lists under two numbers of one holder, alike in every cell. Two accounts one batch pays alike look so,
-    however many rows there are: each counts, and is asked (ruling of 2026-12-29). Payments to many parties, or balances that do
-    not follow from the amounts, prove one book, whatever number the rows bear. The list of accounts and that of transactions say the same."""
+    however many rows there are: each counts, and is asked (rulings of 2026-12-29). Payments at many hours of the day to many
+    parties, or beside balances that do not follow from the amounts, prove one book, whatever number the rows bear. The list of accounts and that of transactions say the same."""
     case, text, said, couples = make_case("batches"), {}, {}, []
     for index, (kind, count) in enumerate(product(BATCHES + OWN, (12, 40, 110))):
         one, other, rows = account(index), twin(index), dealings(kind, count, index, NUMBERED[number])
         listed = "".join(lines(own, rows) for own in (one, other)).split("\n")[1:]
         text[one] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
-        once = kind == "both ways" or kind == "own payments" and count > 12
+        once = kind in OWN and count > 12  # Twelve rows show too few hours of the day.
         said[one] = count, 0 if once else count
         couples.append((one, other, count, once))
         if not once:
@@ -368,22 +372,84 @@ def test_two_numbers_of_the_banks_own_are_two_payments(client, make_case):
 
 
 @pytest.mark.parametrize("form", ["one table", "two files"])
-@pytest.mark.parametrize("balance", ["none", "still", "zero", "two accounts"])
+@pytest.mark.parametrize("balance", ["none", "still", "zero", "two accounts", "funded alike"])
 def test_a_payroll_split_in_halves_over_two_accounts_is_asked(client, make_case, balance, form):
     """A company pays its people half from each of two accounts: party, amount, second and number are alike, and only the balances
-    could tell the two apart (decision of 2026-12-29). Where they don't, each half counts and is asked. No payment is lost."""
+    could tell the two apart (decision of 2026-12-29). Where they don't, each half counts and is asked. No payment is lost.
+    ``funded alike``: half of the money came to each as well, so that the balances agree in every row."""
     case, rows, held = make_case("halves"), [], 900_000
-    for month, person in product(range(3), range(5)):
+    for month, person in product(range(4), range(5)):
+        if balance == "funded alike" and not person:
+            held += (amount := 25_000 + 1000 * month)
+            rows.append(payment(DAY + timedelta(days=30 * month, hours=-3), amount, held, str(816_000_000_000_000_000 + 7_919_000_033 * month), "600099900000000977"))
         held -= (amount := 4000 + 317 * person + 53 * month)
         rows.append(payment(DAY + timedelta(days=30 * month, seconds=person), amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * len(rows)),
                             f"6000990000000{400 + person:04}", "借"))
     half = [{**row, "balance": row["balance"] + 1700} for row in rows] if balance == "two accounts" else rows
-    written = "moving" if balance == "two accounts" else balance
+    written = balance if balance in ("none", "still", "zero") else "moving"
     one, other = lines(account(0), rows, written), lines(twin(0), half, written)
     if form == "one table":
         brought(client, case, {account(0): HEAD + one + other})
     else:
         brought(client, case, {account(0): HEAD + one}, {twin(0): HEAD + other})
-    assert [paid for paid, _ in counted(case).values()] == [15, 15]
+    assert [paid for paid, _ in counted(case).values()] == [len(rows)] * 2
     if balance != "two accounts":
-        assert len(questions(case)) == 15
+        assert len(questions(case)) == len(rows)
+
+
+# When the people of one payroll are paid, how many there are and how many months it goes on, and whether rows bear a number and a name.
+PAYROLLS = [(pace, 15, 1, number, True) for pace in ("one second", "seconds", "minutes", "days alone") for number in (True, False)]
+PAYROLLS += [("all day", 40, 4, False, True), ("seconds", 15, 4, False, True), ("seconds", 20, 6, True, True), ("days alone", 20, 6, False, True), ("minutes", 20, 6, True, False)]
+PACE = {"one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
+
+
+def payroll(index, pace, people, months, number, named):
+    """One of two accounts a company funds alike and pays its people half from: the other is the same in every cell."""
+    rows, held = [], 70_123 + index
+    for month in range(months):
+        start = DAY + timedelta(days=30 * month, hours=2)
+        paid = [3000 + 317 * person + 53 * month + index for person in range(people)]
+        for amount, peer, way in [(sum(paid) + 211 * month, f"6000990000000{970 + month % 2}", "贷"), *(
+                (amount, f"6000990000000{400 + person}" if named else "", "借") for person, amount in enumerate(paid))]:
+            held += amount if way == "贷" else -amount
+            at = start - timedelta(hours=1) if way == "贷" else start + len(rows) * PACE[pace]
+            rows.append(payment(at.date() if pace == "days alone" else at, amount, held,
+                                str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + len(rows))) if number else "", peer, way))
+    return rows
+
+
+def daily(index):
+    """One holder's dealings, who on three days also pays three parties within a minute."""
+    rows, held = [], 90_123 + index
+    for turn in range(70):
+        burst = turn // 10 if turn % 10 in (1, 2, 3) and turn < 30 else None
+        at = DAY + (timedelta(days=100 + burst, seconds=20 * (turn % 10)) if burst is not None else timedelta(hours=7 * turn))
+        rows.append((at, 40 + 13 * turn + index, "贷" if burst is None and turn % 2 else "借", f"6000990000000{300 + turn % 9}"))
+    told = []
+    for turn, (at, amount, way, peer) in enumerate(sorted(rows)):
+        held += amount if way == "贷" else -amount
+        told.append(payment(at, amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)), peer, way))
+    return told
+
+
+@pytest.mark.parametrize("form", ["one table", "two files"])
+def test_a_payroll_run_from_two_accounts_funded_alike_loses_no_half(client, make_case, form):
+    """Every row of the two is alike, the balance included, and yet each account paid its half: what is paid in one run proves no
+    one book, however many rows and months there are (decision of 2026-12-29). A holder who once pays three parties in a minute
+    still has one book."""
+    case, first, second, said, asked = make_case("runs"), {}, {}, {}, 0
+    for index, rows in enumerate([*(payroll(index, *how) for index, how in enumerate(PAYROLLS)), daily(len(PAYROLLS))]):
+        one, other = account(index), twin(index)
+        if form == "one table":
+            first[one] = HEAD + lines(one, rows) + lines(other, rows)
+        else:
+            first[one], second[other] = HEAD + lines(one, rows), HEAD + lines(other, rows)
+        said[one] = len(rows)
+        if index < len(PAYROLLS):
+            said[other], asked = said[one], asked + len(rows)
+    brought(client, case, first, *([second] if second else []))
+    told = counted(case)
+    assert {own: told[own][0] for own in said} == said
+    assert len(questions(case)) == asked  # And none about the holder's own book, which counts once.
+    [joined] = db.q_raw("select count(*) n from standing_ledger_identities where case_id=?", [case])
+    assert joined["n"] > 0
