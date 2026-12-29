@@ -22,16 +22,20 @@ import re
 import unicodedata
 
 PARTY, CARD, OWN = "party", "card", "own"
+# A table of a card's purchases that names no kind of card: 卡号 above it and a column of shops.
+SHOPS = "shops"
 # The rows wait, and one answer reads the table (table_amount_sign.decide, "question").
 WAITS = {
     PARTY: "party_ledger_open",
     CARD: "owed_balance_open",
     "side": "overdrawn_balance_open",
+    "loan": "loan_balance_open",
 }
 _ONCE = "；全表只问这一次，回答对同表余额能核对的各行一并生效"
 REASONS = {
     WAITS[PARTY]: "标题写明是往来账，记的是双方欠款的增减，不是银行账户自己的流水，不能按金额正负或余额认定收付" + _ONCE,
     WAITS[CARD]: "表里的写法像信用卡账（消费使余额增加、还款使余额减少，或标题写明是卡而没有凭据说明余额），余额可能是欠款，不能按存款余额认定收付" + _ONCE,
+    WAITS["loan"]: "标题写明是贷款账户，余额是欠款，不能按存款余额认定收付" + _ONCE,
     WAITS["side"]: "余额旁一列整列都写借或 OD，余额可能是透支欠款，不能按存款余额认定收付" + _ONCE,
 }
 
@@ -46,6 +50,8 @@ _BETWEEN = re.compile(
 _CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|金卡|普卡|贵宾卡|运通|银联卡|visa|master\s?card|\bjcb\b|amex|american express"
                     r"|(?:credit|platinum|gold|titanium|signature)\s?card", re.I)
 _HELD_CARDS = re.compile(r"借记|储蓄|存款|活期|工资|代发|社保|还款|\bdebit\b|\bsavings\b", re.I)
+# Named by its grade alone, a card may as well be a debit card.
+_CREDIT_CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|运通|visa|master\s?card|\bjcb\b|amex|american express|(?:credit|platinum|titanium|signature)\s?card", re.I)
 _OWN_BOOK = re.compile(rf"日记{_ACCOUNT}|出纳|(?:银行存款|库存现金|现金)(?:明细|总)?{_ACCOUNT}")
 _CARD_NUMBER = re.compile(r"(?<!借记)卡号|card\s?(?:no|number|ending)", re.I)
 _MERCHANT = re.compile(r"商户|特约商店|merchant", re.I)
@@ -64,16 +70,23 @@ def _plain(text):
 
 
 def title(cells, headers=(), sheet_name=""):
-    """PARTY, CARD, OWN (a company's own cash book, in which 借 is money held) or None."""
+    """PARTY, CARD, SHOPS, OWN (a company's own cash book, in which 借 is money held) or None."""
     # A long line is a note about something, not the name of the table.
     texts = [text for cell in (*cells, sheet_name) if (text := _plain(cell)) and len(text) <= 60]
     if any(_OWN_BOOK.search(text) for text in texts):
         return OWN
     if any(_BETWEEN.search(text.replace(" ", "")) for text in texts):
         return PARTY
-    named = any(_CARDS.search(text) for text in texts) or (
-        any(_CARD_NUMBER.search(text) for text in texts) and names_merchant(headers))
-    return CARD if named and not any(_HELD_CARDS.search(text) for text in texts) else None
+    if any(_HELD_CARDS.search(text) for text in texts):
+        return None
+    if any(_CARDS.search(text) for text in texts):
+        return CARD
+    return SHOPS if any(_CARD_NUMBER.search(text) for text in texts) and names_merchant(headers) else None
+
+
+def names_credit(cells):
+    """Whether a line above the header names a card as banks mostly name those that lend."""
+    return any(_CREDIT_CARDS.search(text) for cell in cells if (text := _plain(cell)) and len(text) <= 60)
 
 
 def names_merchant(headers):
@@ -88,6 +101,10 @@ def word(*texts):
         return None
     spent, repaid = bool(_SPENT.search(text)), bool(_REPAID.search(text))
     return None if spent == repaid else "spent" if spent else "repaid"
+
+
+def wages(text):
+    return bool(re.search("工资|代发|薪", text or "")) and not _OTHERWISE.search(text)
 
 
 def side_column(headers, balances, taken=()):
@@ -189,29 +206,33 @@ def verdicts(facts, movements):
         for key, rows in books.items():
             constant = _sides(rows)
             constant = titled != OWN and constant["debit"] >= 2 and constant["debit"] == constant.total()
-            named = titled == CARD and any(fact.get("merchant") for fact in rows)
-            if constant or named or any(fact.get("card_word") for fact in rows) and _steps(rows):
-                read[key] = rows, constant, named
+            named = titled == CARD and rows[0].get("credit")
+            loan = rows[0].get("balance_kind") == "owed"
+            if constant or named or loan or any(fact.get("card_word") for fact in rows) and _steps(rows):
+                read[key] = rows, constant, named, loan
         if not read:
             continue
         proven = movements([fact for rows, *_ in read.values() for fact in rows])
-        for rows, constant, named in read.values():
+        for rows, constant, named, loan in read.values():
             moved = _moved(rows, proven)
             told = Counter((fact["card_word"], moved[fact["row"]] > 0) for fact in rows if fact.get("card_word") and fact["row"] in moved)
             spent, saved, repaid, lent = (told["spent", True], told["spent", False], told["repaid", False], told["repaid", True])
             against = saved + lent
-            if titled == CARD and len(books) == 1 and spent >= 2 and repaid >= 2 and not against:
+            if titled in {CARD, SHOPS} and len(books) == 1 and spent >= 2 and repaid >= 2 and not against:
                 cards.add(region)
                 continue
             owed = spent > saved and repaid > lent and spent + repaid > 3 * against
             # A card's month without a repayment, or whose rows say nothing, shows no more than its title.
-            unsaid = titled == CARD and moved and (spent > saved and not repaid + lent or named and not told)
+            # Wages or interest paid in show a card that holds money.
+            unsaid = titled in {CARD, SHOPS} and moved and (spent > saved and not repaid + lent or named and not told and not any(
+                (fact.get("earned") or fact.get("wages")) and moved.get(fact["row"], 0) > 0 for fact in rows))
             ups = sum(change > 0 for change in moved.values())
             overdrawn = constant and (rows[0]["side"][1] or not any(fact["flag"] for fact in rows) or ups * 5 >= len(moved) and ups)
-            if owed or unsaid or overdrawn:
+            lent_out = loan and moved and not saved
+            if owed or unsaid or overdrawn or lent_out:
                 waiting = [fact for fact in rows if not _written(fact)]
                 if waiting:
-                    waits.append((WAITS["side" if overdrawn and not owed else CARD], waiting, moved))
+                    waits.append((WAITS["loan" if loan else "side" if overdrawn and not owed else CARD], waiting, moved))
     return cards, waits
 
 

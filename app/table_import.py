@@ -13346,7 +13346,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
-        "titled": book.get("titled"), "side": book.get("side"), "merchant": book.get("merchant"),
+        "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
         "card_word": owed_tables.word(text, book.get("type")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
@@ -18767,7 +18767,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "kind": kind or (sign_book["kind"] if same else None),
                                  "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"],
                                  "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
-                                 "merchant": owed_tables.names_merchant(region_header),
+                                 "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
                                  "side": owed_tables.side_column(region_header, {
                                      item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
                                      item["index"] for field, items in candidates.items() if field != "direction" and isinstance(items, list)

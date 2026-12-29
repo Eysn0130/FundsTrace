@@ -122,6 +122,15 @@ def test_an_account_overdrawn_all_the_time_waits_with_one_question(client, make_
     _one_question(waits, questions, records, owed_tables.WAITS["side"])
 
 
+@pytest.mark.parametrize("title,reason", [("贷款账户交易明细", "loan"), ("白金卡交易明细", "card")])
+def test_a_title_alone_that_names_a_debt_leaves_the_rows_open(client, make_case, title, reason):
+    moves = [("归还本金" if Decimal(money) > 0 else "放款", money) if reason == "loan" else ("合成商店", money) for _, money in CARD]
+    ways, waits, questions, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
+                                               _rows(moves, DEBT, "50000.00"))
+    assert ways == {} and len(waits) == len(moves)
+    _one_question(waits, questions, records, owed_tables.WAITS[reason])
+
+
 @pytest.mark.parametrize("row", [3, 6])
 def test_one_answer_reads_the_whole_table_and_can_be_taken_back(client, database, make_case, row):
     """In a card that does not name itself, one row answered as money paid says what the balance is."""
@@ -161,6 +170,8 @@ def _ordinary():
         "movements of money": ([["资金往来明细"], [f"账号：{OWN}"]], head, PLAIN, {"signed": True}),
         "wages": (account, head, [("工资", f"-{amount}.50") for amount in range(3000, 3010)], {}),
         "purchases, refunds and a loan repaid": (account, head, many, {}),
+        "a debit card paid wages": ([["白金卡交易明细"], [f"卡号：{OWN}"]], head, [("工资" if Decimal(money) > 0 else word, money) for word, money in PLAIN], {}),
+        "a debit card's shops": ([["交易明细"], [f"卡号：{OWN}"]], ["日期", "商户", "摘要", "金额", "余额"], PLAIN, {"shop": True}),
         "a debit card": ([["贵宾卡明细"], [f"卡号：{OWN}"]], head, many, {}),
         "overdrawn for some days": (account, head, crossing, {"start": "200.00"}),
         "overdrawn for some days beside a side": (account, sided, crossing, {"start": "200.00", "side": lambda left: "贷" if left >= 0 else "借"}),
