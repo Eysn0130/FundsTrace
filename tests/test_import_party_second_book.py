@@ -235,9 +235,13 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
     *((word, False) for word in ("对应往来账号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct",
                                 "彼端卡号", "far_end_account", "remote_acct_no", "对面账号", "opposite_acct", "相对账号", "对方编号", "对方户号", "对方代码", "对方标识号", "对方账户类型")),
     *((word, True) for word in ("counterpart_account", "contra_party_account", "counterpartyAccountNo", "对端账号", "往来单位账号", "对方IBAN", "相對方賬號")),
+    # A word beside the two that turns the meaning, or that nobody has read.
+    *((word, False) for word in ("非对方账号", "对应往来方账号", "对方客户经理账号", "对方卡号后四位", "对方账号数量", "对方账号归属人", "对方账号户名", "对方账号备注", "对方登录账号", "对方证券账号",
+                                "对方行账号", "对方内部账号", "对方客户号/账号", "对手基金账号", "counterparty_id_account", "non_counterparty_account", "counterparty_acct_balance")),
+    *((word, True) for word in ("对方银行账号", "交易对方银行卡号", "counterparty bank account no", "对方账号/卡号", "对方账/卡号", "往来客户的账号")),
     # What the money does or an account is for, and the bookkeeping entry against it.
     *((word, False) for word in ("划转账号", "周转账号", "货款账号", "专用账号", "交割账号", "渠道账号", "集团账号", "拆借賬號", "contra_account", "transfer_account", "cash_account", "offset account")),
-    *((word, True) for word in ("货款往来对象账号", "contra_party_account", "transfer_counterparty_account", "交易相对人账号")),
+    *((word, True) for word in ("contra_party_account", "transfer_counterparty_account", "交易相对人账号")),
     *((word, False) for word in ("相关人账号", "涉案人账号", "对应方账号", "目标对象账号", "涉及单位账号", "操作员账号", "本次账号", "对应账户方账号", "銀行賬號", "交易賬號",
                                 "單位賬號", "经办人账号", "項目標識", "项目标识", "栏目标识", "对应的账号", "所对应账号", "目标卡", "對應賬號", "相關帳號", "secondary_acct", "corresponding_acct", "擔保人賬號"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
@@ -271,8 +275,8 @@ def test_a_purpose_one_side_or_a_bare_relation_is_asked_in_no_writing(heading):
     assert not import_party_proof.heading_speaks(heading)
 
 
-@pytest.mark.parametrize("heading", ["对应往来方账号", "另一方账号", "other_side_acct"])
-def test_a_vague_word_beside_another_leaves_a_heading_that_may_be_asked(heading):
+@pytest.mark.parametrize("heading", ["往来方账号", "另一方账号", "other_side_acct"])
+def test_a_heading_that_says_both_may_be_asked(heading):
     assert import_party_proof.heading_speaks(heading) and heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several")
 
 

@@ -74,6 +74,9 @@ _OTHER_SIDE = re.compile(r"对[方手端家面向]|相对(?!应)|交易(?:另一
 _SAYS_OTHER_PARTY = re.compile(r"对方|对手|对端|(?:交易|收付款?)对象|交易另一方|往来(?:方|单位|客户|对象|人|企业|公司)|来往(?:方|单位|客户|对象)|另一方|彼方|他方|相对[方人]|(?:counter|contra)[\W_]*part(?:y|ies)|counterpart(?![a-z])|(?<![a-z])cpty(?![a-z])"
                                r"|(?:other|opposite|opposing)[\W_]*(?:party|parties|side)", re.I)
 _SAYS_ACCOUNT = re.compile(r"[账帐][号户/卡]|卡片?号|卡[/、或]?账号|(?<![a-z])(?:acc(?:oun)?t|acnt|a/c|iban|card)(?:s|no|num(?:ber)?|id)?(?![a-z])", re.I)
+# What may stand beside these two without changing them. Any other word (非对方账号, 对方账号数量, 对方卡号后四位, 对方客户经理账号,
+# counterparty_id_account) may turn the meaning, so the heading is left to the user.
+_BESIDE_BOTH = re.compile(r"交易|收款|付款|收付款?|银行|单位|客户(?![号经])|主体|号码|号|的|及|和|或|(?<![a-z])(?:bank|no|num|number|nbr|the|of|s|or|and|transaction|trade|txn|trans|transfer)(?![a-z])|[\W_]", re.I)
 
 
 
@@ -173,6 +176,8 @@ def heading_speaks(heading):
         return False
     latin = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", plain)  # counterpartyAccountNo
     if not _SAYS_OTHER_PARTY.search(latin) or not _SAYS_ACCOUNT.search(_BOOKING.sub("", latin)) or _OF_AN_ACCOUNT.search(_plain(plain)):
+        return False
+    if _BESIDE_BOTH.sub("", _SAYS_ACCOUNT.sub(" ", _SAYS_OTHER_PARTY.sub(" ", latin.casefold()))):
         return False
     # Each way, so that a vague word cut out of another one (项目标识) can only refuse a heading.
     return left(plain) and left(_VAGUE.sub(" ", plain)) and left(_PURPOSE.sub(" ", _VAGUE.sub(" ", plain)))
