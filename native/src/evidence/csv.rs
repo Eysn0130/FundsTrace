@@ -13,6 +13,89 @@ enum Field {
     Closed,
 }
 
+impl Field {
+    /// Advance one logical character. A doubled quote is one field
+    /// character, and a CRLF in a quoted cell is two. A quote in a bare
+    /// field is rejected even where csv.reader(strict=True) accepts it.
+    fn next(self, ch: char, delimiter: char, count: &mut usize) -> Option<Self> {
+        Some(if ch == '"' {
+            match self {
+                Self::AtStart => Self::Quoted,
+                Self::Quoted => Self::Closed,
+                Self::Closed => {
+                    *count += 1;
+                    Self::Quoted
+                }
+                Self::Plain => return None,
+            }
+        } else if self != Self::Quoted && (ch == delimiter || matches!(ch, '\r' | '\n')) {
+            *count = 0;
+            Self::AtStart
+        } else {
+            *count += 1;
+            match self {
+                Self::AtStart | Self::Plain => Self::Plain,
+                Self::Quoted => Self::Quoted,
+                Self::Closed => return None,
+            }
+        })
+    }
+}
+
+/// Validate the *entire* proposed dialect, without collecting records or
+/// retaining an encoded copy of the source. A sparse lookup, by contrast,
+/// stops at its last requested record. Never use it to admit a file.
+#[pyclass(module = "app._native")]
+struct CsvQuotes {
+    delimiter: char,
+    limit: usize,
+    count: usize,
+    state: Field,
+    ended: bool,
+}
+
+impl CsvQuotes {
+    fn check(&mut self, chunk: &str, end: bool) -> Option<&'static str> {
+        for ch in chunk.chars() {
+            let Some(state) = self.state.next(ch, self.delimiter, &mut self.count) else {
+                return Some("invalid_csv");
+            };
+            self.state = state;
+            if self.count > self.limit {
+                return Some("field_size");
+            }
+        }
+        (end && self.state == Field::Quoted).then_some("invalid_csv")
+    }
+}
+
+#[pymethods]
+impl CsvQuotes {
+    #[new]
+    fn new(delimiter: char, limit: usize) -> PyResult<Self> {
+        if !matches!(delimiter, ',' | ';' | '\t' | '|') {
+            return Err(invalid());
+        }
+        Ok(Self {
+            delimiter,
+            limit,
+            count: 0,
+            state: Field::AtStart,
+            ended: false,
+        })
+    }
+
+    fn feed(&mut self, py: Python<'_>, text: &str, end: bool) -> PyResult<Option<&'static str>> {
+        if self.ended {
+            return Err(invalid());
+        }
+        self.ended = true;
+        let error = py.detach(|| self.check(text, end));
+        self.ended = end || error.is_some();
+        Ok(error)
+    }
+}
+
 type Page = (bool, Vec<(usize, String)>);
 
 #[pyclass(module = "app._native")]
@@ -108,33 +191,17 @@ impl OriginalCsv {
                         .map_err(|_| memory())?;
                     self.saved.push(ch);
                 }
-                if ch == '"' {
-                    self.state = match self.state {
-                        Field::AtStart => Field::Quoted,
-                        Field::Quoted => Field::Closed,
-                        Field::Closed => {
-                            self.field += 1;
-                            Field::Quoted
-                        }
-                        // csv.reader also accepts some unquoted literals.
-                        // Leave their exact interpretation to the full reader.
-                        Field::Plain => return Ok(None),
-                    };
-                } else if ch == self.delimiter && self.state != Field::Quoted {
+                if ch == self.delimiter && self.state != Field::Quoted {
                     self.columns += 1;
                     if self.width_limit != 0 && self.columns > self.width_limit {
                         return Ok(None);
                     }
-                    self.state = Field::AtStart;
-                    self.field = 0;
-                } else {
-                    self.state = match self.state {
-                        Field::AtStart | Field::Plain => Field::Plain,
-                        Field::Quoted => Field::Quoted,
-                        Field::Closed => return Ok(None),
-                    };
-                    self.field += 1;
                 }
+                let Some(state) = self.state.next(ch, self.delimiter, &mut self.field) else {
+                    // Leave nonstandard records to the full reader.
+                    return Ok(None);
+                };
+                self.state = state;
                 if self.field > self.field_limit {
                     return Ok(None);
                 }
@@ -200,12 +267,37 @@ impl OriginalCsv {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<CsvQuotes>()?;
     m.add_class::<OriginalCsv>()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialect_errors_are_reported_in_order_across_chunks() {
+        for (text, error) in [
+            ("a,\"甲\"\"乙\"\r\n,", None),
+            ("\"甲\r\n乙\"", Some("field_size")),
+            ("\"\r\n", Some("invalid_csv")),
+            ("a,\"a\"x,xxxx", Some("invalid_csv")),
+            ("\"a\"\"bc\"x", Some("field_size")),
+        ] {
+            for (cut, _) in text
+                .char_indices()
+                .chain(std::iter::once((text.len(), ' ')))
+            {
+                let mut reader = CsvQuotes::new(',', 3).unwrap();
+                assert_eq!(
+                    reader
+                        .check(&text[..cut], false)
+                        .or_else(|| reader.check(&text[cut..], true)),
+                    error
+                );
+            }
+        }
+    }
 
     #[test]
     fn sparse_rows_are_independent_of_chunk_boundaries() {

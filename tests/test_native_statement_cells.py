@@ -151,3 +151,49 @@ def test_payment_roles_reach_the_native_id_and_placeholder_readers(monkeypatch):
     assert all(len(plan["rows"]) == 1 for plan in actual)
     for left, right in zip(original, actual, strict=True):
         assert (left["rows"], left["records"]) == (right["rows"], right["records"])
+
+
+def test_strict_csv_errors_match_for_all_short_rows_and_every_dialect(monkeypatch):
+    from app import feedback_import as feedback
+
+    def result(reader, text, delimiter):
+        try:
+            reader(text, delimiter)
+        except feedback.FeedbackImportError as error:
+            return error.code
+
+    monkeypatch.setattr(feedback, "MAX_FIELD_BYTES", 3)
+    for delimiter in (",", ";", "\t", "|"):
+        for size in range(6):
+            for cells in product(('汉', '"', '\r', '\n', delimiter), repeat=size):
+                text = ''.join(cells)
+                assert result(feedback._validate_csv_quotes, text, delimiter) == result(
+                    feedback._reference_csv_quotes, text, delimiter)
+    assert result(feedback._validate_csv_quotes, '"\ud800', ',') == "invalid_csv"
+
+
+def test_strict_wallet_csv_runs_native_and_checks_through_the_last_row(monkeypatch):
+    from app import feedback_import as feedback
+
+    calls = []
+    core = native.core.CsvQuotes
+
+    class Seen:
+        def __init__(self, delimiter, limit):
+            self.inner = core(delimiter, limit)
+
+        def feed(self, block, end):
+            calls.append((len(block), end))
+            return self.inner.feed(block, end)
+
+    monkeypatch.setattr(native.core, "CsvQuotes", Seen)
+    monkeypatch.setattr(feedback, "_reference_csv_quotes", lambda *_: pytest.fail("unexpected full reread"))
+    assert raw(WX, WX_OUT[:-1] + ['合成,"备注"'])["rows"]
+    assert calls and calls[-1][1]
+    calls.clear()
+    # The first of the doubled quotes is the last character of the page.
+    prefix = '"' + '合' * (256 * 1024 - 2) + '""成",ok\r\n'
+    with pytest.raises(feedback.FeedbackImportError) as error:
+        feedback._validate_csv_quotes(prefix + 'last,bad"quote')
+    assert error.value.code == "invalid_csv"
+    assert len(calls) == 2 and calls[0] == (256 * 1024, False) and calls[1][1]

@@ -12,9 +12,9 @@ import tempfile
 from .runner import measure, require
 
 
-def fixture(wallet, rows):
+def fixture(wallet, rows, *, quoted=False):
     target = io.StringIO(newline="")
-    writer = csv.writer(target)
+    writer = csv.writer(target, quoting=csv.QUOTE_ALL if quoted else csv.QUOTE_MINIMAL)
     wx = wallet == "wechat"
     if wx:
         writer.writerow("交易时间 交易类型 交易对方 商品 收/支 金额(元) 支付方式 当前状态 交易单号 商户单号 备注".split())
@@ -32,14 +32,20 @@ def fixture(wallet, rows):
 
 
 def run(args):
-    from app import native, table_import, code_identity
-    result = {"rows_per_file": args.rows, "sources": code_identity.build_manifest()["sources"],
+    from app import code_identity, feedback_import, native, table_import
+    result = {"rows_per_file": args.rows, "quoted": args.quoted, "sources": code_identity.build_manifest()["sources"],
               "native": getattr(native.core, "SOURCES", None), "stages": {}, "checks": {}}
     # Isolate lazy parser initialization from per-layout readings.
     measure(result["stages"], "first_row", lambda: table_import.parse(
-        io.BytesIO(fixture("wechat", 1)), suffix=".csv", _structure_reading=True, _amount_sign=True))
+        io.BytesIO(fixture("wechat", 1, quoted=args.quoted)), suffix=".csv", _structure_reading=True, _amount_sign=True))
     for wallet in ("wechat", "alipay"):
-        data = fixture(wallet, args.rows)
+        data = fixture(wallet, args.rows, quoted=args.quoted)
+        if args.quoted:
+            # Independently time just the strict character pass. The
+            # complete production parse below still validates every byte.
+            text = data.decode("utf-8-sig")
+            measure(result["stages"], wallet + "_quotes", lambda: feedback_import._validate_csv_quotes(text))
+            del text
         plan = measure(result["stages"], wallet, lambda: table_import.parse(
             io.BytesIO(data), suffix=".csv", _structure_reading=True, _amount_sign=True))
         require(len(plan["rows"]) == args.rows, "Missing posting")
@@ -58,6 +64,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--rows", type=int, default=10000)
+    parser.add_argument("--quoted", action="store_true", help="Quote every field of both wallet fixtures")
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

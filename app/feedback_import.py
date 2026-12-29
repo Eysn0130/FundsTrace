@@ -20,7 +20,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import feedback_limits, money, source_transaction_status, table_amount_sign, table_status, table_time_formats
+from . import feedback_limits, money, native, source_transaction_status, table_amount_sign, table_status, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -368,6 +368,24 @@ def _validate_csv_quotes(text, delimiter=","):
         if all(text.find("\n", start, start + window) >= 0
                for start in range(0, len(text) - window + 1, window)):
             return
+    if native.core and type(text) is str and delimiter in (",", "\t", ";", "|"):
+        # CPython can cache UTF-8 on every string passed across the ABI.
+        # Give it a bounded slice, never a second full multi-MiB upload.
+        reader = native.core.CsvQuotes(delimiter, MAX_FIELD_BYTES)
+        width = 256 * 1024
+        try:
+            for start in range(0, len(text), width):
+                end = start + width
+                if code := reader.feed(text[start:end], end >= len(text)):
+                    raise FeedbackImportError(code)
+            return
+        except UnicodeEncodeError:
+            # Only possible for a direct call with unpaired surrogates.
+            pass
+    _reference_csv_quotes(text, delimiter)
+
+
+def _reference_csv_quotes(text, delimiter):
     separators = delimiter + "\r\n"
     state, field_chars = "start", 0
     for char in text:
