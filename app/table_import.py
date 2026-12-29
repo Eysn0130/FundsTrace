@@ -4309,7 +4309,8 @@ def _open_header(rows, profile, *, wordless=False):
         written = [_norm(cell) for cell in row or () if isinstance(cell, str) and cell.strip()]
         if len(written) < 3 or any(_OTHER_LIST.search(cell) for cell in written):
             continue
-        candidates = _candidates(row, profile)
+        # Since v25 with the rows below: a clock column is the time of its day only where they show it (记账日, 发生时间).
+        candidates = _candidates(row, profile, region_rows=(rows, index + 1) if table_structure_reading.clocks_and_parties() else None)
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
         if bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):

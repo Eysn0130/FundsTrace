@@ -292,7 +292,25 @@ def test_a_title_may_part_its_words_by_a_space_and_a_payment_may_not():
     def title(text):
         with table_structure_reading.reading(True):
             return table_structure_reading.title_or_note(text)
-    for text in ("云岭村镇银行 账户交易明细", "Bank of Somewhere 交易明细表", "虚构银行　对账单"):
+    for text in ("云岭村镇银行 账户交易明细", "Bank of Somewhere 交易明细表", "虚构银行　对账单", "虚构银行 信托专户 资金明细"):
         assert title(text), text
     for text in ("转账 10.00 交易明细", f"{OWN} 交易明细", "合成乙 货款", "对方信息 交易明细", "工资 转账"):
         assert not title(text), text
+
+
+def opened(day="发生日期", clock="入账时间"):
+    head, *rows = pair(day, clock)
+    return [[*head[:2], "划出数", "划入数", *head[4:]], *rows]
+
+
+def test_a_table_whose_money_no_word_names_opens_and_waits_for_the_money(upload):
+    for day, clock in (("发生日期", "入账时间"), ("记账日", "发生时间")):
+        for above in (ABOVE, [["云岭村镇银行 账户交易明细"]], [["云岭村镇银行账户交易明细"]]):
+            counted, waits, _ = upload(*opened(day, clock), above=above)
+            assert (counted, waits) == ({}, {1: "missing_amount", 2: "missing_amount", 3: "missing_amount"}), (day, above)
+
+
+def test_under_a_line_that_may_be_a_payment_or_name_a_side_it_stays_closed(upload):
+    for line in (["合成乙 货款"], ["对方信息 交易明细"], ["转账 10.00 交易明细"]):
+        counted, waits, _ = upload(*opened(), above=[line])
+        assert counted == {} and set(waits.values()) == {"unknown_table"}, line

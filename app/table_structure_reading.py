@@ -1454,12 +1454,12 @@ _NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
 def _spaced_title(text):
-    """A title that parts the bank's name from its last word by a space (云岭村镇银行 账户交易明细, v25), closed up. What
-    writes a day with its clock, a sum or a long number behind such a space is a cell of a payment."""
-    if not clocks_and_parties() or re.search(r"\d:\d|\d[.,]\d|\d{5}", text):
-        return text
+    """A title that parts the bank's name from its last word by a space (云岭村镇银行 账户交易明细, v25). What writes a
+    day with its clock, a sum or a long number behind such a space is a cell of a payment."""
+    if not clocks_and_parties() or len(text) > 60 or re.search(r"\d:\d|\d[.,]\d|\d{5}", text):
+        return False
     *names, last = text.split()
-    return "".join((*names, last)) if names and _TITLE.fullmatch(last) and len(text) <= 60 else text
+    return bool(names and (_TITLE.fullmatch(last) or re.fullmatch(r"(?:账户|资金)明细[表单]?", last)))
 
 
 def title_or_note(text):
@@ -1467,4 +1467,4 @@ def title_or_note(text):
     heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
     text = unicodedata.normalize("NFKC", text).strip()
     return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
-                or _TITLE.fullmatch(_spaced_title(text)) and not _SIDE_WORD.search(text))
+                or (_TITLE.fullmatch(text) or _spaced_title(text)) and not _SIDE_WORD.search(text))
