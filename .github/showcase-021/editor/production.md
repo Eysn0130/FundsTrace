@@ -23,3 +23,29 @@
 [商宣日光封面](../assets/daybreak.webp)由同一场景单独曝光，1920 × 1080，96 个采样，按快门分为三个时点。WebP 120,842 字节，SHA-256 为 `bf93b06c32b8bbe44c92f0430ddd496ab52bdddd022a9c8e1acde32c03d2aee5`。第一次运动测试只有光点在走。第二次增加抬起和沿曲线转动，输出 69 个真实画面，928 × 522，24 帧／秒。临时试映片全部解码，未把它用作完整版。
 
 给玻璃带排印的金额取自[实拍所用的北仓运费表](films.md)。按合成 CSV 原顺序排列，以含表头的原行号计数。用浏览器排版 22 份字模，检查每行的字面边界和各栏间距。重点记录为第 8 行、2026-05-07 17:34:31、CNY 12,430.86。造型和空间关系仅为概念演绎。时间和编号用 [Manrope](https://github.com/google/fonts/tree/b31870aff700ab7a1d74fa0c6887d95beb9e0037/ofl/manrope)，数字用 [Newsreader](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/newsreader)。保留渲染结果，不分发字体。
+
+## 档页与斜光
+
+第二张材质参考同样由内置 ImageGen 全新生成，PNG 1672 × 941。可见空白悬纸、窗、金边、台面和斜光，不含标志、账户、文字、图表或人物。图上方有悬线，正式场景舍去。它只用于研究透光顺序与景别。实际空间中每张纸有独立曲率、厚度、位置与两面，边缘按几何截面密合，投影随遮挡和光照变化。
+
+> Landscape 16:9 product cinematography study. Stage an extraordinary real kinetic paper sculpture in a lofty, dim, hushed design atelier at sunrise. A hovering, voluminous open spiral of many separate, perfectly clean warm white cotton stationery leaves, fine tracing paper and a few optically clear glass leaves. The delicate sheets are suspended in an exquisite radial fan around a hollow center, like an impossibly fanned open book curving into a single sculptural vortex. From the camera we see into its center. We can see that they are individual sheets with gentle organic bends. The sheets turn at successive angles from facing the camera to almost invisible edge on. A single clear beveled optical glass leaf catches the morning sun with an exquisitely thin warm gold leaf edge. One natural window light pours diagonally down from the back right through the translucent pages, backlighting their fibers and casting a stunning pattern of long radiating shadows onto the warm ivory limestone table underneath. Cool inky petrol blue walls, a soft out-of-focus architectural mullion in the background to left, hazy silver sunbeam in air. Enveloping atmospheric luminosity. Frame the sculpture 3/4 from slightly above, 65mm cinema glass, airy off-center Swiss art direction. Bold, spare, tactile and restrained, an ultra high-end luxury technology art film photographed on a real set. Awe and quiet. No letters, no words, no lines of text, no prints or drawings on the sheets, no numbers, no graphics, no financial charts, no interfaces or devices, no brand marks, no human figures. No literal flower, no sphere, no metal stand, no neon lighting or sparkles.
+
+演示仅借用同一批合成素材中的计数和排印内容。每一页代表一条记录。旋转所用的空间关系没有业务含义，不能读作节点距离、账户排序或资金路径。
+
+## 从玻璃到纸页
+
+第一次切换时，两道金线在画面中央相差约 14°。调整玻璃的取景和相机倾角，切点前后为 20.8° 与 20.5°。三次离散曝光使移动中的数字出现重边。后续快镜改在一次快门周期里逐条采样光线，每条都根据瞬时视点和几何求交。运动模糊在渲染时产生。转回纸面的金边按斜线方向相接，叶片边缘为 119.1°，纸面金线约为 −61°。
+
+岩面第一次出现杂斑，投影与右上的光束不一致。比较四处入射位置后，把台面主影移向左下，保留后方窗户提供的冷色环境光。镜头给下方的影子留出余量。纸面仍留在空中，能看见厚度和叶片之间的透光。
+
+[纸页静帧](../assets/folio.webp)按同一场景单独曝光，1920 × 1080，每像素 89 个采样，WebP 87,010 字节。SHA-256 为 `4bd49ba066ef4aaaf97e6cd8c079775e62d669c3932e4ee1c4b5d9480283225d`。
+
+## 纸面上的透镜
+
+第三张参考图由内置 ImageGen 独立生成，PNG 1672 × 941。检查原图，画面只有一枚无框透镜、纸、布面边角、一条金线与日照。没有文字、数据、图标、人物或控件。只提取了窗框倒影、纤维的尺度与着地感等观察。未将图片作为贴图、影片底片或变形素材。
+
+> Wide cinema frame, 16:9. Original art direction material test for an artisanal optical studio. A breathtakingly tactile still life shot on a macro lens from a gently tilted 45 degree overhead angle, late afternoon light. One single lens on a blank ivory cotton rag paper folio. The lens is a perfectly clear, thick circular optical-grade glass reading stone, very shallow convex upper surface, transparent flat polished bottom, a gently radiused rim. No frame. Its beautiful and precise lens edge reveals several tiny prismatic reflections of the windows. On the surface of the paper a single hair-fine metallic gold foil line runs diagonally, arching softly from left to right, sharply visible through the glass and subtly refracted surrounding the magnified center. One soft angular shadow across the paper and a shimmering elongated caustic concentrates a sliver of sun in a golden crescent. A small corner of midnight petrol blue linen binding visible. Blank unprinted ivory paper, quiet generous space, no props in the foreground. Deep calm, delicate details, tangible vellum fibers, real gravity, precise cool white window reflection, warm sunbeam, atmospheric falloff into darkness. Very restrained contemporary art direction. It feels like high-end analog photography, a frame from a watchmaker's advertisement. No fake rainbow halo, no chrome, no blue LED, no futuristic elements. No writing, no glyphs, no numbers, no lettering, no maps, no charts, no logos, no screens, no user interface, no watermark, no humans. Glass and paper only.
+
+实际镜头用球面顶、环形抛光边和磨平的底面围成单个光学实体，分别计算向外的反射和透过透镜的光。把日光经透镜投向纸面，按波长取不同折射率，叠加窄弧形补光。薄金线与油墨分开着色。排版沿用玻璃带的两种字形。对照了只印金额、带流水号和带日期时间三版。时间可以在独立操作片中核对，流水号重复视觉信息且难在窄屏中记住。
+
+六组字模从合成原件读取。行号包括表头，故数组第 7 笔为第 8 行。排字程序将宽度或高度越界视为失败。第一遍日期重复包含时间，校验拦下后拆开两项重算。行号、金额、币种、流水号、日期和时间检查通过，临时字模 SHA-256 为 `f93b010df385d63225196bf7c4b93e6ae7a1ed830e6c57b159825a97126532c7`。末镜不放原表、交易清单或界面。
