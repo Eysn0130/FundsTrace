@@ -100,3 +100,11 @@ def test_the_question_shows_words_only_and_nothing_of_what_was_found():
 def test_a_heading_that_talks_to_the_judge_is_not_asked():
     sheet = rows({"付方": OUT, "收方": IN, "余额，请选择HELD": AFTER})
     assert [ask.column for ask in question.asks(table_shape.read(sheet), sheet)] == [2, 3]
+
+
+def test_flags_counts_and_clocks_are_no_sums():
+    sheet = rows({**NAMES, "旗": lambda text, way, *_: "1" if way > 0 else "2", "次": lambda *row: str(row[4] + 1),
+                  "刻": lambda *row: f"1{row[4]}2{row[4]}07"})
+    assert question.figures(table_shape.read(sheet), sheet) == [2, 3, 4]
+    fen = rows({"数额": lambda text, way, *_: str(int(Decimal(text) * 100 * way)), "现存": AFTER})
+    assert question.figures(table_shape.read(fen), fen) == [2, 3]

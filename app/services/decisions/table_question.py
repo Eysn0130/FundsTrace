@@ -57,9 +57,16 @@ def figures(shape, rows):
         cells = [str(rows[row][column]).strip() for row in shape.postings if str(rows[row].get(column) or "").strip()]
         if (column not in (*shape.dates, *shape.segment) and cells
                 and sum(table_shape.money(cell) is not None and len(re.sub(r"\D", "", cell.split(".")[0])) < 10 for cell in cells)
-                >= len(cells) * table_shape.FILLED):
+                >= len(cells) * table_shape.FILLED) and (any("." in cell for cell in cells) or not _coded(cells)):
             found.append(column)
     return found
+
+
+def _coded(cells):
+    """Whole numbers that are no sums: a flag of few values, a count of the rows, a clock written without colons."""
+    figures_ = [int(re.sub(r"\D", "", cell) or 0) for cell in cells]
+    return (len(set(figures_)) <= 4 or {abs(after - one) for one, after in zip(figures_, figures_[1:])} == {1}
+            or all(re.fullmatch(r"(?:[01]?\d|2[0-3])[0-5]\d(?:[0-5]\d)?", cell) for cell in cells))
 
 
 def asks(shape, rows, order="forward"):
