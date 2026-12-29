@@ -5570,6 +5570,10 @@ def _beside(lines, headers, mapped, core, own):
     return found
 
 
+# What an account's own block writes beside its number, name and currency.
+_BLOCK_WORDS = re.compile("(?:开户|销户)(?:日期|时间|行|银行|网点|机构)(?:名称)?|(?:账户)?(?:余额|可用余额|状态|类型|类别|性质)|序号|证件(?:类型|号码?)|客户号")
+
+
 def _second_parts(rows, header_row, headers, candidates, profile, stated, known, segments, skipped, grouped, included):
     """``({line: the line that may head it, or None}, {lines that print the heading again}, {line: columns})``: the rows
     below one heading that no longer stand under it (``table_second_part``) or that a table beside writes alone (its
@@ -5621,6 +5625,10 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         named = lambda text: {unit.lower().rstrip("元圆") for unit in _NAMED_UNIT.findall(text)}
         stated = [named(_text(headers[place])) for place in sorted(sums) if place < len(headers)]
         kept = {item["index"] for item in items("currency")}
+        if not may_head(texts):
+            # A line that names a currency and heads no columns is a block of its own (_block_currencies), or the rows are asked.
+            texts = ["" if at not in sums and _NAMED_UNIT.search(text) and not re.search("[十百千万亿萬億]", text) else text
+                     for at, text in enumerate(texts)]
         return any(place not in kept and len(text) <= 20 and not any(map(str.isdigit, text)) and (match := re.search(_NAMED_UNIT.pattern + "$", text, re.I))
                    and (match.start() == 0 or text[match.start() - 1] in "(（[【/：: " or place in sums) and named(text) not in stated
                    for place, text in enumerate(texts) if text)
@@ -5664,8 +5672,28 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         into, out = ([value for item in columns if (value := money(row, item))] for columns in split)
         return None if len(into) + len(out) != 1 or (into or out)[0] < 0 else into[0] if into else -out[0]
 
-    entries, again, seen = [], set(), []
+    def account_block(index):
+        """Whether this line and the next are an account's own heading and values (开户日期, 账号, 户名, 账户币种, 余额), and the
+        payments below go on under the heading above: each names its own account there, and none is a further account."""
+        if index + 1 >= len(rows) or not _account_currency_row(rows[index - 1] or (), rows[index]):
+            return False
+        names = [_norm(_simplified(_text(cell))) for cell in rows[index - 1]]
+        if not all(name in _BLOCK_LABELS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name):
+            return False
+        written = [place for place, name in enumerate(names) if _currency_heading(name)]
+        below = []
+        for row in rows[index + 1:]:
+            if not row or not any(_cell_present(cell) for cell in row) or not any(_time(_value(row, item)) is not None for item in times):
+                break
+            below.append(row)
+        kept = {item["index"] for item in items("currency")}
+        return bool(below) and all(sum(map(str.isdigit, number(row, owns))) >= 8 and any(money(row, item) is not None for item in moneys) and not any(
+            place not in kept and place < len(row) and _currency_codes(_simplified(_text(row[place]))) for place in written) for row in below)
+
+    entries, again, seen, block_values = [], set(), [], set()
     for index in range(header_row + 1, len(rows) + 1):
+        if index in block_values:
+            continue
         row = grouped.get(index, {}).get("row") or rows[index - 1]
         if index in skipped or included is not None and index not in included:
             continue
@@ -5692,6 +5720,10 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         if index in stated or known(row):
             break
+        if account_block(index):
+            entries.append((table_second_part.GAP, index))
+            block_values.add(index + 1)
+            continue
         if other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
             # A unit always counts, in however few cells and right below the heading.
             entries += [(table_second_part.GAP, index), (table_second_part.HEADING, index, False)]
