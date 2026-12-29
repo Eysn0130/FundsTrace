@@ -190,3 +190,39 @@ evidence, terminal review and elapsed time for each order before considering
 a change. Preserve any tool, budget, answer or route differences. No
 retries outside the decision deadline. The new interpreter and synthetic
 store for each order constitute independent trials, never continuations.
+
+## Reversed v1 and preflight
+
+[BA receipts](evidence/ft25_v1_ba.json) preserve the second issuer refusal
+and the repeated window terminal in 607.26 s. Window's response changed
+on the wire. Local comparison found identical proposal and investigation
+fields, including confidence, as well as unchanged program and review
+gates. The tool evidence differed. Final prefill took 195.38 s for 4,813
+tokens and decode took 3.96 s for 14 tokens. No financial correctness or
+throughput inference follows. The [counterpart readback](https://github.com/Eysn0130/FundsTrace/blob/6b38d2f2f7802d07f70e3afe10da746139240a47/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+at `6b38d2f2f7802d07f70e3afe10da746139240a47` independently confirms
+the AB boundary and missing procedure. The corrected M26 projection
+`9e654f75a18b265c6dcdea3eb208ca6a8081d1bf` passed both physical source
+checks and `host-inline-v1` assembly of the 1,797-byte block, SHA-256
+`0eba55db567fc57fe179c439eaaa1b300b156d0800e9519e143b7ab6f23bb945`.
+
+## V2 opt-in candidate and experiment order
+
+[Plan and stop conditions](ft25/PLAN.md). The separate Rust package
+[ft25-runtime](ft25/engine) imports only the frozen standalone lab library.
+Use a separate external target. This VM's release executable hashes to
+`2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81`.
+Protocol and unit checks are engineering checks only. Real adapter results
+remain pending. All tools and the terminal proposal stay under the original
+gateway. The Rust service owns no listener, inference endpoint, answers,
+workflow rules or application writes. The two extra modes require explicit
+selection. Roll back by discarding the private process and using registered.
+
+```sh
+export CARGO_TARGET_DIR="$R/ft25/target" CARGO_BUILD_JOBS=1
+manifest="$P/ft25/engine/Cargo.toml"
+cargo test --release --manifest-path "$manifest" --offline --locked
+cargo clippy --release --manifest-path "$manifest" --offline --locked --all-targets -- -D warnings
+cargo build --release --manifest-path "$manifest" --offline --locked
+sha256sum "$CARGO_TARGET_DIR/release/ft25-runtime"
+```

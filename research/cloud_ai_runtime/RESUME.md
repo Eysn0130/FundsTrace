@@ -15,22 +15,24 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M26 Preserve blind-only issuer failures and require the pinned procedure mount
-Parent 66257edaeae83fffc0e8ab6d9b737fc394682700. Verify this candidate with git rev-parse HEAD and remote.
-v1 M24 AB complete, window 648.11 s terminal matched, divergent after
-seven sends, final 227.68 s prefill vs 6.31 s decode. Both issuer attempts
-stopped at missing procedure, 75.90/83.85 s. Blind match only. Keep v1
-and all failures. BA session 18714 window active. Cloud 2 handoff unchanged
-98aa56af1a98b60117f6c8387fefb37d6981e409. See DSH_RUNTIME.md.
-16 tests and stored AB readback verified. v2 projection now checks resource
-tree and exact registered Skill. Next collect 18714, safe BA summary, then
-box_v2.py preflight_v2 sources window issuer followed by registered_ab and
-registered_ba, both original modes. Serialize all heavy work. WIP Rust in
-ft25/engine uncommitted, formatted not yet compiled. Use external
-CARGO_TARGET_DIR=/workspace/ft5/ft25/target and locked offline Cargo after
-current trial. No other target changes. Implement bridge_v2 and proof_v2.
-Preserve prior kb_stage.py. Resume M22 mixed reverse, profiles, faults,
-public panel then fresh commitment. No adoption or hardware claims.
+### M27 Add scoped Rust control for registered reviews and exact embedding reuse
+Parent 9e654f75a18b265c6dcdea3eb208ca6a8081d1bf. Verify this candidate with git rev-parse HEAD and remote.
+Current control uses M26 verified Skill and original registered gateway.
+Serial session 84677 registered_ab started 15:49 UTC then registered_ba
+in /workspace/ft5/ft25. Read back both with ft25/summary.py. Preserve
+each native-*.json in private scratch. Only public safe summaries to Git.
+Legacy v1 BA 607.26 s window terminal, issuer blind only. Cloud 2
+6b38d2f2f7802d07f70e3afe10da746139240a47 confirms AB classification.
+V2 Rust SHA 2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81
+built separately with old lock pins, 15 Rust and 16 Python tests, CLI
+smoke both modes. First Clippy owned comparison corrected. No candidate
+model outcome yet. Keep M22, M24, M26 and v2 code pinned. See ft25/PLAN.md.
+After registered controls run reference BA then AB, pinned AB then BA,
+same executable, only new Qwen process inherits first four cores when
+pinned. Verify adapter via proof_v2. Embedding control/cache/cache/control
+and independent mixed case scheduling next. Keep kb_stage.py. Resume
+mixed reverse, profiles, final faults, pilot then fresh panel and other
+M22 commitments. No adoption. CPU only.
 
 ## Permanent priority · ordinary Windows laptops
 
