@@ -44,6 +44,8 @@ node "$R/geometry_test.mjs" "$W"
 python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
 python -B "$R/summarize.py" "$MATRIX_DIR"
+python -B "$R/churn_lab.py" --wasm "$W" --n 8000 --steady
+python -B "$R/churn_lab.py" --wasm "$W" --n 8000
 python -B "$R/detail_lab.py" --wasm "$W"
 python -B "$R/test_cancel_body.py"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10

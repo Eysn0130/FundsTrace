@@ -123,6 +123,17 @@ impl Index {
                     self.incident[b as usize].push(i as u32)
                 }
             }
+            // A different slot can be the hub at every edit. Clearing a
+            // former hub retains its peak capacity even when its degree
+            // returns to one. Release only severe slack, after validation
+            // and refill. Small lists and the stable-topology path are hot.
+            if !fresh {
+                for (slot, list) in self.incident.iter_mut().enumerate() {
+                    if touched[slot] && list.capacity() > (list.len() * 4).max(32) {
+                        list.shrink_to_fit();
+                    }
+                }
+            }
         }
         self.epoch = epoch;
         self.pairs = pairs;
@@ -208,6 +219,30 @@ mod tests {
         }
         assert_eq!(out[0] as usize, max);
         out
+    }
+
+    #[test]
+    fn many_former_hubs_do_not_pin_each_historical_degree() {
+        const N: usize = 257;
+        let mut index = Index::default();
+        for hub in 0..N {
+            let links: Vec<Pair> = (0..N)
+                .filter(|&i| i != hub)
+                .map(|i| (hub as u32, i as u32))
+                .collect();
+            // Independently rescan the directed pairs for every slot.
+            let out = edit(&mut index, hub as u32 + 1, N, &links, N);
+            assert_eq!(out[0] as usize, N - 1);
+            assert_eq!(out[1] as usize, N - 1);
+            assert_eq!(out[2] as usize, if hub == 0 { 0 } else { N - 1 });
+            let capacity: usize = index.incident.iter().map(Vec::capacity).sum();
+            // Each slot gets a small-list allowance or four times its
+            // current degree. Each edge has at most two incidences.
+            assert!(
+                capacity <= 32 * N + 8 * links.len(),
+                "hub {hub}, retained {capacity}"
+            );
+        }
     }
 
     #[test]
