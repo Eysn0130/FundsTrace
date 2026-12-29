@@ -18,10 +18,10 @@ def flatten(files):
 
 
 def issued(row):
-    """Both keys must belong to the fabricated test issuer. Zero is reserved."""
-    return (re.fullmatch(r"SYN-REF-(?!000000)[0-9]{6}", row.ref) is not None and
-            re.fullmatch(r"SYN-TX-(?!000000)[0-9]{6}", row.serial) is not None and
-            mirror_pairs._evident_serial(row.serial))
+    """This invented issuer writes the same nonzero event number into both keys."""
+    event = re.fullmatch(r"SYN-REF-((?!000000)[0-9]{6})", row.ref)
+    return (event is not None and row.serial == "SYN-TX-" + event[1]
+            and mirror_pairs._evident_serial(row.serial))
 
 
 def amount_text(value):
