@@ -5,19 +5,18 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M6 Verify artifacts, CPU judge control and simulated laptop admission
-Parent 73da4b0c66961bec47cd808edaa41abdb7b4f947. Verify this candidate with git rev-parse HEAD and remote.
-All four weights and b12548 verified. CLI inventory passed after restoring
-the Cloud proxy during npm setup. First installer timed out without it.
-D1 confidence initially failed the assumed LFM2 formula. Actual GGUF is
-LFM3 and real responses confirm top probability. D3 matches entropy.
-24 packets (12 cases with both orders), serial 4 threads, zero output tokens.
-D1 18/24 correct P50/P95 2419/3250 ms, D3 14/24 8756/10112 ms.
-Control SHA256 21993f0f7f63c14a33006ab70e557e397dba077364470b16b8c83d2938634e99.
-First run overlapped staging. Five Python checks, four Rust simulations
-and two real CLI predispatch denials passed. No adoption.
-Next inspect /workspace/ft5/dev/product1 and products1.log (serial knowledge
-and DSH job started), implement Rust dispatch and controlled comparisons.
+### M7 Dispatch real CPU workers under the isolated Rust supervisor
+Parent b8e0ea0641496b6aa1b6cc87d1dad6508d312a7f. Verify this candidate with git rev-parse HEAD and remote.
+Serial repeat dev/serial2 at 4 threads took 265.981 s. All 48 native responses
+byte-identical to M6 despite overlapping build activity. Serial dev/product1
+ranked 3/3 knowledge targets first. Real CLI blind incorrectly abstained
+(26.69 s), foreground delivered one scoped MCP call and correct R1 citation
+(61.52 s). No settlement. Official DSH in a disposable network namespace.
+Eight Rust tests passed. First Rust paired run dev/paired in progress
+(session 65708). Job 1 overlapped by 3611 ms on two verified processes.
+Binary SHA256 6d6d8d4e7fbe2c1aee042cf5369e097b2bafc98d65e43e68de87e6678ee042da.
+Next score all rows including probability and gate drift, repeat Rust serial,
+exercise knowledge and CLI via Rust and test failure recovery.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -198,3 +197,17 @@ dependencies and notices. No jobs left running or failed transfers to resume.
    and deployment. Run feasible options separately and document exclusions.
    Deliver measured desktop guidance, optional concurrency, fallback,
    integration handoff and a separate Windows and GPU validation plan.
+
+### M6 Verify artifacts, CPU judge control and simulated laptop admission
+Parent 73da4b0c66961bec47cd808edaa41abdb7b4f947. Verify this candidate with git rev-parse HEAD and remote.
+All four weights and b12548 verified. CLI inventory passed after restoring
+the Cloud proxy during npm setup. First installer timed out without it.
+D1 confidence initially failed the assumed LFM2 formula. Actual GGUF is
+LFM3 and real responses confirm top probability. D3 matches entropy.
+24 packets (12 cases with both orders), serial 4 threads, zero output tokens.
+D1 18/24 correct P50/P95 2419/3250 ms, D3 14/24 8756/10112 ms.
+Control SHA256 21993f0f7f63c14a33006ab70e557e397dba077364470b16b8c83d2938634e99.
+First run overlapped staging. Five Python checks, four Rust simulations
+and two real CLI predispatch denials passed. No adoption.
+Next inspect /workspace/ft5/dev/product1 and products1.log (serial knowledge
+and DSH job started), implement Rust dispatch and controlled comparisons.

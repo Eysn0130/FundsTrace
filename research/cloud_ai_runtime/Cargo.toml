@@ -10,3 +10,4 @@ publish = false
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.145", features = ["preserve_order"] }
 sha2 = "=0.10.9"
+libc = "=0.2.192"

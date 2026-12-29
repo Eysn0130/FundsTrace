@@ -252,6 +252,7 @@ class Server:
 
 if __name__=='__main__':
     death_signal()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     server=Server(sys.argv[1],sys.argv[2],int(sys.argv[3]))
     try:
         print(encode(server.info),flush=True)

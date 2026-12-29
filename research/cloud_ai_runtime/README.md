@@ -1,8 +1,11 @@
 # FundsTrace local inference research
 
-**Decision for this phase: retain production unchanged.** The next engineering candidate, if separately authorized, should be a Rust scheduler around pinned llama.cpp b12548 children and the official DSH CLI. Start with one CPU inference at a time. Compare opt-in paired CPU judges and foreground-only partial Vulkan offload independently. Keep the shipping path for rollback. No speedup, GPU compatibility, model accuracy or financial adoption was established.
-
-The active phase is static research only. The draft Cargo files, empty placement module and incomplete staging utility predate that boundary. They do not implement a usable runtime. Do not execute them as a qualification procedure. No real model was loaded. The [progress log](PROGRESS.md) distinguishes artifact probes, prior setup, failures and planned work.
+**Opt-in research only.** M6 supersedes the historical static pause.
+The isolated crate dispatches to pinned Linux CPU workers. The original app
+is unchanged. The source studies below describe the target and earlier
+hypotheses. Use [progress](PROGRESS.md) for measured evidence and gaps.
+Compilation and synthetic results do not authorize financial adoption,
+integration or deployment. Hardware validation is deferred.
 
 ## Decisions and evidence
 
@@ -39,12 +42,10 @@ Each row is conditional on a new authorization. Do not advance after a failed ga
 
 ### Evidence that the candidate did the work
 
-The future driver must record one chain per accepted request. Bind the host's request digest and authority epoch to the scheduler's dispatch ordinal, worker birth identity, checked endpoint, profile digest, transport byte count, native usage, reply digest, verified tool deliveries and host terminal receipt. Record worker exits and rejected attempts on the same timeline. Correlate using opaque local IDs. A process-local timer or log message alone is insufficient.
+The driver must record one chain per accepted request. Bind the host's request digest and authority epoch to the scheduler's dispatch ordinal, worker birth identity, checked endpoint, profile digest, transport byte count, native usage, reply digest, verified tool deliveries and host terminal receipt. Record worker exits and rejected attempts on the same timeline. Correlate using opaque local IDs. A process-local timer or log message alone is insufficient.
 
 As negative controls, disable the candidate channel, withhold a worker lease, invalidate a generation between response and delivery, and supply a mismatched profile. The system must not silently use a direct provider and still issue a candidate receipt. For paired work verify actual overlapping request intervals on independent processes, not merely two queued jobs. For a cache claim require native cached-token evidence. For offload require the process-specific evidence in [WINDOWS.md](WINDOWS.md).
 
 ### Handoff and rollback
 
 For the later opt-in design, the host chooses one immutable profile before exposure. It delegates timing and bounded transport only. An unsupported profile returns unavailable. A valid CPU fallback can be chosen before first input under the documented narrow failure policy. A mid-flight error fails that attempt closed. Stop new admissions, revoke active grants, drain or reap owned children, verify no remaining listeners, drop process credentials and cached scopes, and return subsequent independently authorized work to the original path. Preserve the original case's committed results. Rollback never rewrites an earlier receipt or grants a new write.
-
-**Current stopping point:** static design is complete. Wait for a separate implementation or hardware decision. No job is scheduled to start.

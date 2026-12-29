@@ -1,0 +1,568 @@
+//! Linux driver. NDJSON from a single trusted host over private pipes.
+use ft_lab::scheduler::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
+type Role = &'static str;
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Bind {
+        scope: Scope,
+        lane: Lane,
+    },
+    Revoke {
+        scope: Scope,
+    },
+    Submit {
+        id: u64,
+        scope: Scope,
+        lane: Lane,
+        body: String,
+        ms: u64,
+    },
+    Cancel {
+        id: u64,
+    },
+    Hold {
+        on: bool,
+    },
+    Status,
+    Shutdown,
+}
+enum Event {
+    Command(Result<Request, ()>, Instant),
+    Closed,
+    Reply(Role, u64, Value),
+    Dead(Role, u64),
+}
+fn emit(v: Value) {
+    println!("{v}");
+}
+fn fail(id: u64, reason: &str) {
+    emit(json!({"id":id,"status":reason}));
+}
+
+struct Worker {
+    child: Child,
+    generation: u64,
+    info: Option<Value>,
+    since: Instant,
+    prefix: Option<(Scope, String)>,
+    pending: Option<(u64, String)>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // The child is ours and has not been reaped, so its pid cannot be recycled.
+        if self.child.try_wait().ok().flatten().is_none() {
+            unsafe {
+                libc::kill(self.child.id() as i32, libc::SIGTERM);
+            }
+            let until = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < until {
+                if self.child.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+impl Worker {
+    fn start(root: &Path, role: Role, n: u8, gen: u64, tx: SyncSender<Event>) -> io::Result<Self> {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("worker.py");
+        let mut child=Command::new("python3").args(["-IB"]).arg("-c")
+ .arg("import runpy,sys;sys.path.insert(0,sys.argv[1]);del sys.argv[1];runpy.run_module('worker',run_name='__main__')")
+ .arg(script.parent().unwrap()).arg(root).arg(role).arg(n.to_string())
+ .env_clear().env("PATH",env::var_os("PATH").unwrap_or_default())
+ .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let stdout = child.stdout.take().unwrap();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut b = Vec::new();
+                let read = reader.by_ref().take(40 << 20).read_until(b'\n', &mut b);
+                if !matches!(read,Ok(n) if n>0) || !b.ends_with(b"\n") {
+                    break;
+                }
+                let Ok(v) = serde_json::from_slice(&b) else {
+                    break;
+                };
+                if tx.send(Event::Reply(role, gen, v)).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send(Event::Dead(role, gen));
+        });
+        Ok(Self {
+            child,
+            generation: gen,
+            info: None,
+            since: Instant::now(),
+            prefix: None,
+            pending: None,
+        })
+    }
+}
+
+struct Active {
+    job: Job,
+    started: Instant,
+    replies: HashMap<Role, Value>,
+    reuse: bool,
+}
+struct Runtime {
+    root: PathBuf,
+    tx: SyncSender<Event>,
+    queue: Queue,
+    active: Option<Active>,
+    workers: HashMap<Role, Worker>,
+    next: u64,
+    paired: bool,
+    threads: u8,
+    held: bool,
+    grace: Instant,
+    idle: Duration,
+    cache: bool,
+    failures: u32,
+}
+
+fn read(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+fn mem() -> Option<(u64, u64)> {
+    let total = read("/sys/fs/cgroup/memory.max")? >> 20;
+    let stat = fs::read_to_string("/sys/fs/cgroup/memory.stat").ok()?;
+    let field = |s: &str| -> Option<u64> {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(s)?.trim().parse().ok())
+    };
+    let anon = field("anon ")?;
+    let kernel = field("kernel ")?;
+    Some((total, (anon + kernel) >> 20))
+}
+fn cpu_ok() -> bool {
+    let Ok(c) = fs::read_to_string("/sys/fs/cgroup/cpu.max") else {
+        return false;
+    };
+    let mut words = c.split_whitespace();
+    let q = words
+        .next()
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    let p = words
+        .next()
+        .and_then(|n| n.parse::<u64>().ok())
+        .unwrap_or(0);
+    p > 0 && q / p >= 4 && thread::available_parallelism().is_ok_and(|v| v.get() >= 4)
+}
+impl Runtime {
+    fn end(&mut self, reason: &str) {
+        let Some(a) = self.active.take() else { return };
+        for r in a.job.lane.roles() {
+            self.workers.remove(r);
+        }
+        emit(
+            json!({"id":a.job.id,"status":reason,"elapsed_ms":a.job.arrived.elapsed().as_millis(),
+ "completed_legs":a.replies.len()}),
+        );
+    }
+    fn sweep(&mut self, cancel: Option<u64>) {
+        let now = Instant::now();
+        for (id, why) in self.queue.sweep(now, cancel) {
+            fail(id, why);
+        }
+        if let Some(a) = &self.active {
+            let j = &a.job;
+            if !self.queue.current(j) {
+                self.end("stale")
+            } else if cancel == Some(j.id) {
+                self.end("cancelled")
+            } else if j.deadline <= now {
+                self.end("timeout")
+            }
+        }
+    }
+    fn command(&mut self, c: Request, at: Instant) -> bool {
+        match c {
+            Request::Bind { scope, lane } => {
+                let session = scope.session;
+                let ok = self.queue.bind(scope, lane);
+                if ok {
+                    for w in self.workers.values_mut() {
+                        if w.prefix.as_ref().is_some_and(|p| p.0.session == session) {
+                            w.prefix = None
+                        }
+                    }
+                }
+                self.sweep(None);
+                emit(json!({"ack":"bind","ok":ok}))
+            }
+            Request::Revoke { scope } => {
+                let ok = self.queue.revoke(&scope);
+                if ok {
+                    for w in self.workers.values_mut() {
+                        if w.prefix.as_ref().is_some_and(|p| p.0 == scope) {
+                            w.prefix = None
+                        }
+                    }
+                }
+                self.sweep(None);
+                emit(json!({"ack":"revoke","ok":ok}))
+            }
+            Request::Submit {
+                id,
+                scope,
+                lane,
+                body,
+                ms,
+            } => {
+                if self.held {
+                    fail(id, "held");
+                    return true;
+                }
+                let admitted =
+                    Job::new(id, lane, scope, body, ms, at).and_then(|j| self.queue.enqueue(j));
+                if let Err(e) = admitted {
+                    fail(id, e);
+                    return true;
+                }
+                if let Some(a) = &self.active {
+                    if lane.priority() < a.job.lane.priority() {
+                        self.end("preempted")
+                    }
+                }
+            }
+            Request::Cancel { id } => {
+                self.sweep(Some(id));
+                emit(json!({"ack":"cancel"}))
+            }
+            Request::Hold { on } => {
+                self.held = on;
+                if on {
+                    self.end("held");
+                    self.workers.clear();
+                    while let Some(j) = self.queue.pop(false) {
+                        fail(j.id, "held");
+                    }
+                }
+                emit(json!({"ack":"hold","held":on}))
+            }
+            Request::Status => {
+                let ws:Vec<_>=self.workers.iter().map(|(role,w)|json!({"role":role,"generation":w.generation,"pid":w.info.as_ref().map(|v|&v["pid"]),"adapter":w.child.id()})).collect();
+                emit(
+                    json!({"ack":"status","workers":ws,"held":self.held,"active":self.active.as_ref().map(|a|a.job.id),"starts":self.next}),
+                )
+            }
+            Request::Shutdown => return false,
+        }
+        true
+    }
+    fn receive(&mut self, r: Role, g: u64, v: Value) {
+        let Some(w) = self.workers.get_mut(r) else {
+            return;
+        };
+        if w.generation != g {
+            return;
+        }
+        if w.info.is_none() {
+            if v["role"] != r || v["build"] != "b12548-f8caa5ea3" || !v["pid"].is_u64() {
+                self.end("attestation_failed");
+                return;
+            }
+            w.info = Some(v);
+            self.failures = 0;
+            return;
+        }
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        let Some((id, hash)) = w.pending.take() else {
+            self.end("unexpected_response");
+            return;
+        };
+        if id != a.job.id
+            || v["request"] != hash
+            || v["pid"] != w.info.as_ref().unwrap()["pid"]
+            || v["response"] != digest(v["raw"].as_str().unwrap_or(""))
+        {
+            self.end("provenance_failed");
+            return;
+        }
+        w.since = Instant::now();
+        a.replies
+            .insert(r, json!({"generation":g,"worker":w.info,"result":v}));
+        if a.replies.len() == a.job.lane.roles().len() {
+            if !self.queue.current(&a.job) || a.job.deadline <= Instant::now() {
+                self.sweep(None);
+                return;
+            }
+            let a = self.active.take().unwrap();
+            if r == Q && self.cache {
+                w.prefix = Some((a.job.scope.clone(), a.job.body.clone()));
+            }
+            if a.job.lane.priority() == 0 {
+                self.grace = Instant::now() + Duration::from_secs(20)
+            }
+            emit(
+                json!({"status":"ok","id":id,"epoch":a.job.scope.epoch,"queue_ms":a.started.duration_since(a.job.arrived).as_micros() as f64/1000.,
+ "elapsed_ms":a.job.arrived.elapsed().as_micros() as f64/1000.,"rust_dispatch":true,"reuse":a.reuse,"legs":a.replies}),
+            );
+        }
+    }
+    fn step(&mut self) {
+        self.sweep(None);
+        if self.held {
+            return;
+        }
+        if self.active.is_none() {
+            self.workers.retain(|_, w| w.since.elapsed() < self.idle);
+            if let Some(j) = self.queue.pop(self.grace > Instant::now()) {
+                if self.failures >= 2 {
+                    fail(j.id, "circuit_open");
+                    return;
+                }
+                self.active = Some(Active {
+                    job: j,
+                    started: Instant::now(),
+                    replies: HashMap::new(),
+                    reuse: false,
+                });
+            } else {
+                return;
+            }
+        }
+        let a = self.active.as_ref().unwrap();
+        let roles = a.job.lane.roles();
+        let Some((total, used)) = mem() else {
+            self.end("unknown_limit");
+            return;
+        };
+        if used + 1024 >= total || !cpu_ok() {
+            self.end("pressure");
+            self.workers.clear();
+            return;
+        }
+        // No overlap between the two memory groups. Charge a full cold estimate
+        // whenever replacing the group. Unrelated role eviction also limits idle RSS.
+        self.workers.retain(|r, _| roles.contains(r));
+        if roles.iter().any(|r| !self.workers.contains_key(r)) {
+            let current: u64 = self
+                .workers
+                .values()
+                .filter_map(|w| {
+                    let pid = w.info.as_ref()?["pid"].as_u64()?;
+                    let s = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                    s.lines()
+                        .find(|l| l.starts_with("RssAnon:"))?
+                        .split_whitespace()
+                        .nth(1)?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .sum::<u64>()
+                / 1024;
+            let other = mem().map(|m| m.1).unwrap_or(total).saturating_sub(current);
+            if !admit(total, other, roles) {
+                self.end("insufficient_memory");
+                return;
+            }
+            for &r in roles {
+                if self.workers.contains_key(r) {
+                    continue;
+                }
+                self.next += 1;
+                let threads = if a.job.lane == Lane::Pair && self.paired {
+                    2
+                } else {
+                    self.threads
+                };
+                match Worker::start(&self.root, r, threads, self.next, self.tx.clone()) {
+                    Ok(w) => {
+                        self.workers.insert(r, w);
+                    }
+                    Err(_) => {
+                        self.failures += 1;
+                        self.end("spawn_failed");
+                        return;
+                    }
+                }
+            }
+        }
+        if roles.iter().any(|r| self.workers[r].info.is_none()) {
+            if roles.iter().any(|r| {
+                self.workers[r].info.is_none()
+                    && self.workers[r].since.elapsed() > Duration::from_secs(120)
+            }) {
+                self.end("load_timeout");
+            }
+            return;
+        }
+        let a = self.active.as_mut().unwrap();
+        for &r in roles {
+            if a.replies.contains_key(r) {
+                continue;
+            }
+            let w = self.workers.get_mut(r).unwrap();
+            if w.pending.is_some() {
+                if self.paired {
+                    continue;
+                } else {
+                    break;
+                }
+            }
+            if !self.queue.current(&a.job) || a.job.deadline <= Instant::now() {
+                self.sweep(None);
+                return;
+            }
+            let mut body = a.job.body.clone();
+            if r == Q {
+                let prev = w.prefix.take();
+                match authorize_chat(&body, prev.as_ref(), &a.job.scope) {
+                    Some((b, reuse)) => {
+                        body = b;
+                        a.reuse = reuse
+                    }
+                    None => {
+                        self.end("cache_denied");
+                        return;
+                    }
+                }
+            }
+            let cmd = json!({"body":body,"timeout":a.job.deadline.saturating_duration_since(Instant::now()).as_secs_f64()});
+            if writeln!(w.child.stdin.as_mut().unwrap(), "{cmd}").is_err() {
+                self.end("send_failed");
+                return;
+            }
+            w.pending = Some((a.job.id, digest(&body)));
+            if !self.paired {
+                break;
+            }
+        }
+    }
+}
+
+// Cache permission only for an unchanged nonempty transcript prefix in a
+// completed request under the same grant. Effective token hits are measured separately.
+fn authorize_chat(
+    body: &str,
+    previous: Option<&(Scope, String)>,
+    scope: &Scope,
+) -> Option<(String, bool)> {
+    let mut x: Value = serde_json::from_str(body).ok()?;
+    if x.get("cache_prompt") != Some(&Value::Bool(false)) {
+        return None;
+    }
+    if let Some((prev, s)) = previous {
+        if prev == scope {
+            let old: Value = serde_json::from_str(s).ok()?;
+            let messages = x["messages"].as_array()?;
+            let prefix = old["messages"].as_array()?;
+            if !prefix.is_empty()
+                && messages.starts_with(prefix)
+                && messages.len() > prefix.len()
+                && old.get("tools") == x.get("tools")
+                && old.get("json_schema") == x.get("json_schema")
+            {
+                x["cache_prompt"] = Value::Bool(true);
+                return Some((x.to_string(), true));
+            }
+        }
+    }
+    Some((body.into(), false))
+}
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let root = PathBuf::from(args.next().expect("external artifact directory"))
+        .canonicalize()
+        .expect("artifact root");
+    let (paired, threads) = match args.next().as_deref().unwrap_or("serial") {
+        "serial" => (false, 4),
+        "paired" => (true, 4),
+        "serial2" => (false, 2),
+        "serial1" => (false, 1),
+        _ => panic!("unsupported CPU mode"),
+    };
+    let cache = matches!(args.next().as_deref(), Some("scoped"));
+    let (tx, rx) = mpsc::sync_channel(32);
+    let input = tx.clone();
+    thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        loop {
+            let mut bytes = vec![];
+            let Ok(n) = stdin.by_ref().take(20 << 20).read_until(b'\n', &mut bytes) else {
+                break;
+            };
+            if n == 0 || !bytes.ends_with(b"\n") {
+                break;
+            }
+            let c = serde_json::from_slice(&bytes).map_err(|_| ());
+            if input.send(Event::Command(c, Instant::now())).is_err() {
+                return;
+            }
+        }
+        let _ = input.send(Event::Closed);
+    });
+    let mut rt = Runtime {
+        root,
+        tx,
+        queue: Queue::default(),
+        workers: HashMap::new(),
+        active: None,
+        next: 0,
+        paired,
+        threads,
+        held: false,
+        grace: Instant::now(),
+        idle: Duration::from_secs(300),
+        cache,
+        failures: 0,
+    };
+    loop {
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(Event::Closed) => break,
+            Ok(Event::Command(Ok(c), at)) => {
+                if !rt.command(c, at) {
+                    break;
+                }
+            }
+            Ok(Event::Command(Err(_), _)) => emit(json!({"error":"bad_command"})),
+            Ok(Event::Dead(r, g)) => {
+                if rt.workers.get(r).is_some_and(|w| w.generation == g) {
+                    if rt.workers[r].info.is_none() {
+                        rt.failures += 1
+                    }
+                    rt.workers.remove(r);
+                    if rt
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.job.lane.roles().contains(&r))
+                    {
+                        rt.end("worker_failed")
+                    }
+                }
+            }
+            Ok(Event::Reply(r, g, v)) => rt.receive(r, g, v),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(_) => break,
+        }
+        rt.step();
+    }
+    rt.end("closed");
+    while let Some(j) = rt.queue.pop(false) {
+        fail(j.id, "closed")
+    }
+    rt.workers.clear();
+}
