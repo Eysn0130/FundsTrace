@@ -441,7 +441,8 @@ def test_direction_hint_needs_delivery_of_its_own_column(client, make_case, runt
     assert import_queue.settle(client.app, 20)
     receipt = p.official_review_receipt
     assert receipt["native_and_host_proposal_identical"]
-    assert [call["tool"] for call in receipt["tool_calls"]] == [name for name, _ in reads]
+    # The answer is handed in as a call of its own, after the reads.
+    assert [call["tool"] for call in receipt["tool_calls"]] == [*(name for name, _ in reads), "submit_verdict"]
     if source == "other":
         assert receipt["tool_calls"][0]["summary"]["cited"]
     eligible = source in ("column", "both")

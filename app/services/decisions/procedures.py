@@ -27,7 +27,7 @@ FOLDER = "resources/review-skills"
 REGISTRY = {
     "import-column": "d5e6ef4ce289ce04a13342a194fac7b7ce82a31229e3edcf578dece4f4a42c01",
     # What a money heading of an unknown bank's table says (import, `table_review`).
-    "money-heading": "88774cd5071c9aee41fdb735766204091e28172d0bd9c6aaca97978336b1220a",
+    "money-heading": "3c8d64521a661527a10199800db8222b152dbc276eb1b8d10ff6f2726bd8f745",
     # Is a number the case has no book for another number of a book it has (same transaction, tracing).
     "number-link": "384caef0948e9064097624be78ee170610701a4d38e5a3843df822a6f4faf6d7",
     # Does a heading of a new table name the other party's account (import, `heading_meaning.PARTY_ACCOUNT`).

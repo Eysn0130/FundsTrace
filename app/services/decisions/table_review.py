@@ -6,12 +6,16 @@ remarks, and hands in an answer that rests on named lines. It isn't shown the ju
 them, and what they said is compared with its own afterwards.
 
 Where a balance closes, the arithmetic tells received from paid and a balance from a sum. It never tells money held
-from money owed: a debt closes with every way turned. So do units, points and running sums. There the lines say so (`CLOSE` speaks for none), and the
-rows by which the figure rises and falls are lent instead: what raises a debt lowers an account.
+from money owed: a debt closes with every way turned. So do units, points and running sums. There `CLOSE` speaks for
+none, and the program looks for signs it can test itself (`signs`): what the title, the lines above and the headings
+print, and what raises and lowers the figure, for spending raises a debt and lowers an account. `SIGN` says what it
+found, with the rows, and no answer about a closing balance stands without a sign of its own and against one of
+another kind. On win92 the review model read every closing balance as money held, two debts among them.
 
 Pure and read-only; nothing calls it in the product, and nothing may write from it without a passed sealed test.
 """
 import re
+from typing import Mapping, NamedTuple
 
 from . import evidence_lines, investigate, procedures, shown_text, table_question, table_shape
 from .evidence import Finding, OriginalCells, Tool, render
@@ -20,12 +24,34 @@ from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 OPEN = "OPEN"
 _OPEN = "原表的证据分不出是哪一项，或表头另有别的意思"
 PROCEDURE = "money-heading"
-VERSION = "table-review-v3|" + table_question.VERSION + "|" + evidence_lines.VERSION
+VERSION = "table-review-v4|" + table_question.VERSION + "|" + evidence_lines.VERSION
 LIST_CHARS, SHORT_CHARS = 2400, 400
 PAGE, SIDE, CELL_CHARS, WORDS_CHARS = 20, 8, 24, 120
 BREAKS = 8  # rows a proposed layout names where it does not close
 PROVED = 6  # cells of the asked column a listing names as read: more would not fit the host's receipt of a call
 COMPARED = 3  # rows with a sum of its own that a comparison needs: the chain itself already stands on more
+# What a title, a line above or a heading prints of a debt. 借贷标志 and 贷方 name a side of a ledger.
+_DEBT = re.compile(r"(?<!借)贷(?!方|记(?!卡))|信用卡|欠|应还|應還|透支|授信|已用额度|信用额度|信用額度|剩余本金|本金余额|"
+                   r"credit card|card activity|credit limit|\bloan|mortgage|amount due|amount owed|outstanding|overdraft", re.I)
+# Of something that is no money at one's disposal: another party's debts, units, points, sums held back, a running sum.
+_OTHER = re.compile(r"应收|應收|应付|應付|预收|预付|积分|積分|份额|基金|净值|冻结|凍結|累计|累計|库存|数量|可用|receivable|payable|points|units|cumulative|available", re.I)
+# Of another book altogether, wherever it stands: goods in a store, dealings with a customer or supplier.
+_BOOK = re.compile(r"品名|规格|库存|入库|出库|仓库|材料明细|商品|单价|往来(?:对账|明细|账|户)|供应商|stock|supplier|inventory", re.I)
+# Of money on an account. A printed number or 账户 alone does not say so: a supplier's ledger prints the supplier's.
+_HELD = re.compile(r"活期|储蓄|儲蓄|存款|借记卡|(?:账户|帐户|賬戶|戶口)(?:交易|历史|收支|资金)?(?:明细|明細|流水|对账单|月结单)|savings|checking|current account", re.I)
+# The company's own ledger of its money: a balance on the debit side is money held there and a debt in a bank's book.
+_JOURNAL = re.compile(r"日记账|日記賬|现金账|银行存款(?:账|明细账)|cash ?book|bank ledger", re.I)
+_DEBIT, _CREDIT = frozenset(("借", "借方", "D", "DR", "OD", "欠", "透支")), frozenset(("贷", "貸", "贷方", "C", "CR"))
+# What a posting's own words say it is. Spending and fees take from an account and add to a debt; wages and money put
+# in do the reverse. A repayment, a loan paid out and plain interest fall on either side, so they are told, not counted.
+_IN, _OUT = re.compile(r"收入|收到|转入|轉入|存入|paid in|money in|deposit", re.I), re.compile(r"支出|付出|转出|轉出|支取|paid out|money out|withdraw", re.I)
+_BACK = re.compile(r"退|撤|冲|沖|返|积分|refund|revers|cash ?back", re.I)
+_SPENT = re.compile(r"消费|消費|取现|取現|取款|手续费|手續費|年费|年費|短信费|管理费|工本费|罚息|罰息|滞纳金|purchase|cash advance|withdrawal|\bfees?\b|late charge", re.I)
+_WAGE = re.compile(r"工资|工資|代发|代發|薪|salary|payroll", re.I)
+_CAME = re.compile(r"存入|存款|转入|轉入|汇入|匯入|收入|deposit|transfer in\b", re.I)
+_TOLD = {"还款": re.compile(r"还款|還款|归还|歸還|偿还|償還|repay|payment received|autopay", re.I), "利息": re.compile(r"利息|结息|interest", re.I),
+         "放款": re.compile(r"放款|贷款发放|借款发放|loan advance|disburs", re.I)}
+SIGNS = 2  # rows whose own words have to agree
 _LONG = re.compile(r"\d{7,}")
 
 
@@ -81,15 +107,104 @@ def _seen(shape, rows, column):
     return seen
 
 
+class Signs(NamedTuple):
+    """What the program found of whose or what money a closing figure is, for the review to weigh and for `SIGN`."""
+    printed: Mapping[str, tuple]  # HELD, OWED, OTHER -> ((row, column, the word), ...) of the title, lines above and headings
+    held: tuple  # the postings whose words and movement fit money held only
+    owed: tuple  # and money owed only
+    wages: tuple  # those of `held` that are wages
+    side: str | None  # the side a column prints beside the figure whichever way it moves: DEBIT, CREDIT or None
+    journal: bool  # a company's own ledger of its money
+    told: tuple  # sentences on what else raises or lowers the figure
+
+
+def signs(shape, rows, column):
+    """`Signs` of a column on the rows whose neighbour states it as well."""
+    printed = {"HELD": [], "OWED": [], "OTHER": []}
+    for row in sorted(rows):
+        if shape.header is not None and row <= shape.header:
+            for one, text in sorted(rows[row].items()):
+                for meaning, words in (("OWED", _DEBT), ("OTHER", _OTHER), ("HELD", _HELD)):
+                    # Only the asked heading speaks of units or running sums: another column may hold them beside it.
+                    if text and (found := words.search(str(text))) and (meaning != "OTHER" or row < shape.header or one == column):
+                        printed[meaning].append((row, one, found.group()))
+                if text and (found := _BOOK.search(str(text))):
+                    printed["OTHER"].append((row, one, found.group()))
+    figures = set(table_question.figures(shape, rows))
+    held, owed, wages, ways = [], [], [], {name: {True: [], False: []} for name in _TOLD}
+    for row, (one, after) in _neighbours(shape, rows, column).items():
+        text = " ".join(str(cell) for at, cell in rows[row].items() if cell and at not in figures and at not in shape.dates)
+        if one == after or _BACK.search(text):
+            continue
+        spent, wage = bool(_SPENT.search(text)), bool(_WAGE.search(text))
+        came = wage or bool(_CAME.search(text))
+        if spent != came:
+            (held if came == (after > one) else owed).append(row)
+            if wage and after > one:
+                wages.append(row)
+        for name, words in _TOLD.items():
+            if words.search(text):
+                ways[name][after > one].append(row)
+    side = _side(shape, rows, column, figures)
+    journal = any(text and _JOURNAL.search(str(text)) for row, cells in rows.items() if shape.header is not None and row < shape.header
+                  for text in cells.values())
+    told = [f"写着{name}的行里，让这个数增加的{len(ways[name][True])}行、减少的{len(ways[name][False])}行" for name in _TOLD if any(ways[name].values())]
+    return Signs({meaning: tuple(found) for meaning, found in printed.items()}, tuple(held), tuple(owed), tuple(wages), side, journal, tuple(told))
+
+
+def _side(shape, rows, column, figures):
+    """The side of the balance a column prints. The same mark on rows that raise the figure and on rows that lower it is
+    no way of the posting, so it speaks of the balance."""
+    moves = {row: after > one for row, (one, after) in _neighbours(shape, rows, column).items() if one != after}
+    for at in shape.headings:
+        if at in figures or at in shape.dates or at == column:
+            continue
+        marks = {row: str(rows[row].get(at) or "").strip().upper() for row in moves}
+        for name, side in (("DEBIT", _DEBIT), ("CREDIT", _CREDIT)):
+            if marks and set(marks.values()) <= side and len(set(moves.values())) == 2:
+                return name
+    return None
+
+
+def _sign(meaning, found, shape, rows, column):
+    """(how it stands, the sentence, its rows) of `SIGN` for one meaning of a closing figure."""
+    heading, reading = shape.headings.get(column, ""), shape.reading
+    debt, other = found.printed["OWED"], found.printed["OTHER"]
+    # Columns that name their way by themselves (收入, 支出) say what raises the figure as a posting's words do.
+    named = bool(reading and reading.kind == "split" and _IN.search(shape.headings.get(reading.received, ""))
+                 and _OUT.search(shape.headings.get(reading.paid, "")))
+    rows_held, rows_owed = len(found.held) >= SIGNS and not found.owed, len(found.owed) >= SIGNS and not found.held
+    say = lambda places: "、".join(f"第{row}行{one}列“{word}”" for row, one, word in places[:ROWS])
+    marked = found.side and ("HELD" if (found.side == "DEBIT") == found.journal else "OWED")
+    parts = [f"表头和表上方写着欠款一类的字：{say(debt)}" if debt else "表头和表上方没有欠款一类的字",
+             f"写着不是账户里的钱的字：{say(other)}" if other else "",
+             f"写着账户一类的字：{say(found.printed['HELD'])}" if found.printed["HELD"] else "表头和表上方没有账户一类的字",
+             f"消费、取现、费用让它增加，或工资、存入让它减少的{len(found.owed)}行；反过来的{len(found.held)}行",
+             "收、付两列的表头写明了方向，收的让它增加" if named else "",
+             f"余额旁边每行都写着{'借' if found.side == 'DEBIT' else '贷'}方，不随增减变化，"
+             f"{'这是单位自己记的账' if found.journal else '这不是单位自己记的账'}" if found.side else "", *found.told]
+    said = "；".join(part for part in parts if part)
+    if meaning == "OTHER":
+        return FOR if other else UNKNOWN, said, ()
+    if meaning == "OWED":
+        stands = (AGAINST if rows_held or named or marked == "HELD" else UNKNOWN if other or found.held
+                  else FOR if rows_owed or debt or marked else UNKNOWN)
+        return stands, said, found.held
+    if found.owed or other or marked == "OWED":
+        return AGAINST, said, found.owed
+    if debt:
+        # A savings book may name a card or a loan as well. Wages that raise it and spending that lowers it settle that.
+        return FOR if rows_held and found.wages and len(found.wages) < len(found.held) and not _DEBT.search(heading) else AGAINST, said, ()
+    return FOR if rows_held or named or marked or found.printed["HELD"] else UNKNOWN, said, ()
+
+
 def lines(shape, rows, column):
     """{meaning: the program's comparisons for and against it}. Every meaning gets the same codes."""
     seen, heading = _seen(shape, rows, column), shape.headings.get(column, "")
     n, most = len(seen["rows"]), lambda name: n >= COMPARED and len(seen[name]) >= len(seen["rows"]) * table_shape.FILLED
-    reading, printed = shape.reading, table_question.DEBT.search(heading)
-    above = any(table_question.DEBT.search(str(text)) for row, cells in rows.items() if shape.header is None or row <= shape.header
-                for text in cells.values() if text) and not printed
-    other = any(table_question.OTHER_BOOK.search(str(text)) for row, cells in rows.items() if shape.header is None or row <= shape.header
-                for text in cells.values() if text)
+    reading = shape.reading
+    closing = not reading or column == reading.balance and not reading.before
+    found_signs = signs(shape, rows, column)
     found = {}
     for meaning in table_question.MEANINGS:
         sum_ = meaning in ("IN", "OUT", "SUM")
@@ -104,7 +219,7 @@ def lines(shape, rows, column):
             ways = {"IN": "rises", "OUT": "falls"}.get(meaning)
             close = ((AGAINST, f"这一列{n}行的数就是余额变动的数，不是余额，也不是别的数") if not sum_
                      else (FOR, f"这一列{n}行的数就是余额变动的数") if not ways
-                     else (UNKNOWN, "余额那一列可能是欠款，涨跌说明不了收付") if shape.owed or above
+                     else (UNKNOWN, "余额那一列可能是欠款，涨跌说明不了收付") if shape.owed or found_signs.printed["OWED"]
                      else (FOR, f"写着数的{n}行，余额都{'增加' if meaning == 'IN' else '减少'}（按余额是账户里的钱算）") if most(ways)
                      else (AGAINST, f"写着数的行里，有的余额增加{len(seen['rises'])}行、减少{len(seen['falls'])}行"))
         elif not seen["moves"] and not seen["after"] and not reading.fee:
@@ -114,20 +229,17 @@ def lines(shape, rows, column):
             close = (UNKNOWN, f"可比的{n}行里，{len(seen['moves'])}行等于余额变动")
         rows_ = seen["falls" if meaning == "IN" else "rises"] if meaning in ("IN", "OUT") and close[0] == AGAINST else seen["rows"]
         said = [Line("CLOSE", *close, (column,), tuple(rows_[:ROWS]))]
-        if meaning in ("HELD", "OWED", "OTHER"):
-            sign = ((FOR if meaning == "OWED" else UNKNOWN, "这个表头自己写着欠款、应还或额度的字样") if printed
-                    else (UNKNOWN, "这个表头没写，但表上方或别的表头有欠款、应还或额度的字样") if above
-                    else (UNKNOWN, "整张表的表头和表上方都没有欠款、应还或额度的字样"))
-            if other:
-                sign = sign[0], sign[1] + "；表头或表上方有应收、应付或积分的字样，可能不是账户里的钱"
-            said.append(Line("SIGN", *sign, (column,)))
+        if meaning in ("HELD", "OWED", "OTHER") and closing:
+            stands, told, at = _sign(meaning, found_signs, shape, rows, column)
+            said.append(Line("SIGN", stands, told, (column,), tuple(at[:ROWS])))
         found[meaning] = tuple(said)
     return found
 
 
 def needs(said):
-    """An answer rests on the heading, and on every comparison that speaks for it."""
-    return (HEADING, *(line.code for line in said if line.stands == FOR and line.code == "CLOSE"))
+    """An answer rests on the heading, on a comparison that speaks for it, and for what a balance is on a sign the
+    program found: without one no such answer stands, however plain the heading looks."""
+    return (HEADING, *(line.code for line in said if line.code == "SIGN" or line.stands == FOR and line.code == "CLOSE"))
 
 
 def _cell(text, limit=CELL_CHARS):

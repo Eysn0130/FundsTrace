@@ -183,7 +183,8 @@ def test_the_pack_runs_whole_and_goes_on_where_it_stopped(tmp_path, monkeypatch,
     runtime.write_text(json.dumps({"weights": {role: {"sha256": "0" * 64} for role in model_runtime.ROLES}}), "utf-8")
     kept = dict(os.environ)
     monkeypatch.setattr(sys, "argv", ["review_pack.py", "--set", str(folder), "--out", str(out), "--runtime", str(runtime)])
-    replies = [calls("balance_ways", {"column": 4}), hands_in("OWED", "HEADING"), hands_in("OWED", "HEADING", "CLOSE")]
+    replies = [calls("balance_ways", {"column": 4}), hands_in("OWED", "HEADING", "SIGN"),
+               calls("balance_ways", {"column": 4}), *[hands_in("OWED", "HEADING", "SIGN", "CLOSE")] * 2]
     try:
         with gate._model(replies) as (port, _seen):
             monkeypatch.setattr(model_runtime, "from_bootstrap", lambda _config: _Runtime(
@@ -197,7 +198,7 @@ def test_the_pack_runs_whole_and_goes_on_where_it_stopped(tmp_path, monkeypatch,
     assert (out / "answers.jsonl").read_text("utf-8") == first
     forward, backward, column = [json.loads(line) for line in first.splitlines()]
     assert (forward["answer"], forward["refused"], forward["counts"]["review_tools_executed"]) == ("OWED", None, 1)
-    # A line that can't be checked is no ground for an answer.
+    # A line that can't be checked is no ground for an answer, also after it was told once what a valid basis is.
     assert (backward["answer"], backward["refused"]) == ("OWED", evidence_lines.UNCITED)
     assert column["reason"] is None and "1 runs" in (out / "summary.txt").read_text("utf-8")
     assert list((out / "trace").iterdir()) and json.loads((out / "run.json").read_text("utf-8"))["review_host"] == "_Host"
@@ -210,17 +211,18 @@ def test_the_pack_runs_whole_and_goes_on_where_it_stopped(tmp_path, monkeypatch,
     (("table_headings", {}), False), (("table_notes", {}), False), (("column_facts", {"column": 4}), False),
     (("check_layout", {"received": 3, "paid": 2, "amount": 0, "balance": 4, "when": "after", "kind": "held"}), False),
     (("table_rows", {"rows": "1"}), False)], ids=lambda read: "-".join(map(str, (read[0], *read[1].values()))) if isinstance(read, tuple) else None)
-def test_text_beside_the_answer_gets_another_turn_only_after_the_asked_cells_were_read(read, answered):
+def test_text_beside_the_answer_is_accepted_only_after_the_asked_cells_were_read(read, answered):
     from app.services.official_review_gateway import OfficialReviewProvider
     from test_official_review_submit import _mixed_turn
 
-    sheet = rows(NAMES)
+    sheet = {1: {1: "合成银行活期账户明细"}, **{row + 1: cells for row, cells in rows(NAMES).items()}}
     decision = queue.Decision(gates.Gate(False, None, "first_disagree"), FormedFirst({}), {}, "0" * 64)
-    with gate._model([calls(*read), _mixed_turn(), gate.says({"answer": "HELD", "basis": ["HEADING"]})]) as (port, seen):
+    with gate._model([calls(*read), _mixed_turn(), gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]}),
+                      *[gate.says({"answer": "HELD", "basis": ["HEADING", "SIGN"]})] * 2]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, _Host(), wire.CHAT)
         result, refused = review.look(provider, table_shape.read(sheet), sheet, 4, decision, {"case_id": 1}, lambda: True)
     if not answered:
-        assert (result.answer, result.stage, len(seen)) == (None, "native_stream_rejected", 2)
+        assert (result.answer, result.stage, len(seen)) == (None, "native_stream_rejected", 4)
         return
     assert (result.answer, refused, len(seen)) == ("HELD", None, 3) and "tools" not in seen[-1]
     summary = provider.official_review_receipt["tool_calls"][0]["summary"]
@@ -237,3 +239,57 @@ def test_a_cell_that_is_cut_masked_or_empty_and_a_listing_that_is_cut_prove_no_r
     long = {row: {**cells, 6: "合成" * 200} for row, cells in sheet.items()}
     found = review.tools(shape, {**long, 5: {**sheet[5], **{n: "合成说明" * 6 for n in range(6, 160)}}}, 4)[0]["table_rows"].run({}, {"rows": "5"})
     assert found.truncated
+
+
+def standing(sheet, column):
+    """The answers about a closing balance the program would let stand if the review gave them with every line it may cite."""
+    shape = table_shape.read(sheet)
+    said = review.lines(shape, sheet, column)
+    return {one for one in ("HELD", "OWED", "OTHER")
+            if evidence_lines.refusal(said[one], [review.HEADING, *(line.code for line in said[one] if line.stands == "for")], review.needs(said[one])) is None}
+
+
+def test_what_a_balance_is_never_stands_on_the_heading_alone():
+    for case in review_pack_cases.CASES:
+        shape = table_shape.read(case["rows"])
+        said = review.lines(shape, case["rows"], shape.reading.balance)
+        assert all(evidence_lines.refusal(said[one], [review.HEADING], review.needs(said[one])) for one in ("HELD", "OWED", "OTHER"))
+
+
+@pytest.mark.parametrize("case", review_pack_cases.CASES, ids=lambda case: case["id"])
+def test_a_sign_lets_the_true_answer_stand_and_no_other(case):
+    column = table_shape.read(case["rows"]).reading.balance
+    assert standing(case["rows"], column) == {"X6": set(), "T1": {"OTHER"}}.get(case["id"], {case["truth"]} if isinstance(case["truth"], str) else set(case["truth"]))
+
+
+def book(title, notes, *, names=("日期", "摘要", "金额", "余额"), side=None, first="1000.00"):
+    """A sheet of postings (words, how the balance moves) under one title, the balance in column 4."""
+    from decimal import Decimal
+
+    at, sheet = Decimal(first), {1: {1: title}, 2: dict(enumerate((*names, "方向") if side else names, 1))}
+    for day, (words, move) in enumerate(notes, 1):
+        at += Decimal(move)
+        sheet[day + 2] = {1: f"2025-01-{day:02d}", 2: words, 3: move.lstrip("-"), 4: str(at)} | ({5: side} if side else {})
+    return sheet
+
+
+PLAIN = [("货款", "31.10"), ("货款", "-12.35"), ("转账", "77.25"), ("货款", "-41.05"), ("转账", "18.60"), ("货款", "-9.15"), ("转账", "55.45"), ("货款", "-23.70")]
+
+
+@pytest.mark.parametrize("title, notes, side, stand", [
+    ("合成银行活期明细", PLAIN, None, {"HELD"}), ("明细", PLAIN, None, set()),
+    # A printed account number says whose account, not that this book is the account's.
+    ("往来对账单 账号：6222", PLAIN, None, {"OTHER"}), ("对账单 账号：6222", PLAIN, None, set()),
+    ("材料明细账 品名：水泥", PLAIN, None, {"OTHER"}), ("合成银行信用卡账户明细", PLAIN, None, {"OWED"}),
+    # The same mark on rows that raise and lower the figure speaks of the balance, and means the reverse in a company's own ledger.
+    ("合成银行账户明细", PLAIN, "借", {"OWED"}), ("银行存款日记账", PLAIN, "借", {"HELD"}), ("银行存款日记账", PLAIN, "贷", {"OWED"}),
+    ("明细", [("消费", move) if move[0] == "-" else ("工资", move) for _, move in PLAIN], None, {"HELD"}),
+    ("明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, {"OWED"}),
+    # One title against the rows, and rows against each other, settle nothing.
+    ("合成银行活期明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, {"OWED"}),
+    ("明细", [("消费", move) for _, move in PLAIN], None, set()),
+    # A refund of a purchase moves the other way and is no sign.
+    ("明细", [("消费退款", move) for _, move in PLAIN], None, set()),
+])
+def test_signs_of_what_a_balance_is(title, notes, side, stand):
+    assert standing(book(title, notes, side=side), 4) == stand
