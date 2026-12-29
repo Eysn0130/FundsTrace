@@ -156,6 +156,15 @@ FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 �
 
 <p><a href="https://fundstrace.cn/docs.html#examples">공식 사이트에서 실습하기</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">가상 거래 명세서 CSV 받기</a></p>
 
+<details>
+<summary>연습 결과를 확인하려면?</summary>
+
+둘 중 한 파일만 가져오세요. 전체 그래프에는 계좌 7개와 방향을 구분한 거래 관계 8개가 있습니다. SYN-C001에서 SYN-F001로 향하는 화살표를 선택하면 6행과 10행의 합계는 162,500.50위안입니다. SYN-F001이 받은 돈은 총 4건, 437,501.00위안입니다.
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">같은 명세서의 XLSX 파일</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">실습 안내 및 내보내기 예시</a></p>
+
+</details>
+
 ## 2+1에서 재검토가 필요한 경우
 
 열의 용도, 두 기록이 같은 거래인지 여부, 자금의 도착지는 규칙을 먼저 적용해 판정합니다.

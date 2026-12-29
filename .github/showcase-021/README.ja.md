@@ -156,6 +156,15 @@ FT-3917 から入金のあった FT-8046 と FT-9381 は、どちらも後日 FT
 
 <p><a href="https://fundstrace.cn/docs.html#examples">公式サイトで手順を見る</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">架空の明細を CSV でダウンロード</a></p>
 
+<details>
+<summary>練習結果の確かめ方</summary>
+
+取り込むのはどちらか一方です。全体では 7 口座、方向を区別した取引関係が 8 組あります。SYN-C001 から SYN-F001 への矢印を選ぶと、6 行目と 10 行目の合計は 162,500.50 元。SYN-F001 への入金全体では 4 件、計 437,501.00 元です。
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">同じ明細の XLSX 版</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">操作手順と出力例</a></p>
+
+</details>
+
 ## 2+1 で再審査を行う条件
 
 列の用途、二つの記録が同じ振込を指すかどうか、資金の行き先は、まずルールで判定します。

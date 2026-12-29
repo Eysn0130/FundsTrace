@@ -222,7 +222,10 @@
 </section>
 <p>中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。</p>
 </section>
-<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>从一张账单开始</h2><p>官网另有一份 12 笔交易的合成账单。打开图上有多笔转账的连线，试着把每一笔找回原始行。</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">跟着官网练习</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">下载合成账单 CSV</a></div></div></section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>从一张账单开始</h2><p>官网另有一份 12 笔交易的合成账单。打开图上有多笔转账的连线，试着把每一笔找回原始行。</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">跟着官网练习</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">下载合成账单 CSV</a></div><details class="exercise-check" id="practice-check">
+<summary>怎么核对练习结果？</summary>
+<p>请只导入一种格式。全表有 7 个账户、8 组有向关系。选中青禾工程到远帆供应的连线，第 6 行和第 10 行合计 162,500.50 元。远帆供应一共收到 4 笔，合计 437,501.00 元。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">同一账单 XLSX</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/examples/harbor-path/README.md">跟做步骤与示例导出</a></div>
+</details></div></section>
 <section class="wrap install" id="windows"><div><h2>在 Windows 上使用</h2><p>先在官网核对 Windows x64 系统要求，再从 GitHub 的发布页选择安装包。遇到未签名的安装包，请先确认来源并核对校验值。</p><div class="links"><a href="https://fundstrace.cn/download.html">Windows 下载说明</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">获取已发布版本</a> <a href="https://fundstrace.cn/download.html#hardware">设备要求</a></div></div><div><p>升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 <code>data-v2</code> 目录，不会自动迁入旧 <code>data</code> 中的案件。</p><p>案件保存在本机。<code>.fundcase</code> 案件包不含上传的原件，请另行备份。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">安装与升级</a> <a href="https://fundstrace.cn/docs.html#data">数据与备份</a></div></div></section>
 <section class="wrap handbook"><h2>使用前须知</h2>
 <details class="">

@@ -222,7 +222,10 @@
 </section>
 <p>簡體中文介面錄自循迹 FundsTrace 0.2.1 原始碼的模擬資料預覽。安裝程式版本請見 GitHub 發行頁面。</p>
 </section>
-<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>從一份對帳單開始</h2><p>官網另有一份含 12 筆模擬交易的練習帳單。開啟圖上含多筆轉帳的連線，逐筆找出原始列。</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">跟著官網練習</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">下載模擬對帳單 CSV</a></div></div></section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>從一份對帳單開始</h2><p>官網另有一份含 12 筆模擬交易的練習帳單。開啟圖上含多筆轉帳的連線，逐筆找出原始列。</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">跟著官網練習</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">下載模擬對帳單 CSV</a></div><details class="exercise-check" id="practice-check">
+<summary>怎麼核對練習結果？</summary>
+<p>兩種格式擇一匯入。完整圖上有 7 個帳戶、8 組有向關係。選取青禾工程匯給遠帆供應的連線，第 6 列和第 10 列合計人民幣 162,500.50 元。遠帆供應共收到 4 筆，合計人民幣 437,501.00 元。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">同一份帳單的 XLSX 檔</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/examples/harbor-path/README.md">跟著操作並比對匯出範例</a></div>
+</details></div></section>
 <section class="wrap install" id="windows"><div><h2>在 Windows 上使用循迹</h2><p>先在官網查看 Windows x64 系統需求，再到 GitHub 發行頁面選擇安裝程式。如安裝程式未簽署，執行前請確認來源與校驗值。</p><div class="links"><a href="https://fundstrace.cn/download.html">Windows 下載說明</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">取得已發行版本</a> <a href="https://fundstrace.cn/download.html#hardware">系統需求</a></div></div><div><p>升級前請先結束程式，備份資料目錄與原件。0.2.1 使用獨立的 <code>data-v2</code> 目錄，不會自動移轉舊 <code>data</code> 目錄中的案件。</p><p>案件儲存在本機。<code>.fundcase</code> 案件包不含上傳的原件，請另外備份。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">安裝與升級</a> <a href="https://fundstrace.cn/docs.html#data">資料與備份</a></div></div></section>
 <section class="wrap handbook"><h2>使用前須知</h2>
 <details class="">

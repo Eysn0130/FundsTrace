@@ -156,6 +156,15 @@ The website has a separate practice statement with 12 synthetic transactions. Op
 
 <p><a href="https://fundstrace.cn/docs.html#examples">Try the example</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Download the sample CSV</a></p>
 
+<details>
+<summary>Check your result against the sample</summary>
+
+Import just one format. The full graph has 7 accounts and 8 directed relationships. On the arrow from SYN-C001 to SYN-F001, rows 6 and 10 total CNY 162,500.50. Across all payers, SYN-F001 received four payments totaling CNY 437,501.00.
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">Same statement in XLSX</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">Walkthrough and sample exports</a></p>
+
+</details>
+
 ## When does 2+1 need another review?
 
 Rules check what a column means, whether two records describe the same transfer and where funds went.

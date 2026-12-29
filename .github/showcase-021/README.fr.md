@@ -156,6 +156,15 @@ Le site propose un autre relevé pour s’exercer, avec 12 opérations fictives.
 
 <p><a href="https://fundstrace.cn/docs.html#examples">Suivre l’exercice</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Télécharger le relevé fictif en CSV</a></p>
 
+<details>
+<summary>Comment vérifier votre résultat ?</summary>
+
+N’importez qu’un seul des deux fichiers. Le graphe complet compte 7 comptes et 8 relations orientées. Sur la flèche de SYN-C001 à SYN-F001, les lignes 6 et 10 totalisent 162 500,50 CNY. Tous émetteurs confondus, SYN-F001 a reçu quatre virements pour un total de 437 501,00 CNY.
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">Même relevé au format XLSX</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">Tutoriel et exemples d’export</a></p>
+
+</details>
+
 ## Quand faut-il un nouvel examen en mode 2+1 ?
 
 Des règles servent d’abord à identifier les colonnes, à rapprocher deux écritures et à déterminer la destination des fonds.

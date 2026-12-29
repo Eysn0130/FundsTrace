@@ -156,6 +156,15 @@
 
 <p><a href="https://fundstrace.cn/docs.html#examples">跟着官网练习</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">下载合成账单 CSV</a></p>
 
+<details>
+<summary>怎么核对练习结果？</summary>
+
+请只导入一种格式。全表有 7 个账户、8 组有向关系。选中青禾工程到远帆供应的连线，第 6 行和第 10 行合计 162,500.50 元。远帆供应一共收到 4 笔，合计 437,501.00 元。
+
+<p><a href="../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">同一账单 XLSX</a> &nbsp;·&nbsp; <a href="../docs/examples/harbor-path/README.md">跟做步骤与示例导出</a></p>
+
+</details>
+
 ## 2+1 何时需要复审？
 
 列的用途、两条记录是否同笔、资金去向，先由规则判断。

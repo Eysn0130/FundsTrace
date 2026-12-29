@@ -156,6 +156,15 @@
 
 <p><a href="https://fundstrace.cn/docs.html#examples">跟著官網練習</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">下載模擬對帳單 CSV</a></p>
 
+<details>
+<summary>怎麼核對練習結果？</summary>
+
+兩種格式擇一匯入。完整圖上有 7 個帳戶、8 組有向關係。選取青禾工程匯給遠帆供應的連線，第 6 列和第 10 列合計人民幣 162,500.50 元。遠帆供應共收到 4 筆，合計人民幣 437,501.00 元。
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">同一份帳單的 XLSX 檔</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">跟著操作並比對匯出範例</a></p>
+
+</details>
+
 ## 2+1 何時需要複核？
 
 欄位用途、兩筆紀錄是否為同一筆轉帳，以及資金去向，都先由規則判斷。

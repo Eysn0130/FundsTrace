@@ -156,6 +156,15 @@ O site traz outro extrato para praticar, com 12 transações fictícias. Abra um
 
 <p><a href="https://fundstrace.cn/docs.html#examples">Seguir o passo a passo</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Baixar o extrato fictício em CSV</a></p>
 
+<details>
+<summary>Como conferir o resultado do exercício?</summary>
+
+Importe só um dos dois arquivos. O grafo completo tem 7 contas e 8 relações direcionadas. Na seta de SYN-C001 para SYN-F001, as linhas 6 e 10 somam 162.500,50 CNY. Ao todo, SYN-F001 recebeu quatro pagamentos que somam 437.501,00 CNY.
+
+<p><a href="../../docs/examples/harbor-path/fundstrace-synthetic.xlsx?raw=1">Mesmo extrato em XLSX</a> &nbsp;·&nbsp; <a href="../../docs/examples/harbor-path/README.md">Passo a passo e exemplos de exportação</a></p>
+
+</details>
+
 ## Quando o processo 2+1 pede uma revisão?
 
 As regras analisam primeiro a função das colunas, se dois registros representam a mesma transferência e o destino dos valores.
