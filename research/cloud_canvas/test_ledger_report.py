@@ -1,0 +1,116 @@
+"""Reject omitted action pairs and incomplete work even if both arms omitted them."""
+
+from copy import deepcopy
+import unittest
+
+from ledger_report import planned, summary, validate_actions
+from ledger_perf_lab import compare
+from memory_probe import Peak
+
+
+class SampleWindows(unittest.TestCase):
+    def test_scoped_peak(self):
+        p = Peak(timeline=True)
+        with self.assertRaises(ValueError):
+            p.window(1, 3)
+        p.data = {}
+        p.samples = [[0, 900, 1], [1.25, 30, 90], [1.5, 80, 60], [2, 1, 990]]
+        self.assertEqual(
+            p.window(1, 1.875),
+            dict(
+                peakRss=80,
+                runnerRss=90,
+                combinedRss=140,
+                rssSamples=2,
+                rssWorstGapMs=375.0,
+                rssObserver='child',
+            ),
+        )
+        for bounds in [(1.5, 1.875), (2, 1), (1, 1), (3, 5)]:
+            with self.assertRaises(ValueError):
+                p.window(*bounds)
+
+
+class TrustedSchedule(unittest.TestCase):
+    def setUp(self):
+        self.setup = dict(rounds=2, size=501, allPages=True)
+        actions = list(planned(501, True))
+        self.assertEqual(len(actions), 95)
+        self.events = []
+        for i, (kind, name, page, mode) in enumerate(actions * 2):
+            self.events.append(
+                dict(
+                    kind=kind,
+                    name=name,
+                    mode=mode,
+                    page=page,
+                    queue=1,
+                    elapsed=18 if name == 'pickAndOpen' else 8,
+                    worst=4,
+                    frames=2,
+                    start=i * 10,
+                    end=i * 10 + 8,
+                    event=None,
+                    ready=2,
+                    fetches=1,
+                    bytes=44,
+                    slowest=3,
+                    toLast=4,
+                    afterLast=4,
+                )
+            )
+        self.check(self.events)
+
+    def check(self, events):
+        validate_actions(self.setup, dict(timings=events))
+
+    def test_tail_actions_required(self):
+        self.assertEqual(sum(r['page'] == 11 for r in self.events), 14)
+        self.assertEqual(sum(r['name'] == 'article' for r in self.events), 4)
+        for ix in (2, 5, 90, 95, 182, 186, 189):
+            with self.subTest(ix=ix), self.assertRaises(AssertionError):
+                self.check(self.events[:ix] + self.events[ix + 1 :])
+
+    def test_invalid_timing(self):
+        for index, key, value in [
+            (3, 'page', 1),
+            (0, 'elapsed', float('nan')),
+            (2, 'elapsed', 8),
+            (0, 'ready', 9),
+            (4, 'frames', 1),
+            (5, 'toLast', 2),
+            (188, 'fetches', 0),
+        ]:
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                events = deepcopy(self.events)
+                events[index][key] = value
+                self.check(events)
+        self.assertEqual(summary(range(1, 21)), ['10.5', '19.0', '20.0'])
+        self.assertEqual(summary([]), ['—'] * 3)
+
+    def test_mismatched_sequences_survive_equal_members_and_bitmaps(self):
+        counts = dict(content='graph', models='all', nodes=80, edges=80, ids=181)
+        view = dict(
+            scene=dict(bitmap='equal'),
+            view=dict(wire='first', order='first'),
+            clarity={},
+            overlays=0,
+            blocked=0,
+        )
+        page = dict(members='equal', sequence='first', count=51)
+        fan = dict(pages=dict(observations=page), articles=None, font=13, clipped=False, view=view)
+        profile = dict(arm='nativePager', graph=counts, final=counts, walks=[dict(fan=fan)])
+        second = deepcopy(profile)
+        second['arm'] = 'rustPager'
+        self.assertEqual(compare(profile, second), [])
+        other = second['walks'][0]['fan']
+        other['pages']['observations']['sequence'] = 'second'
+        other['view']['view']['order'] = 'second'
+        self.assertEqual(
+            compare(profile, second),
+            [[1, 'fan', 'pages', 'observations', 'sequence'], [1, 'fan', 'view', 'order']],
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()

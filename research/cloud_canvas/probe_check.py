@@ -16,7 +16,7 @@ def check(browser_path):
         page = browser.new_page()
         page.set_content('<canvas></canvas>')
         page.evaluate("document.querySelector('canvas').getContext('2d').fillRect(0,0,10,10)")
-        probe = Peak()
+        probe = Peak(timeline=True)
         normal = sys.getswitchinterval()
         try:
             sys.setswitchinterval(10)
@@ -25,12 +25,18 @@ def check(browser_path):
                 # Deliberately hold this interpreter while Chromium stays live.
                 while time.monotonic() - start < 1.25:
                     pass
+                end = time.monotonic()
         finally:
             sys.setswitchinterval(normal)
         row = probe.results()
         print(json.dumps(row))
         assert row['rssObserver'] == 'child' and row['rssSamples'] >= 6
         assert row['rssWorstGapMs'] < 625
+        during = probe.window(start, end)
+        assert 'timeline' not in row and 6 <= during['rssSamples'] <= row['rssSamples']
+        assert 0 < during['rssWorstGapMs'] < 625
+        for key in ('peakRss', 'runnerRss', 'combinedRss'):
+            assert 0 < during[key] <= row[key]
         assert probe.proc.poll() == 0
         try:
             with probe:
@@ -39,6 +45,15 @@ def check(browser_path):
             assert str(error) == 'synthetic failure'
         assert probe.proc.poll() == 0
         print(json.dumps(probe.results()))
+        try:
+            probe.window(start, end)
+            raise AssertionError('old samples retained')
+        except ValueError:
+            pass
+        ordinary = Peak()
+        with ordinary:
+            page.evaluate('1+1')
+        assert not ordinary.samples and ordinary.results()['rssSamples'] >= 2
         browser.close()
 
 

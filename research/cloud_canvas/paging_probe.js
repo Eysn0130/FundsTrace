@@ -5,7 +5,9 @@ window.pagingProbe=(()=>{
   const assert=(test,why)=>{if (!test) throw Error(why);};
   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   const now=()=>performance.now();
-  const queue=[];
+  const queue=[],resources=[];
+  const traffic=new PerformanceObserver(list=>{if (armed) resources.push(...list.getEntries());});
+  traffic.observe({type:'resource'});
   let armed=null,target=null,accounts;
   const observer=new PerformanceObserver(list=>queue.push(...list.getEntries().filter(e=>e.interactionId)));
   observer.observe({type:'event',buffered:true,durationThreshold:16});
@@ -39,9 +41,12 @@ window.pagingProbe=(()=>{
   }
   function inventory() {
     const g=state.graph,v=state.graphView,data=state.lastGraph;
+    const same=(a,b)=>a===b || !!a && !!b && typeof a==='object' && typeof b==='object' &&
+      Array.isArray(a)===Array.isArray(b) && Object.keys(a).length===Object.keys(b).length &&
+      Object.keys(a).every(k=>Object.hasOwn(b,k) && same(a[k],b[k]));
     const drawn=g.getNodes().map(item=>{
       const m=item.getModel(),node=v.fullIndex.nodeById.get(m.id);
-      assert(v.nodeItems.get(m.id)===item && m.data.account===node.account,'node mismatch');
+      assert(v.nodeItems.get(m.id)===item && m.data.account===node.account && same(m.data,node),'node mismatch');
       const position=state.positions[m.id];
       assert(m.x===position.x && m.y===position.y,'position moved');
       return [m.id,m.x,m.y,m.fundsLabel];
@@ -49,14 +54,22 @@ window.pagingProbe=(()=>{
     const links=g.getEdges().map(item=>{
       const m=item.getModel(),key=edgeKey(m),e=v.fullIndex.edgeByKey.get(key);
       assert(e && v.edgeItems.get(key)===item && m.source===e.source && m.target===e.target &&
-        m.fundsLabel===edgeLabel(e) && JSON.stringify(m.data.ids)===JSON.stringify(e.ids) &&
-        JSON.stringify(m.data.amount_totals)===JSON.stringify(e.amount_totals),'edge mismatch');
+        m.fundsLabel===edgeLabel(e) && same(m.data,e),'edge mismatch');
       return [m.source,m.target,m.data.ids.map(String),m.data.amount_totals,m.fundsLabel];
     });
-    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-    for (const n of data.nodes) assert(same(n,v.fullIndex.nodeById.get(n.account)),'stale node');
-    for (const e of data.edges) assert(same(e,v.fullIndex.edgeByKey.get(edgeKey(e))),'stale edge');
-    return {drawn,links,tracked:[...state.tracked].map(String),published:data.tracked_ids.map(String),
+    const incident=new Map(data.nodes.map(n=>[n.account,new Set()]));
+    for (const e of data.edges) {
+      const key=edgeKey(e);
+      incident.get(e.source).add(key);
+      incident.get(e.target).add(key);
+      assert(same(e,v.fullIndex.edgeByKey.get(key)),'stale edge');
+    }
+    for (const n of data.nodes) {
+      const id=n.account;
+      assert(same(n,v.fullIndex.nodeById.get(id)),'stale node');
+      assert(same([...incident.get(id)],[...v.fullIndex.incidentEdges.get(id)]),'incidence order');
+    }
+    return {drawn,links,frame:graphFrames.has(data),streams:canvasExact.streams,tracked:[...state.tracked].map(String),published:data.tracked_ids.map(String),
       data,updates:window.canvasDelta?.updates||0,fallbacks:window.canvasDelta?.fallbacks||0,
       wasmBytes:window.canvasDelta?.wasmBytes||0};
   }
@@ -95,6 +108,7 @@ window.pagingProbe=(()=>{
   function arm(job) {
     assert(!armed,'overlapping timer');
     queue.length=0;observer.takeRecords();
+    resources.length=0;traffic.takeRecords();
     const current=ledgerLab.current;
     const sample=armed={...job,type:job.name==='open'?'keydown':'pointerdown',
       prior:current?.rows,gaps:[],last:now(),deadline:now()+180000};
@@ -145,10 +159,18 @@ window.pagingProbe=(()=>{
       const at=now();
       const observed=queue.concat(observer.takeRecords()).filter(e=>e.interactionId &&
         e.startTime>=job.event-1 && e.startTime<=at);
+      // Record only aggregate same-origin waits. No URL, query or payload
+      // leaves the page. Concurrent requests can overlap.
+      const requests=resources.concat(traffic.takeRecords()).filter(r=>r.initiatorType==='fetch' &&
+        r.startTime>=job.event-1 && r.responseEnd<=at && new URL(r.name).origin===location.origin);
+      const last=requests.length?Math.max(...requests.map(r=>r.responseEnd)):null;
       const gaps=job.gaps;
       assert(gaps.length>=2 && job.event!=null,'no trusted event');
       return {start:job.event,end:at,elapsed:at-job.event,queue:job.start-job.event,
         ready:readyAt-job.event,frames:gaps.length,worst:Math.max(...gaps),
+        fetches:requests.length,bytes:requests.reduce((sum,r)=>sum+r.encodedBodySize,0),
+        slowest:requests.length?Math.max(...requests.map(r=>r.duration)):null,
+        toLast:last===null?null:last-job.event,afterLast:last===null?null:at-last,
         over50:gaps.filter(n=>n>50).length,over100:gaps.filter(n=>n>100).length,
         event:observed.length?Math.max(...observed.map(e=>e.duration)):null};
     } finally {armed=null;}
@@ -160,16 +182,31 @@ window.pagingProbe=(()=>{
     const rows=p.rows.map((r,i)=>{
       const el=table.rows[i];
       if (mode==='relations') {
-        assert(el.dataset.relation===edgeKey(r) && el.querySelector('button:enabled'),'relation');
+        const item=state.graphView.edgeItems.get(edgeKey(r));
+        assert(el.dataset.relation===edgeKey(r) && el.querySelector('button:enabled') &&
+          el.cells[1].textContent===r.source && el.cells[2].textContent===r.target &&
+          el.cells[3].textContent===item.getModel().fundsLabel &&
+          el.cells[4].textContent===String(r.ids.length),'relation');
         return [r.source,r.target,r.ids.map(String),r.amount_totals];
       }
       assert((native?el.dataset.flowId:el.dataset.flow)===String(r.id),'row ID');
-      if (!native) {
+      const amount=(r.currency==='CNY'?'¥':'EUR ')+r.amount;
+      assert(['CNY','EUR'].includes(r.currency) && /^\d+\.\d{2}$/.test(r.amount),'fixture amount');
+      if (native) {
+        assert(el.cells[1].textContent===amount && el.cells[2].textContent.endsWith(r.summary) &&
+          [...el.querySelectorAll('button:enabled')].length===2 &&
+          [...el.querySelectorAll('button')].every(b=>b.dataset.id===String(r.id)),'native fields');
+      } else {
         assert(el.cells[1].textContent===r.observation_ids.join(', ') &&
           el.cells[3].textContent===(r.payer_account||'未提供') &&
           el.cells[4].textContent===(r.payee_account||'未提供') &&
-          el.cells[5].textContent===moneyLabel(r.amount,r.currency) &&
+          el.cells[5].textContent===amount &&
           el.cells[7].textContent===r.summary,'visible fields');
+        if (r.source_ledger?.direction==='unknown') {
+          const status=el.cells[6].textContent;
+          assert(status.includes('方向未知') &&
+            status.includes('资金影响未知')===(r.source_ledger.economic_effect==='unknown'),'unknown');
+        }
       }
       return [String(r.id),r.observation_ids.map(String),r.payer_account,r.payee_account,
         r.amount,r.currency,r.summary,r.source_ledger?.direction,r.source_ledger?.economic_effect];

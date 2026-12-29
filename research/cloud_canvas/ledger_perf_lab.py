@@ -58,6 +58,9 @@ def summarize(rows):
 def full(page, expected, nodes, edges, base):
     data = json.loads(page.evaluate('JSON.stringify(pagingProbe.inventory())'))
     assert not data['fallbacks']
+    framed = len(nodes) >= 8000
+    assert data['frame'] == framed
+    assert data['streams'] >= 2 if framed else data['streams'] == 0
     if base:
         assert data['updates'] == 0
     else:
@@ -87,18 +90,26 @@ def full(page, expected, nodes, edges, base):
         nodes=len(nodes),
         edges=len(edges),
         ids=len(complete),
+        streams=data['streams'],
+        frame=data['frame'],
         wasm=data['wasmBytes'],
         updates=data['updates'],
     )
 
 
-def verify(page, mode, step, expected):
+def verify(page, kind, mode, step, expected):
     got = page.evaluate('mode=>pagingProbe.capture(mode)', mode)
     count = len(expected)
     assert len(got['members']) == count and set(got['members']) == set(expected)
     assert got['page'] == step and len(got['rows']) == min(50, count - 50 * (step - 1))
     assert got['last'] == (step == math.ceil(count / 50)) and got['first'] == (step == 1)
     assert f'第 {step} / {math.ceil(count / 50)} 页' in got['status'] and f'共 {count} ' in got['status']
+    if kind != 'edge':
+        ordered = sorted(expected, key=int)
+        assert got['members'] == ordered
+        if mode != 'events':
+            keys = [r[2][0] if mode == 'relations' else r[0] for r in got['rows']]
+            assert keys == ordered[50 * (step - 1) : 50 * step]
     ids = set()
     for item in got['rows']:
         if mode == 'relations':
@@ -152,7 +163,7 @@ def page_walk(page, rows, kind, expected, complete):
                     mode,
                     step,
                 )
-            ids, chunk = verify(page, mode, step, expected)
+            ids, chunk = verify(page, kind, mode, step, expected)
             assert not seen.intersection(ids)
             seen.update(ids)
             values.extend(chunk)
@@ -229,7 +240,7 @@ def profile(pw, url, args, setup, base, block):
     arm = 'nativePager' if base else 'rustPager'
     accounts, records, peers, number = setup
     rows, errors, walks = [], [], []
-    peak = Peak()
+    peak = Peak(timeline=True)
     with peak:
         browser = pw.chromium.launch(executable_path=args.browser)
         try:
@@ -269,15 +280,29 @@ def profile(pw, url, args, setup, base, block):
             emit(opened=arm, block=block, coldMs=round(cold, 2), inventory=graph)
             client = page.context.new_cdp_session(page)
             begin = retained(client)
+            first_use = None
             orders = ['mixed', 'edge', 'fan', 'unknown']
+            interactions_start = time.monotonic()
             for i in range(args.rounds):
                 current = {}
                 for kind in orders:
                     selected = {k: v for k, v in records.items() if kind in v['who']}
                     assert len(selected) == (2 if kind == 'unknown' else args.size)
-                    current[kind] = action(page, rows, kind, selected, i == 0)
-                    emit(arm=arm, block=block, round=i + 1, kind=kind, actions=len(rows))
+                    mark = len(rows)
+                    current[kind] = action(page, rows, kind, selected, args.all_pages or i == 0)
+                    emit(
+                        arm=arm,
+                        block=block,
+                        round=i + 1,
+                        kind=kind,
+                        actions=len(rows),
+                        ms=round(rows[-1]['end'] - rows[mark]['start'], 1),
+                        openMs=round(rows[mark + 1]['elapsed'], 1),
+                    )
                 walks.append(current)
+                if i == 0 and args.rounds > 1:
+                    first_use = retained(client)
+            interactions_end = time.monotonic()
             after = retained(client)
             assert not errors, errors
             assert page.evaluate("!ledgerLab.current && ledgerLab.stats.denied===0 && !state.graphLoading")
@@ -293,7 +318,9 @@ def profile(pw, url, args, setup, base, block):
         block=block,
         coldMs=round(cold, 2),
         memory=memory,
+        active=peak.window(interactions_start, interactions_end),
         start=begin,
+        firstUse=first_use,
         end=after,
         opening=graph,
         final=final,
@@ -314,7 +341,12 @@ def compare(left, right):
         assert a.keys() == b.keys()
         for kind, v in a.items():
             right_item = b[kind]
-            for label in ['pages', 'articles', 'font', 'clipped']:
+            assert v['pages'].keys() == right_item['pages'].keys()
+            for mode, page in v['pages'].items():
+                for key in ('members', 'sequence', 'count'):
+                    if page[key] != right_item['pages'][mode][key]:
+                        diffs.append([i, kind, 'pages', mode, key])
+            for label in ['articles', 'font', 'clipped']:
                 if v[label] != right_item[label]:
                     diffs.append([i, kind, label])
             if v['view']:
@@ -332,10 +364,17 @@ def run(args):
     from app import main
 
     install(main.app)
-    server, thread, url, _ = serve(0, args.wasm)
+    server, thread, url, _ = serve(0, args.wasm, stable_wire=args.stable_wire)
     try:
         fixture = prepare(url, args.n, args.size)
-        emit(fixture=args.n, size=args.size, rounds=args.rounds, blocks=args.blocks)
+        emit(
+            fixture=args.n,
+            size=args.size,
+            rounds=args.rounds,
+            blocks=args.blocks,
+            allPages=args.all_pages,
+            stableWire=args.stable_wire,
+        )
         results = defaultdict(list)
         differences = []
         with sync_playwright() as pw:
@@ -366,6 +405,8 @@ if __name__ == '__main__':
     cli.add_argument('--rounds', type=int, default=10)
     cli.add_argument('--blocks', type=int, default=2)
     cli.add_argument('--strict', action='store_true')
+    cli.add_argument('--all-pages', action='store_true', help='repeat full walks in every round')
+    cli.add_argument('--stable-wire', action='store_true', help='separate ordered diagnostic only')
     args = cli.parse_args()
     if not 5 <= args.size <= 1000 or args.n < args.size + 16 or min(args.blocks, args.rounds) < 1:
         cli.error('Use size 5..1000, at least size+16 accounts, positive rounds and blocks')

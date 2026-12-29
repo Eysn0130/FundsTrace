@@ -3,9 +3,10 @@
 Use the build and isolated environment in [the workbench instructions](README.md). Run one size at a time and keep all output under the temporary directory.
 
 ```bash
+RUN="$(mktemp -d)" || exit 1
 for n in 7999 8000 8001
 do
-  python -B "$R/ledger_perf_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 10 --blocks 2 > "$RUN/page-$n"
+  python -B "$R/ledger_perf_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 10 --blocks 2 --all-pages > "$RUN/page-$n"
 done
 python -B "$R/ledger_report.py" "$RUN/page-7999" "$RUN/page-8000" "$RUN/page-8001" --strict
 ```
@@ -14,9 +15,9 @@ Both arms use G6 4.8.19, the application’s live reads, the same exact-ID decod
 
 For each size the same loopback backend serves every profile. Each fresh browser runs alone. The native control runs first in the first block and second in the next. These are warm repeated interactions within each profile. Before collecting input timings both arms remove and restore the same tracked payment through the editor. They use the same manual positions. The camera focuses on the requested item before timing begins. Every cycle uses a trusted click on the real G6 pick, then Enter on the focused graph container, the original inspect command. The tester requires the selection and correct live page, followed by two more animation frames. A page action uses the visible controls. Open time starts at Enter. Pick through open includes the intervening test-driver work. The two values must not be added.
 
-The five-account terminal fixture includes one-sided payments and the two unknown-direction source records. Imported statements add an aggregate edge and a fan with one peer per payment. A disjoint synthetic ring and four links bring both accounts and relationships to the selected size. Each of the mixed account, aggregate edge and fan has 501 observations. The first round of every profile walks every observation and event page and all incident pages of the fan, with each ID checked against the generator. Later rounds repeat the same opening and next-page tasks, giving separate samples for the common operation. These later samples measure those actions only. Every round opens both actual unknown originals and checks the ordered cells and physical rows.
+The five-account terminal fixture includes one-sided payments and the two unknown-direction source records. Imported statements add an aggregate edge and a fan with one peer per payment. A disjoint synthetic ring and four links bring both accounts and relationships to the selected size. Each of the mixed account, aggregate edge and fan has 501 observations. With `--all-pages` every round walks all observation, event and fan relationship pages, checks each ID against the generator, and opens both actual unknown originals including the ordered cells and physical rows. Each 501-entry round covers 79 page views with 3511 row appearances. There are 91 trusted input samples and four combined intervals. The shorter protocol, used without this flag, has a complete first round and then repeats only opening, the first next-page gesture where available, both originals and closing. The report validates each requested action sequence, even when the two arms have identical omissions.
 
-The report uses nearest-rank p95. Queue is first trusted input to the capture listener. Gap is the largest observed animation-frame interval during an action. Event Timing covers only delivered interaction entries above the browser reporting threshold. Missing entries stay missing. The independent RSS sampler observes the runner with its server and the browser process group. Process sums can double-count shared pages and miss short peaks. Peaks include setup and verification. Collected heap and listener changes use the first and last snapshots in each profile.
+The report uses nearest-rank p95. Queue is first trusted input to the capture listener. Gap is the largest observed animation-frame interval during an action. Event Timing covers only delivered interaction entries above the browser reporting threshold. Missing entries stay missing. The independent RSS sampler observes the runner with its server and the browser process group. Process sums can double-count shared pages and miss short peaks. Peaks include setup and verification. Collected heap and listener changes use the first and last snapshots in each profile. The latest protocol also samples retained memory after the first full walk in a repeated run. It reports separate peaks over the periods from first camera focus through final close, including in-round checks and the first-use collection. The independent sampler computes both windows from one series, including gaps at the two inner boundaries.
 
 Compare the complete graph and live models, canonical page contents and natural sequences, visible captions, screen positions, center owners, paint order, camera and bitmap. In the dense fan several paths can share a pixel. Report visible label collisions, overlap with controls and missed center picks. Passing membership checks does not establish visual parity or a performance improvement.
 
@@ -32,3 +33,32 @@ The strict report exited 1 with **nine differences**. The server and G6 orders c
 | Rust with pager | 3922.6 | 1239.2 | 3101.8 | 5292.4 | 143.9 | 1237.39 |
 
 Each opening is a **single observation**. The pilot does not support a p95 or speed claim. The peak sampler had gaps up to 249.3 and 263.9 ms respectively. Both profiles ended with 13 more listeners than before the first drawer. Collected heap rose 1.88 and 1.83 MiB respectively. Longer runs are needed to distinguish initial setup costs from persistent growth.
+
+## Protocol after the correctness changes
+
+Use the command at the top of this file. The M58 failure above used the previous reader. The new comparison includes [per-event checks and stable node paging](INTERACTION.md#per-event-evidence-and-exact-page-order) in both arms. Both check the complete G6 model data against the live index, incident sequences against the publication, expected positions and all declared amounts. The harness requires ordinary JSON at 7999 and retained frames plus at least two stream reads at 8000 and above. No order normalization is applied to the server or paint sequence in the primary runs. The separate `--stable-wire` option is only for diagnosis.
+
+For network context, a resource observer counts completed same-origin fetches initiated within each trusted input interval. The longest such request, time through last observed response byte and remaining interval through two frames are separate metrics. Local loopback request time includes queueing, service, serialization and transfer. Concurrent requests can overlap. A missing entry remains missing. The numbers do not isolate database time. Raw URLs, row data, registered handles and source bytes are excluded from the aggregate tables.
+
+Read `page` as a next-page action in the opening mode, events for the edge and observations for each account. `observationsPage`, `eventsPage` and `relationsPage` include the initial switch into that view and every subsequent page. `article` spans a trusted button press through displaying the verified original, separately from closing it. Pick plus open is a combined wall interval. Its gap and Event Timing columns use the larger of the two individually observed actions and exclude the driver gap between them. The measured camera starts at the source node for the edge. Any clipping or occlusion there is still reported.
+
+## Repeated pilot with 51 entries
+
+`--n 80 --size 51 --rounds 2 --blocks 1 --all-pages` completed for both arms. Per arm there were 32 page views, 722 row appearances and four original openings. Both final rows and complete first pages were included. Every source ID was checked against the generated set and fields. The node lists were also checked against the declared order. Across the eight matched views both arms agreed on page contents **and sequence**. The complete graph and model data matched. All 66 sampled centers in each arm hit their intended owners and every measured caption matched its model at 13 px. The selected targets were fully in view. Both rounds retained a clipped caption at the edge camera and a fan overlap with a control.
+
+The strict report exited 1 with **18 differences**. All eight natural wire orders and all eight paint orders differed. Two bitmaps differed, both fan views. The other six images matched. The longest frame gaps were 179.9 and 233.6 ms for the full JS and Rust arms. Combined sampled peaks were 1207.28 and 1239.47 MiB, including verification, and 1171.64 and 1195.38 MiB during the rounds. Both profiles had 13 additional listeners after one walk, then no further listener, document or DOM node growth at the second collection. Collected heap rose a further 0.30 and 0.31 MiB between walks. Two rounds cannot establish a steady state or speedup.
+
+## Full 501-entry pilot
+
+One round of `--n 600 --size 501 --rounds 1 --blocks 1 --all-pages` verified 1601 tracked observations, 600 relationships, 600 accounts, 79 pages and two unknown originals per arm. All checked transaction fields, declared node list orders, cross-arm sequences, camera matrices, complete graph and model checks passed. Both cases used JSON. Ordinary graph order was retained.
+
+| View | Full JS open | Rust open | Full JS next median / worst | Rust next median / worst | Full JS walk | Rust walk |
+|---|---:|---:|---:|---:|---:|---:|
+| Mixed | 11268.5 | 16601.9 | 756.2 / 1075.7 | 676.4 / 1123.8 | 41209.3 | 40527.9 |
+| Edge | 1651.6 | 1196.7 | 1518.4 / 1891.8 | 1227.0 / 1419.6 | 29511.2 | 26082.7 |
+| Fan | 5234.4 | 4334.6 | 875.8 / 1042.1 | 797.7 / 1172.6 | 51880.7 | 41703.7 |
+| Unknown | 6186.6 | 7986.9 | — | — | 17784.1 | 19147.9 |
+
+Times are ms. Each walk runs from the trusted pick through closing, including intervening checks on every page. Next gives the ten transitions in the first mode. Each opener and walk was measured once. The largest frame gaps were 170.9 and 269.2 ms. Peak combined RSS was 1342.97 and 1366.79 MiB over the whole profiles and 1262.29 and 1310.66 MiB over the active rounds. Whole-profile sampling gaps reached 321.9 and 267.3 ms. A single round provides no reliable latency tail for opening.
+
+Strict comparison again exited 1. All four natural wire and paint orders differed. The fan bitmap changed, giving **nine differences**. At this fan camera 18 of 36 visible captions crossed the viewport boundary. Two of 23 sampled centers had a browser control above them even though every G6 center pick had the expected owner. The edge and unknown cameras each had another clipped label. All four selected targets were in view and the minimum measured text size was 13 px. Both arms had these same clarity counts.

@@ -86,6 +86,11 @@ python -B "$R/probe_check.py"
 python -B "$R/churn_lab.py" --wasm "$W" --n 8000 --steady
 python -B "$R/churn_lab.py" --wasm "$W" --n 8000
 python -B "$R/detail_lab.py" --wasm "$W"
+python -B "$R/detail_lab.py" --wasm "$W" --all-tools
+python -B "$R/page_order_lab.py" --wasm "$W"
+python -B "$R/source_lab.py" --wasm "$W" --events 26 --challenge --history --align-menu --all-tools
+python -B "$R/source_lab.py" --wasm "$W" --events 26 --challenge --history --align-menu --all-tools --fan
+python -B "$R/test_ledger_report.py"
 python -B "$R/terminal_lab.py" --wasm "$W" --originals --source-faults
 python -B "$R/terminal_authority.py" --wasm "$W"
 python -B "$R/terminal_replay.py" --wasm "$W" --rebind --history mixed unknown --articles
@@ -238,6 +243,10 @@ After a real membership addition, each cycle uses a trusted selection, node drag
 
 The check requires the selected item, drag and pan displacement, anchored zoom direction, unaffected coordinates and manual bends and ratios. It records every final pose and compares actual text, placements, pick owners, camera, models and bitmap after each cycle and the two bookending edits. This diagnostic fixes wire order. Use the separate checkbox matrix for real-order query timings.
 
+## Same-input drawer measurements
+
+[The repeated paging comparison](PAGING.md) uses a single synthetic case with a mixed account, a many-entry edge, a high fan-out account and two direction-unknown originals. Both arms walk the same corrected drawer. Use `--all-pages` to include every page in every round. The report checks both arm schedules and shows whole-profile and active-period memory separately. `--strict` returns nonzero for a changed wire or paint order even when the bitmap matches.
+
 ## One-sided payments and unknown direction
 
 In the candidate, open a node and choose 来源观察. A payment on a single account can appear on that account without a connecting relationship. A payment with no stated direction stays unknown. The pager checks the native tracked account read against the graph, then verifies the complete observation set in batches of 50. A pending or rejected read has no source actions.
@@ -250,6 +259,6 @@ Use 回查 for the usual native review. Choose 查看原行 for a registered sou
 - Rust receives dense integer slots, epochs and dirty flags. JS retains the original rows and strings. The Wasm kernel validates directed pairs, maintains ordered incidence, remaps permutations, expands changed endpoints to incident edges and reports deletions. Copied output keeps older snapshots independent of future Wasm memory growth. The adapter uses the original graph-view neighborhood cache and rechecks live styles and geometry before retaining any G6 item.
 - The candidate patch is limited to an unfiltered same-topology membership edit in the same binding and revisions. The plan can be consumed once. The adapter rechecks the graph, view, authority fields and index on entry and after the application's normal view revision increment. A newer index, failed screen or refresh requirement retires it. The general renderer handles structural changes. Plain reads without reusable frame objects cost more comparison time. A fresh binding starts with a fresh slot map. Transactions, history, identity, model use, financial policies, native crate and production assets are unchanged.
 - The served reader preserves unsafe integer tokens as decimal strings before JavaScript rounding. It relies on the target runtime's JSON.parse reviver source context. It leaves the original editor's restrictions on changing wide IDs in place. The overview camera extension records a validated transform in the disposable saved snapshot and uses only the current pending opening to restore it.
-- Observation mode requests at most 50 IDs in each canvas-bound read. Event mode sends the complete ID set by POST and rechecks the canvas via an observation read because the event response intentionally does not attest membership. A new request retires previous actions. The adapter verifies original decimal amounts with the app's parser and rejects inconsistent representative IDs, event groupings and cross-page duplicates. Native write confirmation or removal prevents a read from taking over. A rejected write can resume on its still-bound publication. Aborting the browser request does not guarantee cancellation of server work. The original review service owns rivals, source authority and any limits.
+- Observation mode requests at most 50 IDs in each canvas-bound read. A node lists observations by exact ascending ID and directed relationships by their minimum ID. It leaves raw data and drawing order unchanged. Event mode sends the complete ID set by POST, keeps native event order and checks every proposed member in canvas-bound batches of up to 50 through the observation endpoint. That endpoint provides both projected and original amounts. A new request retires previous actions. The adapter verifies original decimal amounts with the app's parser and rejects inconsistent representative IDs, event groupings and cross-page duplicates. Native write confirmation or removal prevents a read from taking over. A rejected write can resume on its still-bound publication. Aborting the browser request does not guarantee cancellation of server work. The original review service owns rivals, source authority and any limits.
 - The optional planner uses measured boxes and alternate positions along the actual path. Rust checks grid candidates against both rectangles and padded line segments from recursively subdivided visible curves. It prefers clear anchors and rejects new crossing relationships. It cannot invent or delete labels. It preserves pinned ratios, manual bends, types and existing review dots. The planner declines oversized sets and verifies the actual G6 result before keeping a move. Existing G6 code updates clip bounds and hits. Narrow or impossible layouts can still overlap.
 - Treat these results as synthetic candidate evidence. Browser timing, pixel parity, usable interactions, installed desktop validation and formal financial acceptance are separate checks.

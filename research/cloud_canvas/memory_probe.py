@@ -16,13 +16,19 @@ import psutil
 
 
 class Peak:
-    def __init__(self):
+    def __init__(self, *, timeline=False):
+        self.timeline = timeline
+        self.samples = []
         self.data = None
 
     def __enter__(self):
         self.data = None
+        self.samples = []
+        cmd = [sys.executable, '-B', str(Path(__file__).resolve()), str(os.getpid())]
+        if self.timeline:
+            cmd.append('--timeline')
         self.proc = subprocess.Popen(
-            [sys.executable, '-B', str(Path(__file__).resolve()), str(os.getpid())],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -52,6 +58,26 @@ class Peak:
 
     def __exit__(self, *ignored):
         self.data = json.loads(self.finish())
+        self.samples = self.data.pop('timeline', [])
+
+    def window(self, start, end):
+        """Report samples inside a parent monotonic interval, including boundary gaps."""
+        if self.data is None or not self.samples or end <= start:
+            raise ValueError('No completed sampling window')
+        part = [(t, b, r) for t, b, r in self.samples if start <= t <= end]
+        if len(part) < 2:
+            raise ValueError('Insufficient samples in window')
+        times = [start, *(t for t, _, _ in part), end]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        assert min(gaps) >= 0
+        return dict(
+            peakRss=max(b for _, b, _ in part),
+            runnerRss=max(r for _, _, r in part),
+            combinedRss=max(b + r for _, b, r in part),
+            rssSamples=len(part),
+            rssWorstGapMs=max(gaps) * 1000,
+            rssObserver='child',
+        )
 
     def results(self):
         if self.data is None:
@@ -64,10 +90,12 @@ class Peak:
 
 
 def observe():
-    if sys.argv[1:] != [str(os.getppid())] or os.getppid() <= 1:
+    sampled = sys.argv[2:] == ['--timeline']
+    if sys.argv[1:] != [str(os.getppid()), *(['--timeline'] if sampled else [])] or os.getppid() <= 1:
         raise SystemExit('Launch from the harness')
     root = psutil.Process(int(sys.argv[1]))
     maximum = runner = combined = slowest = count = 0
+    records = []
     last = time.monotonic()
     finished = False
     while True:
@@ -84,6 +112,8 @@ def observe():
         combined = max(combined, now + rss)
         count += 1
         t = time.monotonic()
+        if sampled:
+            records.append((t, rss, now))
         slowest = max(slowest, t - last)
         last = t
         if count == 1:
@@ -100,6 +130,7 @@ def observe():
                 rssSamples=count,
                 rssWorstGapMs=slowest * 1000,
                 rssObserver='child',
+                **({'timeline': records} if sampled else {}),
             )
         ),
         flush=True,
