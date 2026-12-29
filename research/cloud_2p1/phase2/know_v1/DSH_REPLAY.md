@@ -1,5 +1,7 @@
 # FT25-DSH-1800 · Cloud 2 replay and independent acceptance
 
+**FT-AUDIT-2-1229** · [Canonical v1 compatibility rules](COMPATIBILITY.md) · [Public attempt vectors](attempt_vectors.json). Use the exact archive and ordered deliveries for the join. Each producer keeps its own opaque alias and measurement status.
+
 **Build update** · [Independent exact reproduction](#independent-byte-comparison) succeeded twice. The earlier mismatch and first link failure remain below. No runtime is selected for business acceptance by this check.
 
 **FT25-INTEROP-2** · [Canonical semantic contract](SEMANTICS.md) · [Public conformance vectors](semantic_vectors.json). Both use the [runtime crosswalk at the public pin](https://github.com/Eysn0130/FundsTrace/blob/06c315989c171a6108a87581f236defe63685b95/research/cloud_ai_runtime/ft25/INTEROP.md). Semantic schema `ft25-semantic/1`, evidence revision `synthetic-interchange-rule/1`. No activation, holdout material or inference authority. Existing receipts and readers stay unchanged.
