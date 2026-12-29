@@ -25,6 +25,25 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M35 Reproduce M27 and separate compiler and path effects
+Verified parent 7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09.
+Two independent canonical v2 builds match the mounted M27 executable.
+Eleven clean offline builds and 51 Python checks. V1 missed cc. First
+path matrix refused a destination collision, retried in a fresh root.
+Fixing Cargo's virtual source root restored all 25 libraries and ELF
+identity within each compiler. Peer 1.97.0 artifact remains distinct.
+See DSH_RUNTIME.md. No binary changes or performance credit.
+Cloud 2 38c076bca97b85d1b4a059b3c9020944d365daa7, contract and vectors
+unchanged from 28e2b28148339d70232860e573f3d1ae88afb02c. Interop WIP
+recovered from a test import failure. Nine Rust tests, Clippy and 18
+synthetic controls passed. Commit that separate package next. Reference
+AB window review_vote_unmeasured, issuer stream rejected. BA retained.
+First projection withheld an unseen reason, inspected before retry.
+Pinned AB running with automatic guarded BA after exit and readback.
+Keep the collector intact. Next publish reconciled reference and pinned
+receipts with synthetic aliases. Run vectors, mixed V3, topology V4
+and relay V5. Keep kb staging, complete M22 comparisons and blind panel.
+
 ### M34 Restore offline compiler lookup in a separate driver
 Verified parent 06c315989c171a6108a87581f236defe63685b95.
 Cloud 2 bffa5f94ea8f38a8e8f4f4fcbf179596e73bd732 independently

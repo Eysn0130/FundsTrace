@@ -423,3 +423,96 @@ done
 The new driver checks the old driver's digest and the complete canonical
 input digest before each run. Its public output excludes paths. Compiler
 discovery alone does not establish a successful build or byte identity.
+
+## Controlled binary comparisons
+
+Use standalone Rust package `ft25-runtime` 0.2.0 at
+`1ca23a13bce20336ff3c7f56d62d7bd08aabb55b`. Its engine lockfile has SHA-256
+`123d92510742839f4dadba8c347b9e8e9f7891f01f5a0c2fa56fff0bfa2a2139`.
+The [canonical inventory](evidence/ft25_build_input.json) fixes both
+manifest inputs, the reviewed peer file inventory, 24 crate archives,
+compiler, startup objects and linker. Use the v2 procedure above for the
+first four clean builds. On this VM the original driver failed at the
+generic-array build script with a missing cc linker, matching the peer's
+first failure. V2 exposes one compiler link. Two independent canonical
+builds are both 1,155,160 bytes. Both compare byte for byte with the
+measured M27 controller. This isolates the mount failure from the
+different artifact reported by Cloud 2.
+
+The [compiler and path experiment](ft25/compiler_pair.py) uses a separate
+[official distribution](https://static.rust-lang.org/dist/2026-07-09/channel-rust-1.97.0.toml)
+for the additional toolchain. Its channel file has SHA-256
+`3804d2666f7c12ce64205baa69b6be52f910b45b158091013264beb7aa1de7f5`.
+The script verifies length and SHA-256 for each tarball before extraction.
+No installer runs. Only a newly copied toolchain enters the offline compiler
+comparison. Keep tarballs, licenses, logs and binaries outside Git. For
+the same 64-bit GNU Linux target use the same positional arguments and
+dedicated scratch as the v2 procedure.
+
+```sh
+set -eC
+c="$R/ft25/compiler_components"
+mkdir "$c"
+for component in cargo rustc rust-std
+do
+  file="$component-1.97.0-x86_64-unknown-linux-gnu.tar.xz"
+  curl --proto '=https' --fail "https://static.rust-lang.org/dist/2026-07-09/$file" > "$c/$file"
+done
+set -- "$@" --components "$c" --previous "$R/ft25" --output "$R/ft25/remap"
+python3 -B "$P/ft25/compiler_pair.py" "$@" > "$R/ft25/compiler_report.json"
+python3 -B "$P/ft25/compiler_pair.py" "$@" --readback | cmp - "$R/ft25/compiler_report.json"
+```
+
+The target, standard release profile, lockfile, source files, one Cargo
+job, isolated sparse cache and system linker remain fixed. No network,
+existing target or precompiled runtime enters a build. The comparison
+uses a new output every time. Tags `src` and `reg` move the respective
+root alone. The `compiler` comparison changes the toolchain with the same
+canonical mount layout. The two normalized builds per toolchain move every
+virtual build root and pass the same pair of rustc `--remap-path-prefix`
+flags to map both synthetic roots to the logical label `ft25`. No native
+CPU flags, special profile overrides or PATH from the caller are used.
+The reader verifies each executable against its original per-build record.
+
+The first path matrix stopped before compilation because the toolchain
+and comparison output had the same directory name. The external-output
+check refused that attempt. Keep it. The published script uses separate
+directories. The [nine build records](evidence/ft25_compiler_pair.json)
+bind each result to the exact input set without embedding any local path.
+Changing only the toolchain produced a different artifact under the same
+canonical layout. Changing only the source or registry location also
+changed the bytes. The two normalized roots removed both literal prefixes
+but still produced unequal executables with either toolchain.
+
+The [source-root ablation](ft25/source_anchor.py) keeps all the second
+layout's mounts and flags except that Cargo sees the first layout's source
+root. It recompiles from verified input archives. The
+[readback](evidence/ft25_source_anchor.json) compares all 25 library archives
+and performs a byte comparison of the linked executables. With the same
+arguments as the first four builds, run the following in a separate shell
+after the matrix completes.
+
+```sh
+set -eC
+set -- --source "$SOURCE" --adapter "$ADAPTER" --receipt "$R/ft25/public-peer-build.json" \
+  --toolchain "$SYSROOT" --cargo-home "$CARGO_HOME" --previous "$R/ft25" \
+  --matrix "$R/ft25/remap" --receipts "$R/ft25/compiler_report.json" --output "$R/ft25/anchor"
+python3 -B "$P/ft25/source_anchor.py" "$@" > "$R/ft25/anchored.json"
+python3 -B "$P/ft25/source_anchor.py" "$@" --readback | cmp - "$R/ft25/anchored.json"
+```
+
+Under both compilers the 23 registry libraries were already byte equal
+across the two moved layouts. Only the two local path libraries changed.
+Stabilizing the virtual Cargo source root reproduced all 25 libraries
+and the entire executable for each respective compiler while moving the
+registry, toolchain and target roots. Fix the compiler and the virtual
+source layout for independent comparisons. For historical trial identity
+use the **canonical** v2 procedure without extra flags. Use a separate
+identity for any normalized build.
+
+The layout-controlled 1.97.0 executable has SHA-256
+`3023302f5f3f8a0f78ceb1d4498cb02afb636e05201be2ce0bba98503acafb6f`.
+It differs from Cloud 2's original 1.97.0 artifact. Compiler release
+and source paths each independently affected output here. This does
+not identify every input of the peer's original build. No replacement
+binary, inference run on a rebuilt binary or semantic credit is implied.

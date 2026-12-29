@@ -1,0 +1,127 @@
+{
+  "additional_toolchain": {
+    "cargo": {
+      "sha256": "eff12bab37b9d9e01324db4583eaf55b2cd82ac3008a7e59876e4cd2e9a028f5",
+      "version": "cargo 1.97.0 (c980f4866 2026-06-30)"
+    },
+    "rust_lld": "8e5130a02d8f3473ed4c4b971d43c301205c89854bb467257e64eafe4bf21ca8",
+    "rustc": {
+      "sha256": "df13f58759c0662831983e3a6501c63c1fc12ea60ec4e1d1ac35e5fe43c500c0",
+      "version": "rustc 1.97.0 (2d8144b78 2026-07-07)"
+    },
+    "rustc_verbose_sha256": "a90721a3b031e0e1c8bfc34ece79b6608d2ae53166cfb77dad281a0eb5fa6bc8"
+  },
+  "builder": "9639d5d9f7ff2c67441220f9d212026ad7ef176f2a04c62d5d125cb116cb213a",
+  "builds": {
+    "a": {
+      "bytes": 1155160,
+      "driver": 2,
+      "input_sha256": "b1ea3bab4766d65628bc59e0aee9d3bd9068cf0c3a2cad66ed11fac6358e6ff8",
+      "mode": "canonical",
+      "registry_path_present": true,
+      "same_bytes": true,
+      "sha256": "2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81",
+      "source_path_present": true
+    },
+    "b": {
+      "bytes": 1155160,
+      "driver": 2,
+      "input_sha256": "b1ea3bab4766d65628bc59e0aee9d3bd9068cf0c3a2cad66ed11fac6358e6ff8",
+      "mode": "canonical",
+      "registry_path_present": true,
+      "same_bytes": true,
+      "sha256": "2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81",
+      "source_path_present": true
+    },
+    "compiler": {
+      "bytes": 1159488,
+      "driver": 2,
+      "input_sha256": "cd72fe34029998243cf42a38d3d6e00acdb1d461bd8c4f888a79225624e04af3",
+      "mode": "canonical",
+      "registry_path_present": true,
+      "same_bytes": false,
+      "sha256": "3023302f5f3f8a0f78ceb1d4498cb02afb636e05201be2ce0bba98503acafb6f",
+      "source_path_present": true
+    },
+    "local_a": {
+      "bytes": 1156944,
+      "driver": 2,
+      "input_sha256": "42fb8641869c7a283f478f68dc8afd2fa0a3d536f53d29544968830ea25a2f1e",
+      "mode": "normalized",
+      "registry_alias": true,
+      "registry_path_present": false,
+      "roots_absent": true,
+      "same_bytes": false,
+      "sha256": "89081d5da4b9a3e0cb15a719cea30752d9fe48aafae3d4aa0b858a585c7b5e13",
+      "source_alias": true,
+      "source_path_present": false
+    },
+    "local_b": {
+      "bytes": 1154544,
+      "driver": 2,
+      "input_sha256": "c7dd5625daffdc54fe30dfe0b6d1c76d9d1af8dc1ab60c04c1f2d6b17446ba27",
+      "mode": "normalized",
+      "registry_alias": true,
+      "registry_path_present": false,
+      "roots_absent": true,
+      "same_bytes": false,
+      "sha256": "5e5fadeddb38f01788fb46b7e8855717f51454ada7bb9c86890b95beb042e201",
+      "source_alias": true,
+      "source_path_present": false
+    },
+    "peer_a": {
+      "bytes": 1159392,
+      "driver": 2,
+      "input_sha256": "6efb0818db7093cae5270254cd578965e559cffa50995bbcd8a007b62e055cf9",
+      "mode": "normalized",
+      "registry_alias": true,
+      "registry_path_present": false,
+      "roots_absent": true,
+      "same_bytes": false,
+      "sha256": "dabdab9e2a37b874b56c61d14f24a80b66025b998f0aef75cb9f1087af4b04bb",
+      "source_alias": true,
+      "source_path_present": false
+    },
+    "peer_b": {
+      "bytes": 1159584,
+      "driver": 2,
+      "input_sha256": "6e118cb57e0354c2ed99512bf1c62bdc0b2bad0ebf2894002a6991f489301973",
+      "mode": "normalized",
+      "registry_alias": true,
+      "registry_path_present": false,
+      "roots_absent": true,
+      "same_bytes": false,
+      "sha256": "4f40368c22461352c0d76b186f1d52e25532940a0f873b66d58c4713773ea7fe",
+      "source_alias": true,
+      "source_path_present": false
+    },
+    "reg": {
+      "bytes": 1155112,
+      "driver": 2,
+      "input_sha256": "89d9f6ee570f98a21307249875f303009ca157d9d8633e9a62436873ee954b8a",
+      "mode": "move-registry",
+      "registry_path_present": true,
+      "same_bytes": false,
+      "sha256": "d33e23d7d50580036a330fdfbd827aa88dfc0851af2239343b6e4cec0f8dc688",
+      "source_path_present": true
+    },
+    "src": {
+      "bytes": 1155104,
+      "driver": 2,
+      "input_sha256": "2d749019cd98fc46759e9b9cbf6e2ede7f792f5909b06057b2261350d1ab1e39",
+      "mode": "move-source",
+      "registry_path_present": true,
+      "same_bytes": false,
+      "sha256": "f3ed6b73079e07552947a2b845c7c359779910306046c9ef5a2c82d36d5305f8",
+      "source_path_present": true
+    }
+  },
+  "canonical_input": "b1ea3bab4766d65628bc59e0aee9d3bd9068cf0c3a2cad66ed11fac6358e6ff8",
+  "lock": "123d92510742839f4dadba8c347b9e8e9f7891f01f5a0c2fa56fff0bfa2a2139",
+  "peer_executable": "47f7347597a0af008ffb6533d6f8b7f2316af820aa142578033293a7bb9acbe2",
+  "peer_inventory": "7e37ef3c1ac70261ed3735910aaabcb01f018fbbae5405e23163237b3cdd9c6e",
+  "reference": "2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81",
+  "source": "1ca23a13bce20336ff3c7f56d62d7bd08aabb55b",
+  "target": "x86_64-unknown-linux-gnu",
+  "version": 1
+}

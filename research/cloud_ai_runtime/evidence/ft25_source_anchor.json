@@ -1,0 +1,78 @@
+{
+  "builds": {
+    "local": {
+      "anchored": {
+        "byte_equal": true,
+        "changed": [],
+        "libraries": 25
+      },
+      "moved": {
+        "byte_equal": false,
+        "changed": [
+          "libft25_runtime",
+          "libft_lab"
+        ],
+        "libraries": 25
+      },
+      "result": {
+        "bytes": 1156944,
+        "driver": 2,
+        "input_sha256": "08bf6250a631659c64563ab4aee487c1f0da386237f19bdd365100a2bc1d169c",
+        "mode": "normalized",
+        "registry_alias": true,
+        "registry_path_present": false,
+        "roots_absent": true,
+        "same_bytes": false,
+        "sha256": "89081d5da4b9a3e0cb15a719cea30752d9fe48aafae3d4aa0b858a585c7b5e13",
+        "source_alias": true,
+        "source_path_present": false
+      },
+      "source_only": {
+        "byte_equal": false,
+        "changed": [
+          "libft25_runtime",
+          "libft_lab"
+        ],
+        "libraries": 25
+      }
+    },
+    "peer": {
+      "anchored": {
+        "byte_equal": true,
+        "changed": [],
+        "libraries": 25
+      },
+      "moved": {
+        "byte_equal": false,
+        "changed": [
+          "libft25_runtime",
+          "libft_lab"
+        ],
+        "libraries": 25
+      },
+      "result": {
+        "bytes": 1159392,
+        "driver": 2,
+        "input_sha256": "a13909022d2404514f283f8454f876f11c7b3efc9266b2e1dddde62e1b38aed7",
+        "mode": "normalized",
+        "registry_alias": true,
+        "registry_path_present": false,
+        "roots_absent": true,
+        "same_bytes": false,
+        "sha256": "dabdab9e2a37b874b56c61d14f24a80b66025b998f0aef75cb9f1087af4b04bb",
+        "source_alias": true,
+        "source_path_present": false
+      },
+      "source_only": {
+        "byte_equal": false,
+        "changed": [
+          "libft25_runtime",
+          "libft_lab"
+        ],
+        "libraries": 25
+      }
+    }
+  },
+  "matrix": "98778546dc0e40b8feb6256ed0d27419db6c0960b509947824d9d23d870c8f0c",
+  "version": 1
+}
