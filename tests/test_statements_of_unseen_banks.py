@@ -112,7 +112,10 @@ def test_two_days_and_one_clock_ask_unless_the_names_tie_them(upload):
         return [[second, *head], *(["2025-03-05", *row] for row in rows)]
     counted, waits, _ = upload(*with_second_day("交易日期", "起息日", "交易时间"))
     assert (times(counted), waits) == (WHOLE, {})
+    # A day of settlement has no clock (development case I048).
     counted, waits, _ = upload(*with_second_day("记账日期", "清算日期", "时间"))
+    assert (times(counted), waits) == (WHOLE, {})
+    counted, waits, _ = upload(*with_second_day("入账日期", "过账日期", "时间"))
     assert counted == {} and set(waits.values()) == {"invalid_time"}
 
 
