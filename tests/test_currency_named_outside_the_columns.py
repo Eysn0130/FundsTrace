@@ -382,3 +382,61 @@ def test_a_balance_that_names_the_currency(heading, form, asks):
 @pytest.mark.parametrize("line", ["以上为美元交易", "以上均为美元"])
 def test_a_line_that_speaks_of_the_rows_above_it(line):
     assert "CNY" not in read([[*HEAD, "币种"], *([*row, ""] for row in ROWS), [line], *([*row, ""] for row in LATER)])[0]
+
+
+@pytest.mark.parametrize("where", ["end", "between"])
+@pytest.mark.parametrize("column", [None, "", "元"])
+@pytest.mark.parametrize("line", ["支出 USD 420.82 收入 USD 3869.40", "本期借方 USD 420.82 贷方 USD 3,869.40", "结余 HKD 8439.00", "收入总金额 HKD 3869.40", "Ending bal. HKD 8439.00",
+                                  "合计 USD 4,290.22 汇率 7.1", "余额 USD 8439.00", "可用余额：美元 8439.00", "共 8 笔 4290.22 美元", "总金额 4290.22 USD", "虚构乙项 USD 12.00"])
+def test_any_line_without_a_time_that_has_a_foreign_currency_beside_a_figure_asks(line, column, where):
+    more = [] if column is None else [column]
+    lines = [[*HEAD, *(["币种"] if more else [])], *([*row, *more] for row in ROWS), [line], *([*row, *more] for row in (LATER if where == "between" else ()))]
+    assert "CNY" not in read(lines)[0]
+
+
+@pytest.mark.parametrize("line", ["汇率 USD 7.10", "美元汇率 7.10", "美元买入价 牌价 710.00", "折合美元 4290.22", "支出 420.82 折算 USD 60.10", "手续费 USD 5.00",
+                                  "支出 USD 0.00", "虚构美元贸易公司 3 笔"])
+def test_a_line_whose_foreign_figure_is_no_money_of_the_table_asks_nothing(line):
+    """Over a blank column. Without one the older reading of notes asks about a list of currencies (可办理币种：人民币、美元)."""
+    assert read([[*HEAD, "币种"], *([*row, ""] for row in ROWS), [line]])[0] == YUAN
+
+
+@pytest.mark.parametrize("heading", ["可用余额(美元)", "美元余额", "余额 USD", "USD Balance", "账户余额（HKD）"])
+@pytest.mark.parametrize("own", [True, False])
+def test_every_heading_of_a_balance_that_names_a_foreign_currency_asks(heading, own):
+    at = next(at for at, name in enumerate(HEAD) if "余额" in name)
+    lines = [[*HEAD[:at], heading, *HEAD[at + 1:]], *ROWS] if own else [[*HEAD, heading], *([*row, row[at]] for row in ROWS)]
+    assert "CNY" not in read(lines)[0]
+    assert read([[*lines[0], "币种"], *([*row, "CNY"] for row in lines[1:])])[0] == YUAN
+
+
+@pytest.mark.parametrize("heading", ["美元余额折人民币", "对方余额(美元)"])
+def test_a_balance_in_the_yuan_or_of_another_asks_nothing(heading):
+    at = next(at for at, name in enumerate(HEAD) if "余额" in name)
+    assert read([[*HEAD, heading], *([*row, row[at]] for row in ROWS)])[0] == YUAN
+
+
+@pytest.mark.parametrize("name", ["美元账户流水（请核对）", "美元账户（不含利息）", "港币流水（未兑换）", "港币账户2024除利息", "美元账户手续费明细", "HKD statement please check", "HKD虚构公司"])
+def test_a_note_behind_the_currency_of_a_name_takes_nothing_from_it(name):
+    assert read([HEAD, *ROWS], name=name + ".csv")[0] == ASKED
+
+
+@pytest.mark.parametrize("name", ["USD贸易公司", "不含美元账户", "美元汇率表", "请核对"])
+def test_a_note_before_the_currency_of_a_name_or_a_trade_still_does(name):
+    assert read([HEAD, *ROWS], name=name + ".csv")[0] == YUAN
+
+
+@pytest.mark.parametrize("heading, cell", [("子账户", "港币"), ("产品名称", "美元活期")])
+def test_an_unused_column_against_the_currency_column_is_asked_once_for_the_table(heading, cell):
+    """Rulings of 2026-12-29: on every payment beside 币种 人民币 as a title does; blank on one, for all rows."""
+    head = [*HEAD, heading, "币种"]
+    assert "CNY" not in read([head, *([*row, cell, "人民币"] for row in ROWS)])[0]
+    assert "CNY" not in read([head[:-1], *([*row, "" if at == 3 else cell] for at, row in enumerate(ROWS))])[0]
+    assert "CNY" not in read([head, *([*row, "" if at == 3 else cell, "人民币"] for at, row in enumerate(ROWS))])[0]
+    # Every row has a currency of its own and nothing contradicts it.
+    code = "HKD" if cell == "港币" else "USD"
+    assert read([head, *([*row, cell, code] for row in ROWS)])[0] == {code: 8}
+    assert read([head, *([*row, "人民币", "人民币"] for row in ROWS)])[0] == YUAN
+    # One cell among others proves nothing of the table; other words there say nothing of a currency.
+    assert read([head[:-1], *([*row, cell if at == 3 else ""] for at, row in enumerate(ROWS))])[0] == YUAN
+    assert read([head[:-1], *([*row, cell if at % 2 else "虚构甲"] for at, row in enumerate(ROWS))])[0] == YUAN
