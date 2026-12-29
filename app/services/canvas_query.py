@@ -9,7 +9,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, canvas_hours, canvas_limits, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, canvas_hours, canvas_limits, canvas_named, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -149,6 +149,8 @@ class _Task:
                     self.retried = True
                     self.rounds = {}
                     return {"content": [{"type": "text", "text": ""}], "again": again}
+                if not late and (named := canvas_named.lacking(self.facts)):
+                    self._run("case_db_summary", named)  # Whatever it read, not whether this person was paid.
                 if not late and not other and (self.described or not said.strip()) and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):
