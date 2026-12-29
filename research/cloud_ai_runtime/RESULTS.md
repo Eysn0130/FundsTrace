@@ -61,3 +61,34 @@ accepted answer or answer parity claim for those rejected events.
 Both have zero correct cited answers per minute. Less loading here only
 shortens a rejected path. The extra resident memory is a real cost.
 Labels, denominators and failures remain fixed if a new experiment succeeds.
+
+## Mixed interactive and background jobs
+
+The initial [seven-session burst](evidence/mixed20.json) placed four
+independent native chat requests and two interactive lookups ahead of two
+first-judge packets and four index jobs. The inputs and authority graph
+are identical. Second chat turns and judge arrivals depend on completion
+of earlier turns. This is a closed-loop test. The service order was
+1, 3, 2, 3, 1, 2, 6, 7, 4, 5, 4, 5 for both runs.
+
+| Initial paired observation | Serial | Resident |
+|---|---:|---:|
+| Terminal successes / offered | 12 / 12 | 12 / 12 |
+| Correct / offered | 11 / 12 | 11 / 12 |
+| Correct jobs per minute | 4.26 | 5.43 |
+| Total wall time, s | 154.97 | 121.47 |
+| First chat content at host P50 / P95, s | 37.38 / 56.21 | 24.94 / 38.24 |
+| Index queue P50 / P95, s | 151.77 / 153.77 | 118.29 / 120.32 |
+| Server starts including reloads | 8 | 5 |
+| Tree RSS peak, KiB | 9,701,096 | 11,251,128 |
+| Cgroup memory.max events | 0 | 1,229 |
+
+Job 11 had the same incorrect judge result in both runs. All four chats
+and six embedding requests retained their expected outputs. Only the two
+equally backlogged index sessions are comparable for equal service. Each
+completed twice and waited at most one eligible round. This small burst
+says little about sustained overload. Index work waited through both higher
+priorities and the foreground quiet period. No timeouts, survivors or OOM
+kills occurred. Resident execution saved two Qwen reloads and one embedding
+reload, at higher peak memory and with cgroup reclaim pressure. Keep the
+single-worker path available. The burst does not support a general change.

@@ -79,8 +79,32 @@ def report(dev,name):
               ok[6]['released_ms']-ok[5]['released_ms']>=19900 and
               end['starts']==len(workers),'arbitration')
     meter=pin['meter']
+    waits={}
+    for i in LANE:
+        values=[r['queue_ms'] for r in rows if r['session']==i and r['queue_ms'] is not None]
+        waits[i]={**dist(values),'max':round(max(values),3) if values else None}
+    # Both indexing issuers have two offers before either is eligible.
+    # No service-share inference for classes with different arrival times.
+    shares=[sum(r['session']==s for r in ok) for s in (4,5)]
+    index=[r['session'] for r in ok if r['lane']=='index']
+    skips={4:0,5:0}
+    remaining={4:2,5:2}
+    maximum=0
+    for winner in index:
+        remaining[winner]-=1
+        for issuer in skips:
+            skips[issuer]=skips[issuer]+1 if issuer!=winner and remaining[issuer] else 0
+            maximum=max(maximum,skips[issuer])
+    fairness=dict(equal_backlog_scope_ids=[4,5],successful_index_jobs=shares,
+        jain=sum(shares)**2/(2*sum(x*x for x in shares)) if sum(shares) else None,
+        skipped_eligible_max=maximum if len(index)==4 else None)
+    reloads={r:sum(w['role']==r for w in workers.values())-1 for r in sorted({w['role'] for w in workers.values()})}
+    last_foreground=max((r['released_ms'] for r in rows if r['lane'] in ('lookup','chat')),default=0)
+    drain=end['wall_ms']-last_foreground
     return dict(name=name,pin=pin,mode=mode,workers=workers,starts=end['starts'],
-        order=order,wall_ms=meter['arm_wall_ms'],cpu_s=meter['cpu_s'],
+        order=order,session_queue_ms=waits,fairness=fairness,reloads=reloads,
+        drain_ms=round(drain,3),pending_at_close=0,wrong_or_missing=[r['job'] for r in rows if not r['correct']],
+        wall_ms=meter['arm_wall_ms'],cpu_s=meter['cpu_s'],
         correct=correct,offered=len(rows),success=len(ok),
         correct_per_min=round(correct*60000/meter['arm_wall_ms'],4),timeouts=sum(r['status']=='timeout' for r in rows),
         foreground_first_ms=dist(r['first_ms'] for r in lanes['chat'] if 'first_ms' in r),
