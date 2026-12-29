@@ -935,7 +935,7 @@ class _Step:
         lone row is met once with the pairs around it, whatever the order."""
         pair_of = {row["id"]: pair for pair in found for row in pair}
         lone = [row for row in self.rows if row["id"] not in pair_of]
-        beside = defaultdict(set)
+        beside, about = defaultdict(set), defaultdict(lambda: ([], []))
         while lone:
             row = lone.pop()
             for other, kind in self._opposite(row, _NEAR):
@@ -950,7 +950,11 @@ class _Step:
                 if not near and (mirror_pairs._within(*order, self.dated, mirror_pairs.WHOLE_REACH)
                                  and mirror_pairs.posting_order(*order, self.dated) != mirror_pairs.VIOLATES):
                     beside[payer["id"]].add(_paying(row))
-                if near or len(beside[payer["id"]]) == 2:
+                # Or both by one clock that is off by a fixed time, a receipt then standing before its payment.
+                lone_paid, lone_got = about[payer["id"]]
+                (lone_paid if _paying(row) else lone_got).append(row)
+                if near or len(beside[payer["id"]]) == 2 or mirror_pairs._steady(
+                        payer, payee, *(([row], lone_got) if _paying(row) else (lone_paid, [row])), self.dated):
                     del pair_of[payer["id"]], pair_of[payee["id"]]
                     lone += pair
         return [pair for pair in found if pair[0]["id"] in pair_of]

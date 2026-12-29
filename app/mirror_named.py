@@ -1,4 +1,4 @@
-"""Transfers of which one row names the other's book, and that book, being whole, holds only one row they can be (``named``, v65).
+"""Transfers of which one row names the other's book, and that book, being whole, holds only one row they can be (``named``, v68).
 
 B's book writes "from A, 300"; A's book paid 300 at that moment and writes nothing of the other end, or a number nothing in the
 case explains. If A's book lacks no row there, A's payment to B stands in it. If one row alone can be that payment, it is that
@@ -11,6 +11,8 @@ What must hold, each by the records and never by a remark:
   stand: ``mirror_pairs.WHOLE_REACH`` on the side it can be booked on, TOLERANCE on the other (``_whole_books``). Where the
   balances agree but a row could not be entered, has no time, stands twice, or took its way from those very balances, they prove
   nothing. Nor does a statement that prints only some of the cards known to be A's (``_part``).
+- Nothing shows that A's book holds several transfers in one row (``mirror_sums``): whole balances lack no money, but the true
+  payment may lie in a sum, and the row that fits may have gone to a third party.
 - For REACH either side no other row of A's book may be the payment (``rival``): one counts that no proof has given its own
   counterpart and that does not name another book here, whatever it writes. So does one near it that may hold the amount with
   its fee (``fee``), and one that brings the amount back (``back``). No other row claims it, in any book (``claim``).
@@ -28,7 +30,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import account_keys, balance_chain, counterparty, db, mirror_blank_end, mirror_cards, mirror_doubts, mirror_mutual, mirror_pairs, mirror_relations, mirror_same_number, number_proof
+from . import account_keys, balance_chain, counterparty, db, mirror_blank_end, mirror_cards, mirror_doubts, mirror_mutual, mirror_pairs, mirror_relations, mirror_same_number, mirror_sums, number_proof
 
 RULE = "named"
 REACH = mirror_mutual.REACH
@@ -255,7 +257,13 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
             kept.append(pair)
             continue
         census[why] += 1
-    return kept
+    # The unnamed row's book must list its transfers one by one: else the true one may lie in a sum of it.
+    decided = {one for one, other in peers.items() if other is not None}
+    signs = mirror_sums.signs(case_id, {pair["silent"] for pair in kept}, classes, decided, case.known)
+    for pair in kept:
+        if sign := signs.get(pair["silent"]):
+            census["a sum beside it" if sign == "sum" else "book not singly listed"] += 1
+    return [pair for pair in kept if pair["silent"] not in signs]
 
 
 def _standing(case_id, classes, pairs, serials, withheld, excused, census):

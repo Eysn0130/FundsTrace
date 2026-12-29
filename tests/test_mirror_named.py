@@ -290,3 +290,61 @@ def test_a_receipt_on_a_clock_that_runs_behind_is_neither_passed_over_nor_lost(c
 def test_the_only_receipt_on_a_clock_that_runs_behind_waits(client, make_case):
     cid = _case(client, make_case, _book(A, "", ("10:00:00", "出", B, "300.00")), _whole(B, "", FIRST, (*EARLY, NOTE, "300.00"), LAST))
     assert _facts(client, cid) == ([], 2, 1) and _why(cid) == {"order": 1}
+
+
+# A's book is whole, but wages or settlements stand in it as one row: the row that fits may be another transfer, and the true one
+# lies in the sum. Three transfers were made, and two rows of A and one of B are seen.
+SUM = ("10:00:20", "出", "", "4000.00")
+INNER = "6222000099990077"  # An inner account of the bank, which nothing in the case explains.
+MONTH = ("2041-02-05 09:00:00", "进", SHOP, "2.00")
+SUMS = {
+    "same-minute": [_a(BLANK, SUM), _book(B, "", GOT)],
+    "two-hours-before": [_a(_at(SUM, "08:00:00"), BLANK), _book(B, "", GOT)],
+    "day-before": [_a(_at(SUM, "2041-03-14 17:00:00"), BLANK), _book(B, "", GOT)],
+    "after-midnight": [_a(BLANK, _at(SUM, "2041-03-16 00:20:00")), _book(B, "", GOT)],
+    "inner-account": [_a(BLANK, (*SUM[:2], INNER, SUM[3])), _book(B, "", GOT)],
+    "beside-a-number": [_a(PAY, (*SUM[:2], INNER, SUM[3])), _book(B, "", GOT)],
+    "named-wages": [_a(BLANK, _name(SUM, "合成代发工资")), _book(B, "", GOT)],
+    # A merchant: B paid it, its book holds the day's settlement and an equal receipt of somebody else.
+    "settlement": [_book(A, "", ("10:00:00", "出", B, "300.00")),
+                   _whole(B, "", FIRST, ("10:00:02", "进", "", "300.00"), ("2041-03-16 01:00:00", "进", "", "5000.00"), LAST)],
+}
+# D's statement shows a month earlier that the named book leaves single rows out.
+LEFT_OUT = {
+    "another-employee": [_whole(A, CA, MONTH, ("2041-02-15 10:00:20", "出", "", "3900.00"), FIRST, BLANK, LAST), _book(B, "", GOT),
+                         _book(D, "", ("2041-02-15 10:00:02", "进", A, "77.00"))],
+    "another-customer": [_book(A, "", ("10:00:00", "出", B, "300.00")),
+                         _whole(B, "", MONTH, ("2041-02-16 01:00:00", "进", "", "3900.00"), FIRST, ("10:00:02", "进", "", "300.00"), LAST),
+                         _whole(D, "", MONTH, ("2041-02-15 10:00:00", "出", B, "77.00"), LAST)],
+}
+
+
+@pytest.mark.parametrize("members,why", [*((one, "a sum beside it") for one in SUMS.values()), *((one, "book not singly listed") for one in LEFT_OUT.values())],
+                         ids=[*SUMS, *LEFT_OUT])
+def test_a_book_that_holds_transfers_in_sums_proves_nothing(client, make_case, members, why):
+    cid = _case(client, make_case, *members)
+    rules, _, waiting = _state(client, cid)
+    assert rules == [] and waiting == 1 and _why(cid) == {why: 1}
+
+
+@pytest.mark.parametrize("members", [
+    # The larger row says whose it is, went the other way, stands two days away, or is smaller.
+    [_a(BLANK, (*SUM[:2], D, SUM[3])), _book(B, "", GOT), _book(D, "")],
+    [_a((SUM[0], "进", "", SUM[3]), BLANK), _book(B, "", GOT)],
+    [_a(BLANK, _at(SUM, "2041-03-17 10:00:00")), _book(B, "", GOT)],
+    [_a(BLANK, (*SUM[:3], "299.00")), _book(B, "", GOT)],
+    # D's payment of a month earlier has its row in the named book.
+    [_whole(A, CA, MONTH, ("2041-02-15 10:00:00", "出", "", "77.00"), FIRST, BLANK, LAST), _book(B, "", GOT), _book(D, "", ("2041-02-15 10:00:02", "进", A, "77.00"))],
+], ids=["to-a-book", "other-way", "two-days", "smaller", "has-its-row"])
+def test_rows_that_are_no_sum_leave_the_proof(client, make_case, members):
+    cid = _case(client, make_case, *members)
+    folded = db.q_raw("select count(*) n from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=? and p.rule='named' and p.flow_id<>p.kept_id and f.amount=300", [cid])
+    assert folded == [{"n": 1}]
+
+
+def test_equal_payments_on_a_steady_clock_are_not_crossed(client, make_case):
+    """Both receipts stand 128 seconds before their own payments: within two minutes of the first payment stands the second one's."""
+    pays = [("10:00:00", "出", NOTE, "300.00"), ("10:03:00", "出", NOTE, "300.00")]
+    got = [("09:57:52", "进", A, "300.00"), ("10:00:52", "进", A, "300.00")]
+    cid = _case(client, make_case, _a(*pays), _book(B, "", *got))
+    assert _state(client, cid)[0] == []
