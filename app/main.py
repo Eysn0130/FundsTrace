@@ -920,7 +920,11 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         case_derivation.refuse_report(body.case_id)  # the page saves the paths as a file
-        return canvas_investigation.paths(body)
+        from .services import tracing
+        # Paths run over the drawn payments. While steps wait to be drawn or decided again the answer says so, in the
+        # canvas's words, and with it the file the page saves; the other exports are refused then (_check_tracing_current).
+        waiting = {"trace_status": "追踪结果待更新"} if tracing.waits_on(body.case_id, body.canvas_id) else {}
+        return {**canvas_investigation.paths(body), **waiting}
 
 
 def _funds_directional(incoming, outgoing):

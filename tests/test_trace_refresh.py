@@ -981,6 +981,30 @@ def test_a_drawing_that_waited_for_an_import_goes_on_after_a_restart(client, dat
     assert graph(client, cid)["trace_stale"] is False and canvas(client, database, cid) == expected
 
 
+def test_nothing_handed_out_passes_an_unfinished_drawing_for_a_finished_one(client, database, make_case, monkeypatch):
+    """While steps are owed no picture, PDF, page or workbook leaves, and the paths, which the page saves as a file, say
+    in the canvas's words that the tracing waits. Once it is done they leave, and say nothing."""
+    from test_trace_follows_ledger import refusals
+
+    def paths(canvas_id):
+        answer = client.post("/api/canvas/investigation/paths", json={
+            "case_id": cid, "canvas_id": canvas_id, "start_account": B, "end_account": C})
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["paths"], "the first steps are drawn"
+        return answer.json().get("trace_status")
+    cid, _, read = paused(client, make_case, monkeypatch, "SYN handed out unfinished")
+    try:
+        drawn = [int(flow) for flow in graph(client, cid)["tracked_ids"]]
+        plain = client.post("/api/canvases/from-flows", json={"case_id": cid, "name": "SYN plain", "snapshot": {}, "flow_ids": drawn}).json()["canvas_id"]
+        assert refusals(client, cid) == [(409, "revision")] * 4
+        assert paths(0) == "追踪结果待更新"
+        assert paths(plain) is None, "a canvas without a traced step rests on nothing that waits"
+    finally:
+        read()
+    settled(client, cid)
+    assert refusals(client, cid) == [(200, None)] * 4 and paths(0) is None
+
+
 def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_hand(client, database, make_case, monkeypatch):
     """An import wants the writers' lock while the decision queue writes an answer: the steps are decided with the answer,
     and the import goes on."""
