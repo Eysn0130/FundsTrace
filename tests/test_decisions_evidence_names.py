@@ -114,3 +114,82 @@ def test_counts_and_places_carry_no_text_and_the_tools_can_be_lent(book):
             found = tool.run(binding, {field: 1 for field in tool.target_schema["required"]})
             assert len(found.text) <= tool.limit and all(type(value) is int for value in found.numbers.values()), name
             assert "合成" not in repr(found.cited) and "SYN" not in repr(found.cited)
+
+
+def entry(at, when, way="out", amount="10.00", *, name="合成乙", number="SYN-B-0002", remark="", serial="", day_only=False):
+    from datetime import datetime
+    from decimal import Decimal
+
+    return names.Entry(str(at), "SYN-A-0001", way, name, number, Decimal(amount), "CNY", datetime.fromisoformat(when), day_only, remark, serial,
+                       ("a.csv", at + 1, None), f"R{at}")
+
+
+def test_a_return_whose_order_is_open_leaves_the_remainder_open():
+    paid, asked = entry(1, "2026-01-01 10:00:00", amount="500.00", serial="SYNPAY0001"), entry(9, "2026-01-07 10:00:00", "in", "380.00")
+    back = lambda when, day_only=False: entry(5, when, "in", "200.00", remark="退 SYNPAY0001", day_only=day_only)
+    for between, sure in ((back("2026-01-03 10:00:00"), True), (back("2026-01-07 10:00:00"), False), (back("2026-01-07 00:00:00", True), False),
+                          (back("2026-01-01 10:00:00"), False), (back("2026-01-01 00:00:00", True), False)):
+        rows = [paid, between]
+        at = next(n for n, one in enumerate(names._between(asked, rows)[0], 1) if one is paid)
+        found = names.returned_so_far(asked, rows, at)
+        assert (found.numbers["unsure"] == 0) == sure and ("不能确定" in found.text) != sure and ("还剩300.00" in found.text) == sure
+        assert found.numbers["within"] == 0  # 380 is more than 300, and where the order is open nothing is said to fit
+    double = [paid, entry(2, "2026-01-02 10:00:00", serial="SYNPAY0002"), entry(5, "2026-01-03 10:00:00", "in", "200.00", remark="退 SYNPAY0001 SYNPAY0002")]
+    assert "各退多少没有写明" in names.returned_so_far(asked, double, 3).text
+
+
+def test_marks_name_the_rows_whose_order_is_open():
+    asked = entry(9, "2026-01-07 00:00:00", "in", remark="退 SYNPAY0001", day_only=True)
+    found = names.text_marks(asked, [entry(1, "2026-01-07 08:00:00", serial="SYNPAY0001")])
+    assert found.numbers["untold"] == 1 and "同日而先后不定的里另有1笔相符" in found.text
+
+
+@pytest.mark.parametrize("remark, days", [
+    ("退20260105货款", ["2026-01-05"]), ("退2026-01-05货款", ["2026-01-05"]), ("PAY20260105", []), ("单号2026010512345", []), ("A-20260105", []), ("20260105-7", []),
+    # Without a year it may be this year's or last year's, and a leap day only where there is one.
+    ("退1月5日货款", ["2026-01-05", "2025-01-05"]), ("退12月30日", ["2025-12-30"]), ("退2月29日", []), ("20261345", [])])
+def test_only_a_day_that_stands_by_itself_is_one(remark, days):
+    text = names.text_marks(entry(9, "2026-01-20 10:00:00", remark=remark), []).text
+    assert [line.split("摘要写的日期")[1][:10] for line in text.splitlines() if "摘要写的日期" in line] == days
+
+
+@pytest.mark.parametrize("remark", ["转账500", "RMB500", "RMB500000", "五百元整", "伍佰圆", "USD 500", "500美元", "5千", "5 万", "5千元", "￥５００", "500000", "1,500.00", "货款500.00元",
+                                    "付500", "HK$500", "三万五千元", "500-600", "123456789", "2026年1月5日付500", "500/3"])
+def test_no_sum_is_shown_beside_a_name(remark):
+    import re
+
+    text = names._remark(remark, amounts=False)
+    assert not re.search(r"5[\d ]*|[五伍三万千]|1234", text.replace("2026年1月5日", "")), text
+
+
+@pytest.mark.parametrize("remark, kept", [("订单SYNPAY0001", "SYNPAY0001"), ("流水202601050000123456", "202601050000123456"), ("退2026-01-05款", "2026-01-05"), ("合成乙第一分店", "第一分店")])
+def test_numbers_and_days_that_are_no_sums_stay(remark, kept):
+    assert kept in names._remark(remark, amounts=False)
+
+
+def test_every_row_of_a_long_list_stands_on_a_page():
+    rows = [entry(n, f"2026-01-{1 + n % 28:02d} 10:00:00", remark="合成说明文字" * 8, serial=f"SYNPAY{n:020d}") for n in range(1, 60)]
+    asked, seen, page = entry(99, "2026-02-20 10:00:00"), [], 1
+    while (found := names.earlier_payments(asked, rows, page)).numbers["listed"]:
+        assert len(found.text) <= names.LIST and not found.truncated and len(found.cited) == found.numbers["listed"]
+        seen += [line.split()[1] for line in found.text.splitlines() if line.startswith("P")]
+        page += 1
+    assert page - 1 == found.numbers["pages"] and sorted(seen) == sorted(one.handle for one in rows)
+
+
+def test_rows_past_the_last_page_are_named(monkeypatch):
+    monkeypatch.setattr(names, "PAGES", 2)
+    found = names.earlier_payments(entry(99, "2026-02-20 10:00:00"), [entry(n, "2026-01-01 10:00:00") for n in range(1, 40)], 1)
+    assert "只能翻到第2页，后面" in found.text and found.truncated
+
+
+@pytest.mark.parametrize("name", ["张*", "*", "无", "未知", "-", "NULL", " "])
+def test_a_hidden_or_empty_name_makes_no_same_party(name):
+    asked = entry(9, "2026-01-07 10:00:00", name=name, number="")
+    assert names._between(asked, [entry(1, "2026-01-01 10:00:00", name=name, number="")]) == ([], [])
+
+
+def test_rows_that_only_share_the_name_say_so():
+    asked, rows = entry(9, "2026-01-07 10:00:00"), [entry(1, "2026-01-01 10:00:00", number=""), entry(2, "2026-01-02 10:00:00")]
+    lines = [line for line in names.earlier_payments(asked, rows, 1).text.splitlines() if line.startswith("P")]
+    assert ["只凭名称相同" in line for line in lines] == [False, True]
