@@ -115,7 +115,17 @@ window.lab = (() => {
     initial = null;
     const net = performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/graph?'))
       .map(e=>({ttfb:e.responseStart-e.requestStart,body:e.responseEnd-e.responseStart,bytes:e.encodedBodySize}));
-    return {queryMs:ready-query, editMs:ready-start, inputMs:down[1]-down[0],
+    // Reconstruct only after the usable-frame timestamp. Clip the first
+    // and last gaps to the query window, including all final hit-test time.
+    const intervals=[];
+    let left=ready-query;
+    for (let i=gaps.length;i>=0 && left>0;i--) {
+      const span=Math.min(left,i===gaps.length?ready-last:gaps[i]);
+      if (span>0) intervals.push(span);
+      left-=span;
+    }
+    if (left>.001) throw Error('incomplete query frame spans');
+    return {queryMs:ready-query, editMs:ready-start, inputMs:down[1]-down[0],intervals:intervals.reverse(),
       events,hitMs,enabled,protocol,times,net,
       frame95:gaps.slice().sort((a,b)=>a-b)[Math.ceil(.95*gaps.length)-1],
       over50:gaps.filter(t=>t>50).length, worstMs:Math.max(...gaps),frames:gaps.length,

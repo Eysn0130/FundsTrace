@@ -100,6 +100,8 @@ def summarize(folder, sizes, rounds):
     blocks = workload(folder, sizes, rounds)
     latency, stages, tail, visual, motion = [], [], [], [], []
     contrasts = []
+    intervals = []
+    inputs = []
     neutral = []
     matched = []
     for n in sizes:
@@ -109,8 +111,51 @@ def summarize(folder, sizes, rounds):
             def values(key):
                 return [v[key] for v in rows]
 
+            if 'intervals' in rows[0]:
+                for row in rows:
+                    assert abs(sum(row['intervals']) - row['queryMs']) < 0.001
+                    assert all(span > 0 for span in row['intervals'])
+                spans = [v for r in rows for v in r['intervals']]
+                slow = [v for v in spans if v > 50]
+                intervals.append(
+                    [
+                        n,
+                        arm,
+                        len(spans),
+                        median(spans),
+                        p95(spans),
+                        max(spans),
+                        len(slow),
+                        100 * sum(slow) / sum(spans),
+                    ]
+                )
             if 'motion' in rows[0]:
                 samples = values('motion')
+                if 'inputs' in samples[0]:
+                    for sample in samples:
+                        assert len(sample['inputs']) == sample['queue']['count']
+                        for i, k in [(1, 'queue'), (2, 'twoFrames')]:
+                            durations = [row[i] for row in sample['inputs']]
+                            assert p95(durations) == sample[k]['p95'] and max(durations) == sample[k]['worst']
+                    events = [e for sample in samples for e in sample['inputs']]
+                    for group in ('all', 'canvas', 'canvasWrap', 'other'):
+                        selected = [
+                            e
+                            for e in events
+                            if group == 'all'
+                            or group == e[0]
+                            or (group == 'other' and e[0] not in ('canvas', 'canvasWrap'))
+                        ]
+                        durations = [[v[i] for v in selected] for i in (1, 2)]
+                        inputs.append(
+                            [
+                                n,
+                                arm,
+                                group,
+                                len(selected),
+                                *[stat(v) if v else '—' for v in durations for stat in (median, p95, max)],
+                            ]
+                        )
                 assert all(m['queue']['count'] == sum(m['targets'].values()) for m in samples)
                 assert all(m['queryUntilEnabled'] is not None for m in samples)
                 motion.append(
@@ -248,6 +293,10 @@ def summarize(folder, sizes, rounds):
         stages,
     )
     table('Accounts Arm Down95 Pick95 Event95 Frame95 Gap95 Worst RSSMax HeapMax'.split(), tail)
+    if intervals:
+        table('Accounts Arm QuerySpans Median P95 Worst Over50 TimeInOver50%'.split(), intervals)
+    if inputs:
+        table('Accounts Arm Target Moves Queue Queue95 Worst TwoFrames TwoFrames95 Worst'.split(), inputs)
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(), visual)
     if neutral:
         table('Accounts Pairs SameLiveHover NeutralModels Camera Bitmap Clarity'.split(), neutral)

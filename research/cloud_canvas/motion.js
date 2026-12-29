@@ -86,6 +86,7 @@ window.canvasMotion=(()=>{
         measured.motion={span:finish-start,moves:moves.length,targets,before:session.before,visits:session.visits,initialGuard:session.initialGuard,
           queryUntilEnabled:session.reenabled!=null?Math.max(0,session.reenabled-query):null,
           range:[Math.min(...moves.map(m=>m.x)),Math.max(...moves.map(m=>m.x))],
+          inputs:during.map(m=>[m.target,m.handler-m.start,m.end-m.start]),
           queue:dist(during.map(m=>m.handler-m.start)),twoFrames:dist(during.map(m=>m.end-m.start)),
           gap:dist(times.slice(1).map((t,i)=>t-times[i])),long:observed?dist(long):null};
         return measured;
