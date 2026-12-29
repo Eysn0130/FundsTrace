@@ -40,7 +40,7 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_quotes, table_structure_reading
-from . import feedback_limits, long_number_reading
+from . import feedback_limits, long_number_reading, owed_tables
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
@@ -13380,7 +13380,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 if sign["status"] == table_amount_sign.CONFLICT_STATUS
                 else "negative_amount" if sign_negative
                 else table_amount_sign.BOOK_CONFLICT if sign.get("forced") == table_amount_sign.BOOK_CONFLICT
-                else "missing_direction" if sign.get("forced") == table_amount_sign.UNREACHED else None)
+                else "missing_direction" if sign.get("forced") in {table_amount_sign.UNREACHED, *owed_tables.REASONS} else None)
         if held and held not in issues:
             issues.insert(min(sign_position, len(issues)), held)
     elif sign is not None and sign["status"] == table_amount_sign.DECIDED and not coded_native:
@@ -14473,6 +14473,15 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
+        # What says that the balance is no money held on this account (owed_tables).
+        "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
+        "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text or book.get("words")), "drawn": owed_tables.drawn(text or book.get("words")),
+        "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"), "parties": book.get("parties"), "company": book.get("company"),
+        "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
+                                          for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
+                                          for item in candidates.get(field, ()) if "index" in item),
+        "says": owed_tables.says(text or book.get("words")) or ("out" if book.get("shop") else None),
+        "card_word": owed_tables.word(text, book.get("type")) or owed_tables.word(book.get("words")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
         "limit_type": limit_type,
@@ -14512,7 +14521,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         return
     # The decision channel (D4 steps 4-5): the original position is the
     # record's own; the question names the cells and candidate directions.
-    reason = ((table_amount_sign.FLAG_COLUMN_REASON if sign["column"] else table_amount_sign.CONFLICT_REASON)
+    reason = (owed_tables.REASONS[sign["forced"]] if sign.get("forced") in owed_tables.REASONS
+              else (table_amount_sign.FLAG_COLUMN_REASON if sign["column"] else table_amount_sign.CONFLICT_REASON)
               if sign["status"] == table_amount_sign.CONFLICT_STATUS
               else table_amount_sign.COLUMN_REASON if sign["column"]
               else table_amount_sign.BOOK_REASON if sign.get("forced") == table_amount_sign.BOOK_CONFLICT
@@ -20073,7 +20083,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
                                  "kind": kind or (sign_book["kind"] if same else None),
-                                 "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"]}
+                                 "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"],
+                                 "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
+                                 "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["bank"],
+                                 "subject": owed_tables.subject_column(region_header),
+                                 "money": owed_tables.names_money((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["money"],
+                                 "shop": owed_tables.shop_column(region_header), "exported": owed_tables.bank_columns(region_header), "parties": owed_tables.names_parties(region_header), "company": owed_tables.company_columns(region_header),
+                                 "unread": owed_tables.unread_columns(region_header, {
+                                     item["index"] for items in candidates.values() if isinstance(items, list)
+                                     for item in items if isinstance(item, dict) and item.get("index") is not None}),
+                                 "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
+                                 "side": owed_tables.side_column(region_header, {
+                                     item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
+                                     item["index"] for field, items in candidates.items() if field != "direction" and isinstance(items, list)
+                                     for item in items if item.get("index") is not None})}
                     sign_titles |= named
                 sign_notes = []
                 sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
@@ -20083,7 +20106,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
                 sign_options = ({"off": sign_off,
                                  "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
-                                 "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
+                                 "book": {**sign_book, "words": owed_tables.unread_words(row, sign_book["unread"]), "type": " ".join(posting_kinds), "kinds": posting_kinds,
+                                          "shop": _text(row[sign_book["shop"]]) if sign_book["shop"] is not None and sign_book["shop"] < len(row) else "",
+                                          "subject": sign_book["subject"] is not None and sign_book["subject"] < len(row) and owed_tables.own_subject(
+                                              _text(row[sign_book["subject"]])), "side": sign_book["side"] and (
+                                     owed_tables.side(marked := _text(row[sign_book["side"][0]]) if sign_book["side"][0] < len(row) else ""),
+                                     sign_book["side"][1] or owed_tables.marks_debt(marked))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
@@ -20860,12 +20888,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     {"元", other[1][1]}, _question_cells(row, row_candidates),
                     f"同一工作簿的工作表「{other[0][:40]}」第 {other[1][0]} 行写明单位是{other[1][1]}，本表没有写金额单位，已按元计入，请核对", field="unit")
                 asked_units.add(sheet["path"])
+            if (disposition == "accepted" and table_amount_sign.QUESTION not in details
+                    and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
+                details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
-                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}
-                    and len(open_debts[debt_table := (sheet["path"], *document["header_rows"][-1:])]) < 50):
-                debt = table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
+                    and details.get("direction_basis") not in {None, "explicit_direction", "split_amount", "explicit_parties"}):
+                debt_table = sheet["path"], *document["header_rows"][-1:]
+                debt = "" if len(open_debts[debt_table]) >= 50 else table_amount_sign.question({"in", "out"}, _question_cells(row, row_candidates), table_amount_sign.DEBT_REASON)
             if ask_account and structure and reason == "missing_identity" and disposition == "unresolved" and table_amount_sign.QUESTION not in details:
                 # One question for the part whose account nobody can tell, put at its first row (F89).
                 details[table_amount_sign.QUESTION] = table_amount_sign.question(
@@ -21110,7 +21141,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}, "postings": postings or {}, "prints": prints or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
-                              or overrides.get("unread") or overrides.get("again")):
+                              or overrides.get("unread") or overrides.get("again") or overrides.get("asked_by")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()
@@ -21242,7 +21273,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                     if not isinstance(value, tuple)}}})
     for asking in open_debts.values():
         # Once a table, at a row no note withheld.
-        if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
+        if found := next(((record, debt) for record, debt in asking if debt and record["disposition"] == "accepted"), None):
+            for record, _ in asking:
+                if record is not found[0] and record["disposition"] == "accepted":
+                    details = {**record["details"], table_amount_sign.DIRECTION_ASKED_BY: str(found[0]["source_row"])}
+                    record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:
