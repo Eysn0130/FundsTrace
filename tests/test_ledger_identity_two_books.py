@@ -17,8 +17,14 @@ from test_ledger_identity_transfers import HEAD, _file, _standing
 H, CARD = "钱七", "6222000011110019"
 
 
-def _book(count=60):
+def _few(count=60):
+    """Receipts from three parties, payments to three others."""
     return [(*row, "王五") for row in _busy(count)]
+
+
+def _book(count=60):
+    """Each of the six parties pays and is paid: what a holder pays to three alone proves no one book (2026-12-29)."""
+    return [(at, COUNTERS[(n + n // 6) % 6], *rest) for n, (at, _, *rest) in enumerate(_few(count))]
 
 
 def _write(rows, places, counter=None, name=None):
@@ -96,7 +102,9 @@ CASES = {
     "one row in twenty blank on one side": (_shares(60, range(0, 60, 20)), 63, 3, False),
     "one in six": (_shares(60, range(0, 60, 6)), 70, 10, False),
     "one in six of a longer book": (_shares(120, range(0, 120, 6)), 140, 20, False),
-    "half": (_shares(60, range(0, 60, 2)), 120, 60, False),
+    "one in six, and three are paid": (lambda: [_table(_few(), _blank(_few(), range(0, 60, 6)))], 120, 60, False),
+    "half, and three are paid": (lambda: [_table(_few(), _blank(_few(), range(0, 60, 2)))], 120, 60, False),
+    "half": (_shares(60, range(0, 60, 2)), 90, 30, False),
     "nearly all": (_shares(60, range(57)), 120, 60, False),
     "one in six without the number alone": (lambda: [_table(_book(), _write(_book(), range(0, 60, 6), ""))], 70, 10, False),
     "one in six, and a row of its own each": (lambda: [_table(
