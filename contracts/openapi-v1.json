@@ -9022,7 +9022,8 @@
               "mutual_later",
               "serial",
               "card",
-              "number"
+              "number",
+              "named"
             ],
             "title": "Rule",
             "type": "string"
