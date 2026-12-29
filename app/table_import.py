@@ -20,7 +20,7 @@ from functools import lru_cache
 import hashlib
 import io
 from ipaddress import ip_address
-from itertools import chain, islice, pairwise, takewhile, zip_longest
+from itertools import chain, combinations, islice, pairwise, takewhile, zip_longest
 import json
 from pathlib import Path
 import re
@@ -3809,8 +3809,8 @@ _PROVED_OTHER_SUM = re.compile(
     r"(?:现额|(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|额度|数量|积分|份额|单价|净值|积数|累计(?:金额|数额?|额)?|"
     r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信)费(?:用|金额)?|税[额金费款]?)$"
     r"|(?<![a-z])(?:qty|quantity|fee|tax|limit)$")
-_NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取缴付还]|收款|实收|应收|借方?|贷方?|交易|发生|[入出进到]账|消费|充值|本[笔次]|退|返还|减免|"
-                              r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense)")
+_NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取缴付还]|赎回|到款|收款|实收|应收|借方?|贷方?|交易|发生|[入出进到]账|消费|充值|本[笔次]|退|返还|减免|"
+                              r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense|refund|receive|return)")
 # A serial's heading says nothing else; 贷方流水 may be what a side received.
 _A_SERIAL = re.compile(r"(?:交易|业务|柜员|核心|系统|银行|平台|主机|前置|会计|记账|账务|操作|原|全局|渠道)*(?:流水|日志|传票|凭证|票据|支票)")
 # Where and with what device somebody logged in; the heading may go on in any words.
@@ -3831,7 +3831,7 @@ def _names_no_money(heading):
     words = re.sub(r"(?<=.)[(\[【][^()\[\]【】]*[)\]】]$", "", words)
     name = _norm(words)
     if (_PROVED_OTHER_SUM.search(words) or not name.isascii() and _PROVED_OTHER_SUM.search(name)) and not _NAMES_A_PAYMENT.search(
-            re.sub("交易(?=手续费)|存期", "", name)):
+            re.sub("(?:交易|转账|汇款|取现|提现|跨行|代扣)(?=手续费|税)|电汇(?=费)|汇划(?=费)|交易(?=限额)|存期", "", name)):
         return True
     if in_money and not re.search(r"余额\d?$|结余$|结存$", name):
         return False  # A unit of money measures no serial, count or place.
@@ -4546,24 +4546,35 @@ def _watch_moves(watch, record, row, candidates, headers):
     table may run either way."""
     items = candidates.get("balance", ())
     balance = _money(_value(row, items[0]), items[0])[0] if len(items) == 1 else None
-    if balance is None:
-        watch.clear()
-        return
     ledger, zero = _own_ledger(row, candidates), None
+    if balance is None:
+        watch.pop(ledger, None)  # The other accounts of the table go on.
+        return
     if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount":
         used = {item["index"] for found in candidates.values() for item in found if item.get("index") is not None}
-        zero = record, {abs(figure): index for index, cell in enumerate(row) if index not in used
-                        and (figure := _money(_text(cell), {"factor": Decimal(1)})[0])}
+        zero = record, [(abs(figure), index) for index, cell in enumerate(row) if index not in used
+                        and (figure := _money(_text(cell), {"factor": Decimal(1)})[0])]
+    times = {_time(_value(row, item)) for item in candidates.get("trade_time", ())} - {None}
+    time, movement = times.pop() if len(times) == 1 else None, _movement(row, candidates)
     before = watch.get(ledger)
-    if before is not None and (moved := abs(balance - before[0])):
-        for held in (zero, before[1]):
-            if held is not None and moved in held[1] and held[0]["disposition"] == "non_monetary":
-                at = held[1][moved]
-                heading = _text(headers[at]) if at < len(headers) and _text(headers[at]) else f"第{at + 1}列"
+    if before is not None and (change := balance - before[0]):
+        for held, other_time, other_moves, own_time in ((zero, before[2], _turned(before[3]), time), (before[1], time, movement, before[2])):
+            # A later payment that moved the balance by its own amount leaves nothing for the row before it to explain.
+            if other_time and own_time and other_time > own_time and _moves_by(change, other_moves):
+                continue
+            if held is not None and held[0]["disposition"] == "non_monetary" and (places := _figures_making(abs(change), held[1])):
+                heading = "、".join(_text(headers[at]) if at < len(headers) and _text(headers[at]) else f"第{at + 1}列" for at in places)
                 held[0]["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
                                           reason=f"读到的金额为零，而余额恰好变动了同一行“{heading}”一列的数，本行不按零金额略过。")
                 held[0].update(disposition="unresolved", reason_code="missing_amount")
-    watch[ledger] = balance, zero
+    watch[ledger] = balance, zero, time, movement
+
+
+def _figures_making(moved, figures):
+    """The columns of one or more of these figures [(sum, column)] that together make up a move; empty where none do."""
+    # Of a row that writes more figures than this, each alone and all together are tried, not every choice.
+    sizes = range(1, len(figures) + 1) if len(figures) <= 8 else (1, len(figures))
+    return next(([at for _, at in chosen] for size in sizes for chosen in combinations(figures, size) if sum(one for one, _ in chosen) == moved), [])
 
 
 def _settle_zero(watch, record, entry):
@@ -11777,9 +11788,11 @@ def _open_flags(seen, plan):
                 {"header_row": header_row, "column": column, "heading": heading, "values": values})
 
 
-def _names_the_direction(heading):
-    """Whether a table reads the column under this heading as its direction."""
-    return any(item.get("index") == 3 for item in _candidates(["账号", "交易日期", "交易金额", heading, "对方账号"]).get("direction", ()))
+def _names_the_direction(heading, profile):
+    """Whether a table that writes D and J under this heading reads the column as its direction."""
+    headers = ["账号", "交易日期", "交易金额", heading, "对方账号"]
+    rows = [headers, *(["6200000000000001", "2024-01-02", "5.00", letter, "6200000000000002"] for letter in "DJDJ")]
+    return any(item.get("index") == 3 for item in _candidates(headers, profile, region_rows=(rows, 1)).get("direction", ()))
 
 
 def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
@@ -16689,7 +16702,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         isinstance(cell, str) and _norm(cell) == table_amount_sign.REPORT_FLAG
         for sheet in sheets for row in sheet["rows"] for cell in row or () if cell and "付" in str(cell)) and table_amount_sign.turns_report_codes(
         list(filter(None, map(_text, row))) for sheet in sheets for row in _beside_payments(sheet["rows"]))
-    pinyin_facts = (table_amount_sign.pinyin_facts((sheet["rows"] for sheet in sheets), lru_cache(maxsize=1024)(_names_the_direction))
+    pinyin_facts = (table_amount_sign.pinyin_facts((sheet["rows"] for sheet in sheets), lru_cache(maxsize=1024)(lambda heading: _names_the_direction(heading, profile)))
                     if sign_reading and table_structure_reading.both_sides() else frozenset())
     pinyin_file = table_amount_sign.pinyin_company(pinyin_facts | table_amount_sign.PINYIN_ELSEWHERE.get())
     # A time column whose heading has no word for one, or a sum whose heading writes its unit, opens its table only where
