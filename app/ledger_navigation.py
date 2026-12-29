@@ -1095,6 +1095,78 @@ def _retained_until(ledger, anchor_span):
     return debit["trade_time_original"] or transaction_time.text(debit["trade_time"])
 
 
+def later_shares(case_id, account, anchor):
+    """What the balances prove of the payments after a receipt that was still there whole (``RETAINED``): for each, up to
+    the one that empties the account, the least and most of it that can be the receipt's. A reading for the detail, made
+    when it is shown: it draws nothing, decides nothing and is never stored. None where the ledger does not close over
+    the whole stretch, a payment in it may have been sent back, or anything else may have moved money there unseen."""
+    with one_reading():
+        return _later_shares(case_id, account, anchor)
+
+
+def _later_shares(case_id, account, anchor):
+    from . import balance_chain, principal, principal_ledger
+    anchor, known = own_record(case_id, account, anchor)
+    currency, own_id = anchor.get("currency") or "", int(anchor["id"])
+    if not known or anchor.get("self_account") != account or anchor.get("balance") is None:
+        return None
+    clocks, own = _once(("own", case_id, account, currency), lambda: _own_ledger(case_id, account, currency))
+    first = next((place for place, row in enumerate(own) if row["id"] == own_id), None)
+    if first is None:
+        return None
+    last = None
+    for place in range(first + 1, min(len(own), first + PROOF_WINDOW)):
+        if own[place]["balance"] is None:
+            return None
+        if own[place]["payer_account"] == account != own[place]["payee_account"]:
+            last = place
+            if own[place]["balance"] == 0:
+                break
+    if last is None:
+        return None
+    span, low, high = (own[first]["trade_time"], own[last]["trade_time"]), clocks[first], clocks[last]
+    if (len({row["trade_time"] - row["trade_time_utc"] if row["trade_time_utc"] is not None else None for row in own[first:last + 1]}) != 1
+            or _dated(case_id, own[first:last + 1]) or unposted_may_cancel(case_id, account, currency, low, high)
+            or undone_between(case_id, account, currency, low, high)
+            or _other_ledgers_between(case_id, account, anchor, low, high, [own_id])):
+        return None
+    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=bisect_right(clocks, high) < len(own), opening=own_id)
+    if not rows or told_by_balances(case_id, account, rows):
+        return None
+    ids = [int(row["id"]) for row in rows]
+    if own_id not in ids or own[last]["id"] not in ids:
+        return None
+    rows = rows[ids.index(own_id):ids.index(own[last]["id"]) + 1]
+    if any((row["payee_account"] == account) == (row["payer_account"] == account) for row in rows):
+        return None
+    paid = [row for row in rows if row["payer_account"] == account]
+    if not paid or returns(case_id, account) and _returned(case_id, account, paid):
+        return None
+    try:
+        entries = [{"id": str(row["id"]), "direction": "in" if row["payee_account"] == account else "out",
+                    "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])} for row in rows]
+        amount = entries[0]["amount"]
+        shares = principal.allocate_ledger(entries[0]["post_balance"] - amount, entries, {str(own_id)}, [str(row["id"]) for row in paid])
+    except (TypeError, ValueError):
+        return None
+    if shares["status"] != "ok":
+        return None
+    # At most the least the account held since can still be there of the receipt; the rest of it was paid.
+    least = amount - min(amount, *(entry["post_balance"] for entry in entries))
+    printed = {row["id"]: row["source_row"] for row in db.q_raw("""select s.flow_id id,min(r.source_row) source_row from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) group by s.flow_id""", [case_id, [row["id"] for row in paid]])}
+    money, grade = principal_ledger.money, BALANCE_PARTIAL if least else "balance_range"
+    return {"row_ids": [share["id"] for share in shares["targets"]], "proof": {
+        "grade": grade, "score": GRADE_SCORES.get(grade, 0), "certain": money(least) if least else None, "basis": "balance_range",
+        "lower": money(least), "upper": money(min(amount, sum(share["amount"] for share in shares["targets"]))),
+        "total": money(sum(share["amount"] for share in shares["targets"])), "currency": currency,
+        "sentence": f"按账面余额，之后的{len(paid)}笔支出中，合计至少{_figure(least, currency)}来自本笔入账。" if least else
+                    "原有余额或其他入账也够支付之后的支出，本笔没有可确定的最低份额。",
+        "allocations": [{"flow_id": share["id"], "lower": money(share["min"]), "upper": money(share["max"]),
+                         "source_row": printed.get(int(share["id"]))} for share in shares["targets"]]}}
+
+
 def _retained_among_credits(ledger, anchor_span, day, day_end):
     """``_retained_until`` for an anchor whose place among other credits of its time is unknown, unless a debit
     may stand among them too."""

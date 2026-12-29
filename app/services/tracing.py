@@ -2037,6 +2037,9 @@ def traced_steps(case_id, canvas_id, anchor_id):
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none" and decision["rule"] == ledger_navigation.RETAINED:
             step.update(basis=decision["rule"], until=decision["until"])
+            # What was paid after that is no destination the step draws. What the balances prove of it is shown.
+            if direction == "target" and (later := ledger_navigation.later_shares(case_id, account, decision.get("_from") or anchor)):
+                step.update(conditional_range=True, **later)
         elif decision["status"] == "none" and decision["rule"] == ledger_navigation.SHARED:
             step.update(conditional_range=True, row_ids=decision["shared"], proof=decision["proof"])
         elif decision["status"] == "none":
