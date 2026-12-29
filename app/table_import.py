@@ -9578,8 +9578,23 @@ def _identity_placeholder(value):
     """
     if counterparty.export_null(value) and not table_structure_reading.exported_nulls():
         return False
+    if table_structure_reading.clocks_and_parties() and table_row_doubts.ditto("" if value is None else _text(value)):
+        return True
     return (table_structure_reading.own_identity_headings() or table_structure_reading.fixed_headings()) and counterparty.is_placeholder(
         unicodedata.normalize("NFKC", "" if value is None else _text(value)))
+
+
+def _ditto_cells(row, candidates):
+    """({column: the mark} of the party cells that write only 同上 or 〃, whether one of them is the own number or an end of a transfer)."""
+    found, own = {}, False
+    for side in ("self", "counter", "payer", "payee"):
+        for kind in ("account", "card", "name"):
+            for item in candidates.get(f"{side}_{kind}", ()):
+                index = item.get("index")
+                if index is not None and index < len(row) and table_row_doubts.ditto(_text(row[index]), name=kind == "name"):
+                    found[index] = _text(row[index])
+                    own = own or side != "counter" and kind != "name"
+    return found, own
 
 
 def _states_someone(value):
@@ -18837,7 +18852,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The own account stated above the header (F3), cited per row.
                     row_money_candidates = {**row_money_candidates, **own_account["candidates"]}
                     structure_notes["own_account"] = own_account["cell"]
-                if identity_fallback is not None:
+                dittos, own_ditto = (_ditto_cells(row, row_money_candidates)
+                                     if structure and table_structure_reading.clocks_and_parties() else ({}, False))
+                if identity_fallback is not None and not own_ditto:
                     row_money_candidates = {**row_money_candidates, "self_account": [
                         *row_money_candidates.get("self_account", ()), identity_fallback]}
                 if own_fills and (filled := own_fills.get((sheet["path"], index))):
@@ -18938,6 +18955,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                                      declared_account_currency,
                                                                      accounts=account_currencies[pair_header]) else None)
                 money_row = paired.row if paired else row
+                for column in dittos:
+                    # 同上 is no number and no name: the row is read without it, and the record says so.
+                    money_row = _with_cell(money_row, column, "")
                 if paired and paired.resized and adopted:
                     # The cell now holds 原币金额; what the chain settled for the other amount is not its.
                     adopted = {**adopted, "column": None, "original": None} if adopted["direction"] else None
@@ -19064,6 +19084,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     structure_used.add("merged_party")
                     parsed_details["merged_party_basis"] = "；".join(
                         f"第 {column + 1} 列合并单元格写「{word}」，覆盖本行" for column, word in sorted(covered.items()))
+                if dittos and result is not None:
+                    structure_notes["ditto"] = "；".join(
+                        f"第 {column + 1} 列写「{mark}」，不是账号或户名，未采用" for column, mark in sorted(dittos.items()))
+                elif own_ditto and disposition == "unresolved" and reason == "missing_identity":
+                    parsed_details["reason"] = "；".join(
+                        f"第 {column + 1} 列写「{mark}」" for column, mark in sorted(dittos.items())) + "，不是账号，不能确定与上一行是同一账户，本行未计入资金统计，待核。"
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
@@ -19500,7 +19526,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       if sign_reading else
                                       "缺少明确方向及同一笔交易的完整前后账面余额；普通相邻余额未证明连续性，不能补方向。")
                                      + "该笔未计入资金统计和节点关系，收支及关联分析可能不完整")
-            if (profile in SOURCE_ROLE_PROFILES and reason == "missing_identity"
+            if (profile in SOURCE_ROLE_PROFILES and reason == "missing_identity" and not (interpreted and own_ditto)
                     and index not in direct_endpoint_holds and 0 not in direct_endpoint_holds
                     and not (profile == PAYMENT_SOURCE_PROFILE and _payer_role_columns(headers))
                     and not (profile in REPORTED_ENDPOINT_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES

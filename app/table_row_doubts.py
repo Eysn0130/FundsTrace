@@ -72,3 +72,16 @@ def line_kind(text):
 
 # Headings of a column that names somebody or some place, never what a row is.
 NAMING_HEADING = re.compile("户名|姓名|名称|单位|网点|机构|行名|开户|商户|商家|地点|地区|柜员|终端|对方|对手|name|branch|merchant|payee|payer", re.I)
+
+
+# Marks for "as above". In a name only those no name is.
+_DITTO = frozenset(("同上", "同前", "上同", "如上", "同上行", "同上一行", "ditto", "〃", "''", "′′"))
+_DITTO_NUMBER = _DITTO | {"同", "do", '"', "”", "“", "''", "↑", "々", ",,"}
+
+
+def ditto(text, name=False):
+    """Whether a party cell writes only a mark for the row above. Such a mark is no account and no name."""
+    if not text or len(text) > 12:
+        return False
+    text = table_structure_reading.plain(text).casefold()
+    return (text.strip(".-—()[]") or text) in (_DITTO if name else _DITTO_NUMBER)

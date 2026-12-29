@@ -200,3 +200,69 @@ def test_a_reread_takes_no_counted_line_out(client, database, make_case, monkeyp
     assert booked(database, cid) == before
     [waiting] = client.get(f"/api/v1/cases/{cid}/reread").json()["needs_review"]
     assert waiting["reason"] == upgrade_reread.LOSES
+
+
+# Ditto marks -----------------------------------------------------------------------------------------------------------
+
+DITTOS = ["同上", "〃", "同 上", "ditto", "Do.", "″", '"', "同前"]
+
+
+def with_cells(cells, **marks):
+    places = {"own": 0, "party": 4, "name": 5, "balance": 6}
+    return [marks.get(next((name for name, at in places.items() if at == index), ""), cell) for index, cell in enumerate(cells)]
+
+
+def xlsx_of(*lines, formats=()):
+    import openpyxl
+    book = openpyxl.Workbook()
+    sheet = book.active
+    for cells in lines:
+        sheet.append([cell if cell != "" else None for cell in cells])
+    for (row, column), number_format in dict(formats).items():
+        sheet.cell(row, column).number_format = number_format
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_a_ditto_mark_is_never_the_own_account(book):
+    for mark in DITTOS:
+        # The last row: no payment after it shows by its balance whose it is.
+        counted, waits, _ = book(xlsx_of(HEAD, *ROWS[:2], with_cells(ROWS[2], own=mark)), "a.xlsx")
+        assert sorted(counted) == [2, 3] and list(waits) == [4], mark
+        assert waits[4][0] == "missing_identity" and "不是账号" in waits[4][1], mark
+
+
+def test_balances_on_both_sides_may_give_a_ditto_row_its_account(book):
+    counted, waits, _ = book([ROWS[0], with_cells(ROWS[1], own="同上"), ROWS[2]])
+    assert counted[3] == (OWN, "-40.00", PARTY) and not waits
+    # Between two accounts, and where the balances do not go on, it waits.
+    other = paid(7, "250.00", "进", "5310.00", own=OTHER)
+    for rows in ([ROWS[0], with_cells(ROWS[1], own="同上"), other], [ROWS[0], with_cells(ROWS[1], own="同上", balance="77.00"), ROWS[2]]):
+        counted, waits, _ = book(rows)
+        assert sorted(counted) == [2, 4] and list(waits) == [3]
+
+
+def test_an_account_stated_above_does_not_stand_in_for_a_ditto(book):
+    counted, waits, _ = book(csv_of(["账号：" + OTHER], HEAD, ROWS[0], with_cells(ROWS[1], own="同上", balance="")))
+    assert list(counted) == [3] and list(waits) == [4]
+
+
+def test_a_ditto_for_the_other_party_leaves_it_unknown(book):
+    for mark in DITTOS:
+        counted, waits, records = book(xlsx_of(HEAD, ROWS[0], with_cells(ROWS[1], party=mark, name="同上"), ROWS[2]), "a.xlsx")
+        assert counted[3] == (OWN, "-40.00", "") and not waits, mark
+        assert "未采用" in json.loads(records[3]["details"]["table_structure_basis"])["ditto"], mark
+        assert "同上" not in json.dumps(records[3]["details"].get("identity_cells", "")), mark
+
+
+def test_a_ditto_beside_a_name_keeps_the_name(book):
+    counted, waits, records = book([ROWS[0], with_cells(ROWS[1], party="同上", name="虚构第二公司")])
+    assert counted[3] == (OWN, "-40.00", "") and not waits
+
+
+def test_cells_that_only_look_like_a_ditto_stay(book):
+    for party, name in ((PARTY, "同上海虚构公司"), (PARTY, "同"), (PARTY, "Do"), ("TONGSHANG01", "虚构公司"), (PARTY, "上同里小卖部")):
+        counted, waits, records = book([ROWS[0], with_cells(ROWS[1], party=party, name=name)])
+        assert counted[3] == (OWN, "-40.00", party) and not waits, name
+        assert "ditto" not in records[3]["details"].get("table_structure_basis", ""), name
