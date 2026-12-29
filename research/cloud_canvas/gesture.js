@@ -19,11 +19,11 @@ window.gestures=(()=>{
         [-320,200],[320,200],[-400,305],[400,305],[-425,-55],[425,55]];
       fixture.forEach(([x,y],i)=>positions['A'+i]={x,y});
       for (let i=10;i<20;i++) positions['A'+i]={x:(i-15)*230,y:600};
-      state.edgeTypes[key(4,5)]='quadratic';
-      state.edgeBendPos[key(4,5)]=[{x:-10,y:115}];
-      state.edgeLabelPos[key(4,5)]=.37;
-      state.edgeLabelPos[key(2,3)]=.5;
     }
+    state.edgeTypes[key(4,5)]='quadratic';
+    state.edgeBendPos[key(4,5)]=[dense?{x:-10,y:115}:{x:575,y:-240}];
+    state.edgeLabelPos[key(4,5)]=.37;
+    state.edgeLabelPos[key(2,3)]=.5;
     state.forceFit=false;
     renderGraph();
     state.graph.zoomTo(1);
@@ -97,7 +97,7 @@ window.gestures=(()=>{
       if (clip) check(clip.query({minX:p.x-1,minY:p.y-1,maxX:p.x+1,maxY:p.y+1}).edgeKeys.has(k),'label clip');
     }
     check(state.edgeLabelPos[key(4,5)]===.37 && state.edgeLabelPos[key(2,3)]===.5,'manual ratio lost');
-    check(state.edgeBendPos[key(4,5)][0].x===-10,'manual bend lost');
+    check(state.edgeBendPos[key(4,5)][0].x===(state.lastGraph.nodes.length<1000?-10:575),'manual bend lost');
     return true;
   }
   function verifyViewport() {

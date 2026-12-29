@@ -29,25 +29,23 @@ def open_page(browser,url,args,errors,initial=True):
     page.set_default_timeout(90000)
     page.on('pageerror',lambda error:errors.append(str(error)))
     start=time.monotonic()
-    if not args.base:
-        page.add_init_script(path=HERE/'camera.js')
+    page.add_init_script(path=HERE/'probe.js')
     page.goto(url)
     page.wait_for_function(f"state.lastGraph?.nodes.length==={args.n} && !state.firstScreen && !layoutJob")
+    if not args.base:
+        page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
     if not initial:
         page.wait_for_timeout(450)
     idle(page)
     page.add_script_tag(path=HERE/'gesture.js')
     page.add_script_tag(path=HERE/'check.js')
-    page.add_script_tag(path=HERE/'probe.js')
     if initial:
         page.evaluate('dense=>gestures.layout(dense)',args.n<1000)
         idle(page)
-    page.evaluate('()=>{lab.reference=FundsGraphView.createIndex;}')
-    if not args.base:
-        for filename in ['adapter.js','geometry.js','drill.js']:
-            page.add_script_tag(path=HERE/filename)
-        page.evaluate("installCanvasDelta('/lab/delta.wasm')")
-        page.evaluate("installClearance('/lab/delta.wasm')")
+    if args.base:
+        page.evaluate('()=>{lab.reference=FundsGraphView.createIndex;}')
+    else:
+        assert page.evaluate("!!lab.reference && !!canvasDelta && !!canvasExact && !!canvasCamera")
     report(startupMs=(time.monotonic()-start)*1000,initial=initial,
            viewport=page.evaluate('gestures.verifyViewport()'),clarity=page.evaluate('clarity()'))
     return page
@@ -117,25 +115,75 @@ def membership(page,n):
     report(camera=True,membershipHistory=True,manual=True)
 
 
+def check_book(path,n):
+    from openpyxl import load_workbook
+    with zipfile.ZipFile(path) as archive:
+        assert archive.testzip() is None
+    with path.open('rb') as data:
+        book=load_workbook(data,read_only=True,data_only=True)
+        try:
+            for sheet,identifier,money,trade in [('追踪流水','流水ID','交易金额','交易流水号'),
+                                                 ('原始账簿观察','原流水ID','观察金额','原流水号')]:
+                entries=book[sheet].iter_rows(values_only=True)
+                header=next(entries)
+                seen=set()
+                for values in entries:
+                    row=dict(zip(header,values))
+                    key=row[identifier]
+                    assert isinstance(key,str) and key.isdecimal() and key not in seen,(sheet,key)
+                    seen.add(key)
+                    i=int(key)
+                    assert row[trade]=='LAB-'+key
+                    assert row[money]==('9999999999999999.99' if i==2 else '10.01')
+                    assert row['币种']==('EUR' if i==2 else 'CNY')
+                    assert row['付款账号']=='A'+str(i-1) and row['收款账号']=='A'+str(i%n),(sheet,key,row)
+                    if sheet=='追踪流水':
+                        assert row['摘要']=='synthetic-'+key
+                    else:
+                        assert row['本方原余额'] is None
+                assert seen=={str(i+1) for i in range(n)}
+        finally:
+            book.close()
+
+
+def check_html(path,n):
+    payload=json.JSONDecoder().raw_decode(path.read_text().split('var DATA = ',1)[1])[0]
+    assert len(payload['nodes'])==n and len(payload['edges'])==n
+    assert {node['id'] for node in payload['nodes']}=={'A'+str(i) for i in range(n)}
+    seen=set()
+    for edge in payload['edges']:
+        i=int(edge['source'][1:])
+        assert edge['source']=='A'+str(i) and edge['target']=='A'+str((i+1)%n)
+        assert i not in seen and 0<=i<n
+        seen.add(i)
+        row=edge['data']
+        assert list(map(str,row['ids']))==[str(i+1)] and row['cnt']==1
+        currency,amount=('EUR','9999999999999999.99') if i==1 else ('CNY','10.01')
+        assert row['amount_totals']==[dict(currency=currency,amount=amount)]
+        assert row['funds']['totals']==[dict(currency=currency,lower='0.00',upper=amount,amount=None)]
+        assert edge['label'] and edge['labelVisible']
+        if i==4:
+            point={'x':-10,'y':115} if n<1000 else {'x':575,'y':-240}
+            assert edge['controlPoints']==[point] and edge['labelRatio']==.37,edge
+        if i==2:
+            assert edge['labelRatio']==.5
+
+
 def export_files(page,n):
     for format_name in ['html','png','pdf','xlsx']:
-        with page.expect_download(timeout=60000) as download:
+        start=page.evaluate('gestures.inspect()')
+        clock=time.monotonic()
+        with page.expect_download(timeout=180000) as download:
             status=page.evaluate("""async fmt=>{
               await exportWorkspace.submit(fmt);
               return [exportWorkspace.status().phase,document.querySelector('#exportError').textContent];
             }""",format_name)
             assert status[0]=='done',status
         file=download.value.path()
+        elapsed=1000*(time.monotonic()-clock)
         assert file and file.stat().st_size>1024
         if format_name=='html':
-            payload=json.JSONDecoder().raw_decode(file.read_text().split('var DATA = ',1)[1])[0]
-            assert len(payload['nodes'])==n and len(payload['edges'])==n
-            ids={int(i) for e in payload['edges'] for i in e['data']['ids']}
-            assert ids==set(range(1,n+1))
-            amounts=[e['data']['amount_totals'] for e in payload['edges'] if e['source']=='A1']
-            assert amounts==[[{'currency':'EUR','amount':'9999999999999999.99'}]]
-            bend=next(e for e in payload['edges'] if e['source']=='A4')
-            assert bend['controlPoints']==[{'x':-10,'y':115}] and bend['labelRatio']==.37,bend
+            check_html(file,n)
         if format_name=='png':
             with Image.open(file) as image:
                 assert image.width>1000 and image.height>700
@@ -147,12 +195,12 @@ def export_files(page,n):
             with pypdfium2.PdfDocument(str(file)) as pdf:
                 assert len(pdf)==1
         if format_name=='xlsx':
-            with zipfile.ZipFile(file) as book:
-                assert book.testzip() is None
-                content=b''.join(book.read(path) for path in book.namelist() if path.endswith('.xml'))
-                assert all(('synthetic-'+str(i)).encode() in content for i in range(1,n+1))
-                assert b'9999999999999999.99' in content
-        report(export=format_name,bytes=file.stat().st_size)
+            check_book(file,n)
+        idle(page)
+        restored=page.evaluate('gestures.inspect()')
+        for k in ('labels','bends','tracked','nodes','edges','matrix'):
+            assert restored[k]==start[k],(format_name,k)
+        report(export=format_name,bytes=file.stat().st_size,ms=elapsed)
 
 
 def restore(page,browser,url,args,errors):
@@ -164,7 +212,7 @@ def restore(page,browser,url,args,errors):
     }""")
     assert snapshot['copied']==args.n
     page.close()
-    fresh=open_page(browser,url+'/?canvas_id='+str(snapshot['canvas']),args,errors,False)
+    fresh=open_page(browser,url.rstrip('/')+'/?canvas_id='+str(snapshot['canvas']),args,errors,False)
     assert fresh.evaluate('state.canvasId')==snapshot['canvas']
     fresh.evaluate('gestures.verifyPlacement([])')
     fresh.evaluate('n=>auditCanvas(n,false)',args.n)
@@ -200,18 +248,22 @@ def endurance(page,cycles,account):
     session=page.context.new_cdp_session(page)
     session.send('Performance.enable')
     samples=[]
-    def sample(i):
+    def sample(i,collect=False):
         idle(page)
-        session.send('HeapProfiler.collectGarbage')
+        if collect:
+            session.send('HeapProfiler.collectGarbage')
         metrics={v['name']:v['value'] for v in session.send('Performance.getMetrics')['metrics']}
         history=page.evaluate('FundsCanvasEditor.history.status()')
         assert history['count']<=40 and history['bytes']<=8*1024**2
-        samples.append(dict(i=i,heap=metrics['JSHeapUsedSize'],dom=metrics['Nodes'],
+        samples.append(dict(i=i,gc=collect,entries=history['count'],heap=metrics['JSHeapUsedSize'],dom=metrics['Nodes'],
                             listeners=metrics['JSEventListeners'],history=history['bytes'],
                             wasm=page.evaluate('window.canvasDelta?.wasmBytes||0')))
-    sample(0)
+    sample(0,True)
     page.evaluate('gestures.start()')
     with Peak() as peak:
+        def pose():
+            return page.evaluate('id=>[...gestures.position(id),...gestures.matrix().slice(6,8),state.graphSelection.ids.has(id)]',account)
+        prev=pose()
         for i in range(cycles):
             sign=1 if i%2==0 else -1
             page.keyboard.down('Space')
@@ -220,14 +272,26 @@ def endurance(page,cycles,account):
             page.mouse.click(*coords(page,account))
             drag(page,coords(page,account),sign*12,sign*8,3)
             idle(page)
+            actual=pose()
+            assert actual[-1] and math.dist(prev[:2],actual[:2])>5,(i,prev,actual)
+            assert math.dist(prev[2:4],actual[2:4])>5,(i,prev,actual)
+            prev=actual
             if (i+1)%20==0 or i+1==cycles:
                 sample(i+1)
-        report(endurance=page.evaluate('gestures.finish()'),samples=samples,peakRss=peak.peak)
+        stats=page.evaluate('gestures.finish()')
+        sample(cycles,True)
+        report(endurance=stats,samples=samples,peakRss=peak.peak)
     assert page.evaluate('id=>gestures.pickNode(id)',account)
 
 
 def run(args):
+    if not args.base:
+        from app import main
+        from workbench import mount
+        mount(main.app)
     server,thread,url,_=serve(args.n,args.wasm,True)
+    if not args.base:
+        url+='/lab/'
     try:
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=args.browser,args=['--enable-precise-memory-info'])
@@ -259,8 +323,9 @@ def run(args):
             membership(page,args.n)
             if args.cycles:
                 endurance(page,args.cycles,account)
-            if small:
+            if small or args.exports:
                 export_files(page,args.n)
+            if small or args.restore:
                 page=restore(page,browser,url,args,errors)
             assert not errors,errors
             browser.close()
@@ -273,6 +338,8 @@ if __name__=='__main__':
     cli=argparse.ArgumentParser()
     cli.add_argument('--wasm',type=Path,required=True)
     cli.add_argument('--n',type=int,default=72)
+    cli.add_argument('--exports',action='store_true')
+    cli.add_argument('--restore',action='store_true')
     cli.add_argument('--cycles',type=int,default=0)
     cli.add_argument('--base',action='store_true')
     cli.add_argument('--browser',default='/usr/bin/chromium')

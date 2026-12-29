@@ -134,6 +134,22 @@ def run(args):
             assert result['count']==(args.events if args.fan else 1)
             assert result['events']==args.events and result['observations']==len(expected)
             assert result['funds']==[dict(t,lower=t['amount'],upper=t['amount']) for t in totals]
+            if not args.fan and len(expected)<=1024:
+                with page.expect_response(lambda r:r.url.endswith('/api/context/edge')) as response:
+                    page.click('#edgeReview')
+                reply=response.value
+                body=reply.request.post_data_json
+                assert reply.ok and set(map(str,body['forward_ids']))==set(expected)
+                assert not body['reverse_ids']
+                review=reply.json()
+                assert {str(row['id']) for row in review['rows']}==set(expected)
+                money=review['review']['directional_funds']['forward']
+                assert money['totals']==result['funds']
+                assert money['count']==dict(lower=args.events,upper=args.events)
+                page.wait_for_function("state.ctx?.phase==='ready'")
+                assert page.evaluate("state.ctx.data.rows.length")==len(expected)
+                page.click('#ctxClose')
+                print('complete aggregate edge review',len(expected),flush=True)
             pages(page,expected,'events',args.events,args.fan)
             pages(page,expected,'observations',len(expected),args.fan)
             assert not errors,errors

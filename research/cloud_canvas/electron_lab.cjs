@@ -1,5 +1,4 @@
-// Headless version check and live G6 smoke in an isolated BrowserWindow.
-// No IPC bridge, model runtime, user profile, or product host process.
+// Private Linux BrowserWindow. No product host, preload, IPC bridge or user profile.
 'use strict';
 const { app, BrowserWindow, session }=require('electron');
 const fs=require('node:fs');
@@ -7,8 +6,11 @@ const path=require('node:path');
 const url=process.env.CANVAS_LAB_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('only an ephemeral loopback origin is supported');
 const count=Number(process.env.CANVAS_LAB_COUNT);
-if (!Number.isSafeInteger(count) || count<5) throw Error('account count');
-const deadline=setTimeout(()=>app.exit(2),150000);
+const rounds=Number(process.env.CANVAS_LAB_ROUNDS);
+const candidate=process.env.CANVAS_LAB_ARM==='rust';
+if (!Number.isSafeInteger(count) || count<5 || !Number.isSafeInteger(rounds) || rounds<1) throw Error('invalid workload');
+if (process.versions.electron!=='44.7.2' || process.versions.chrome!=='152.0.7977.149') throw Error('runtime changed');
+const deadline=setTimeout(()=>app.exit(2),150000+rounds*90000);
 app.whenReady().then(async()=>{
   const partition=session.fromPartition('canvas-lab');
   partition.webRequest.onBeforeRequest((details,reply)=>{
@@ -21,38 +23,82 @@ app.whenReady().then(async()=>{
   const contents=win.webContents;
   contents.setWindowOpenHandler(()=>({action:'deny'}));
   const js=src=>contents.executeJavaScript(src);
-  await win.loadURL(url);
-  await js(`new Promise((resolve,reject)=>{
+  const until=expr=>js(`new Promise((ok,reject)=>{
     const t=performance.now();
     const timer=setInterval(()=>{
-      if (state.lastGraph?.nodes.length===${count} && !state.firstScreen && !layoutJob) {
-        clearInterval(timer);resolve(true);
-      } else if (performance.now()-t>90000) {clearInterval(timer);reject(Error('opening timeout'));}
-    },100);
+      if (${expr}) {clearInterval(timer);ok(true);}
+      else if (performance.now()-t>90000) {clearInterval(timer);reject(Error('wait timed out'));}
+    },25);
   })`);
-  for (const file of ['probe.js','check.js','adapter.js','geometry.js','drill.js'])
-    await js(fs.readFileSync(path.join(__dirname,file),'utf8')+'\n;true');
-  await js('lab.reference=FundsGraphView.createIndex;true');
-  await js("installCanvasDelta('/lab/delta.wasm')");
-  await js("installClearance('/lab/delta.wasm')");
-  await js('lab.camera();true');
-  const results=[];
-  for (const included of [true,false]) {
-    const result=await js(`(async()=>{
-      const t=performance.now();
-      const receipt=await FundsCanvasEditor.membership.set([${count+1}],${included});
-      if (!receipt.ok) throw Error(receipt.status);
-      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-      const elapsed=performance.now()-t;
-      await auditCanvas(${count},${included});
-      return {included:${included},elapsed,renderer:G6.version,
-        viewport:[innerWidth,innerHeight],wasm:canvasDelta,clarity:clarity()};
+  const click=async selector=>{
+    const target=JSON.stringify(selector);
+    const {x,y}=await js(`(()=>{
+      const el=document.querySelector(${target});
+      if (!el || el.disabled) throw Error('disabled '+${target});
+      el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+      const r=el.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+      const hit=document.elementFromPoint(x,y);
+      if (!el.contains(hit)) throw Error('covered '+${target}+' by '+hit?.outerHTML?.slice(0,100));
+      return {x,y};
     })()`);
+    contents.sendInputEvent({type:'mouseMove',x,y});
+    for (const type of ['mouseDown','mouseUp'])
+      contents.sendInputEvent({type,x,y,button:'left',clickCount:1});
+  };
+  // Add only the same observation scripts as the Chromium matrix. No remote
+  // debugging port, viewport override or injection into another application.
+  contents.debugger.attach('1.3');
+  for (const file of ['probe.js','check.js']) {
+    const source=fs.readFileSync(path.join(__dirname,file),'utf8');
+    await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source});
+  }
+  await win.loadURL(url+(candidate?'/lab/':'/'));
+  await until(`state.lastGraph?.nodes.length===${count} && !state.firstScreen && !layoutJob`);
+  if (candidate) await until("document.documentElement.dataset.canvasLab==='ready'");
+  contents.debugger.detach();
+  win.focus();
+  contents.focus();
+  await js(`(()=>{
+    for (const row of state.lastGraph.nodes) {
+      const i=Number(row.account.slice(1)), y=Math.floor(i/100);
+      state.positions[row.account]={x:(y%2?99-i%100:i%100)*230,y:y*145};
+    }
+    state.forceFit=false;
+    renderGraph();
+    lab.camera();
+    lab.install();
+    return true;
+  })()`);
+  await js(`auditCanvas(${count},false)`);
+  const results=[];
+  let peakKiB=0;
+  const monitor=setInterval(()=>{
+    const sum=app.getAppMetrics().reduce((v,p)=>v+(p.memory?.workingSetSize||0),0);
+    peakKiB=Math.max(peakKiB,sum);
+  },100);
+  for (let i=0;i<rounds*2;i++) {
+    const included=i%2===0,selector=`#flowTbody .flow-ck[data-id="${count+1}"]`;
+    await click('#btnFlowOverview');
+    await until(`document.querySelector('${selector}')?.getBoundingClientRect().width>0`);
+    if (await js(`document.querySelector('${selector}').checked`)==included) throw Error('unexpected selection');
+    await js('lab.begin();true');
+    await click(selector);
+    await until(`document.querySelector('${selector}')?.checked===${included}`);
+    await click('#btnCloseFlowOverview');
+    await until(`lab.settled(${count+1},${included})`);
+    const result=await js(`(async()=>{
+      const sample=await lab.end();
+      await auditCanvas(${count},${included});
+      return {...sample,included:${included},renderer:G6.version,viewport:[innerWidth,innerHeight],
+        wasm:window.canvasDelta||null,clarity:clarity(),scene:await sceneDigest()};
+    })()`);
+    if (result.viewport[0]!==1600 || result.viewport[1]!==1000) throw Error('invalid viewport');
+    if (candidate && (result.wasm.patches!==i+1 || result.wasm.fallbacks)) throw Error('missing delta');
     results.push(result);
   }
-  if (results.some(r=>r.viewport[0]!==1600||r.viewport[1]!==1000)) throw Error('invalid viewport');
-  if (results[1].wasm.patches!==2 || results[1].wasm.fallbacks) throw Error('missing delta');
-  console.log(JSON.stringify({electron:process.versions.electron,chrome:process.versions.chrome,results}));
+  clearInterval(monitor);
+  console.log(JSON.stringify({electron:process.versions.electron,chrome:process.versions.chrome,
+    n:count,arm:candidate?'rust':'base',peakKiB,results}));
   clearTimeout(deadline);
   win.destroy();
   app.exit(0);

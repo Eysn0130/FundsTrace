@@ -2,7 +2,7 @@
 
 ## Persistent goal and ownership
 
-2026-12-29 UTC · M0 checkpoint · implementation and acceptance pending.
+Active research goal · implementation and verification in progress. Read the newest entry at the end for current results and the next step. Historical checkpoints are retained below.
 
 Build and exercise an independent Rust crate for incremental indexing and scene updates in the actual G6 4.8.19 workspace. Use an isolated adapter, browser harness and existing authoritative reads. Leave financial computation and decisions with the application. Evaluate Wasm or a Worker on matched evidence, including copy and scheduling costs.
 
@@ -24,7 +24,7 @@ Cloud Linux x86_64, Git 2.56.1, Python 3.12.14, Node 24.22.3, Chromium 156.0.807
 3. mutateTracked calls loadGraph with tableQuery caller (static/canvas-editor.js:278). Follow the wrappers in static/table-workspace.js:1014 and static/canvas-editor.js:1050 to static/app.js:4801 and readGraphData at 4650ff. GET /api/graph negotiates rows-v1 with the current frame ID when available and accepts NDJSON. app/main.py:766 takes the read snapshot and selects graph_transfer.changes → _graph → encode, with stream_rows for eligible full transfers. Record actual full, reference, fallback and stream paths. Check expanded results against a plain GET and independent fixture truth.
 4. After readGraphStream or expandGraphFrame and sequence checks, loadGraph calls FundsGraphView.createIndex (static/graph-view.js:47) even for the same relationships. renderGraph (static/app.js:5234) may retain items via appendGraphItems at 5577. Record which path ran. Include actual layout and route work, hit index, clipping, label geometry and G6 paint. Follow waitLayout, row refresh, camera restoration, revealMembership and deferred viewport and label callbacks through presentation and a successful input hit. A fetch, Promise resolution or paint call alone cannot certify usability.
 
-## Milestones and acceptance
+## Initial milestones and acceptance
 
 - **M1 pending, baseline first.** Before material web work consult modern-web-guidance@1.0.2 at upstream commit `2b4aa13a72dd47cd135b06ce5abfccd92e19b24f` per CONTRIBUTING and verify target runtime support (desktop/package.json pins Electron 44.7.2). Complete focused contract and test review. Build an isolated synthetic harness. Start above 8,000 nodes with slack for changed endpoints and below the 1,100,000 row frame cap. Warm the frame, add then remove a payment on an existing directed pair, then repeat with topology changes. Keep production thresholds. Separate server query and serialization, wire bytes and transfer, decode, index, layout, label, paint and input timings. Record overlaps, failures, cold and warm conditions, run counts and distributions.
 - **M2 pending, Rust.** Execute incremental updates against full recomputation. Compare complete ordered outputs including membership, adjacency, model facts, rendered scene and manual geometry. Exercise deletions, reordering, collisions, invalid references, stale frames and fallback. Retain full recompute on invalidation or mismatch. Measure adapter overhead and compare on matched browser runs before adopting a path.
@@ -32,7 +32,7 @@ Cloud Linux x86_64, Git 2.56.1, Python 3.12.14, Node 24.22.3, Chromium 156.0.807
 - **M4 pending, interaction and durability.** Verify viewport crossings, hit testing, dense geometry and readable labels, pan, zoom, drag, selection, undo/redo, camera retention, cold restore, exports and long-session memory. Test real browser interactions and compare visuals and full state. Keep the complete graph independent of clipping.
 - **M5 pending, evidence.** Repeat matched workloads with fixed input, viewport, fonts, camera and instrumentation. Preserve every transaction and ID, exact decimal amounts per currency, direction, unknowns, ranges, provenance, visible relationships, readable labels and manual geometry. Keep adverse results and reproducible regressions. Reject apparent wins from skipped work or changed facts. Distinguish measured evidence from formal business, desktop, release and independent review requirements outside this scope.
 
-## Failures, limits and next action
+## M0 failures, limits and next action
 
 Rustc and Cargo were absent from PATH. Cloud Python and Node differ from repository baselines (3.11 and 22.22.1). No application tests, browser runs, Rust builds or timing claims yet. The synthetic preview limit described in docs/graph-render.md cannot establish the large-graph path. tests/test_graph_transfer.py:119 lowers the threshold for correctness, which must stay unchanged in the timing harness.
 
@@ -100,3 +100,11 @@ In two fresh served CSV runs, each with 1002 independently generated original ro
 The initial stroke-aware planner reduced ten line-through-label intersections to three but left one text overlap. Revised Rust placement accepts a subset of the original crossing routes only if it improves clearance. It never adds a different route to the set. Seven native tests, Clippy, 120 full-index comparisons, 19200 exhaustive placement comparisons including chord clipping and 360 patched viewport queries passed. The dense browser rerun moved eleven labels across 633 measured path chords. Forty texts remained visible, all four text overlaps cleared and three line intersections remained. Verified each moved hit and anchor, placement undo/redo, gestures, history, four exports and cold restore. The final saved and reopened view each showed 37 texts, eight clipped, zero tiny and zero intersecting pairs. Release Wasm SHA-256 b187f4b2efba8dadcf417673902cefe9ba78e1c02d50318366a6bb370b104678.
 
 Next: run the serial ordinary-order 80-edit matrix with the complete served candidate, measuring JSON consumption, regional paint and full paint in both arms. Verify large exports and cold openings, repeated gestures under isolated load, binding and conflict recovery, then record evidence and outstanding acceptance limits.
+
+## M6 · 2026-12-29 UTC · complete served edit matrix and a new ordering regression
+
+[The served measurements](SERVED.md) use the committed e7a04a6 source and its recorded release binary. All 80 measured edits passed full data, independent totals, incidence and rendered fact checks. Model, camera and clarity comparisons passed 40/40. Pixel comparisons passed 33/40. At 7999 the candidate median GET to usable frame was 4504/4550 ms for add/remove, compared with 6957/7615 ms. RSS and index cost increased. At both 8000 and 8001 both candidate medians were slower. Preserve these results without generalizing. The ordinary-order reference had four bitmaps for the two membership states at 7999. Additional mixed timings and p95 values are in the report.
+
+New replay harness recomputes both projections and checks matching ordered input digests. With 144 accounts, a manual bend and adversarial reverse order on add, all 144 G6 node and edge enumeration positions differed, the edge model hash differed on both edits and 11 pixels differed on add. The opening matched. This is a failing control even though the first 7999 sorted-order control passed. The isolated browser index benchmark passed six alternating 72-account comparisons. Expanded Electron input, binding races, UI, export and recovery harnesses are in verification. No acceptance claim for those additions yet.
+
+Next: diagnose the exact differing edge fields, repair G6 enumeration and painter order while preserving full facts and manual geometry, rerun both adversarial and natural order on large graphs, and complete pending pinned runtime, interaction, recovery and endurance runs. Keep the original timings tied to their tested implementation. The current test service remains disposable.

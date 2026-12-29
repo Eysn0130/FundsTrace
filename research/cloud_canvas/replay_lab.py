@@ -1,0 +1,152 @@
+"""Replay production row permutations in both arms without caching facts or edits."""
+import argparse
+import base64
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from PIL import Image,ImageChops
+from playwright.sync_api import sync_playwright
+
+from lab import HERE, serve
+from workbench import mount
+
+
+class Permutations:
+    """Test-only order control. The server recomputes every row in each arm."""
+
+    def __init__(self,original,reverse):
+        self.original=original
+        self.reverse=reverse
+        self.selected=None
+        self.order={}
+        self.digests={}
+
+    def arm(self,phase,candidate):
+        assert self.selected is None
+        self.selected=phase,candidate
+
+    def __call__(self,*args,**kwargs):
+        value=self.original(*args,**kwargs)
+        if not self.selected:
+            return value
+        phase,candidate=self.selected
+        self.selected=None
+        assert not kwargs.get('delta')
+        for name,key in [('nodes',lambda x:x['account']),('edges',lambda x:(x['source'],x['target']))]:
+            items=value[name]
+            identity=phase,name
+            if not candidate:
+                if phase=='opening' or self.reverse:
+                    items.sort(key=key,reverse=phase=='add')
+                self.order[identity]={key(item):i for i,item in enumerate(items)}
+            order=self.order[identity]
+            assert len(order)==len(items)
+            if candidate:
+                items.sort(key=lambda item:order[key(item)])
+            assert all(order[key(item)]==i for i,item in enumerate(items))
+        facts=dict(value,tracked_ids=sorted(value['tracked_ids']))
+        digest=sha256(json.dumps(facts,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        if not candidate:
+            self.digests[phase]=digest
+        assert digest==self.digests[phase],('nonidentical projection',phase)
+        return value
+
+
+def snapshot(page):
+    visual=page.evaluate((HERE/'pixels.js').read_text())
+    image=Image.open(io.BytesIO(base64.b64decode(visual.pop('png').split(',',1)[1]))).convert('RGBA')
+    model=page.evaluate('sceneDigest()')
+    order=page.evaluate("""()=>({
+      nodes:state.graph.getNodes().map(item=>item.getModel().id),
+      edges:state.graph.getEdges().map(item=>edgeKey(item.getModel()))
+    })""")
+    return visual,image,model,order
+
+
+def run_arm(browser,args,url,controller,candidate):
+    page=browser.new_page(viewport={'width':1600,'height':1000},device_scale_factor=args.dpr)
+    page.set_default_timeout(120000)
+    errors=[]
+    page.on('pageerror',lambda error:errors.append(str(error)))
+    for file in ['probe.js','check.js','gesture.js']:
+        page.add_init_script(path=HERE/file)
+    controller.arm('opening',candidate)
+    page.goto(url+('/lab/' if candidate else '/'))
+    page.wait_for_function('n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob',arg=args.n)
+    if candidate:
+        page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
+    else:
+        page.evaluate('()=>{lab.reference=FundsGraphView.createIndex;}')
+    assert controller.selected is None
+    page.evaluate('()=>{gestures.layout(false);lab.camera();}')
+    page.wait_for_timeout(350)
+    page.evaluate('n=>auditCanvas(n,false)',args.n)
+    samples={'opening':snapshot(page)}
+    for phase,added in [('add',True),('remove',False)]:
+        controller.arm(phase,candidate)
+        receipt=page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)',[args.n+1,added])
+        assert receipt['ok'] and controller.selected is None
+        page.wait_for_function('([id,a])=>lab.settled(id,a)',arg=[args.n+1,added])
+        page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+        samples[phase]=snapshot(page)
+        page.evaluate('([n,a])=>auditCanvas(n,a)',[args.n,added])
+    if candidate:
+        stats=page.evaluate('canvasDelta')
+        assert stats['patches']==2 and not stats['fallbacks'],stats
+    assert not errors,errors
+    page.close()
+    return samples
+
+
+def compare(phase,base,candidate):
+    a,p,m,order=base
+    b,q,n,current=candidate
+    diff=ImageChops.difference(p,q)
+    changed=sum(count for count,pixel in diff.getcolors(1<<24) if any(pixel))
+    mismatched=[k for k in a if a[k]!=b[k]]
+    models=[k for k in m if m[k]!=n[k]]
+    permutations={k:sum(i!=j for i,j in zip(order[k],current[k],strict=True)) for k in order}
+    print(json.dumps(dict(phase=phase,pixels=changed,bounds=diff.getbbox(alpha_only=False),
+                          fields=mismatched,modelFields=models,reordered=permutations,
+                          crossings=a['crossings'],candidateCrossings=b['crossings'])),flush=True)
+    return not changed and not mismatched and not models and not any(permutations.values())
+
+
+def run(args):
+    from app import main
+    mount(main.app)
+    server,thread,url,_=serve(args.n,args.wasm)
+    original=main._graph
+    controller=Permutations(original,args.reverse)
+    main._graph=controller
+    try:
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=args.browser)
+            base=run_arm(browser,args,url,controller,False)
+            candidate=run_arm(browser,args,url,controller,True)
+            browser.close()
+        results=[compare(phase,base[phase],candidate[phase]) for phase in base]
+        assert all(results),'preserve the differential above'
+    finally:
+        server.should_exit=True
+        thread.join(15)
+        main._graph=original
+
+
+if __name__=='__main__':
+    cli=argparse.ArgumentParser()
+    cli.add_argument('--n',type=int,default=7999)
+    cli.add_argument('--dpr',type=int,default=1,choices=[1,2])
+    cli.add_argument('--reverse',action='store_true')
+    cli.add_argument('--wasm',type=Path,required=True)
+    cli.add_argument('--browser',default='/usr/bin/chromium')
+    args=cli.parse_args()
+    if not 104<=args.n<=8001:
+        cli.error('This full-projection control requires 104 to 8001 accounts.')
+    with tempfile.TemporaryDirectory(prefix='canvas-replay-') as tmp:
+        os.environ['FUND_DATA_DIR']=tmp
+        run(args)
