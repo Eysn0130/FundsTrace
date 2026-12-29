@@ -172,10 +172,13 @@ def test_a_scale_or_currency_the_heading_writes_is_never_answered_away(heading, 
     ("本表金额已乘100", "分", False),
 ])
 def test_a_note_on_units_is_answered_only_by_the_unit_it_writes(note, word, read):
+    """A caption that names one unit and says nothing more is that unit (单位：万元 above the payments); a note that says
+    more asks. No answer about another unit than the written one is taken."""
     content = _table((note, "制表：甲"), HEAD, _record("1250", "N1"))
-    assert _rows(_read(content), "table.csv")[1] == []
+    alone = {"金额单位：分": "12.50", "金额单位：万元": "12500000.00", "本表金额单位：分": "12.50", "金额单位(分)": "12.50"}.get(note)
+    assert _rows(_read(content), "table.csv") == (([], [(alone, "2026-03-01")]) if alone else (["unknown_unit"], []))
     held, rows = _rows(_read(content, units={("table.csv", 2): {3: word}}), "table.csv")
-    assert (rows == [("12.50", "2026-03-01")]) if read else (rows == [] and "unknown_unit" in held)
+    assert (rows == [("12.50", "2026-03-01")]) if read else (rows == [] and held == ["conflicting_unit" if alone else "unknown_unit"])
 
 
 @pytest.mark.parametrize("note", ["本行按万元计", "金额单位：万元", "本表单位：万元"])
