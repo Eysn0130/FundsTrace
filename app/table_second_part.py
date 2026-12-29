@@ -9,10 +9,11 @@ the amounts on its own, on an account the rows above write as well or on one new
 Without such a line only what contradicts the old columns ends the reading: the amounts follow the balance instead of
 the other way round, money in and out move it the wrong way, the own account changes from row to row on one running balance or beside one constant other party,
 two columns that wrote numbers and words above write words and numbers, no balance follows its amount any more where
-every one did, or, after a blank line, the balance starts anew and all rows name one other party.
+every one did and another figure of the row moves it, or, after a blank line, the balance starts anew and all rows name one other party.
 
 What this cannot tell, since nothing written shows it: a part without any heading line whose columns are exchanged where
-neither a balance nor a constant account speaks, or whose exchanged columns are only names and texts.
+neither a balance nor a constant account speaks, or whose exchanged columns are only names and texts; nor the other
+party's own book right below, its accounts exchanged, which reads like the same book after missing rows.
 
 This module is pure: ``table_import._second_parts`` reads the lines.
 """
@@ -34,6 +35,7 @@ class Row(NamedTuple):
     balance: object     # Decimal or None
     kinds: tuple = ()   # what each column that names a party or a balance writes: "number", "figure", "text" or ""
     signed: object = None  # the amount with its sign where money in and money out are two columns
+    figures: tuple = ()    # what other cells of the row write as a plain sum, without its sign
 
 
 def _follows(before, row):
@@ -171,11 +173,18 @@ def _exchange(held, rows, gaps):
             turned.append(_exchanged(every[place - 1], row))
     latest, two_sided = max((place for place, step in enumerate(follows) if step), default=0), any(senses)
     told = lambda at: [step for step in turned[at + 1:at + 7] if step is not None]
+
+    def elsewhere(at):
+        """Whether figures of other cells move the balance from here on."""
+        steps = [(before, row) for before, row in zip(every[at:at + _LOST], every[at + 1:at + 1 + _LOST])
+                 if None not in (before.balance, row.balance)]
+        return sum(abs(row.balance - before.balance) in (*row.figures, *before.figures) for before, row in steps) >= _LOST - 1
+
     for at in range(max(first, 1), len(every)):
         gap = every[at].index in gaps
         parted = gap or every[at].own != every[at - 1].own
         sense = two_sided and _turned(senses[max(at - _NEAR, 0):at])
-        if follows[at + 1:at + 1 + _LOST] == [False] * _LOST and at >= latest and _nearly_all(
+        if follows[at + 1:at + 1 + _LOST] == [False] * _LOST and at >= latest and elsewhere(at) and _nearly_all(
                 [step for step in follows[max(at - _NEAR, 0):at] if step is not None]):
             return at - first + bool(follows[at])
         against = sense and senses[at + 1:at + 1 + _SURE] == [-sense] * _SURE
@@ -227,6 +236,7 @@ def apart(entries):
     ``entries``: the lines of one heading in order, each a `Row`, a `Zero`, ``(HEADING or WEAK, index,
     named)`` or ``(GAP, index)``."""
     waits, held, part, gaps, heading, named, parted, weak = {}, _Held(), [], set(), None, False, False, True
+    broken, below = False, None  # A line of another kind stood under the heading; the words right below it.
 
     def settle():
         if not part:
@@ -235,6 +245,11 @@ def apart(entries):
         if heading is not None and (not weak or not _holds(held, part, named)):
             waits.update((row.index, heading) for row in part)
             return
+        if below is not None and not held.last:
+            told = [step for one, other in zip(part, part[1:]) if (step := _exchanged(one, other)) is not None]
+            if _nearly_all(told):
+                waits.update((row.index, below) for row in part)
+                return
         rows, near = [], list(held.near)
         for row in part:
             if _swapped(near, row):
@@ -258,6 +273,7 @@ def apart(entries):
             continue
         parted = True
         if entry[0] == GAP:
+            broken = True
             continue
         words = entry[0] == HEADING
         if part:
@@ -266,7 +282,9 @@ def apart(entries):
             if weak or words:
                 heading = entry[1]
         elif heading is None and held.last or weak and words:
-            heading = entry[1] if held.last else None
+            # Words right below the heading may be its second line; behind another line they head a table of their own.
+            heading = entry[1] if held.last or broken else None
+            below = entry[1] if heading is None and words else below
         weak, named = weak and not (words and heading is not None), named or entry[2]
     settle()
     return waits

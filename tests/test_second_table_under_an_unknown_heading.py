@@ -285,3 +285,59 @@ def test_page_lines_of_a_table_without_balance_or_own_account_part_nothing(line)
 @pytest.mark.parametrize("line", ["以上数据,仅供,参考,,,,", "温馨提示,,本单据,,不作为,,", "操作员,李四,,机构,,,"])
 def test_a_remark_over_some_columns_of_a_table_without_balances_parts_nothing(line):
     assert read(HEAD, *ledger(OWN, balance=False), line.split(","), *ledger(OWN, year=2025, balance=False))[0] == worth(OWN) * 2
+
+
+# --- second review of 9fcc0b4b ---------------------------------------------------------------------------
+OTHERS = [row for row in ledger("6200990000000000028", year=2025)]
+
+
+@pytest.mark.parametrize("names", ["日期2,金额2,名称2,用途2,标志2", "汇出日期,汇出金额,收方名称,汇款用途,方向", "办理时间,办理金额,姓名,事由,类别", "Date2,Amount2,Name2,Memo2,Flag2"])
+def test_a_table_behind_an_empty_column_is_named_whatever_its_headings_say(names):
+    beside = [[*row, "", line[1], line[2], f"合成{n}号", "货款", line[3]] for n, (row, line) in enumerate(zip(ledger(OWN), OTHERS))]
+    rows, said = read(HEAD + ["", *names.split(",")], *beside)
+    assert rows == [] and set(said.values()) == {"ambiguous_region_header"}
+
+
+@pytest.mark.parametrize("names, waits", [("日期2,金额2,名称2,用途2,标志2", True), ("发生日(乙),发生额(乙),名称(乙),用途(乙),标志(乙)", True), ("清算时间,清算金额,清算行名称,清算说明,清算标志", False)])
+def test_a_table_right_beside_the_first_is_named_where_its_headings_say_so(names, waits):
+    beside = [[*row, line[1], line[2], f"合成{n}号", "货款", line[3]] for n, (row, line) in enumerate(zip(ledger(OWN), OTHERS))]
+    assert read(HEAD + names.split(","), *beside)[0] == ([] if waits else worth(OWN))
+
+
+@pytest.mark.parametrize("cells", [lambda n: [str(n + 1)], lambda n: ["√"], lambda n: ["0101"], lambda n: ["转账", "手机银行"], lambda n: ["*" if n < 2 else ""]])
+@pytest.mark.parametrize("before", [True, False])
+def test_row_numbers_ticks_and_codes_without_a_heading_are_no_table_beside(cells, before):
+    lines = [[*cells(n), *row] if before else [*row, *cells(n)] for n, row in enumerate(ledger(OWN))]
+    blank = [""] * len(cells(0))
+    assert read([*blank, *HEAD] if before else [*HEAD, *blank], *lines)[0] == worth(OWN)
+
+
+@pytest.mark.parametrize("between", [[["无交易记录"]], [[""] * 7], [["无交易记录"], [""] * 7]])
+def test_words_below_an_empty_first_table_head_a_table_of_their_own(between):
+    assert read(HEAD, *between, UNKNOWN["words"], *ledger(OWN, swap="money"))[0] == []
+
+
+def test_a_second_line_of_the_heading_leaves_its_rows_unless_their_balances_contradict():
+    second = ["本方", "年月日时", "单位元", "进出", "对方", "对方", "单位元"]
+    assert read(HEAD, second, *ledger(OWN))[0] == worth(OWN)
+    assert read(HEAD, second, *ledger(OWN, swap="money"))[0] == []
+
+
+def test_a_name_that_runs_on_in_the_next_line_is_no_heading():
+    lines = ledger(OWN)
+    for at in (3, None):
+        table = [part for n, row in enumerate(lines, 1) for part in ([row, ["", "", "", "转账", "续", "有限公司", "元"]] if at in (n, None) else [row])]
+        assert read(HEAD, *table)[0] == worth(OWN)
+
+
+@pytest.mark.parametrize("line", ["以上数据,仅供,参考,请妥善,保管,,", "某某银行,营业部,对账单,客户联,,,", "温馨提示,本单据,不作为,收款凭证,,,", "业务专用章,,电子回单,,防伪码,验证,网址",
+                                  "已核对,已核对,已核对,已核对,已核对,已核对,已核对", "Prepared by,Zhang,Checked by,Li,,,"])
+def test_a_foot_in_plain_words_parts_nothing(line):
+    lines = ledger(OWN)
+    assert read(HEAD, *lines[:3], line.split(","), *lines[3:])[0] == worth(OWN)
+
+
+def test_a_shortened_export_is_not_another_table():
+    """Every second payment left out: no balance follows, but no other figure of the rows moves it either."""
+    lines, long = ledger(OWN), ledger(OWN, year=2025, moves=MOVES * 3)
+    assert len(read(HEAD, *lines, *long[1::2])[0]) == len(MOVES) + len(long[1::2])

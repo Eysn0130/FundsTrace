@@ -5427,7 +5427,7 @@ _OWN_ACCOUNT_FIELDS = ("self_account", "self_card", "payer_account", "payee_acco
 
 # How a page foot, a signature or a carried sum begins.
 _SAYS_ITSELF = re.compile(r"第?\s*[\d一二三四五六七八九十]+\s*[/页頁]|共\s*\d+|page\b|[承接续續过過转轉][上下次前][页頁]|[上本]页(?:余额|结转)|结转|制[表单證证]|复核|審核|审核"
-                          r"|主管|经办|柜员|签[字名章]|盖章|打印|备注[:：]|说明[:：]|[^:：]{1,8}[:：]\s*\S", re.I)
+                          r"|主管|经办|柜员|签[字名章]|盖章|打印|备注[:：]|以上(?:数据|内容|信息|明细)|温馨提示|.{0,6}专用章|(?:电子)?回单$|(?:.{0,8}银行)?对账单$|客户联$|已核对$|(?:prepared|checked|approved)\s*by\b|说明[:：]|[^:：]{1,8}[:：]\s*\S", re.I)
 _PLAIN_MONEY = re.compile(r"-?\d+(?:\.\d+)?")
 
 
@@ -5436,11 +5436,27 @@ _SAYS_SOMETHING = re.compile(r"[日时期间号费行码额款币类型态名址
 _HEADING_UNIT = re.compile(r"[十百千万亿萬億]|k\b|usd|美元|港[元币]|欧元|日元", re.I)
 
 
-def _beside(lines, headers, mapped):
+_SECOND_OF_ITS_KIND = re.compile(r"(?<![0-9])[2-9]$|[(（][2-9二三乙丙bc][)）]$", re.I)
+_SAYS_MONEY = re.compile(r"[额款金价费元]|amount|amt|sum", re.I)
+
+
+def _beside_the_rows(texts, whole):
+    """Whether the cells of one column without heading say nothing of a payment: row numbers, one code on every row,
+    ticks and other signs, or words without a digit. ``whole``: the column fills every line."""
+    if not any(any(map(str.isdigit, text)) for text in texts):
+        return True
+    if not all(re.fullmatch(r"\d{1,8}", text) for text in texts):
+        return False
+    steps = {int(other) - int(one) for one, other in zip(texts, texts[1:])}
+    return steps in ({1}, {-1}) or steps == {0} and (whole or texts[0][0] == "0")
+
+
+def _beside(lines, headers, mapped, core):
     """The first and last column of a block beside a table that nobody explains and that two rows or more fill, else None:
     its columns have no heading, or stand apart, behind an empty column, under headings that say nothing, or write a
-    time and a sum under such headings. A remark
-    beside a table, words in one single column, is left alone. ``lines``: the cells of every line below the heading."""
+    time and a sum: behind an empty column under any headings, right beside it under headings that mostly say nothing.
+    Words, row numbers, one code or ticks beside a table are left alone. ``lines``: the cells of every line below the
+    heading; ``core``: the columns of the time, the sums, the direction and the own account."""
     width, filled = max([len(headers), *map(len, lines)], default=0), Counter()
     for row in lines:
         for place, cell in enumerate(row):
@@ -5464,26 +5480,35 @@ def _beside(lines, headers, mapped):
         if len(there) < 2:
             continue
         columns = [[text for text in column if text] for column in zip(*there)]
-        if sum(map(bool, columns)) == 1 and (texts := next(filter(None, columns))) and sum(
+        if all(_beside_the_rows(column, len(column) == len(lines) and len(columns) == 1) for column in columns):
+            continue
+        texts = next(filter(None, columns))
+        if sum(map(bool, columns)) == 1 and sum(
                 any(map(str.isalpha, text)) and _time(text) is None and not _account_shapes([text]) and not re.search(r"\d+\.\d{2}", text)
                 for text in texts) * 5 >= len(texts) * 4:
             continue
         return block[0], block[-1]
-    # Right beside the table: columns under headings that mostly say nothing, a time and a sum among them.
-    for start in sorted(filled):
-        if start - 1 in filled:
+    # A time and a sum of their own. Names behind an empty column may have been read as the first table's.
+    behind = lambda place: any(max(core) < gap < place or place < gap < min(core) for gap in empty)
+    there = filled.keys() | {place for place in mapped - core if behind(place)}
+    for start in sorted(there):
+        if start - 1 in there:
             continue
         block = [start]
-        while block[-1] + 1 in filled:
+        while block[-1] + 1 in there:
             block.append(block[-1] + 1)
-        if len(block) < 3 or sum(bool(_SAYS_SOMETHING.search(names[place])) for place in block) * 2 > len(block):
+        # 日期2 and 金额2, 发生日(乙) and 发生额(乙) say themselves that they are another table's.
+        marks = Counter(match[0] for place in block if (match := _SECOND_OF_ITS_KIND.search(names[place])))
+        far = behind(start) or len(block) >= 3 and marks and marks.most_common(1)[0][1] * 2 > len(block)
+        if not far and (len(block) < 3 or sum(bool(_SAYS_SOMETHING.search(names[place])) for place in block) * 2 > len(block)):
             continue
         shapes = set()
-        for place in block:
+        for place in filled.keys() & set(block):
             texts = [text for row in lines if place < len(row) and (text := _text(row[place]))]
             most = lambda says: len(texts) >= 2 and sum(bool(says(text)) for text in texts) * 5 >= len(texts) * 4
             shapes.add("time" if most(lambda text: sum(map(str.isdigit, text)) >= 6 and _time(text) is not None)
-                       else "sum" if most(re.compile(r"[-+]?(?:[1-9][\d,]{0,11}|0)(?:\.\d{1,2})?").fullmatch) else "")
+                       else "sum" if most(re.compile(r"[-+]?(?:[1-9][\d,]{0,11}|0)(?:\.\d{1,2})?").fullmatch) and (
+                           not _SAYS_SOMETHING.search(names[place]) or _SAYS_MONEY.search(names[place]) or most(re.compile(r".*\.\d\d").fullmatch)) else "")
         if {"time", "sum"} <= shapes:
             return block[0], block[-1]
     return None
@@ -5524,6 +5549,8 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         written = [text for text in texts if text]
         if len(written) < 3 or len(written) * 2 <= sum(1 for name in headers if _text(name)):
             return False
+        if not any(_text(_value(texts, item)) for item in (*times, *moneys)):
+            return False  # A long name or remark that runs on in the next line.
         if any(re.search(r"\d{4}", _text(_value(texts, item))) for item in (*times, *owns)):
             return False
         if len(set(written)) == 1 and len(written[0]) < 5 and re.fullmatch(r"[无空同上略续（）()]+", written[0]) or not any(map(str.isalnum, "".join(written))) or any(_SAYS_ITSELF.match(text) or table_structure_reading.footer_word(text)
@@ -5548,6 +5575,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         return "altered" if mapped.intersection(changed) and not found.intersection(changed) else None
 
     split = [items("income_amt"), items("expense_amt")]
+    sums = {item["index"] for item in (*moneys, *balances)}
 
     def signed(row):
         """The amount with its sign where money in and money out are two columns and one of them writes a plain sum."""
@@ -5571,7 +5599,8 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
                 index, number(row, owns), key if whole_party_number(key := number(row, others)) else "",
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
-                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None))
+                tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None,
+                tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text))))
             continue
         texts = [_text(cell) for cell in row]
         if (reprint := printed_again(texts)) and index not in stated:
@@ -5589,7 +5618,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         elif len([text for text in texts if text]) < 3 and not _writes_entry(texts, candidates):
             entries.append((table_second_part.GAP, index))
     waits = table_second_part.apart(entries)
-    if block := _beside([row for _, row in seen], headers, mapped):
+    if block := _beside([row for _, row in seen], headers, mapped, {item["index"] for item in (*moneys, *balances, *times, *owns, *items("direction"))}):
         for index, row in seen:
             if any(map(_cell_present, row[block[0]:block[1] + 1])):
                 waits.setdefault(index, block)
