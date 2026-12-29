@@ -63,7 +63,7 @@
 
 登记读法确认同一行的多列时刻相容后，明细和汇总下钻均取这些原格共同能确定的最细精度。重复同值或交换列序不改变精度。`20260101123400` 明写到秒，记为 `second`。`2026-01-01 12:34:00.000` 明写小数秒，记为 `fraction`。适用时刻相互冲突时，`source_time` 和 `time_precision` 均为空。
 
-画布的自由查询把结果交给助手，时刻未证的流水只写日期，不写 `00:00:00`（`case_database.bare_days`）。它按日期认：同一天既有时刻未证的流水、又有原件写明时区的零点时，零点那笔也只写日期，除非同时查出 `utc_time`。`date_trunc`、`datetrunc`、`time_bucket` 分出的时段起点照写（`_bucket_columns`），语句自己转成文字的时刻不处理。逐笔列表、同额往返和导出文件逐笔认，已证的零点照写（`canvas_flows.Flows._days_alone`）。后台复审的结果仍写登记值，精度看 `time_precision`。
+画布的自由查询把结果交给助手，时刻未证的流水只写日期，不写 `00:00:00`（`case_database.bare_days`）。它按日期认：同一天既有时刻未证的流水、又有原件写明时区的零点时，零点那笔也只写日期，除非同时查出 `utc_time`。`date_trunc`、`datetrunc`、`time_bucket` 分出的时段起点照写（`_bucket_columns`），语句自己转成文字的时刻不处理。逐笔列表、同额往返和导出文件逐笔认，已证的零点照写（`canvas_flows.Flows._days_alone`）。后台复审的结果仍写登记值，精度看 `time_precision`。打开单笔流水的逐条明细同样处理，但该份来源的原格明写时刻的，零点照写。
 
 普通折计用 [funds_projection](../app/funds_projection.py) 的同一分区。选中范围内同 `fact_key` 计一次，冲突排除项的键为空，仍保留观察。按 `fact_currency` 核 `fact_amount`。键仅供分组，不能据此决定代表行、顺序或外部结算。按方向、本方等拆组后，同键可能跨组，不能相加各组折计金额求总额，须在原筛选下按币种重新汇总。来源联表会展开重复支持，不能直接求和。另见[金额契约](money-contract.md)。
 
