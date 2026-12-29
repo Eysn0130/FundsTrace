@@ -4,7 +4,7 @@ import math
 import re
 import sys
 
-from . import fresh, matrix, packet_audit, settlement
+from . import fresh, matrix, packet_audit, review_audit, settlement
 from .engine import require
 from .freeze import HERE
 
@@ -128,6 +128,8 @@ def native(packet, measurement, arm):
     for call in review.get("calls", []):
         require(set(call) == {"name", "refused", "result_sha256"} and call["name"] in review["lent"]
                 and (call["refused"] or hash_ok(call["result_sha256"])), "unscoped result")
+    if "deliveries" in review:
+        review_audit.replay(review, [p["sha256"] for p in posts if p["path"] == "/v1/chat/completions"], hash_ok)
     require(not (measurement.get("review_gate") or {}).get("passed"), "unmeasured review accepted")
 
 
@@ -204,13 +206,8 @@ def from_run(home):
         row = observed[key]
         require(row == fresh.read(home / f"native-{key}.json"), "changed native checkpoint")
         check_model(row, sample)
-        from app.services import official_review_wire as wire
         if "two" in row:
-            for number,host in enumerate(row["two"].get("review",{}).get("host",[])):
-                budget = host.get("sdk_and_http_ms")
-                limit = wire.DECISION_SECONDS if number else wire.REVIEW_SECONDS
-                require(type(budget) is int and 0 < budget <= limit * 1000,
-                        "missing native deadline binding")
+            review_audit.budgets(row["two"])
         positions[key] = dict(model=row, business={})
     stores = set()
     for arm in fresh.ARMS:

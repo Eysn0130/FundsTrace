@@ -88,7 +88,9 @@ Use the exact official Linux llama.cpp b12548 release and [pins](linux_pins.json
 ```bash
 python -B -m research.cloud_2p1.phase2.linux_setup --offline-npm --include-weights
 python -B -m research.cloud_2p1.phase2.budget_spec
-python -B -u -m research.cloud_2p1.phase2.observe --development window issuer direction
+python -B -u -m research.cloud_2p1.phase2.observe --development window issuer
+# Enter the isolated store name printed above.
+python -B -m research.cloud_2p1.phase2.transport --store NAME
 ```
 
 Two development investigations reached Node fetch's independent 300-second header timeout after a valid blind result. [review_budget.cjs](review_budget.cjs) configures the reviewed install's own Undici dispatcher for the same remaining milliseconds that the signed-off profile passes to the SDK. The parent, gateway and provider keep enforcing their original deadlines. No stream content, request, SDK, profile, provider or model is substituted. [budget_spec.py](budget_spec.py) checks the network guard and both expiry and success against a local delayed HTTP 204 with no inference body.
@@ -126,6 +128,8 @@ The column check reconciles the v1 flow list, original source links, balances, t
 The source and executable checks in [fresh.py](fresh.py) bind each run. [seal.py](seal.py) verifies every application store and measurement. The observation set must be in the checked-out commit, verified at the remote branch, before the one-time disclosure step can read the synthetic seed and key. The scoring path compares each *entire* normalized result against its precommitted truth, with every position retained. A proposal is evaluated against its option code separately from any business result. Authority is checked at each stage. Matching outcomes across arms do not establish an effect from a model.
 
 ### Audit the published records
+
+[review_audit.py](review_audit.py) identifies actual model POSTs from transport events. It reconciles tool call and result digests against the messages on the next POST and keeps retries in sequence. On an accepted `submit_verdict`, the gateway can reply to the CLI with an acknowledgment of that submission. The terminal gateway hash and the last real model response hash are then separate. A gateway close, refusal, repeated history and verdict submission confer no evidence read.
 
 After publication, the following checks use only repository data and the Python environment. They do not start a model. The older development trial predates the expanded wire records and is preserved verbatim, including the incomplete native transport and blind timeout.
 

@@ -115,6 +115,8 @@ def group(keys, observations, questions, truth):
             events["blind_sent"] += int(review["blind_delivered"])
             events["disclosed_after_blind"] += int(review["disclosed_after_blind"])
             events["last_terminal_matched"] += int(review["terminal_match"])
+            events["gateway_closes"] += int(review.get("terminal",{}).get("gateway_close",False))
+            events["model_chat_posts"] += review["turns"]
             events["tool_reads_attempted"] += review["attempted_tool_reads"]
             events["tool_reads_forwarded"] += review["forwarded_tool_reads"]
             events["tool_panels"] += int(bool(review.get("offered")))

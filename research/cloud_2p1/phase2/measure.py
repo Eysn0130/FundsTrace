@@ -13,7 +13,7 @@ from app.services import desktop_model_trial as native, model_runtime as models
 from app.services import official_review_wire as protocol
 from app.services.decisions import gates
 
-from . import matrix
+from . import matrix, review_audit
 
 from .engine import require
 from .linux_runtime import WireLog, exchange
@@ -116,6 +116,7 @@ def _observe(provider, log, q, first, events):
     for turn in turns:
         require(turn["model"] == models.RECHECK and turn["temperature"] == 0 and turn["seed"] == protocol.FIXED_FIELDS["seed"],
                 "different reviewer or sampling")
+    checked["deliveries"] = review_audit.deliveries(turns,checked.get("offered",[]))
     receipt = provider.official_review_receipt
     if len(events) > 1:
         checked["blind"] = events[0]["reported_choice"]
@@ -129,9 +130,7 @@ def _observe(provider, log, q, first, events):
         require(events[0]["reported_choice"] in q.options, "invalid blind choice")
         checked["blind"] = events[0]["reported_choice"]
     hashes = [digest(raw) for raw in chats]
-    acknowledged = receipt["native_turns"]
-    require(acknowledged and all(v["forwarded_sha256"] in hashes for v in acknowledged)
-            and hashes[-1] == acknowledged[-1]["forwarded_sha256"], "unmatched forwarded turn")
+    checked["terminal"] = review_audit.verify(receipt, hashes, checked)
     calls = receipt.get("tool_calls", [])
     lent = receipt.get("tools_lent", [])
     require(all(c["tool"] in lent for c in calls) and sorted(lent) == checked.get("offered", []),
