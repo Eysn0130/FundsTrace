@@ -1486,6 +1486,9 @@ def _mirror_groups(case_id, rows, anchor_id=None):
     groups = [group for group in mirror_pairs.groups_for_rows(case_id, [int(key) for key in rows])
               if group["verdict"] is None or anchor_id is not None and str(anchor_id) in group["member_ids"]]
     if anchor_id is not None:
+        # What this record may be one with is asked once the other's own question is answered: that one is shown.
+        held = {group["group_key"] for group in groups}
+        groups += [group for group in mirror_pairs.questions_before(case_id, [int(anchor_id)]) if group["group_key"] not in held]
         groups += mirror_pairs.rule_groups(case_id, [int(anchor_id)])
         held = [set(group["member_ids"]) for group in groups]
         groups += [group for group in mirror_pairs.fact_groups(case_id, [int(anchor_id)])

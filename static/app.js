@@ -7885,7 +7885,7 @@ function mirrorLeadText(lead) {
   const figure = lead.figure ? ` ${esc(lead.figure)}` : '';
   return { fee: `金额相差原件所印手续费${figure}`, exchange: `按原件所印汇率${figure} 折算相符`,
     parts: `同一批次号${figure}`, payroll: lead.figure ? `付款摘要写明共${figure} 笔` : '付款摘要写明多笔', order: `两侧写有同一订单号${figure}`,
-    remark: '两侧摘要互写对方户名或尾号' }[lead.kind] || '';
+    remark: '两侧摘要互写对方户名或尾号', short: `两侧互写对方账号，收款少${figure}，原件没有写明原因` }[lead.kind] || '';
 }
 
 function mirrorGapText(seconds) {
@@ -7914,8 +7914,8 @@ function mirrorSameUnavailable(group) {
     || (group?.payee_ids?.length ?? facts.payee_count) !== count;
 }
 
-/* A fee or an exchange stands between two rows; parts and a payroll between one row and several. */
-function mirrorOneToOne(lead) { return ['fee', 'exchange'].includes(lead?.kind); }
+/* A fee, an exchange or a small difference stands between two rows; parts and a payroll between one row and several. */
+function mirrorOneToOne(lead) { return ['fee', 'exchange', 'short'].includes(lead?.kind); }
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;

@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from app import confirmed_totals, db, mirror_unequal, printed_figures
+from app import confirmed_totals, db, mirror_pairs, mirror_unequal, printed_figures
 from test_near_times import account, brought
 
 DAY = datetime(2025, 3, 5, 10, 17, 8)
@@ -137,6 +137,11 @@ ASKED = {
                                             book(PAYEE, got("640.00", peer="", summary="合成甲木转入"))]),
     "remarks give name and last digits": ("remark", [book(PAYER, paid("640.00", peer="", summary=f"转至尾号{PAYEE}")),
                                                      book(PAYEE, got("640.00", peer="", summary="收合成甲木款"))]),
+    # No row says why less came in.
+    "short, three hours later": ("short", [book(PAYER, paid("6431.83")), book(PAYEE, got("6426.83", DAY + timedelta(hours=3)))]),
+    "short by a hundredth": ("short", [book(PAYER, paid("6500.00")), book(PAYEE, got("6435.00"))]),
+    "short, another fee is printed": ("short", [book(PAYER, paid("1005.00", **{FEE: "4.00"}), extra=(FEE,)), book(PAYEE, got("1000.00"))]),
+    "short, a fee rate is no fee": ("short", [book(PAYER, paid("1005.00", 手续费率="5.00"), extra=("手续费率",)), book(PAYEE, got("1000.00"))]),
 }
 
 
@@ -154,10 +159,16 @@ def test_one_payment_written_differently_is_asked_and_both_rows_count(client, ma
 
 YEAR = "20250305"
 SILENT = {
-    # A difference no row prints, or another one than it prints.
-    "difference nobody prints": [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00"))],
-    "another fee is printed": [book(PAYER, paid("1005.00", **{FEE: "4.00"}), extra=(FEE,)), book(PAYEE, got("1000.00"))],
-    "a fee rate is no fee": [book(PAYER, paid("1005.00", 手续费率="5.00"), extra=("手续费率",)), book(PAYEE, got("1000.00"))],
+    # A difference no row prints, and one of the rows doesn't write the other's account out, or the difference is not small.
+    "short, the payer names only a person": [book(PAYER, paid("1005.00", peer="", name=NAMES[PAYEE])), book(PAYEE, got("1000.00"))],
+    "short, an account masked": [book(PAYER, paid("1005.00", peer=PAYEE[:6] + "****" + PAYEE[-4:], name=NAMES[PAYEE])), book(PAYEE, got("1000.00"))],
+    "short by more than 50": [book(PAYER, paid("1051.00")), book(PAYEE, got("1000.00"))],
+    "short by more than a hundredth": [book(PAYER, paid("6500.00")), book(PAYEE, got("6434.99"))],
+    "more came in than went out": [book(PAYER, paid("1000.00")), book(PAYEE, got("1005.00"))],
+    "short, a day and more later": [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00", DAY + timedelta(days=1, minutes=1)))],
+    "short, two receipts could be it": [book(PAYER, paid("1005.00")), book(PAYEE, got("1000.00"), got("998.00", DAY + 9 * MINUTE))],
+    "short, two payments could be it": [book(PAYER, paid("1005.00"), paid("1002.00", DAY - 9 * MINUTE)), book(PAYEE, got("1000.00"))],
+    "short, in another currency": [book(PAYER, paid("1005.00"), currency="USD"), book(PAYEE, got("1000.00"))],
     "fee, received before it was paid": [book(PAYER, paid("1005.00", **{FEE: "5"}), extra=(FEE,)), book(PAYEE, got("1000.00", DAY - timedelta(hours=3)))],
     "fee, a week later": [book(PAYER, paid("1005.00", **{FEE: "5"}), extra=(FEE,)), book(PAYEE, got("1000.00", DAY + timedelta(days=7)))],
     "fee, paid to somebody else": [book(PAYER, paid("1005.00", peer=THIRD, **{FEE: "5"}), extra=(FEE,)), book(PAYEE, got("1000.00")), book(THIRD)],
@@ -240,6 +251,7 @@ def open_part(case, question):
 @pytest.mark.parametrize("form, part, received", [
     # Of 1005.00 and 1000.00 only the 1000.00 is said twice; what reached the account is the 1000.00 alone.
     ("fee in its own column", {"CNY": (1, D("1000.00"))}, "1005.00"),
+    ("short, three hours later", {"CNY": (1, D("6426.83"))}, "6431.83"),
     ("parts that add up", {"CNY": (1, D("2163.23"))}, "2163.23"),
     ("one part of two is held", {"CNY": (1, D("721.07"))}, "2163.23"),
     ("payroll, one receipt of three", {"CNY": (1, D("5000.05"))}, None),
@@ -255,6 +267,49 @@ def test_the_open_amount_is_what_both_books_state(client, make_case, form, part,
         for own, way, amount in ((PAYEE, "in", received), (PAYER, "out", format(part["CNY"][1], ".2f"))):
             found = client.get("/api/account-registry/profile", params={"case_id": case, "account": own}).raise_for_status().json()
             assert found[f"{way}_certainty"]["open"]["amount_totals"] == [{"currency": "CNY", "amount": amount, "count": 1}]
+            # The same beside the other party's name.
+            [peer] = [row for row in found["top_counterparties"] if row["acct"] in (PAYER, PAYEE)]
+            assert peer[f"{way}_certainty"]["open"] == found[f"{way}_certainty"]["open"]
+
+
+def test_what_was_paid_in_parts_may_be_one_payment_however_many_the_parts(client, make_case):
+    case, [question] = questions(client, make_case, *ASKED["paid in parts, received as one"][1])
+    assert open_part(case, question) == {"CNY": (2, D("2163.23"))}
+    for own, way in ((PAYEE, "in"), (PAYER, "out")):
+        found = client.get("/api/account-registry/profile", params={"case_id": case, "account": own}).raise_for_status().json()
+        assert found[f"{way}_certainty"]["open"]["cnt"] == 2 and found["certainty"]["open"]["cnt"] == 2
+
+
+def test_a_record_that_waits_behind_another_question_is_marked_and_open(client, make_case):
+    """Two equal payments may be the one receipt B; the first may also be receipt C, less a fee. Both may be so at once."""
+    case, found = questions(client, make_case, book(PAYER, paid("1005.00", summary="转账 含手续费5.00元"), paid("1005.00", DAY + 9 * MINUTE)),
+                            book(PAYEE, got("1005.00", DAY + 4 * MINUTE), got("1000.00", DAY + 5 * MINUTE)))
+    [first] = found
+    assert (first["payer"], first["payee"]) == (["1005.00", "1005.00"], ["1005.00"])
+    rows = {(str(row["amount"]), row["own"]): row["id"] for row in db.q_raw(
+        "select id,amount,self_account own from flows where case_id=? and amount in (1000,1005) order by trade_time desc", [case])}
+    fee, last = rows["1005.00", PAYER], rows["1000.00", PAYEE]
+    assert db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case]) == [{"payer_id": fee, "payee_id": last}]
+    assert confirmed_totals.is_open(case, last)
+    # Two payments at least, of the four rows; 1005.00 and 1000.00 may fall away.
+    assert confirmed_totals.open_among(case, [*first["ids"], last]) == ("settled", {"CNY": (2, D("2005.00"))})
+    assert confirmed_totals.open_among(case, [fee, last]) == ("settled", {"CNY": (1, D("1000.00"))})
+    assert confirmed_totals.of_records(case, [last], [{"currency": "CNY", "count": 1, "amount": "1000.00"}])["confirmed"]["cnt"] == 1
+    # The mark on the canvas opens the question to be answered first.
+    canvas = 0
+    db.x("insert into tracked_flows(case_id,canvas_id,flow_id) values (?,?,?),(?,?,?)", [case, canvas, fee, case, canvas, last])
+    [pending] = mirror_pairs.pending_on_canvas(case, canvas)
+    assert (pending["group_key"], pending["open_pairs"]) == (first["key"], [[str(value) for value in sorted((fee, last))]])
+    assert last in mirror_pairs.waiting_members(case, canvas)
+    assert [group["group_key"] for group in mirror_pairs.questions_before(case, [last])] == [first["key"]]
+    # Answered "two payments", the second question is asked and nothing waits.
+    revision = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["analysis_revision"]
+    done = client.post(f"/api/v1/cases/{case}/mirror-decisions", json={
+        "group_key": first["key"], "member_ids": [str(value) for value in first["ids"]], "verdict": "separate", "analysis_revision": revision})
+    assert done.status_code == 200, done.text
+    assert db.q_raw("select 1 from mirror_waiting where case_id=?", [case]) == []
+    assert {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
+        on g.case_id=m.case_id and g.group_key=m.group_key where g.case_id=? and g.verdict is null""", [case])} == {fee, last}
 
 
 @pytest.mark.parametrize("form", ["fee in its own column", "exchange, dollars to yuan", "parts that add up", "payroll, every receipt held",

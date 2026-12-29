@@ -9,7 +9,10 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
     once at most.
 *   Two books may write one payment in two amounts (``mirror_unequal``: a fee, parts, a payroll row). What falls away is
     then only what both state: of 1005.00 paid and 1000.00 received the 1000.00, for the payment left the payer whole. In
-    what an account received it is the payer's row that falls away: the fee never reached the account.
+    what an account received it is the payer's row that falls away: the fee never reached the account. In number it is
+    always the payer's rows, all those that one receipt covers.
+*   A record held by one question may be one payment with a third for another reason (``mirror_waiting``). That is asked
+    once the first is answered, and open until then.
 *   One payment two books write in two currencies keeps both amounts, each in its own currency, whatever the answer: the
     amounts are confirmed, and only how many payments they are is open. The part then names no currency (None).
 *   A pair with one payment outside the selection leaves its sum alone (``funds_projection.undecided_among``). An account
@@ -21,9 +24,11 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
     So is a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
 """
+from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal, localcontext
 from functools import cached_property
+from itertools import accumulate
 
 from . import db
 
@@ -51,6 +56,9 @@ class Questions:
         pairs, blocks = [], []
         for found in funds_projection.open_two_sided(case_id):
             (pairs if found[0] else blocks).extend(found[1])
+        # A record that waits in another question may be one payment with this one: not asked yet, and as open.
+        pairs += [((row["payer_id"],), (row["payee_id"],)) for row in db.q_raw(
+            "select payer_id,payee_id from mirror_waiting where case_id=? order by payer_id,payee_id", [case_id])]
         two_books, listed = [*pairs, *blocks], set(pairs)
         for group in same_side_pairs.undecided_groups(case_id):
             members = [int(value) for value in group["member_ids"]]
@@ -102,11 +110,22 @@ class Questions:
             if all(sides) and len(sides[0] | sides[1]) > 1:
                 self.blocks.append(sides)
         # Payments two books may write in two amounts of one currency.
-        self.unlike = set()
+        self.unlike, paying = set(), defaultdict(set)
+        self.covers = []  # (payer's rows, receipts each of which may be one payment with any of them)
         for ends in two_books:
-            facts = {self.fact_of[flow] for end in ends for flow in end if flow in self.fact_of}
+            payers, receipts = ({self.fact_of[flow] for flow in end if flow in self.fact_of} for end in ends)
+            facts = payers | receipts
             if len({self.money[fact] for fact in facts}) > 1 and len({self.money[fact][0] for fact in facts}) == 1:
                 self.unlike |= facts
+            if len(payers) == len(receipts) == 1:
+                paying[min(receipts)] |= payers
+            elif payers and receipts:
+                self.covers.append((payers, receipts))
+        self.covers += [(payers, {receipt}) for receipt, payers in sorted(paying.items())]
+        self.covered = defaultdict(list)  # receipt: where it stands in ``covers``
+        for number, (_, receipts) in enumerate(self.covers):
+            for receipt in receipts:
+                self.covered[receipt].append(number)
         self.within = defaultdict(list)  # payment: (block, side) it stands on
         for number, sides in enumerate(self.blocks):
             for side, facts in enumerate(sides):
@@ -143,7 +162,7 @@ class Questions:
             number, amounts = len(falling), [self.money[fact][1] for fact in falling]
             for members in self._joined(chosen - falling):
                 least = self._least(members)
-                number += len(members) - least
+                number += max(len(members) - least, self._paid_in_parts(members) if members & self.unlike else 0)
                 amounts += self._smaller(members) if members & self.unlike and not members <= received else sorted(
                     (self.money[fact][1] for fact in members), key=lambda amount: amount or 0)[least:]
             if number:
@@ -194,6 +213,19 @@ class Questions:
         ways = (self._apart(members), self._apart(members, lambda fact: -(self.money[fact][1] or 0)))
         return min(([self.money[fact][1] for fact in members - apart] for apart in ways),
                    key=lambda amounts: (None in amounts, sum(amount or 0 for amount in amounts)))
+
+    def _paid_in_parts(self, members):
+        """How many of the payer's rows may fall away where the two books of one payment write two amounts: it is always
+        those, and all that one receipt covers together, never more of them than add up to it but for a single one."""
+        paid, number = set(), 0
+        for place in {place for fact in members for place in self.covered.get(fact, ())}:
+            payers, receipts = (facts & members for facts in self.covers[place])
+            if not payers or not receipts:
+                continue
+            sums = list(accumulate(sorted(self.money[fact][1] or 0 for fact in payers)))
+            paid |= payers
+            number += sum(len(payers) if self.money[fact][1] is None else max(1, bisect_right(sums, self.money[fact][1])) for fact in receipts)
+        return min(len(paid), number)
 
     def _least(self, members):
         """The least number of payments these can be: so many of them no open pair joins with each other."""
@@ -378,7 +410,7 @@ def of_peers(case_id, account, peers):
     for peer in peers:
         _, taken, given = found.ends.get(peer["acct"], (_NONE, _NONE, _NONE))
         for way, facts in (("in", received & given), ("out", made & taken)):
-            part = found.open_part(facts, account=True, received=facts) if read.state == "settled" else {}
+            part = found.open_part(facts, account=True, received=facts if way == "in" else _NONE) if read.state == "settled" else {}
             if part or read.state != "settled":
                 peer[f"{way}_certainty"] = split(read.state, {"cnt": peer[f"{way}_cnt"], "amount_totals": peer[f"{way}_totals"]}, part)
 

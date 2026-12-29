@@ -999,9 +999,10 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), wa
     # What a payment's receipts leave uncovered goes to nobody the case knows: a printed fee, or parts still to be found.
     left = defaultdict(list)
     for row in rests:
-        left[row["payer_account"], "out", "fee" if row["single"] else "other"].append(
+        kind = "fee" if row["single"] and not row["unexplained"] else "other"
+        left[row["payer_account"], "out", kind].append(
             {"currency": row["currency"], "amount": row["amount"], "fact_joined": row["single"], "fact_rest": row["single"]})
-        groups.setdefault((row["payer_account"], "out", "fee" if row["single"] else "other"), [])
+        groups.setdefault((row["payer_account"], "out", kind), [])
     lines = defaultdict(list)
     for (own, direction, kind), rows in groups.items():
         label = counterparty.TERMINAL_LABELS[(kind, direction)]
