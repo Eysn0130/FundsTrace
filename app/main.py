@@ -794,6 +794,7 @@ def _profile(case_id: int, account: str):
              else confirmed_totals.of_account(case_id, account, whole, incoming, outgoing))
     for counter in r["top_counterparties"]:
         counter.update(funds_projection.source_directional_fields(sources.get((0, counter["acct"], account), source_empty), sources.get((0, account, counter["acct"]), source_empty)))
+    confirmed_totals.of_peers(case_id, account, r["top_counterparties"])
     r["analysis_revision"] = analysis_snapshot.revision(case_id)
     r["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger

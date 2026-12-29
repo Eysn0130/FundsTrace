@@ -20,7 +20,7 @@ export type AccountProfile = AccountRow & Readonly<{
   cnt: number | null; in_cnt: number | null; out_cnt: number | null;
   funds?: Readonly<{ observation_count: number }>; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[];
   in_amt: string | null; out_amt: string | null; tmin: string | null; tmax: string | null;
-  top_counterparties: ReadonlyArray<{ acct: string; display_account?: string; name: string; in_cnt: number | null; out_cnt: number | null; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[] }>;
+  top_counterparties: ReadonlyArray<{ acct: string; display_account?: string; name: string; in_cnt: number | null; out_cnt: number | null; in_totals: CurrencyTotal[]; out_totals: CurrencyTotal[]; in_certainty?: Certainty; out_certainty?: Certainty }>;
 }>;
 export type PhotoCrop = Readonly<{ cx: number; cy: number; r: number }>;
 export type AccountMutation =

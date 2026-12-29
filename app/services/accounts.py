@@ -277,6 +277,7 @@ def account_profile(case_id, account):
         # Source observation counts remain available for audit.
         result["top_counterparties"].sort(key=lambda row: (-(row["out_cnt"] or 0), -(row["in_cnt"] or 0), row["acct"]))
         result["top_counterparties"] = result["top_counterparties"][:20]
+        confirmed_totals.of_peers(cid, account, result["top_counterparties"])
         # Resolve labels for the own account and its counterparties in one
         # scoped batch. The temporary alias never enters the response shape.
         metadata["acct"] = metadata["account"]

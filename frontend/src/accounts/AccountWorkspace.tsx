@@ -415,8 +415,8 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         {profile.top_counterparties.length > 0 && <section className="aw-transactions"><h3>主要交易对手</h3>
           <table className="aw-money-table aw-peer-table">{profile.top_counterparties.map(item => <tbody key={item.acct}>
             <tr><th scope="rowgroup" colSpan={3}>{item.name || '未提供户名'}<span className="mono">{item.display_account || item.acct}</span></th></tr>
-            <tr><th scope="row">收入</th><td>{item.in_cnt == null ? '—' : `${item.in_cnt} 笔`}</td><td className="mono">{moneyList(item.in_totals)}</td></tr>
-            <tr><th scope="row">支出</th><td>{item.out_cnt == null ? '—' : `${item.out_cnt} 笔`}</td><td className="mono">{moneyList(item.out_totals)}</td></tr>
+            <tr><th scope="row">收入</th><td>{item.in_cnt == null ? '—' : `${certainPart(item.in_certainty)?.cnt ?? item.in_cnt} 笔`}</td><td className="mono">{sums(item.in_totals, item.in_certainty, item.in_cnt)}</td></tr>
+            <tr><th scope="row">支出</th><td>{item.out_cnt == null ? '—' : `${certainPart(item.out_certainty)?.cnt ?? item.out_cnt} 笔`}</td><td className="mono">{sums(item.out_totals, item.out_certainty, item.out_cnt)}</td></tr>
           </tbody>)}</table>
         </section>}
       </>}</aside>

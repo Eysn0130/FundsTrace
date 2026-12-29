@@ -86,6 +86,12 @@ def test_every_screen_states_what_is_certain_beside_what_is_open(client, asked):
                 else:
                     assert shown(page[key]) == part and page[counted] == part[0] + part[2]
 
+    # What an account and one counterparty paid each other, on both pages.
+    for path, given in (("/api/account-registry/profile", {"account": COMPANY}), (f"/api/accounts/{COMPANY}/profile", {})):
+        peers = {peer["acct"]: peer for peer in read(client, path, case_id=asked, **given)["top_counterparties"]}
+        assert shown(peers[RECEIVER]["out_certainty"]) == (1, "7000.00", 1, "7000.00") and peers[RECEIVER]["out_cnt"] == 2
+        assert "out_certainty" not in peers[HOLDER] and "in_certainty" not in peers[RECEIVER]
+
     # The transactions: the sum of what is listed, and the rows in question.
     page = read(client, f"/api/v1/cases/{asked}/flows")
     assert shown(page["certainty"]) == (8, "36600.00", 6, "20600.00") and page["cnt"] == 14

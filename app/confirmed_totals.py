@@ -283,6 +283,19 @@ def _of_account(now, found, every, received, made, counted, incoming, outgoing):
             "questions_elsewhere": found.elsewhere(every)}
 
 
+def of_peers(case_id, account, peers):
+    """Beside what an account received from each of its counterparties and paid them (``acct``): ``in_certainty`` and
+    ``out_certainty`` where a question is open among those payments, or the statements are not compared."""
+    now, found = state(case_id), questions(case_id)
+    _, received, made = found.ends.get(account, (_NONE, _NONE, _NONE))
+    for peer in peers:
+        _, taken, given = found.ends.get(peer["acct"], (_NONE, _NONE, _NONE))
+        for way, facts in (("in", received & given), ("out", made & taken)):
+            part = found.open_part(facts, account=True) if now == "settled" else {}
+            if part or now != "settled":
+                peer[f"{way}_certainty"] = split(now, {"cnt": peer[f"{way}_cnt"], "amount_totals": peer[f"{way}_totals"]}, part)
+
+
 def of_leaf(case_id, account, source_sql, params, counted, incoming, outgoing):
     """``of_account`` for a counterparty of the canvas known by name only: ``source_sql`` selects its records."""
     if (now := state(case_id)) != "settled":

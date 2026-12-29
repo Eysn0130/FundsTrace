@@ -47,7 +47,8 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
     && (value.funds === undefined || record(value.funds) && count(value.funds.observation_count))
     && Array.isArray(value.top_counterparties) && value.top_counterparties.every(item => record(item) && identifier(item.acct) && typeof item.name === 'string'
       && (item.display_account === undefined || typeof item.display_account === 'string')
-      && (item.in_cnt === null || count(item.in_cnt)) && (item.out_cnt === null || count(item.out_cnt)) && totals(item.in_totals) && totals(item.out_totals));
+      && (item.in_cnt === null || count(item.in_cnt)) && (item.out_cnt === null || count(item.out_cnt)) && totals(item.in_totals) && totals(item.out_totals)
+      && [item.in_certainty, item.out_certainty].every(value => value === undefined || certainty(value)));
 }
 
 export function isAccountSuggestions(value: unknown): value is AccountSuggestions {

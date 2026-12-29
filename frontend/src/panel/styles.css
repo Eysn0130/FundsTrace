@@ -1744,3 +1744,7 @@ to {
   background: #ffb81c;
   vertical-align: middle
 }
+
+:where(.funds-trace) .case-facts small.open-part {
+  color: var(--state-warning)
+}
