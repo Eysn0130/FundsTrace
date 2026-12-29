@@ -673,21 +673,22 @@ def test_a_move_that_states_no_way_across_midnight_reaches_the_step(client, make
     # The other credit of 09:00 came after it: all of it is still there at the next debit.
     ([("09:00:00", C, "进", "50.00", "249.00"), ("09:00:00", B, "进", "100.00", "199.00"),
       ("11:00:00", D, "出", "100.00", "149.00")], 149, "retained_until", None),
-    # It came last: the debits up to the next credit are read for it. Older money may have paid them: a range.
+    # It came last: the debits up to the next credit are read for it. Older money may have paid
+    # them, and the file lists the second the other way round: the share is left to the reading of the originals.
     ([("09:00:00", B, "进", "100.00", "249.00"), ("09:00:00", C, "进", "50.00", "149.00"),
-      ("11:00:00", D, "出", "100.00", "149.00")], 149, "balance_share", D),
+      ("11:00:00", D, "出", "100.00", "149.00")], 149, "equal_sum_alone", D),
     # So may the other credit's money, of the same amount, have paid it.
     ([("09:00:00", B, "进", "100.00", "299.00"), ("09:00:00", C, "进", "100.00", "199.00"),
       ("11:00:00", D, "出", "100.00", "199.00")], 199, "reverse_ambiguous", None),
     # The debit left before the credit of its second, whichever the file lists first.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "149.00"),
-      ("10:00:00", D, "出", "100.00", "99.00")], 149, "balance_share", D),
+      ("10:00:00", D, "出", "100.00", "99.00")], 149, "equal_sum_alone", D),
     # It left after it: nothing was paid before the next credit.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", D, "出", "100.00", "149.00"),
       ("10:00:00", C, "进", "50.00", "249.00")], 149, "retained_until", None),
     # Two debits of that second, one on either side of the credit.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", E, "出", "30.00", "119.00"),
-      ("10:00:00", C, "进", "50.00", "149.00"), ("10:00:00", D, "出", "100.00", "99.00")], 119, "balance_share", D),
+      ("10:00:00", C, "进", "50.00", "149.00"), ("10:00:00", D, "出", "100.00", "99.00")], 119, "equal_sum_alone", D),
     # Between two credits of that second.
     ([("09:00:00", B, "进", "100.00", "199.00"), ("10:00:00", C, "进", "50.00", "169.00"),
       ("10:00:00", D, "出", "100.00", "119.00"), ("10:00:00", C, "进", "20.00", "219.00")], 169, "retained_until", None),
