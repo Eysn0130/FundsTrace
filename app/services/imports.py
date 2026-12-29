@@ -2002,10 +2002,11 @@ def _table_summary(plan, filename=None):
             failures.append({"member_path": record["member_path"], "reason": reason, "rows": 1,
                              **({"detail": detail} if detail != reason else {})})
             kept += table_archive.member_kept(detail)
-    # A sheet or table without a header the ordinary rules recognise, whose
-    # rows were all left as an unknown table, is listed as not imported.
+    # A sheet, or a text table of an archive, without a header the ordinary rules
+    # recognise, whose rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document for document in plan["documents"]
-                  if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+                  if "role" not in document and document.get("header_row") is None
+                  and (document.get("sheet") or table_archive.archived_text(document, filename))}
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
@@ -2025,7 +2026,7 @@ def _table_summary(plan, filename=None):
         for path, document in headerless.items():
             workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
             failures.append({"member_path": path, "rows": counts[path],
-                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), document["sheet"],
+                             "reason": table_archive.headerless_sheet_reason(workbook, document["sheet"] and int(path[-4:]), document["sheet"],
                                  money_missing=table_import.HEADING_WITHOUT_MONEY in document)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
