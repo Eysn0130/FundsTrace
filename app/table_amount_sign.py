@@ -119,9 +119,12 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
 # stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
 # 28: so does a return whose payment is made again after it, though the like round could be one printed twice.
+# 29: a closed bank layout, a layout the user confirmed and the strict pairing read a day apart from the clock right behind
+# it, as an ordinary table does since table-structure-reading-v15 (table_structure_reading.day_before_clock):
+# 2026年3月2日10:00:00 was booked on the 21st at midnight; 2026-3-112:05, the 1st or the 11th, has no time and waits.
 # 30: where the balance is a debt or a ledger between two companies, no balance step and no sign turns a row in silence:
 # a card its document names and its rows prove is read as one, and any other such table waits with one question
-# (owed_tables). (29 belongs to PR 882.)
+# (owed_tables).
 VERSION = 30
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
@@ -280,6 +283,12 @@ CURRENCY_FIELD = "canonical_currency"
 # an upload of several tables keeps the headings of one, and the case-wide pairing asks each table's own.
 BALANCE_ASIDE_FIELD = "source_balance_aside"
 _ASIDE_SINCE = 17
+
+
+def reads_days(readings):
+    """Whether a source with these recorded readings read a day apart from the clock right behind it, in any layout."""
+    found = re.fullmatch(r"amount-sign-reading-v([0-9]+)", str((readings or {}).get(RECEIPT_KEY) or ""))
+    return bool(found) and int(found[1]) >= 29
 
 
 def tells_balances_aside(readings_json):
@@ -666,6 +675,8 @@ BESIDE_REASON = ("同一张表另一本账的余额证明收付标志写反了�
 BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相反，看不出是存款账还是欠款账，已按原表写明的收付计入"
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
 UNREACHED = "unreached_direction"
+# In a counted row's details: the source row of its member whose question decides this row's direction as well.
+DIRECTION_ASKED_BY = "direction_asked_by"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"

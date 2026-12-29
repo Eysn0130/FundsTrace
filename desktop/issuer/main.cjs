@@ -54,6 +54,8 @@ handle('clear', () => ({ ok: true, ...issuer.clear() }));
 handle('copyCode', input => { clipboard.writeText(issuer.copyValue(input)); return { ok: true }; });
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  // As in the main app: no session fetches a spelling dictionary.
+  app.on('session-created', created => { created.setSpellCheckerLanguages([]); created.setSpellCheckerEnabled(false); });
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   app.on('before-quit', () => issuer.clear());
   app.on('window-all-closed', () => app.quit());

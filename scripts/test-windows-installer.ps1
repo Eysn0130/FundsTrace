@@ -8,6 +8,8 @@ param(
     [string]$NextUnpacked,
     [string]$TrustedCertificateFixture,
     [switch]$PublishedInAppUpdate,
+    # The prior release updates itself to this candidate from the private HTTPS fixture, then the candidate to the next one.
+    [switch]$PrivateInAppUpdate,
     [switch]$FreshInstallOnly,
     [switch]$PreflightOnly,
     [string]$TestRun = $env:GITHUB_RUN_ID,
@@ -28,6 +30,9 @@ if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Syst
 
 if ($FreshInstallOnly -and ($PublishedInAppUpdate -or $NextInstaller -or $NextUnpacked -or $TrustedCertificateFixture)) {
     throw 'Fresh installation cannot be combined with an update journey.'
+}
+if ($PrivateInAppUpdate -and ($PublishedInAppUpdate -or -not $CiTemporaryRoot -or -not $NextInstaller -or -not $NextUnpacked -or -not $TrustedCertificateFixture)) {
+    throw 'The private in-app update needs its own account, the next installer and the certificate fixture.'
 }
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -508,7 +513,7 @@ try {
     $Report.currentInstallerBytes = (Get-Item -LiteralPath $InstallerPath).Length
     if ($TestRun -cnotmatch '\A[1-9][0-9]*\z' -or $TestAttempt -cnotmatch '\A[1-9][0-9]*\z' -or
         $TestCommit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing lifecycle run identity.' }
-    $Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($CiTemporaryRoot) { 'standard-user' } else { 'main' }
+    $Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($PrivateInAppUpdate) { 'update-user' } elseif ($CiTemporaryRoot) { 'standard-user' } else { 'main' }
     $Report.lifecycle = [ordered]@{
         testRun = $TestRun; testAttempt = $TestAttempt; testCommit = $TestCommit
         accountRole = $Role; targetSha256 = $Report.currentInstallerSha256
@@ -686,7 +691,7 @@ try {
         $PriorPresentationConfig = Join-Path $TemporaryRoot 'prior-presentation-baseline.json'
         @{ version=$Baseline.prior.version; preferences=($PreferenceJson | ConvertFrom-Json) } |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $PriorPresentationConfig -Encoding utf8
-        $PriorReportRoot = if ($PublishedInAppUpdate) { Split-Path -Parent $ReportPath } else { $TemporaryRoot }
+        $PriorReportRoot = if ($PublishedInAppUpdate -or $PrivateInAppUpdate) { Split-Path -Parent $ReportPath } else { $TemporaryRoot }
         $PriorPresentationReport = Join-Path $PriorReportRoot 'native-prior-presentation-baseline.json'
         $PriorPresentation = (Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
@@ -732,7 +737,7 @@ try {
         $Report.priorUiPresentationBaseline = $PriorPresentationBaseline
         $Report.checks.priorUiPresentationBaseline = 'passed'
         $Stage = 'upgradedSameIdentity'
-    if ($PublishedInAppUpdate) {
+    if ($PublishedInAppUpdate -or $PrivateInAppUpdate) {
         $UpdateConfig = Join-Path $TemporaryRoot 'production-update.json'
         $UpdateSettings = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/app-update.yml')
         if ($UpdateSettings -cnotmatch '(?m)^provider: generic\s*$' -or
@@ -743,10 +748,16 @@ try {
         $CacheMatch = [regex]::Match($UpdateSettings, '(?m)^updaterCacheDirName: ([a-z0-9-]+)\s*$')
         if (-not $CacheMatch.Success) { throw 'Installed updater cache identity is missing.' }
         $Sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($InstallerPath)))
-        @{ currentVersion=$Baseline.prior.version; version=$CurrentVersion; installerSha256=$Report.currentInstallerSha256
+        $UpdateJourney = @{ currentVersion=$Baseline.prior.version; version=$CurrentVersion; installerSha256=$Report.currentInstallerSha256
             installerSha512=$Sha512; installerBytes=$Report.currentInstallerBytes; preferences=($PreferenceJson | ConvertFrom-Json)
-            cacheDirectoryName=$CacheMatch.Groups[1].Value } |
-            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $UpdateConfig -Encoding utf8
+            cacheDirectoryName=$CacheMatch.Groups[1].Value }
+        if ($PrivateInAppUpdate) {
+            $SharedCertificate = Get-Content -Raw -LiteralPath $TrustedCertificateFixture | ConvertFrom-Json
+            $UpdateJourney.privateFeed = Join-Path $TemporaryRoot 'private-feed.json'
+            @{ version=$CurrentVersion; installer=$InstallerPath; pfx=$SharedCertificate.pfx; passphrase=$SharedCertificate.passphrase } |
+                ConvertTo-Json | Set-Content -LiteralPath $UpdateJourney.privateFeed -Encoding utf8
+        }
+        $UpdateJourney | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $UpdateConfig -Encoding utf8
         $UpdateReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.json'
         $UpdateScreenshot = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.png'
         Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256
@@ -965,7 +976,7 @@ public static class FundsTraceUpdateWindowState {
     $Report.checks.installedResourceIntegrity = 'passed'
     if (-not $FreshInstallOnly) {
         $Stage = 'upgradeFirstStartup'
-        if (-not $PublishedInAppUpdate) {
+        if (-not ($PublishedInAppUpdate -or $PrivateInAppUpdate)) {
             # NSIS must leave the prior bytes intact. Only the real new GUI may
             # create the current library and select its sole default case.
             Assert-PresentationPreferences

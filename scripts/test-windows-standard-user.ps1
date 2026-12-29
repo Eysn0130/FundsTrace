@@ -7,6 +7,7 @@ param(
     [string]$NextUnpacked = '',
     [string]$TrustedCertificateFixture = '',
     [switch]$PublishedInAppUpdate,
+    [switch]$PrivateInAppUpdate,
     [switch]$FreshInstallOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,7 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEM
 if ($FreshInstallOnly -and ($PublishedInAppUpdate -or $NextInstaller -or $NextUnpacked -or $TrustedCertificateFixture)) {
     throw 'Fresh installation cannot be combined with an update journey.'
 }
+if ($PrivateInAppUpdate -and ($FreshInstallOnly -or $PublishedInAppUpdate)) { throw 'Choose one update journey.' }
 $Principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Runner administration is required for disposable test setup.' }
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -29,7 +31,7 @@ if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or (Test-Path -
 }
 if ($env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z' -or
     $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing standard-user run identity.' }
-$Role = if ($FreshInstallOnly) { 'fresh-standard-user' } else { 'standard-user' }
+$Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($PrivateInAppUpdate) { 'update-user' } else { 'standard-user' }
 $Binding = [ordered]@{
     testRun = $env:GITHUB_RUN_ID; testAttempt = $env:GITHUB_RUN_ATTEMPT; testCommit = $env:GITHUB_SHA
     accountRole = $Role; targetSha256 = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -116,7 +118,7 @@ try {
         localCacheBaseWritable = $true } | ConvertTo-Json | Set-Content -LiteralPath __ENV_REPORT__ -Encoding utf8
     $Result = 1
     try {
-        & __LIFECYCLE__ @RunArguments -InstallerPath __INSTALLER__ -ReportPath __REPORT__ -CiTemporaryRoot __LIFECYCLE_ROOT__ -PriorVersion __PRIOR_VERSION__ -NextInstaller __NEXT_INSTALLER__ -NextUnpacked __NEXT_UNPACKED__ -TrustedCertificateFixture __CERTIFICATE_FIXTURE__ -PublishedInAppUpdate:__PUBLISHED_UPDATE__ -FreshInstallOnly:__FRESH_INSTALL__
+        & __LIFECYCLE__ @RunArguments -InstallerPath __INSTALLER__ -ReportPath __REPORT__ -CiTemporaryRoot __LIFECYCLE_ROOT__ -PriorVersion __PRIOR_VERSION__ -NextInstaller __NEXT_INSTALLER__ -NextUnpacked __NEXT_UNPACKED__ -TrustedCertificateFixture __CERTIFICATE_FIXTURE__ -PublishedInAppUpdate:__PUBLISHED_UPDATE__ -PrivateInAppUpdate:__PRIVATE_UPDATE__ -FreshInstallOnly:__FRESH_INSTALL__
         $Result = $LASTEXITCODE
     } finally {
         # Installer-private temp files belong to this token. Clean them before
@@ -129,6 +131,7 @@ try {
 } catch { [Console]::Error.WriteLine('Standard-user compatibility child failed.'); exit 1 }
 '@
     $Template = $Template.Replace('__PUBLISHED_UPDATE__', $(if ($PublishedInAppUpdate) { '$true' } else { '$false' }))
+    $Template = $Template.Replace('__PRIVATE_UPDATE__', $(if ($PrivateInAppUpdate) { '$true' } else { '$false' }))
     $Template = $Template.Replace('__FRESH_INSTALL__', $(if ($FreshInstallOnly) { '$true' } else { '$false' }))
     $Replacements = @{
         '__REPORT_BINDING__' = ($Binding | ConvertTo-Json -Compress)
@@ -145,7 +148,8 @@ try {
     if ($ParseErrors.Count -gt 0) { throw 'Standard-user test script could not be parsed.' }
     [IO.File]::WriteAllText($ChildScript, $Template)
     $Child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ChildScript + '"')) -Credential $Credential -LoadUserProfile -WorkingDirectory $ProjectRoot -PassThru
-    if (-not $Child.WaitForExit(1800000)) { throw 'Standard-user lifecycle timed out.' }
+    # Two silent replacements and the update journeys come on top of the ordinary lifecycle.
+    if (-not $Child.WaitForExit($(if ($PrivateInAppUpdate) { 3300000 } else { 1800000 }))) { throw 'Standard-user lifecycle timed out.' }
     if ($Child.ExitCode -ne 0) { throw 'Standard-user lifecycle failed.' }
     $Environment = Get-Content -Raw -LiteralPath (Join-Path $ReportDirectory 'standard-user-environment.json') | ConvertFrom-Json
     foreach ($Name in @('standardToken', 'unicodeProfile', 'ownAppData', 'ownLocalAppData', 'localCacheBaseWritable', 'ownTemporaryRemoved')) { if ($Environment.$Name -ne $true) { throw 'Standard-user environment check failed.' } }
@@ -222,6 +226,8 @@ $Journey = if ($FreshInstallOnly) {
     'fresh EXE, first normal empty GUI and current-seeded compatibility'
 } elseif ($PublishedInAppUpdate) {
     'official in-app update'
+} elseif ($PrivateInAppUpdate) {
+    'in-app update from the prior release, in-app update to the next one'
 } elseif ($NextInstaller) {
     'upgrade and private update fixture'
 } else { 'overwrite upgrade' }

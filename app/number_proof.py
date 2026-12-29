@@ -131,6 +131,8 @@ class Case:
         self.modelled = {one for pair in modelled for flow_id in pair for one in classes.of(flow_id)}
         self.records, self.dated = {}, set()
         self.known = self._known()
+        # {number known only by rows that give it an account beside it, an answered one too: these accounts}.
+        self.stated = defaultdict(set)
         wanted = None if numbers is None else sorted({key for key in map(_written, numbers) if key} - self.known)
         self.pairs = defaultdict(list)
         if wanted != []:
@@ -227,13 +229,15 @@ class Case:
         amounts, own = [], []
         for row in db.q_raw(f"""{base(mirror_cards._MOVES, "select distinct own from moves")},
                 -- A number some row gives an account beside it is that account's, whoever holds it.
-                stated as (select distinct number from moves where not inside and number in (select number from met)
+                stated as (select distinct number,other from moves where not inside and number in (select number from met)
                     and {mirror_cards._KEY.format("other")} not in ('',number)
                     and id not in (select flow_id from mirror_card_ends where case_id=?))
-            select distinct 'amount' kind,cast(amount as varchar) said from met union all select 'own',own from own
-                union all select 'stated',number from stated""", [*mirror_cards._moves_of(case_id), case_id, *cards, case_id]):
-            self.known |= {row["said"]} if row["kind"] == "stated" else set()
-            if row["kind"] != "stated":
+            select distinct 'amount' kind,cast(amount as varchar) said,'' account from met union all select 'own',own,'' from own
+                union all select 'stated',number,other from stated""", [*mirror_cards._moves_of(case_id), case_id, *cards, case_id]):
+            if row["kind"] == "stated":
+                self.known.add(row["said"])
+                self.stated[row["said"]].add(row["account"])
+            else:
                 (amounts if row["kind"] == "amount" else own).append(row["said"])
         if not amounts:
             return
@@ -275,7 +279,8 @@ class Case:
             select m.*,coalesce(k.close,false) rivals,k.writer is not null crowded from met m
                 left join (select writer,other,bool_or(close) close from near group by all) k using (writer,other)""",
                        [*mirror_cards._moves_of(case_id, amounts), case_id, *cards[:2], own, cards[2]])
-        rows = [row for row in rows if _written(row["number"]) == row["number"] and row["number"] not in self.known]
+        rows = [row for row in rows if _written(row["number"]) == row["number"] and (
+            row["number"] not in self.known or wanted is not None and row["number"] in self.stated)]
         if not rows:
             return
         ids = sorted({row[side] for row in rows for side in ("writer", "other")})
@@ -383,7 +388,8 @@ class Case:
                     return Answer(False, "witness_other_name")
                 if refused := _witnessed(self.case_id, key, book, witness, found):
                     return Answer(False, refused)
-                pairs = [pair for pair in evidence if pair.alone]
+                # The book's own statement gives the number as its own, so the writing row names this book: no sum hides its half.
+                pairs = [pair for pair in pairs if pair.alone]
                 if not pairs:
                     return Answer(False, "no_free_pair")
                 proof = STATED

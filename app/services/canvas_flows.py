@@ -461,6 +461,10 @@ def _way_named(sides):
 _BASE = "with base as (select * from sided_rows)\n"
 
 
+def _moment(when, day_alone):
+    return "未写" if when is None else str(when.date() if day_alone else when)
+
+
 _MOVED = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
 _WHO = r"(?:谁|哪些人|哪一?个(?:人|公司|单位|户名|[收付]款(?:方|人))|哪[家位]|哪一?方)"
 _ONE_SIDE = re.compile("[给向跟和与从被他她它我]|本方|对方")  # Whose dealings are asked about, not everyone's.
@@ -894,14 +898,7 @@ class Flows:
             order by "time" nulls last, flow_no limit ?""", [*params, EXPORT_ROWS + 1]).fetchall()
         if len(rows) > EXPORT_ROWS:
             raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
-        midnight = [row[0] for row in rows if row[1] and row[1].time() == MIDNIGHT]
-        if midnight:
-            # A day without an hour is kept as its midnight. The file says the day only.
-            if self.snap.unread:
-                self.snap.clocks(midnight)
-            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
-                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
-        midnight = set(midnight)
+        midnight = self._days_alone(db, [row[:2] for row in rows])
         grouped, sums = self._grouped(db, by, where, params), {}
         alike, lines = _alike(grouped), []
         for one in grouped:
@@ -1710,6 +1707,22 @@ class Flows:
         self.held = held
         return given
 
+    def _days_alone(self, db, stamps):
+        """Of these records and times, the records whose original leaves the clock open. Such a day is kept as its midnight
+        and is told as the day alone, never as 00:00:00."""
+        midnight = [flow for flow, when in stamps if when and when.time() == MIDNIGHT]
+        if midnight:
+            # A proved instant tells its clock, whether or not the original's own cell can be read back.
+            midnight = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from ledger_rows
+                where flow_no in (select unnest(?::bigint[])) and utc_time is not null""", [midnight]).fetchall()}
+        if midnight:
+            midnight = sorted(midnight)
+            if self.snap.unread:
+                self.snap.clocks(midnight)
+            return set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
+                where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
+        return set()
+
     def _listed(self, db, order, limit, where, params, original):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
@@ -1741,6 +1754,7 @@ class Flows:
                 unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
         stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
+        days = self._days_alone(db, [row[:2] for row in rows])
         if asked:
             column, words = ("amount", "金额") if by_amount else ('"time"', "时间")
             if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
@@ -1750,7 +1764,7 @@ class Flows:
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
-            lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
+            lines.append([_moment(when, flow in days), _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
                           _text(currency), "未写" if amount is None else format(amount, ",f"),
                           _text(summary) + (f"（{state}）" if state else ""), _text(trade), position])
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
@@ -1800,10 +1814,10 @@ class Flows:
             self.facts.empties += 1
             whose = "本方" if beside else ""
             return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
-        lines = []
+        lines, days = [], self._days_alone(db, [stamp for row in rows for stamp in (row[:2], row[6:8])])
         for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own in rows:
-            lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", str(out_time or "未写"),
-                          f"{_text(back_payer)} 付给 {_text(back_payee)}", str(back_time or "未写"),
+            lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", _moment(out_time, out in days),
+                          f"{_text(back_payer)} 付给 {_text(back_payee)}", _moment(back_time, back in days),
                           "、".join(word_ for word_, on in (
                               ("待核", doubtful), ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
         return "\n\n".join([(f"其中一笔有这个摘要，{other}。" if word else "") + f"同一{'本方' if own else ''}账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，是不是要另行核实，摘要只作线索。",
@@ -1870,9 +1884,10 @@ def counted(db, given):
 
 
 def times(db, given):
-    """When each payment was, one that two ledgers have told of once."""
+    """When each payment was, one that two ledgers have told of once; an unknown time of day by its day alone."""
     where, params, _ = _where(given)
-    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select min("time")::varchar from base where {where}
+    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select case when min("time")=date_trunc('day',min("time"))
+        and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
 
 

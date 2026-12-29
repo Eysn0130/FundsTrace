@@ -246,7 +246,7 @@ def test_a_ready_from_before_the_reading_is_previewed_again(client, make_case):
     import time
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     assert (job["stage"], job["error_code"]) == ("error", repeat.REPREVIEW), job
     assert _flows(client, case_id) == []
     # A source the reading reads alike commits under the older session.
@@ -360,7 +360,7 @@ def _committed(client, case_id, view):
     assert started.status_code == 200, started.text
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     return job
 
 
