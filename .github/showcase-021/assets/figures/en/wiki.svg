@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="394" viewBox="0 0 1050 394" role="img" aria-labelledby="t d" xml:lang="en">
+<title id="t">From a Wiki citation to the original</title><desc id="d">Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document.</desc>
+<defs>
+<radialGradient id="paper" cx="0.45" cy="0.56" r="0.75"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f2f4f8"/></radialGradient>
+<linearGradient id="type" x1="0" y1="0" x2="0.8" y2="0.8"><stop offset="0" stop-color="#112140"/><stop offset="0.5" stop-color="#22354e"/><stop offset="1" stop-color="#060a11"/></linearGradient>
+<linearGradient id="thread" x1="0" y1="0" x2="0.74" y2="1"><stop offset="0" stop-color="#0f69c6"/><stop offset="1" stop-color="#0466db"/></linearGradient>
+</defs>
+<rect x="0" y="0" width="1050" height="394" fill="url(#paper)"/>
+<g stroke-linecap="round" stroke-linejoin="round" font-family="-apple-system, BlinkMacSystemFont, Helvetica Neue, Helvetica, Arial, PingFang SC, Hiragino Sans, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<text x="203" y="232" fill="url(#type)" font-weight="600" letter-spacing="-5" text-anchor="middle" font-size="106">Wiki</text>
+<path d="M344 195H392C430 195 433 105 483 105H518" stroke="url(#thread)" stroke-width="4.1" fill="none"/>
+<path d="M392 195C430 195 433 286 483 286H518" stroke="#6d7886" stroke-width="3.8" fill="none"/>
+<path d="M505 94L519 105L505 116" stroke="#0066cc" stroke-width="4.4" fill="none"/>
+<path d="M505 275L519 286L505 297" stroke="#6d7886" stroke-width="4.4" fill="none"/>
+<circle cx="392" cy="195" r="6" fill="#0066cc"/>
+<text x="566" y="84" fill="#0066cc" font-weight="540" letter-spacing="-0.6" text-anchor="start" font-size="35">Unique match</text>
+<text x="566" y="146" fill="#1d1d1f" font-weight="600" letter-spacing="-1" text-anchor="start" font-size="35">Original row or cell</text>
+<text x="566" y="265" fill="#565f6a" font-weight="540" letter-spacing="-0.6" text-anchor="start" font-size="35">No unique match</text>
+<text x="566" y="327" fill="#1d1d1f" font-weight="600" letter-spacing="-1" text-anchor="start" font-size="43">Source document</text>
+</g>
+</svg>
