@@ -42,7 +42,9 @@ from . import balance_chain, comparison_keys, counterparty, native
 
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
-POLICY = "ledger-identity-v2"
+# A derived policy, deliberately distinct from later upstream ledger identities.
+# Recheck earlier folds at cold open even when their original facts have not changed.
+POLICY = "ledger-identity-v2+62d3-clock-1"
 
 
 class Bar(NamedTuple):
@@ -1629,6 +1631,51 @@ class _Movement(NamedTuple):
     clock: tuple
 
 
+def _single_pass(moves):
+    """Every reported balance transition is on one directed path, without a return.
+
+    Several exports may print a movement differently. Here we only rule out
+    visiting its starting balance again, including when the interval is the
+    first one in a statement. This proves neither the ledger nor the payer.
+    """
+    from .money import money_cents
+
+    outgoing, reached = {}, set()
+    for leg in moves:
+        if leg.balance is None or leg.direction not in (-1, 1) or leg.amount is None or leg.amount <= 0:
+            return False
+        end = money_cents(leg.balance)
+        start = end - leg.direction * money_cents(leg.amount)
+        if start in outgoing or end in reached:
+            return False
+        outgoing[start] = leg, end
+        reached.add(end)
+    first = outgoing.keys() - reached
+    if len(first) != 1:
+        return False
+    at, = first
+    clock = outgoing[at][0].low
+    while at in outgoing:
+        leg, at = outgoing.pop(at)
+        clock = max(clock, leg.low)
+        if clock > leg.high:
+            return False
+    return not outgoing
+
+
+def _listed_together(records, tables):
+    """One active table prints the posting once under each already joined number."""
+    if len({member for _, member in records.values()}) != len(records):
+        return False
+    common = None
+    for flow in records:
+        here = set(tables.get(flow, ()))
+        common = here if common is None else common & here
+        if not common:
+            return False
+    return bool(common)
+
+
 def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     """``{flow: (leg, held, ledger, payer, payee, beside)}``: records of one ledger that state one leg more
     than once, for a record counted with another the ends that leg is read by (``_ends``), and for one of
@@ -1743,7 +1790,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                 here = contents.get(stamp, {})
                 if leg in here:
                     here.setdefault(exact, Counter()).update(here.pop(leg))
-        unmatched = {}
+        unmatched, simple = {}, {}
         for (stamp, leg), records in stated.items():
             if len(records) == 1 and leg.serial:
                 flow, raw, counter, member = records[0]
@@ -1767,11 +1814,20 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                 # order. The whole instant is accounted for from the balance the ledger reaches it
                 # with to the one it leaves it with; one posting where that is the one solution.
                 runs_in = runs_out = _once(instants, before, after, stated_here, leg)
-            if (any(flow in minutes for flow, *_ in records) and len({record[3] for record in records}) > 1
-                    and (len(bases) != 1 or None in bases or len(stated_here or {}) > 1 and not runs_in)):
-                # The cross-export shortcut below cannot exclude another
-                # posting within this minute. Keep the entire group apart.
-                ambiguous.update(flow for flow, *_ in records)
+            wall, utc = leg.clock
+            coarse = utc is None and wall.time() == time.min or any(flow in minutes for flow, *_ in records)
+            if coarse and len({record[3] for record in records}) > 1:
+                # The source's whole interval competes, regardless of how a
+                # midnight was printed. Visiting the same balance again can
+                # allow a second payment even on one already proved ledger.
+                if (len(bases) != 1 or None in bases or not stated_here or leg not in stated_here
+                        or not unavailable.isdisjoint((before, stamp, after))):
+                    ambiguous.update(flow for flow, *_ in records)
+                elif len(stated_here) > 1 and not runs_in:
+                    if stamp not in simple:
+                        simple[stamp] = _single_pass(stated_here)
+                    if not simple[stamp]:
+                        check_listing.update(flow for flow, *_ in records)
             groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
                            runs_in, runs_out, ledger, leg.serial))
         # Already the same key before comparing exports (e.g. account
@@ -1785,9 +1841,10 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     books = sorted({row["book"] for row in repeated})
     whole = {row["id"]: row["trade_time"] for row in _query(f"""
         select id,trade_time from ({own}) where hash(k,currency) in (select unnest(?::ubigint[]))
-        and date_part('microsecond',trade_time)=0""", [*scope, books])}
+        and date_part('microsecond',trade_time)=0
+        and (trade_time_utc is not null or trade_time<>trade_time::date)""", [*scope, books])}
     minutes = time_precision.whole_minutes(case_id, whole)
-    ambiguous = set()
+    ambiguous, check_listing = set(), set()
     written, stands, peers, holders = {}, {}, {}, {}
     with comparison_keys.rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
             serial,trade_time_utc as utc,own_name,
@@ -1902,7 +1959,8 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
         identifiers = {joined.get(peer, (peer,))[0] for flow in records
                        if counterparty.given(peer := peers[flow][0])}
         names = {holder(peers[flow][1]) for flow in records if counterparty.given(peers[flow][1], name=True)}
-        if not ambiguous.isdisjoint(records):
+        if not ambiguous.isdisjoint(records) or (not check_listing.isdisjoint(records)
+                                               and not _listed_together(records, tables)):
             held = "leg_clock_competition"
         elif ledger in conflicted and len({raw for raw, _ in records.values()}) > 1:
             held = "leg_holder_conflict"
