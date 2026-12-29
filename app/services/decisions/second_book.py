@@ -22,7 +22,7 @@ import unicodedata
 
 from ... import db, import_balance_proof, mirror_pairs, table_import
 
-VERSION = "second-book-v3"
+VERSION = "second-book-v4"
 # Posting numbers looked up in one statement, and the columns the previewed table must have decided.
 _BATCH = 2000
 _OWN = ("self_account", "self_card")
@@ -47,6 +47,8 @@ class Partner(NamedTuple):
     flow: int
     source: str
     record: int
+    names_us: bool | None = None  # whether its other party is the table's own account; None where it writes none
+    other_name: str = ""
 
 
 def _roles(region):
@@ -194,13 +196,14 @@ def partners(case_id, region):
         booked = {}
         for start in range(0, len(amounts), _BATCH):
             for flow in db.q_raw("""select id, trade_no, trade_time, amount, coalesce(currency,'CNY') currency,
-                    payer_account, payee_account, self_account, coalesce(self_name,'') self_name from flows
+                    payer_account, payee_account, payer_name, payee_name, self_account, coalesce(self_name,'') self_name from flows
                     where case_id=? and amount in (select unnest(?::decimal(18,2)[])) and trade_time between ? and ?
                       and coalesce(self_account,'')<>'' and coalesce(trade_no,'')<>''""",
                                  [case_id, amounts[start:start + _BATCH], first, last]):
                 if (serial := _serial(flow["trade_no"])) is not None:
                     booked.setdefault(serial, []).append(flow)
-        register = _register(case_id, {flow["self_account"] for flows in booked.values() for flow in flows}
+        register = _register(case_id, {flow[end] for flows in booked.values() for flow in flows
+                                       for end in ("self_account", "payer_account", "payee_account") if flow[end]}
                              | {text for item in asked for text in item[5]})
 
         def subject(text):
@@ -234,6 +237,14 @@ def partners(case_id, region):
                     where case_id=? and flow_id in (select unnest(?::bigint[])) and disposition in ('imported','duplicate')
                     group by flow_id""", [case_id, flows[start:start + _BATCH]]):
                 sources[item["flow_id"]] = (item["source_id"], int(item["record_no"]))
-    return {index: Partner(flow["self_account"], subject(flow["self_account"]), flow["self_name"], int(flow["id"]),
-                           *sources.get(flow["id"], ("", 0)))
-            for index, flow in chosen.items()}
+    own_of = {item[0]: item[5] for item in asked}
+
+    def partner(index, flow):
+        end = "payer" if flow["self_account"] == flow["payee_account"] else "payee"
+        other = flow[f"{end}_account"]
+        ours = {subject(text) for text in own_of[index]} | {table_import._party_key(text) for text in own_of[index]}
+        return Partner(flow["self_account"], subject(flow["self_account"]), flow["self_name"], int(flow["id"]),
+                       *sources.get(flow["id"], ("", 0)), ({subject(other), table_import._party_key(other)} & ours != set()) if other else None,
+                       flow[f"{end}_name"] or "")
+
+    return {index: partner(index, flow) for index, flow in chosen.items()}

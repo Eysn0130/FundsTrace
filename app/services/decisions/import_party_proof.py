@@ -18,7 +18,7 @@ from ... import account_identity, counterparty, db, table_import
 from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
-VERSION = "party-second-book-v3"
+VERSION = "party-second-book-v4"
 PATH = f"{FIELD}__second_book"
 # The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
 # payee who stands for itself agrees on every payment and with every account it has.
@@ -213,8 +213,8 @@ def _holders(case_id):
 
 
 class Support(NamedTuple):
-    """The proved rows that count: the row names the party in full, as the second book does where it names its holder,
-    and the party is not the table's own holder."""
+    """The proved rows that count: the second book says that the payment is between the two (`_between`), the row names
+    the party in full, and the party is not the table's own holder."""
     payments: int
     parties: int
     books: int
@@ -223,8 +223,21 @@ class Support(NamedTuple):
     digest: str
 
 
+def _same_name(one, other):
+    return _somebody(one) and _somebody(other) and not surely_apart(one, other)
+
+
+def _between(partner, name, own):
+    """Whether the second book itself ties its row to this payment. One order number runs over both legs where an agent
+    pays on or a refund is sent on, so number, sum and minute do not: the book has to name the table's own account or
+    its holder as the other party, or itself as held by the party the row names."""
+    if partner.names_us is None:
+        return any(_same_name(partner.other_name, one) for one in own) or _same_name(partner.holder, name)
+    return partner.names_us or _same_name(partner.holder, name)
+
+
 def support(region, count, partners, holders):
-    """What the names of the proved rows say. Bank files seldom write the holder of the book itself, so an unknown name
+    """What the names of the proved rows say. A row the second book does not tie to the payment proves nothing. Bank files seldom write the holder of the book itself, so an unknown name
     on that side is no evidence either way; where the table's own holder is unknown, one party more is needed, because
     one of them may be the holder's own."""
     from .import_assessed import _digest
@@ -240,6 +253,8 @@ def support(region, count, partners, holders):
         name = str(names[index] or "").strip()
         if any(surely_apart(name, holder) for holder in (partner.holder, *holders.get(table_import._party_key(partner.account), ()))):
             against = True
+            continue
+        if not _between(partner, name, own):
             continue
         if name not in counts:
             counts[name] = _somebody(name) and "*" not in _name(name) and all(
