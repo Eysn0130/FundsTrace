@@ -1,5 +1,5 @@
 """Compare the original window ledger, graph, joint amount and principal separately."""
-from . import metrics, oracle, windows
+from . import metrics, oracle, posting_orders, windows
 from .holdout import money
 from .verify import require
 
@@ -60,17 +60,20 @@ def graph(row, source, expected):
     # inferred from a post balance. A missing external source still fails the
     # stricter closed-window question. No adoption is credited for such a row.
     if expected is None:
-        if result["status"] == "ok":
-            # In the additional inference controls the only coherent recorded
-            # submodel starts at zero, with 5 cents in and 2 then 3 out.
-            require(source.rows[0].amount == 5 and result["opening"] == "0.00"
-                    and [r.amount for r in source.rows[1:]] == [2, 3]
-                    and all(r.currency == source.currency for r in source.rows)
-                    and all(r.post in (None, v) for r, v in zip(source.rows, (5, 3, 0), strict=True)),
+        proven = row.get("proof", {}).get("lower") is not None
+        if result["status"] == "ok" or proven:
+            orders = posting_orders.feasible(source)
+            require(len(orders) == 1 and orders[0]["order"] == list(source.manifest)
+                    and orders[0]["opening"] == 0 and [r.amount for r in source.rows] == [5, 2, 3],
                     "contradictory principal")
-            verify_principal(result, closed_truth("t01", windows.BASE)["targets"])
-        else:
-            verify_principal(result, [])
+            if proven:
+                claim = row["proof"]
+                require(claim["basis"] == "balance_certain" and claim["grade"] == "balance_proven"
+                        and claim["lower"] == claim["upper"] == "0.05" and claim["currency"] == source.currency
+                        and selected == debits, "bad additional recorded-ledger bound")
+            if result["status"] == "ok":
+                require(result["opening"] == "0.00", "changed inferred opening")
+        verify_principal(result, closed_truth("t01", windows.BASE)["targets"])
         return False
     complete = verify_principal(result, expected["targets"])
     proof = row.get("proof", {})
@@ -126,8 +129,19 @@ def adjudicate(observed):
             require(row["proof"]["lower"] is row["proof"]["upper"] is None, "nonempty amount-only bound")
             matches.append(key)
     require(proofs["t10"]["status"] == "open_peer", "invented beneficiary")
+    refused = routes["t06"]["principal"]
+    require(refused["status"] == "withheld" and refused["reasons"] == ["balance_contradiction"]
+            and not refused["targets"] and refused["observation"] == {
+                "app_status": "ok", "balance_kind": "unknown", "broken": ["000082", "000083"],
+                "cell": "R4C9", "original": "0.02", "calculated": "0.03", "witnesses_rejected": 5},
+            "missing t06 veto")
     require({"t01", "t02", "t03"} <= set(app), "verified route lost")
     score = metrics.domain(oracle.TRACE, eligible, app, trial, app, UNREPRESENTED)
-    score.update(exact_draws=sorted(EXACT), supported_ranges=sorted(RANGES),
+    # Additional conditional readings remain outside the primary positives.
+    extra = {k: {"orders": len(posting_orders.feasible(w)),
+                 "graph_grade": routes[k].get("proof", {}).get("grade"),
+                 "principal": routes[k]["principal"]["status"]}
+             for k, w in tasks.items() if k not in eligible | set(UNREPRESENTED)}
+    score.update(exact_draws=sorted(EXACT), supported_ranges=sorted(RANGES), other_readings=extra,
                  recorded_model_only=conditional_only, amount_match_only=matches)
     return score

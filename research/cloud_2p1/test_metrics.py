@@ -105,3 +105,22 @@ def test_identical_wall_clocks_do_not_supply_identical_precision():
     chronology.match(day, raw)
     with pytest.raises(ValueError, match="precision"):
         chronology.match({"clock": dict(day["clock"], precision="time", seconds=True)}, raw)
+
+
+def test_a_timestamp_tie_can_be_ordered_by_balances_under_a_separate_condition():
+    from dataclasses import replace
+    from . import posting_orders
+    cases = windows.sample()
+    tied = cases["t09"]
+    one = posting_orders.feasible(tied)
+    assert one == [{"order": ["000081", "000082", "000083"], "inferred": False, "opening": 0}]
+    x, y, z = tied.rows
+    reversed_rows = replace(tied, rows=(x, z, y), manifest=(x.id, z.id, y.id))
+    assert posting_orders.feasible(reversed_rows) == one
+    ambiguous = replace(tied, rows=(x, replace(y, post=None), replace(z, post=None)))
+    assert [r["order"] for r in posting_orders.feasible(ambiguous)] == [
+        ["000081", "000082", "000083"], ["000081", "000083", "000082"]]
+    assert oracle.TRACE["t09"] is None
+    assert posting_orders.feasible(cases["t04"])[0]["inferred"]
+    for k in ("t06", "t07", "t08", "t13", "t15"):
+        assert not posting_orders.feasible(cases[k])

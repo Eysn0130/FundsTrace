@@ -2,7 +2,7 @@
 from hashlib import sha256
 import sys
 
-from . import apply_mapping, examples, live, processes, synthetic
+from . import apply_mapping, chronology, examples, live, processes, synthetic
 from .lifecycle import check, snapshot
 from .verify import require
 
@@ -13,7 +13,7 @@ TRACE = {"exact": -100, "mixed": 900}
 def observe(client, entry):
     from test_proven_destinations import graph
     case = entry["case"]
-    result = snapshot(client, case)
+    result = snapshot(client, case, clocks=True)
     if "anchor" in entry:
         result["route"] = live.route_proof(client, case, entry["anchor"])
         result["tracked"] = sorted(map(str, graph(client, case)["tracked_ids"]))
@@ -115,6 +115,9 @@ def judge(saved):
                     "wrong reopened interval")
             require(set(by_number) == {2, 3, 4, 5} and by_number[3]["id"] == row["anchor"]
                     and [by_number[i]["id"] for i in (4, 5)] == row["targets"], "wrong target")
+            for n, stamp in enumerate(("2026-04-30 09:00:00", "2026-05-01 09:00:00",
+                                       "2026-05-01 10:00:00", "2026-05-01 11:00:00"), 2):
+                chronology.match(by_number[n], stamp)
             require([by_number[i]["amount"] for i in (2, 3, 4, 5)] == ["1.00", "100.03", "20.01", "30.02"]
                     and all(v["currency"] == "CNY" for v in by_number.values()), "wrong trace amount")
             require(row["selected"] == (row["targets"] if key == "exact" else []) and
@@ -131,7 +134,8 @@ def judge(saved):
                              ["imported", "transaction_valid", by_number[n]["id"]]) for n in numbers}
             require(want == row["journal"], "missing row reasons")
         for n, actual in by_number.items():
-            _, amount, marker, after, owner, currency, _ = gold.rows[n-2]
+            stamp, amount, marker, after, owner, currency, _ = gold.rows[n-2]
+            chronology.match(actual, stamp)
             role = "raw_payer_account" if marker == "借" else "raw_payee_account"
             require((actual[role], actual["raw_self_account"], actual["balance"], actual["currency"],
                      actual["amount"]) == (owner, owner, after, currency, amount), "wrong booked movement")

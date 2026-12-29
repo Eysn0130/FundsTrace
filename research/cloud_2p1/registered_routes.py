@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import chronology, conditional, synthetic, windows
+from . import balance_conflict, chronology, conditional, synthetic, windows
 from .holdout import money
 from .lifecycle import check, snapshot
 from .verify import require
@@ -109,7 +109,7 @@ def exercise(client, key, window):
             request = conditional.request(case, own, window.currency, physical)
             measured = conditional.read(client, request)
             bound = {**request, "expected_revision": measured["revision"]}
-            result["principal"] = conditional.inspect(measured, request, window, links)
+            result["principal"] = balance_conflict.assess(measured, request, window, links)
         cold_reopen(db)
         if bound:
             require(conditional.read(client, bound) == measured, "cold principal changed")

@@ -69,3 +69,53 @@ def test_user_declaration_cannot_complete_an_evidence_result():
             conditional.inspect({**result, **patch}, req, w, {})
     with pytest.raises(ValueError):
         conditional.inspect(result, {**req, "conditions": {"opening_balance": "0.00"}}, w, {})
+
+
+def conflict_fixture():
+    req = {"case_id": "1", "account": "SYN-A", "currency": "CNY", "source_flow_id": "2",
+           "target_flow_ids": ["3", "4"]}
+    links = {"2": "000081", "3": "000082", "4": "000083"}
+    proof = document()
+    proof.update(opening_balance="0.00", closing_balance="0.00", closing_source_balance="0.00")
+    for item, balance in zip(proof["entries"], ["0.05", "0.03", "0.00"], strict=True):
+        item.update(source_amount=item["amount"], other_amount="0.00", balance=balance, source_balance=balance)
+    targets = [{"id": k, "amount": amount, "min": amount, "max": amount, "fifo": amount,
+                "min_witness": deepcopy(proof), "max_witness": deepcopy(proof)}
+               for k, amount in (("3", "0.02"), ("4", "0.03"))]
+    value = {**req, "status": "ok", "condition_basis": "source_evidence", "ledger_count": 3,
+             "targets": targets, "fifo_witness": proof, "joint_warning": "never add independent maxima",
+             "model_scope": {"real_world_attribution": "unknown"}, "reasons": [],
+             "conditions": {"opening_balance": "0.00", "balance_kind": "unknown"},
+             "assessment": [{"condition": "balance_kind", "status": "unknown", "chain_breaks": ["3", "4"]}]}
+    return value, req, windows.sample()["t06"], links
+
+
+def test_original_mismatch_is_rejected_even_with_five_arithmetically_valid_paths():
+    from . import balance_conflict
+    data = conflict_fixture()
+    with pytest.raises(ValueError, match="^blocked: balance contradiction$"):
+        conditional.inspect(*data)
+    outcome = balance_conflict.assess(*data)
+    assert outcome["status"] == "withheld" and outcome["targets"] == []
+    assert outcome["observation"]["witnesses_rejected"] == 5
+    assert outcome["observation"]["original"] == "0.02"
+    assert outcome["observation"]["calculated"] == "0.03"
+
+
+@pytest.mark.parametrize("change", ["identity", "declared", "broken", "amount", "later_witness"])
+def test_unrelated_errors_cannot_masquerade_as_the_expected_contradiction(change):
+    from . import balance_conflict
+    data = conflict_fixture()
+    response = data[0]
+    if change == "identity":
+        response["targets"][0]["id"] = "4"
+    elif change == "declared":
+        response["conditions"]["balance_kind"] = "post_book"
+    elif change == "broken":
+        response["assessment"][0]["chain_breaks"].pop()
+    elif change == "amount":
+        response["targets"][0]["min"] = "0.01"
+    else:
+        response["targets"][-1]["max_witness"]["entries"][2]["source_balance"] = "0.01"
+    with pytest.raises(ValueError):
+        balance_conflict.assess(*data)
