@@ -1,5 +1,7 @@
 # Opening a drawer and paging in the same synthetic case
 
+See [the repeated boundary measurements](BOUNDARY.md) for the complete serial profiles after the reader changes.
+
 Use the build and isolated environment in [the workbench instructions](README.md). Run one size at a time and keep all output under the temporary directory.
 
 ```bash

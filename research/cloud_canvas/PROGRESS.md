@@ -123,3 +123,11 @@ The new account contract and direct Space-pan probes passed static checks only. 
 [The additional untimed comparison](PAGING.md#separating-projected-order-from-renderer-choice) pairs both renderers at each of two observed projection orders. It checks full page records and rendered table bodies alongside before-pick and selected-fan model, shape and pixel comparisons. Eight field, page and pixel tests and five existing order tests passed. Syntax, format and lint passed. The crossed live trials are pending. No edge difference has been assigned to a cause yet.
 
 The reversed 7999 block continues with the same code and protocol. Next verify the two-block comparison and the other sizes. Run the new diagnostic at 1000 and 1001 relationships, then at 7999 and 8000, serially after the existing queue. Keep the primary failures separate from the controlled replays. Continue the remaining verification plan.
+
+## M74 · 2026-12-29 UTC · two complete natural blocks at 7999
+
+[The four profiles](BOUNDARY.md#7999-accounts) completed 1820 trusted inputs, 1580 pages, 70220 row appearances and 40 originals per arm. The two independent request tables agreed on 2820 foreground requests and 148228380 bytes per arm. Later-page p95 was 2324.0 ms on full JS and 1995.3 ms on Rust. Worst frame gaps reached 422.8 and 381.4 ms. Active browser RSS reached 1349.52 and 1412.42 MiB. The service tails and the sign of the mixed opening difference varied. No speed conclusion.
+
+Both strict reports exited 1. Both blocks had the same 127 field differences, including every fan image. Two fan centers were blocked. Observed orders, first-walk changes and 235 repeat differences per arm are retained. A separate inspection of the report text initially failed to parse the last table when the strict exit message and the table were delivered together. Reading the same result with ordered output verified both complete lists. No inputs were rerun.
+
+The 8000 test started after 7999 finished. Next verify the full stream and reference counts and matched outcomes at 8000 and 8001. The direct caption checks, order diagnostic, account contract test and remaining V6 visual, edit, gesture, memory and regression work follow serially.
