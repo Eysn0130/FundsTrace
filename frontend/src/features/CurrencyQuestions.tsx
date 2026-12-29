@@ -11,7 +11,8 @@ const AS_COUNTED = 'as_counted';
 export function CurrencyQuestionsDialog({ client, scopeSignal, onSettled, onClose }: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; onSettled: () => void; onClose: () => void;
 }) {
-  const [data, setData] = useState<CurrencyQuestionList>(), [error, setError] = useState(''), [busy, setBusy] = useState(false), [reload, setReload] = useState(0);
+  const [data, setData] = useState<CurrencyQuestionList>(), [error, setError] = useState(''), [chosen, setChosen] = useState<Readonly<{ item: Question; value: string | null }>>(), [reload, setReload] = useState(0);
+  const busy = !!chosen;
   const writing = useRef<AbortController | undefined>(undefined), used = useRef<HTMLSelectElement | null>(null);
   useEffect(() => () => writing.current?.abort(), []);
   useEffect(() => {
@@ -23,18 +24,18 @@ export function CurrencyQuestionsDialog({ client, scopeSignal, onSettled, onClos
     }).catch(reason => { if (!controller.signal.aborted) setError((reason as Error).message); });
     return () => { unlink(); controller.abort(); };
   }, [client, scopeSignal, reload]);
-  // The control is disabled while its answer is written, and takes the focus back after it.
+  // The control shows the answer while it is written, disabled, and takes the focus back after it.
   useEffect(() => { if (!busy && used.current) { used.current.focus({ preventScroll: true }); used.current = null; } }, [busy]);
   async function choose(item: Question, value: string | null) {
     const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
-    setBusy(true); setError('');
+    setChosen({ item, value }); setError('');
     try {
       await client.answerImport!(item.source_id, { answers: [{ member_path: item.member_path, source_row: item.source_row, field: 'currency', value }] }, controller.signal);
       setData(current => current && { ...current, items: current.items.map(other => other === item ? { ...item, value } : other) });
       onSettled();
     } catch (reason) {
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(count => count + 1); }
-    } finally { unlink(); if (!controller.signal.aborted) setBusy(false); }
+    } finally { unlink(); if (!controller.signal.aborted) setChosen(undefined); }
   }
   // A sheet's path is no name the user knows; a file of an archive has its own.
   const name = (item: Question) => item.member_path === item.filename || /(^|\/)worksheets\/\d+$/.test(item.member_path) ? item.filename : `${item.filename} · ${item.member_path}`;
@@ -49,7 +50,7 @@ export function CurrencyQuestionsDialog({ client, scopeSignal, onSettled, onClos
           <td className="mono">{item.account}</td>
           <td>{item.proven ? `原件未写币种，其他行已证明是 ${item.proven}` : '原件未写币种'}</td>
           <td className="align-right mono">{item.rows.toLocaleString('zh-CN')} 条</td>
-          <td><select className="ft-row-direction" aria-label={`${name(item)} ${item.account}币种`} value={item.value ?? ''} disabled={busy || !client.answerImport}
+          <td><select className="ft-row-direction" aria-label={`${name(item)} ${item.account}币种`} value={(chosen?.item === item ? chosen.value : item.value) ?? ''} disabled={busy || !client.answerImport}
             onChange={event => { used.current = event.target; void choose(item, event.target.value || null); }}>
             <option value="">待定</option>
             {[...new Set([...data.currencies, ...(item.value && item.value !== AS_COUNTED ? [item.value] : [])])].map(currency => <option key={currency} value={currency}>{currency}</option>)}

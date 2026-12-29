@@ -24,7 +24,7 @@ it('takes one currency for the rows of a file, or as they are counted, and takes
   used.focus();
   for (const [index,value] of ['USD','as_counted',''].entries()) {
     fireEvent.change(used,{target:{value}});
-    expect(used.disabled).toBe(true);
+    expect([used.disabled,used.value]).toEqual([true,value]);
     await waitFor(()=>expect(settled).toHaveBeenCalledTimes(index+1));
     await waitFor(()=>expect(used.disabled).toBe(false));
     expect([used.value,document.activeElement===used]).toEqual([value,true]);
