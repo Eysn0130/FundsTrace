@@ -118,8 +118,12 @@ class _Links:
 
     def named(self):
         """[(account, name)] of the holder of every book, as ``holders`` gives them."""
+        return sorted((account, name.strip()) for account, name in self.titled() if _holders({name}))
+
+    def titled(self):
+        """Every (account, name) the case gives of whose a book is, also a name that is no holder's: a bank's, a service's."""
         self.holders("")
-        return sorted((account, name.strip()) for account in {*self.names, *self._held} for name in _holders(self.names[account] | self._held[account]))
+        return [(account, name) for account in {*self.names, *self._held} for name in self.names[account] | self._held[account]]
 
     def holders(self, account):
         """The names the case gives the holder of an account's book: the account table's, and what the rows of the whole

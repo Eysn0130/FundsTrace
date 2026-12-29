@@ -223,7 +223,7 @@ class _Case:
 
     def __init__(self, links, classes, names, keyed, left_out, cards):
         self.links, self.classes, self.names, self.keyed, self.left_out, self.cards = links, classes, names, keyed, left_out, cards
-        self.holders, self.read = defaultdict(set), {}
+        self.holders, self.read, self.houses = defaultdict(set), {}, None
         for account, name in links.named():
             self.holders[name].add(self.book(account))
 
@@ -245,6 +245,13 @@ class _Case:
             self.read[name] = set().union(*(books for holder, books in self.holders.items() if not (ours and (theirs := han(holder)) and ours.isdisjoint(theirs))
                                             and not mirror_cards._apart(name, {holder})))
         return bool(self.read[name] - {book})
+
+    def _houses_own(self, name, book):
+        """Whether the case knows an account of the bank or service of this name, in another book: it may be the one that was paid."""
+        if self.houses is None:
+            self.houses = [(mirror_cards._unmarked(one), self.book(account)) for account, one in self.links.titled() if mirror_sums.service(one)]
+        name = mirror_cards._unmarked(name)
+        return any(held != book and (name in one or one in name) for one, held in self.houses)
 
     def _somebody(self, row, name, other):
         """Whether the case knows this name as the holder of another account, or its rows call the other's holder otherwise
@@ -280,7 +287,7 @@ class _Case:
                 if self.names(name, other) or self.names.another(name, other) or not mirror_cards._holders({name}):
                     if row is not silent or not mirror_sums.service(name):
                         return "another name"
-                    if self._elsewhere(name, self.book(other["self_account"])):
+                    if self._houses_own(name, self.book(other["self_account"])):
                         return "holder of another"
                     continue
                 if row is silent and self._unheld(row, name, other) and self._somebody(row, name, other):
