@@ -6880,6 +6880,52 @@ def _known_names(account):
     return {_party_name_key(item["source_component"]) for item in (account or {"candidates": {}})["candidates"].get("self_name", ())}
 
 
+_PLAIN_FOOT = re.compile(r"第?\s*[\d一二三四五六七八九十]+\s*[/页頁].*|共\s*\d+.*|page\b.*|[承接续續过過转轉][上下次前][页頁].*|[上本]页(?:余额|结转).*|结转.*|已核对"
+                         r"|.{0,6}专用章|(?:电子)?回单|(?:.{0,8}银行)?对账单|客户联|(?:以下|此处)?空白|[-+¥￥]?\d[\d,]*(?:\.\d+)?\s*[笔条页元]?|continued\b.*", re.I)
+_PLAIN_LABEL = re.compile(r"(?:起止|查询|打印|交易|统计|制表|下载|导出|出具|开始|结束|截止|报表)?(?:日期|时间|区间|期间|范围)|币种|单位|金额单位|开户行|开户网点|网点名称|地址|网址|date|currency", re.I)
+
+
+_PLAIN_TITLE = re.compile(r"(?:.{0,10}银行)?(?:账户|帐户|活期|个人|单位|对公|客户|存款|历史|交易|资金|流水|明细|清单|对账单|对帐单|账单|查询|结果|记录|列表|报表|回单|详情)+[:：]?|(?:温馨提示|注意|提示|声明|特别提示|免责声明)[:：].*", re.I)
+
+
+def _unknown_line(texts, candidates, printed, digits, known):
+    """Whether a line between the payments says something the program can't place: it may begin another account's rows,
+    in words on no list (尾号0028, 账户B交易明细). A page's foot, a sum, a line printed above the table already, the same
+    account again and a label that names another thing are placed."""
+    before = ""
+    for text in _title_cells(texts, candidates):
+        cell = unicodedata.normalize("NFKC", text).strip()
+        label, before = before, cell
+        if (text in printed or _no_entry(cell) or not re.search(r"[^\W\d_xX至到年月日]", cell) or re.search(r"(?:签[字名章]|盖章)\s*[:：]?$", cell) or _time(cell) is not None or _PLAIN_FOOT.fullmatch(cell) or _FOOT_LABEL.fullmatch(cell)
+                or any(says(text) for says in (table_structure_reading.footer_word, table_structure_reading.total_cell, table_structure_reading.running_total_cell))
+                or _BRANCH_NAME.fullmatch(cell) or _PLAIN_TITLE.fullmatch(cell)
+                or known and table_structure_reading.stated_names([[text]], _text) and _names_known([text], known)):
+            continue
+        if end := re.search(r"(?:尾号|末[四4]位|后[四4]位)\D{0,3}(\d{3,6})", cell):
+            if digits and digits.endswith(end[1]):
+                continue
+            return True
+        said = cell.partition(":")[0].strip()
+        placed = lambda words: bool(words) and bool(_FOOT_LABEL.fullmatch(words) or _PLAIN_LABEL.fullmatch(words) or _OTHER_NUMBER_WORD.search(words)
+                                                    or _OTHERS_WORD.search(words)) and not _OWN_WORD.search(words)
+        if placed(said) or placed(label) or placed(re.split(r"[\s\d]", cell)[0]):
+            continue
+        shown = [re.sub(r"[\s\-]", "", found[0]) for found in _LINE_NUMBER.finditer(cell)]
+        if shown and all(digits and (number == digits or _shows_number(number, digits)) for number in shown):
+            continue
+        return True
+    return False
+
+
+def _balance_goes_on(above, row, candidates):
+    """Whether the balance moves by one of the two amounts from one payment to the next, in either order."""
+    held = [_shop_figure(_value(line, item)) for line in (above, row) for item in candidates.get("balance", ())[:1]]
+    if len(held) != 2 or None in held or held[0] == held[1]:
+        return False
+    return abs(held[1] - held[0]) in {abs(value) for line in (above, row) for field in ("amount", "income_amt", "expense_amt")
+                                      for item in candidates.get(field, ()) if (value := _shop_figure(_value(line, item)))}
+
+
 def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
     """(the first rows' own account, {row number: the own account from that entry on, or None}) of a table without own numbers (F89).
 
@@ -6896,7 +6942,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
     top, current, start, block, found, holders = stated, stated, 0, list(above), {}, {}
     entries, labelled, known = 0, 0, _known_names(stated)
     printed = frozenset(_text(cell) for row in rows[:header_no] for cell in row or ())
-    digits, numbered = _account_digits(stated), 0
+    digits, numbered, paid = _account_digits(stated), 0, None
 
     def says(lines):
         # Lines of details stand in any column.
@@ -6924,11 +6970,15 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
                     found[start] = None
                 else:
                     stated = None
+            if (account is _GOES_ON and entries > 1 and current and table_structure_reading.clocks_and_parties() and not strict
+                    and any(_unknown_line(line, bare, printed, _account_digits(current), known) for _, line in block) and not _balance_goes_on(paid, row, candidates)):
+                account = None
             if account is not _GOES_ON:
                 current = found[number] = account
                 known = _known_names(account)
                 start = number
             block = []
+        paid = row
         if strict:
             holders.setdefault(start, set()).update(
                 _party_name_key(text) for item in candidates.get("self_name", ())

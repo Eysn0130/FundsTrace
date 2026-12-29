@@ -63,3 +63,28 @@ def test_a_page_that_prints_its_lines_again():
 def test_a_line_below_every_entry_is_its_own_detail():
     detail = ["虚构丙（" + PEER + "）"]
     assert owners(TOP, HEAD, *[line for row in (*ONE, *TWO) for line in (row, detail)]) == of("1", "1")
+
+
+GOING_ON = [flow(3, "进", "50.00", "130.00"), flow(4, "出", "5.00", "125.00")]
+UNPLACED = ["尾号0028", "账户B交易明细", "帐户乙", "虚构乙", "第二本"]
+PLACED = ["第 3 页", "承前页", "接下页", "本页小计", "客服电话：95599", "打印时间：2026-07-05 10:00:00", "制表：张三", "起止日期：20260701-20260731", "币种：人民币",
+          "虚构银行城东支行", "虚构银行对账单", "交易明细", "尾号0001", "户名：甲", "温馨提示：请妥善保管", "以下空白", "Page 3 of 9"]
+
+
+def _no_balance(rows):
+    return [[*row[:3], "", *row[4:]] for row in rows]
+
+
+@pytest.mark.parametrize("line", UNPLACED)
+def test_below_a_line_nobody_can_place_only_the_running_balance_goes_on(line):
+    assert owners(TOP, HEAD, *ONE, [line], *GOING_ON) == of("1", "1")
+    assert owners(TOP, HEAD, *ONE, [line], *TWO) == of("1")
+    assert owners(TOP, HEAD, *_no_balance(ONE), [line], *_no_balance(TWO)) == of("1")
+    # Printed above the table already, it is the page's own title.
+    assert owners([*TOP, line], HEAD, *ONE, [line], *TWO) == of("1", "1") or line == "尾号0028"
+
+
+@pytest.mark.parametrize("line", PLACED)
+def test_a_page_s_foot_and_its_labels_hold_nothing_back(line):
+    assert owners(TOP, HEAD, *ONE, [line], *TWO) == of("1", "1")
+    assert owners(TOP, HEAD, *_no_balance(ONE), [line], *_no_balance(TWO)) == of("1", "1")
