@@ -131,6 +131,75 @@ def validate_transport(rows, n):
             assert stage['nodeRefs'] == stage['edgeRefs'] == 0, stage
 
 
+def comparison_fields(profile, legacy=False):
+    """Rebuild the expected mismatch paths from saved data, independent of the runner."""
+    fields = {}
+    for label, key in (('graph', 'opening'), ('final', 'final')):
+        for item in ('content', 'models', 'ids', 'nodes', 'edges'):
+            fields[label, item] = profile[key][item]
+    for i, walk in enumerate(profile['walks'], 1):
+        for kind, details in walk.items():
+            for name, value in details.items():
+                if name == 'view':
+                    if value is None:
+                        continue
+                    for area, data in value.items():
+                        if isinstance(data, dict):
+                            for metric, sample in data.items():
+                                fields[i, kind, area, metric] = sample
+                        else:
+                            fields[i, kind, area] = data
+                elif name == 'pages' and not legacy:
+                    for mode, section in value.items():
+                        for metric, sample in section.items():
+                            fields[i, kind, name, mode, metric] = sample
+                else:
+                    fields[i, kind, name] = value
+    return fields
+
+
+def changed(first, current):
+    assert first.keys() == current.keys(), 'Unequal comparison coverage'
+    return {k for k in first if first[k] != current[k]}
+
+
+def verify_differences(pair, check, legacy):
+    assert all(p['block'] == check['block'] for p in pair)
+    left, right = (comparison_fields(p, legacy) for p in pair)
+    expected = changed(left, right)
+    recorded = Counter(tuple(entry) for entry in check['differences'])
+    assert recorded == Counter(expected), ('Inaccurate difference list', recorded, expected)
+
+
+def returns_after_selection(profile):
+    """Within one browser, compare walks 3+ to walk 2 after native drawer close."""
+    walks = profile['walks']
+    if len(walks) < 3 or not all(entry['view'] for walk in walks for entry in walk.values()):
+        return 0, Counter()
+    return repeats([{**profile, 'walks': walks[1:]}])[profile['measured']]
+
+
+def repeats(profiles):
+    """Compare each complete walk with the first one for the same arm and size."""
+    first = {}
+    counts = Counter()
+    totals = defaultdict(Counter)
+    for profile in profiles:
+        arm = profile['measured']
+        for walk in profile['walks']:
+            if not all(entry['view'] for entry in walk.values()):
+                continue
+            fields = comparison_fields({**profile, 'walks': [walk]})
+            if arm not in first:
+                first[arm] = fields
+                continue
+            counts[arm] += 1
+            for key in changed(first[arm], fields):
+                parts = key[1:] if key[0] == 1 else key
+                totals[arm]['/'.join(parts)] += 1
+    return {arm: (counts[arm], totals[arm]) for arm in first}
+
+
 def load(path):
     data = []
     with path.open() as stream:
@@ -190,7 +259,8 @@ def load(path):
             return [(e['kind'], e['name'], e.get('page'), e.get('mode')) for e in p['timings']]
 
         assert a['block'] == b['block'] and sequence(a) == sequence(b)
-    for check in checks:
+    for i, check in enumerate(checks):
+        verify_differences(profiles[i * 2 : i * 2 + 2], check, 'allPages' not in setup)
         check['stableWire'] = setup.get('stableWire', False)
         check['allPages'] = setup.get('allPages', False)
     return setup['fixture'], profiles, checks
@@ -386,6 +456,30 @@ def report(runs):
                     *(sum(s[k] for s in live) for k in ('targets', 'wrongOwner', 'mismatched')),
                     *(max(s[k] for s in snaps) for k in ('overlays', 'blocked')),
                 )
+    print('\n## Each subsequent complete walk against the first in the same arm\n')
+    table('N Arm Comparisons Differences Counts')
+    for n, profiles, _ in runs:
+        for arm, (count, diff) in sorted(repeats(profiles).items()):
+            row(
+                n,
+                arm,
+                count,
+                sum(diff.values()),
+                ', '.join(f'{name} × {qty}' for name, qty in sorted(diff.items())) or '—',
+            )
+    print('\n## Within each profile after the initial selection sequence\n')
+    table('N Block Arm Comparisons Differences Counts')
+    for n, profiles, _ in runs:
+        for profile in profiles:
+            count, changes = returns_after_selection(profile)
+            row(
+                n,
+                profile['block'],
+                profile['measured'],
+                count,
+                sum(changes.values()),
+                ', '.join(f'{name} × {qty}' for name, qty in sorted(changes.items())) or '—',
+            )
     print('\n## Cross-arm differences\n')
     table('N Block StableWire AllPages Differences Fields')
     for n, _, checks in runs:
@@ -409,5 +503,8 @@ if __name__ == '__main__':
     runs = [load(path) for path in args.runs]
     assert len({n for n, _, _ in runs}) == len(runs)
     report(runs)
-    if args.strict and any(r['differences'] for _, _, checks in runs for r in checks):
-        raise SystemExit('Recorded cross-arm differences')
+    if args.strict:
+        if any(r['differences'] for _, _, checks in runs for r in checks):
+            raise SystemExit('Recorded cross-arm differences')
+        if any(diff for _, profiles, _ in runs for _, diff in repeats(profiles).values()):
+            raise SystemExit('Recorded repeat differences')

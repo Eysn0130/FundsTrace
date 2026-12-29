@@ -207,6 +207,7 @@ def action(page, rows, kind, expected, complete):
           const {overlays,blocked,...detail}=view;
           return {scene,view:detail,overlays:overlays.length,blocked:blocked.length,clarity:clarity()};
         }""")
+        visual['posture'] = coords['posture']
     else:
         visual = None
     page.mouse.move(target['x'], target['y'])
@@ -381,8 +382,8 @@ def compare(left, right):
                 if v[label] != right_item[label]:
                     diffs.append([i, kind, label])
             if v['view']:
-                for key in ('scene', 'view', 'clarity'):
-                    for name, value in v['view'][key].items():
+                for key in ('scene', 'view', 'clarity', 'posture'):
+                    for name, value in v['view'].get(key, {}).items():
                         if value != right_item['view'][key][name]:
                             diffs.append([i, kind, key, name])
                 for key in ('overlays', 'blocked'):

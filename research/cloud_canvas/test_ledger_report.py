@@ -3,7 +3,16 @@
 from copy import deepcopy
 import unittest
 
-from ledger_report import planned, route_sample, summary, validate_actions, validate_transport
+from ledger_report import (
+    planned,
+    repeats,
+    returns_after_selection,
+    route_sample,
+    summary,
+    validate_actions,
+    validate_transport,
+    verify_differences,
+)
 from ledger_perf_lab import compare
 from memory_probe import Peak
 
@@ -39,6 +48,53 @@ class RouteSeparation(unittest.TestCase):
             sample['service'][1][ix] = value
             with self.assertRaises(AssertionError):
                 route_sample(sample, 501)
+
+
+class IndependentComparison(unittest.TestCase):
+    def test_recorded_differences_and_repeated_profiles(self):
+        opening = dict(content='facts', models='shape', ids=2, nodes=3, edges=1)
+        walk = dict(
+            fan=dict(
+                view=dict(scene=dict(bitmap='light'), blocked=0),
+                articles=None,
+                pages=dict(events=dict(members='all', sequence='forward', count=2)),
+            )
+        )
+        left = dict(measured='rustPager', block=1, opening=opening, final=opening, walks=[walk])
+        right = deepcopy(left)
+        right['measured'] = 'nativePager'
+        target = right['walks'][0]['fan']
+        target['view']['scene']['bitmap'] = 'dark'
+        target['pages']['events']['sequence'] = 'backward'
+        wanted = [[1, 'fan', 'scene', 'bitmap'], [1, 'fan', 'pages', 'events', 'sequence']]
+
+        def check(diffs, legacy=False):
+            verify_differences((left, right), dict(block=1, differences=diffs), legacy)
+
+        check(wanted)
+        check([wanted[0], [1, 'fan', 'pages']], True)
+        for invalid in [[], wanted[:1], wanted + [wanted[0]], wanted + [['final', 'nodes']]]:
+            with self.assertRaises(AssertionError):
+                check(invalid)
+        repeat = deepcopy(right)
+        repeat['measured'] = left['measured']
+        repeat['block'] = 2
+        repeat['walks'] *= 2
+        self.assertEqual(
+            repeats([left, right, repeat])['rustPager'],
+            (2, {'fan/scene/bitmap': 2, 'fan/pages/events/sequence': 2}),
+        )
+        with self.assertRaises(AssertionError):
+            verify_differences((left, repeat), dict(block=1, differences=wanted), False)
+        later = deepcopy(repeat)
+        later['walks'].append(deepcopy(walk))
+        self.assertEqual(returns_after_selection(repeat), (0, {}))
+        self.assertEqual(
+            returns_after_selection(later), (1, {'fan/scene/bitmap': 1, 'fan/pages/events/sequence': 1})
+        )
+        del target['view']['blocked']
+        with self.assertRaises(AssertionError):
+            check(wanted)
 
 
 class Transport(unittest.TestCase):

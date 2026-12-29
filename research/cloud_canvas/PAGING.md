@@ -6,7 +6,7 @@ Use the build and isolated environment in [the workbench instructions](README.md
 RUN="$(mktemp -d)" || exit 1
 for n in 7999 8000 8001
 do
-  python -B "$R/ledger_perf_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 10 --blocks 2 --all-pages > "$RUN/page-$n"
+  python -B "$R/ledger_perf_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 10 --blocks 2 --all-pages --route-timing > "$RUN/page-$n"
 done
 python -B "$R/ledger_report.py" "$RUN/page-7999" "$RUN/page-8000" "$RUN/page-8001" --strict
 ```
@@ -83,3 +83,11 @@ In the action table Server95 and Client95 are p95 across actions of the longest 
 python -B "$R/test_response_clock.py"
 python -B "$R/test_ledger_report.py"
 ```
+
+## Independent comparison of saved profiles
+
+The report reconstructs the cross-arm difference list from the complete recorded fields. It checks both coverage and multiplicity, including the original pilot's coarser page mismatch field. Omitting a single changed pixel digest or sequence, adding a duplicate, removing one side of the comparison or assigning a pair to the wrong block now fails validation. It also compares each later complete walk to the first in its arm, including across browser profiles. The runner's `--strict` option still checks paired arms. In the report `--strict` now additionally fails on differences across repeated walks.
+
+The five saved pilot logs reproduced every reported cross-arm difference. The within-arm checks found an additional result. At 80 accounts the second natural walk differed from the first in six fields per arm. Both changed the mixed bitmap, mixed and edge model style or geometry digests for edges, and mixed, edge and fan paint order. The ordered control changed the same six and also the paint order at the unknown camera, seven per arm. The ordered 80 run still passed every cross-arm check but the expanded strict report exited 1. The ordered 600 comparison had only a single walk and still exited 0.
+
+The native drawer close handler in [app.js](../../static/app.js) retains selection. Selecting a relationship or account can change stacking within a G6 layer. The old logs lack the selection and hover details at these cameras. The new probe records them by fixture role before the trusted click. A second comparison checks walk three and later against walk two in the same browser. The probe does not clear selection or change the camera sequence to align the results.

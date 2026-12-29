@@ -69,3 +69,11 @@ The independent serial queue is continuing with rivals, history, paired, cancell
 [Optional timing](PAGING.md#isolating-the-drawer-reads) separates service through headers and completed drawer requests from other same-origin fetches. Seven report tests, two response tests, syntax checks and four old logs passed. Live confirmation of those route counts and the large transport check is pending.
 
 The serial run continues with paired 499 through 513, the fan, cancellation, hub, precision and binding checks. Next verify access to the obstructed labels, rerun the two failed controls, then run repeated large full page walks and the remaining V6 visual, edit, interaction, retention and regression suites.
+
+## M66 · 2026-12-29 UTC · reviewed pairs, cancellation and repeat differences
+
+All [five paired cases](INTERACTION.md#event-limits-after-source-confirmation) passed complete membership, receipts, history and geometry. The native aggregate review still refused 1026 observations without sending a partial request. All 100 held reads aborted and settled stale. The longest stale wait was 52.0 ms. A replacement took up to 2157.8 ms. The 7999 and 8000 hub checks passed 502 actions in both membership states. All three wide IDs and the adjacent negative check passed at 8000.
+
+[The independent report](PAGING.md#independent-comparison-of-saved-profiles) matched the difference lists on all five previous pilots. New within-arm checks found six changed fields per arm between natural walks at 80 accounts and seven with fixed wire order. The latter still passes the original cross-arm checks but now fails repeat strictness. A changed mixed bitmap occurred in both. The native close action keeps selection. Added fixture-role observations and a comparison after the first walk to test this separately. Eight report tests and the five historical log validations passed.
+
+Next finish the binding checks, retry the failed terminal and 8000 cases, test live route timing and selection, and follow obscured labels and in-flight originals. The extra 512-event and large unknown-payment histories precede the long serial measurements and V6 visual, edit, interaction, retention and regression work.

@@ -84,6 +84,18 @@ window.pagingProbe=(()=>{
       data,updates:window.canvasDelta?.updates||0,fallbacks:window.canvasDelta?.fallbacks||0,
       wasmBytes:window.canvasDelta?.wasmBytes||0};
   }
+  // The native close button intentionally keeps selection. Compare the
+  // first walk and later walks separately without clearing the selection.
+  function posture() {
+    const v=state.graphView;
+    const account=id=>id==null?null:
+      Object.keys(accounts).find(tag=>accounts[tag]===id)||'outside';
+    const link=key=>key==null?null:
+      key===edgeKey({source:accounts.edge,target:accounts.target})?'edge':'outside';
+    return {account:account(v.selectedAccount),edge:link(v.selectedEdge),
+      selected:[...state.graphSelection.ids].map(account).sort(),
+      hover:account(v.hoveredAccount),hoverEdge:link(v.hoveredEdge)};
+  }
   function coordinates() {
     const g=state.graph,canvas=g.get('canvas'),rect=canvas.get('el').getBoundingClientRect();
     const item=target.item,model=item.getModel(),text=labelShapes(item).find(s=>s.get('name')==='text-shape');
@@ -94,7 +106,7 @@ window.pagingProbe=(()=>{
     const dom=document.elementFromPoint(client.x,client.y);
     const owner=hit?.get('parent')?.get('item');
     assert(owner===item && dom===canvas.get('el'),'target obscured '+target.kind+' '+dom?.id);
-    return {client,caption:text?.attr('text'),font:text?.attr('fontSize'),
+    return {client,posture:posture(),caption:text?.attr('text'),font:text?.attr('fontSize'),
       box:box&&[box.minX,box.minY,box.maxX,box.maxY],
       clipped:!box || box.minX<0 || box.minY<0 || box.maxX>rect.width || box.maxY>rect.height};
   }

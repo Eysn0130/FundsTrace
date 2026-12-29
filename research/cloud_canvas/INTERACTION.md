@@ -316,3 +316,25 @@ The 26-event fan and aggregate edge needed two source batches per complete event
 The complete `--count 498 --rebind --history mixed --articles` command above passed again after the stricter event checks and the change in node page order. The six states reproduced every value in the final-page table, including exactly 501 or 500 entries per mixed view. Both dimensions of the A→B→A test superseded completed reads. Release through two frames took 34.6 ms for the account page and 14.8 ms for the original on the canvas switch, and 32.1 and 22.5 ms on the case switch. All 176 pages, 6080 row appearances, six ordinary originals and twelve registered originals passed, including the cold process and profile restart. The twelve normal context checks still returned 422. The incident-only control continued to omit the terminal-only and two unknown entries in every state and returned only three on the mixed node. All five nodes and three directed relationships remained intact.
 
 The separate `detail_lab.py --all-tools` repeat passed all three original rival articles, seven local review rows, 84 pages with 4002 appearances and 501 relationship actions. The harness observed 44 refusals and five stale completions. The distinction between complete evidence in the isolated reader and the product's existing context limitation remains.
+
+## Event limits after source confirmation
+
+Reran the previous event boundary and high fan-out cases with `--all-tools --history --align-menu` on the corrected reader. The aggregate runs at 499 and 500 covered 10 event pages and 20 observation pages each. Both 501 and 513 covered 11 and 21. The exact CNY and EUR results agreed with the two tables above. The 501-event review contained all 1002 source observations. At 513 the interface sent no aggregate request, while the drawer still covered all 1026 members. None of the four runs sent an incomplete review.
+
+The separate 501-peer account walked all 11 event pages, 21 observation pages and 501 directed relationship actions with the same 1002-member coverage. All five removal sequences checked the paired IDs, subsequent undo, redo and final undo. The edge removals used pages 10, 10, 11 and 11 in increasing test size. The node case used the first page of the selected relationship. The five runs included twelve visible native original checks. They did not repeat the earlier individual-article endurance run. The explicit menu alignment leaves the earlier unaligned menu failure open.
+
+## Repeated cancellation with the stricter reader
+
+The single serial V6 `cancel_lab.py --rounds 20 --relations --retirement` run completed 100 superseded and five uninterrupted reads. This uses the corrected first-body barrier from [the earlier measurements](RESULTS.md#corrected-server-cancellation-observations). Every held response had two ASGI body events and one hold. Controls lasted 150.5–152.0 ms and stayed connected. The old requests all aborted and returned stale. All replacements matched the requested second or final page. No observed owner, root, list, rendered row, action or response object survived the closing and collection checks.
+
+Values below are **p95 / worst** in ms across 20 interruptions per row. Signal and settlement are browser intervals from initiating replacement. Dispatch is from the controller command to ASGI disconnect. Ready includes replacement processing and two frames. The server held a completed query response. This does not measure stopping database work.
+
+| View | Signal | Old settlement | Dispatch | Replacement ready |
+|---|---:|---:|---:|---:|
+| Edge events | 0.30 / 0.40 | 14.80 / 23.50 | 31.66 / 32.87 | 1102.20 / 1136.50 |
+| Edge observations | 0.20 / 0.30 | 16.00 / 18.80 | 25.91 / 33.45 | 763.30 / 797.60 |
+| Node events | 0.30 / 0.30 | 27.80 / 52.00 | 50.85 / 68.62 | 1829.30 / 2157.80 |
+| Node observations | 0.20 / 0.50 | 21.70 / 25.50 | 46.14 / 49.71 | 788.70 / 998.40 |
+| Node relationships | 0.40 / 0.40 | 32.90 / 44.50 | 59.38 / 67.22 | 1822.70 / 1927.10 |
+
+Collected heap rose from 23641300 to 23784684 bytes. Listener counts changed from 885 to 877 and DOM nodes from 6709 to 6707. Browser, runner and simultaneous sampled peaks were 791.09, 387.89 and 1171.55 MiB respectively, across 1366 samples with a 227.2 ms maximum gap. This cancellation experiment used the separate 501-entry fixture.
