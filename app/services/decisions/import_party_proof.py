@@ -41,7 +41,7 @@ _OTHER_HOLDER = re.compile(
     r"|子[账帐]|分户|副卡|附属|附卡|主卡|手续费|费用|收费|结息|利息|计息|还款|垫款|垫付|退款|退回|冲正|撤销"
     r"|原[账帐卡]|旧|前[账帐卡]|换卡|换号|曾用|历史|注销|挂失|补卡|新[账帐卡]|变更"
     r"|清算|结算|归集|备付|过渡|中间|中转|监管|共管|托管|资管|上手|下手|上家|下家|上级|下级|上游|下游"
-    r"|联系|推荐|介绍|受益|控制|实控|配偶|亲属|法人|法定|委托|授权|关联|绑定|签约|主[账帐卡]|母[账帐]|虚拟|限额"
+    r"|联系|推荐|介绍|受益|控制|实控|配偶|亲属|法人|法定|委托|授权|关联|绑定|签约|被查|查控|协查|主[账帐卡]|母[账帐]|虚拟|限额"
     r"|本方|本端|本人|我方|己方|自己|自有|持卡|开户|登记|查询|冻结|扣划"
     r"|guarant|agent|fee|interest|former|old|prev|clearing|settle|escrow|virtual|refund|sub|own|self|open", re.I)
 # What is left of a heading that names no more than a number of some kind.
@@ -55,22 +55,27 @@ _NOBODY = re.compile(r"(?<!交易)对象|主体|单位|个人|企业|公司|机�
 # reading of the column (对应账号, 对应方账号); beside any other word (对应往来账号) they take nothing away.
 _VAGUE = re.compile(
     r"相关|有关|涉及|所涉|涉案|另一(?!方)|对应|关系|参考|目标|指定|附加|该笔|本笔|本次|当前|匹配|映射|外部|内部|第二|补充|辅助|联动|挂接|归属|所属"
-    r"|使用|操作|处理|相应|有效|实际|真实|最终|related|linked|associated|corresponding|ref(?:erence)?|external|target|mapped|involved|second(?:ary)?"
+    r"|使用|操作|处理|相应|相对应|[与和][之其此](?:相?对应|相关|有关)|有效|实际|真实|最终|related|linked|associated|corresponding|ref(?:erence)?|external|target|mapped|involved|second(?:ary)?"
     r"|other(?![\W_]*(?:party|side))", re.I)
 # What happens to the money or what an account is for (划转, 周转, 货款, 专用), and the bookkeeping entry against it
 # (contra, 对方科目): no person, so nobody can say whose account it is.
 _PURPOSE = re.compile(
-    r"交割|划转|划拨|周转|清分|调拨|流转|挂账|转存|转账|落地|承接|扣账|扣款|出账|入账|记账|进账|到账|汇划|存放|核对|对账|回单|拆借|统筹|工程|项目|货款|贸易|专用|专户|一般|基本"
+    r"交割|划转|划拨|周转|清分|调拨|流转|挂账|转存|转账|落地|承接|扣账|扣款|出账|入账|记账|进账|到账|汇划|存放|核对|对账(?![号户])|回单|拆借|统筹|工程|项目|货款|贸易|专用|专户|一般|基本"
     r"|渠道|交互|合作|集团|总行|分行|支行|联行|对公|对私|往账|来账|科目|结转|轧差|对冲|冲抵|缴费|充值|提现|消费|投资|理财|贷款|借款|融资"
-    r"|contra(?![\W_]*party)|offset|transfer(?!or|ee)|cash|payment|deposit|withdraw|channel|project|group|ledger|book|entry|special|general|loan|invest", re.I)
+    r"|contra(?![\W_]*party)|nostro|vostro|loro|(?<![a-z])pay(?![a-z])|offset|transfer(?!or|ee)|cash|payment|deposit|withdraw|channel|project|group|ledger|book|entry|special|general|loan|invest", re.I)
 # The side the money goes to, the side it comes from, and words that name both sides or the other one. A heading of one
 # side alone is the holder's own account on every second row.
-_TO = re.compile(r"收款|收方|收钱|转入|汇入|存入|付给|付往|付至|汇往|汇给|汇至|转给|转往|转至|转到|打给|打到|去向|去处|去路|流向|payee|benefi|recei|transferee|recipient|dest|credit|(?<![a-z])to(?![a-z])", re.I)
-_FROM = re.compile(r"付款|付方|转出|汇出|支出|打款|出款|来源|来自|来处|来路|汇自|转自|收自|payer|remit|sender|transferor|origin|source|debit|(?<![a-z])from(?![a-z])", re.I)
-_OTHER_SIDE = re.compile(r"对[方手端家面向]|相对|交易(?:另一)?方|往来|来往|彼|他方|另一方|收付|counter|oppo?s?|other[\W_]*(?:party|side)", re.I)
-# The characters of the lists above in traditional writing.
-_SIMPLER = str.maketrans("擔證質經辦機構介間過賬帳號戶碼編數據項標識欄內備預擴銀業務資儲記錄繫關係應參該筆實際處終補輔聯動掛歸屬單個員對與舊換變註銷",
-                         "担证质经办机构介间过账帐号户码编数据项标识栏内备预扩银业务资储记录系关系应参该笔实际处终补辅联动挂归属单个员对与旧换变注销")
+_TO = re.compile(r"收款|收方|收钱|转入|汇入|存入|付给|付往|付至|汇往|汇给|汇至|转给|转往|转至|转到|打给|打到|去向|去处|去路|流向|payee|benefi|(?<![a-z])(?:ben|bene|rcv|rcpt|in)(?![a-z])|recei|transferee|recipient|dest|credit|(?<![a-z])to(?![a-z])", re.I)
+_FROM = re.compile(r"付款|付方|转出|汇出|支出|打款|出款|来源|来自|来处|来路|汇自|转自|收自|payer|(?<![a-z])out(?![a-z])|remit|sender|transferor|origin|source|debit|(?<![a-z])from(?![a-z])", re.I)
+_OTHER_SIDE = re.compile(r"对[方手端家面向]|相对(?!应)|交易(?:另一)?方|往来|来往|彼|他方|另一方|收付|counter|oppo?s?|other[\W_]*(?:party|side)", re.I)
+# The characters of the lists above in traditional writing, and 帐 for 账.
+_SIMPLER = str.maketrans(
+    "與專業個親體儲關內衝凍辦務動協單歷參變號員團墊處備實對屬帳應開歸當錄總戶擴擔擬撥掛換據數舊機權來構標欄橋匯現監碼筆籌簽約"
+    "級細終紹經綁結給統續編繳聯薦虛補計記證識詢該調財賬貨質貸貿費資軋轉輔過還進錢銀銷間際項預額介繫係註劃週裡沖併佔擡託庫户臺"
+    "檯羣滙帐",
+    "与专业个亲体储关内冲冻办务动协单历参变号员团垫处备实对属账应开归当录总户扩担拟拨挂换据数旧机权来构标栏桥汇现监码笔筹签约"
+    "级细终绍经绑结给统续编缴联荐虚补计记证识询该调财账货质贷贸费资轧转辅过还进钱银销间际项预额介系系注划周里冲并占抬托库户台"
+    "台群汇账")
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.

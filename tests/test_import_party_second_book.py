@@ -240,6 +240,33 @@ def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(head
     assert import_party_proof.heading_speaks(heading) is speaks
 
 
+IN_BOTH_WRITINGS = """
+上级/上級 下级/下級 专户/專戶 专用/專用 业务/業務 个人/個人 中转/中轉 中间/中間 主体/主體 亲属/親屬 人员/人員 人方者员户的所卡次相与和之其此/人方者員戶的所卡次相與和之其此 介绍/介紹 付给/付給 代办/代辦 代号/代號 代码/代碼 企业/企業
+保证/保證 储蓄/儲蓄 入账/入賬 关系/關係 关联/關聯 内容/內容 内部/內部 冲抵/衝抵 冲正/衝正 冻结/凍結 出账/出賬 分户/分戶 划拨/划撥 划转/划轉 到账/到賬 协查/協查 单位/單位 卡号/卡號 历史/歷史 去处/去處 参考/參考 变更/變更
+号户/號戶 号码/號碼 周转/週轉 回单/回單 垫付/墊付 垫款/墊款 处理/處理 备付/備付 备用/備用 委托/委託 实控/實控 实际/實際 客户/客戶 对公/對公 对冲/對衝 对应/對應 对私/對私 对象/對象 对账/對賬 居间/居間 序号/序號 开户/開戶
+归属/歸屬 归集/歸集 当前/當前 往来/往來 往账/往賬 总行/總行 户号/戶號 所属/所屬 手续费/手續費 打给/打給 扣账/扣賬 扩展/擴展 投资/投資 担保/擔保 挂失/掛失 挂接/掛接 挂账/掛賬 换卡/換卡 换号/換號 授权/授權 推荐/推薦 提现/提現
+撤销/撤銷 收费/收費 收钱/收錢 数据/數據 明细/明細 最终/最終 有关/有關 本笔/本筆 机构/機構 来处/來處 来往/來往 来源/來源 来自/來自 来账/來賬 来路/來路 查询/查詢 标识/標識 栏目/欄目 核对/核對 汇入/匯入 汇出/匯出 汇划/匯划
+汇往/匯往 汇给/匯給 汇自/匯自 汇至/匯至 注销/註銷 流转/流轉 消费/消費 理财/理財 登记/登記 监管/監管 目标/目標 相关/相關 相对/相對 相应/相應 真实/真實 签约/簽約 经办/經辦 经手/經手 经由/經由 绑定/綁定 结息/結息 结算/結算
+结转/結轉 统筹/統籌 编号/編號 编码/編碼 缴费/繳費 联动/聯動 联系/聯繫 联行/聯行 虚拟/虛擬 融资/融資 补充/補充 补卡/補卡 计息/計息 记录/記錄 记账/記賬 该笔/該筆 调拨/調撥 账帐/賬帳 账帐卡/賬帳卡 货款/貨款 质押/質押 贷款/貸款
+贸易/貿易 费用/費用 资管/資管 资金/資金 轧差/軋差 转入/轉入 转出/轉出 转到/轉到 转存/轉存 转往/轉往 转给/轉給 转自/轉自 转至/轉至 转账/轉賬 辅助/輔助 过桥/過橋 过渡/過渡 还款/還款 进账/進賬 银行/銀行 附属/附屬 限额/限額
+集团/集團 项目/項目 预留/預留
+"""
+
+
+def test_every_word_of_the_lists_says_the_same_in_traditional_writing():
+    for pair in IN_BOTH_WRITINGS.split():
+        simple, traditional = pair.split("/")
+        for form, other in (("{}", "{}"), ("{}账号", "{}賬號"), ("{}账号", "{}帳號"), ("{}户", "{}戶")):
+            assert import_party_proof.heading_speaks(form.format(simple)) == import_party_proof.heading_speaks(other.format(traditional)), pair
+
+
+@pytest.mark.parametrize("heading", [
+    "貨款賬號", "劃轉賬號", "週轉賬號", "結轉賬號", "專用賬號", "專戶", "調撥賬號", "轉賬賬號", "總行賬號", "貿易賬號", "繳費賬號", "貸款賬號",
+    "相对应账号", "与之对应账号", "與其對應賬號", "ben_acct", "rcv_acct", "pay_acct", "out_acct", "in_acct", "nostro", "vostro_acct", "被查账号", "查控账号", "交易方账号"])
+def test_a_purpose_one_side_or_a_bare_relation_is_asked_in_no_writing(heading):
+    assert not import_party_proof.heading_speaks(heading)
+
+
 @pytest.mark.parametrize("heading", ["对应往来账号", "另一方账号", "other_side_acct"])
 def test_a_vague_word_beside_another_leaves_a_heading_that_may_be_asked(heading):
     assert import_party_proof.heading_speaks(heading) and heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several")
