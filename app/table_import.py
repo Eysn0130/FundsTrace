@@ -6250,7 +6250,8 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
                 tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None,
-                tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums | originals and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text))))
+                tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums | originals and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text)),
+                any(re.search(r"\d\s*[:：]\s*\d\d|\d{8}\s*\d{6}", text := _text(_value(row, item))) and not re.search(r"\s0?0[:：]00(?:[:：]00)?(?:\.0+)?$", text) for item in times)))
             continue
         texts = [_text(cell) for cell in row]
         if (reprint := printed_again(texts, index)) and index not in stated:
