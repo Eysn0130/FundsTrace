@@ -1,0 +1,38 @@
+{
+  "manifest": "1b7f618708210a99dfe05e1b5369bb1119e71201f8d38149c7ac873d739195d9",
+  "models": {
+    "d1-2b": {
+      "bytes": 1099629888,
+      "name": "d1-2B-Q4_K_M.gguf",
+      "sha256": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b"
+    },
+    "d3-nano": {
+      "bytes": 2552358496,
+      "name": "vllm-d3-nano-Q8_0.gguf",
+      "sha256": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9"
+    },
+    "qwen35-9b": {
+      "bytes": 5680522464,
+      "name": "Qwen3.5-9B-Q4_K_M.gguf",
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+    }
+  },
+  "phase": "Linux diagnostic only",
+  "reviewed": {
+    "archive": "node-v24.22.3-linux-x64.tar.xz",
+    "archiveSha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+    "files": 42423,
+    "installedPackages": 657,
+    "manifestSha256": "ec7a6f6499262e10e5b0358bb5e3d44a60c9ba446a55ef6e723e06967271bd17",
+    "nodeSha256": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+    "retainedNative": 89,
+    "retainedPackages": 657
+  },
+  "server": {
+    "archive": "llama-b12548-bin-ubuntu-x64.tar.gz",
+    "commit": "f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d",
+    "executable": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+    "sha256": "e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-ubuntu-x64.tar.gz"
+  }
+}
