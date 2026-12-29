@@ -117,10 +117,22 @@ def test_newest_first_the_older_row_below_proves_the_movement(book):
 
 def test_a_word_inside_a_longer_remark_changes_nothing(book):
     head = [*HEAD[:6], *HEAD[7:]]
-    for remark in ["期末余额查询费", "支付期初余额款", "余额", "账户余额", "余额支付", "TOTAL公司货款", "Total Energies", "合计货款返还",
-                   "结转利息", "年终结转损益", "转账结余退回", "balance", "承前"]:
+    for remark in ["期末余额查询费", "支付期初余额款", "销户余额", "利息余额", "退余额", "补足余额", "收回余额", "归集余额", "余额支付", "TOTAL公司货款", "Total Energies", "合计货款返还",
+                   "结转利息", "年终结转损益", "转账结余退回", "承前"]:
         counted, waits, _ = book([[*cells[:6], *cells[7:]] for cells in (*ROWS, line(8, "60.00", "", remark))], head=head)
         assert sorted(counted) == [2, 3, 4, 5] and not waits, remark
+
+
+def test_a_row_that_only_names_a_balance_waits_where_no_column_holds_one(book):
+    head = [*HEAD[:6], *HEAD[7:]]
+    for remark in ("余额", "账户余额", "可用余额", "结余", "Available Balance", "Bal."):
+        rows = [[*cells[:6], *cells[7:]] for cells in (*ROWS, line(8, "5310.00", "", remark))]
+        counted, waits, _ = book(rows, head=head)
+        assert sorted(counted) == [2, 3, 4] and sorted(waits) == [5], remark
+    # Another party stands in the row: a payment, whatever the remark says.
+    named = paid(8, "60.00", "进", "", "账户余额")
+    counted, waits, _ = book([[*cells[:6], *cells[7:]] for cells in (*ROWS, named)], head=head)
+    assert sorted(counted) == [2, 3, 4, 5] and not waits
 
 
 def test_without_a_balance_column(book):

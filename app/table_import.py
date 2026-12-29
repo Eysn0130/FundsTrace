@@ -19587,6 +19587,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         last_entry["words"] = candidates, _balance_word_columns(candidates, headers)
                     books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
                     word = _balance_line_word(row, last_entry["words"][1], lambda: _line_figures(row, candidates))
+                    if (not word or word[0] == "carried") and not candidates.get("balance"):
+                        # A table without a balance column has nothing else to tell it by (账户余额, 可用余额, Bal.).
+                        word = next((("balance", at, said) for at in last_entry["words"][1][0]
+                                     if (said := _text(_value(row, {"index": at}))) and table_row_doubts.names_balance(said)), word)
                     if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               islice(raw_rows, index, None), region_header, last_entry.get("order"),

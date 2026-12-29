@@ -75,6 +75,15 @@ def _kind(text):
     return "carried" if carried_cell(text) else None
 
 
+_NAMES_BALANCE = re.compile(r"[\u4e00-\u9fff]{0,6}(?:余额|结余|结存)|[a-z.]{0,12}bal(?:ance|\.)?", re.I)
+
+
+def names_balance(text):
+    """Whether a cell names a balance and nothing else (账户余额, Available Balance); 退余额, 销户余额 and 余额宝 say more."""
+    said = table_structure_reading.plain(text).translate(_TRADITIONAL)
+    return bool(_NAMES_BALANCE.fullmatch(said)) and not re.search("[退转还提取付支清扣销息补收交缴归划调充]|refund|transfer|pay", said, re.I)
+
+
 def line_kind(text, figures=set):
     """"balance", "total", "sum" (合计, which has its own rule in a remark), "carried" or None.
 
