@@ -188,6 +188,9 @@ class Facts:
     total: set = field(default_factory=set)  # Both ways together, where the model searched each by itself.
     queries: list = field(default_factory=list)  # What the free queries behind `flows` asked for, as the person is told.
     beyond: str = ""  # How many payments of the time asked about those queries did not find.
+    refused: str = ""  # Why a search was not run, until another one is.
+    undated: str = ""  # A time a search was to keep to and that is not read.
+    everything: bool = False  # A free query without any condition read the whole books.
     cut: str = ""  # What a free query left out of the time asked for, and is not shown for (canvas_free).
     surnamed: bool = False  # 周五福 is a party, and the question names it.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
@@ -229,7 +232,7 @@ class Facts:
     def anew(self, cut):
         """Takes back the searches that stopped short, or what free queries showed where nothing else was read."""
         if not self.searches:
-            self.flows, self.nothing, self.queries = {}, False, []
+            self.flows, self.nothing, self.queries, self.everything = {}, False, [], False
         self.searches = [one for one in self.searches if one not in cut]
         kept = {one.block for one in self.searches}
         gone = {one.block for one in cut} - kept
@@ -264,7 +267,8 @@ def repeated(facts, block):
     """A second look that finds the same is told so, in place of the same page to read once more."""
     if block in facts.blocks:
         facts.repeats += 1
-        return f"这项已经查过，结果与 [[R{facts.blocks.index(block) + 1}]] 相同。不要再换词查，直接结束答复。"
+        told = f"这项已经查过，结果与 [[R{facts.blocks.index(block) + 1}]] 相同。"
+        return told + (f"前面有一次查询没有执行：{facts.refused}那次要查的还没有查，改好再查。" if facts.refused else "不要再换词查，直接结束答复。")
     return ""
 
 
@@ -356,8 +360,15 @@ def _arguments(target):
                 raise Refused(f"{name} 请只写数字，如 10000。")
     if given.get("at_least") == 0:
         del given["at_least"]
-    if given.get("by", "不分组") not in SCHEMA["properties"]["by"]["enum"] or given.get("order", "不列明细") not in ORDERS:
-        raise Refused("by 或 order 不在可选范围内。")
+    # A word for sorting that is none, or one that belongs to grouping, leaves out no payment: the search runs all the same.
+    ways = SCHEMA["properties"]["by"]["enum"]
+    by, order = given.pop("by", None), given.pop("order", None)
+    for name, value in (("by", by if by in ways else order if order in ways else None),
+                        ("order", order if order in ORDERS else by if by in ORDERS else None)):
+        if value:
+            given[name] = value
+    if nobody := next((given[name] for name in ("payer", "payee", "party") if re.fullmatch("(?:对方|收款|付款|双方)(?:账户|账号|户名|人|方)?", given.get(name, ""))), None):
+        raise Refused(f"“{nobody}”不是名称。写出这个人的姓名或账号再查，没有就不填。")
     if re.fullmatch(r"(?:支出|付出|转出|付款|出账|收入|收款|转入|进账|入账|流入|流出|往来|来往)", given.get("summary", "")):
         raise Refused("summary 只填用户点名的摘要原字。支出、收入用 money 选。")
     given["limit"] = min(max(given.get("limit", 10), 1), LIST_ROWS)
@@ -651,6 +662,14 @@ class Flows:
 
     def read(self, snap, target):
         """The text for the model. Less its last paragraph it is what the person is shown."""
+        try:
+            return self._read(snap, target)
+        except Refused as error:
+            if not str(error).startswith("核对条件") and "不是名称" not in str(error):
+                self.facts.refused = str(error)
+            raise
+
+    def _read(self, snap, target):
         given = _arguments(target)
         self.snap, self.sums = snap, {}
         asked = json.dumps(target, ensure_ascii=False, sort_keys=True)
@@ -691,7 +710,7 @@ class Flows:
             self.facts.tied.add(block)
         if self.order:
             self.facts.orders[block] = self.order
-        self.facts.unshown, self.facts.cut = False, ""
+        self.facts.unshown, self.facts.cut, self.facts.refused = False, "", ""
         database.record(snap.case_id, digest_text=database.digest(asked),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
@@ -1167,6 +1186,7 @@ class Flows:
                 else:
                     given["when"] = canvas_dates.ranges(day, first, last)
             except canvas_dates.Unread as error:
+                facts.undated = given["when"] if re.sub(r"\s", "", given["when"]) in asked else facts.undated
                 word = re.sub(r"\s", "", given["when"])
                 if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
@@ -1913,6 +1933,7 @@ class Flows:
             self.facts.nothing = True
         elif "flow_no" in names:
             self.facts.queries += [said] * (said not in self.facts.queries)
+            self.facts.everything = self.facts.everything or not said
             self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
             with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
                 self.facts.beyond = canvas_free.beyond(snap.connection, self.facts)

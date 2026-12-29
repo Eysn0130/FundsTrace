@@ -147,6 +147,11 @@ class _Task:
                         before = len(self.facts.blocks)
                         self._run("case_db_summary", one)
                         self.facts.total.update(self.facts.blocks[before:])
+                    if self.retried and (one := canvas_limits.search(self.facts)):
+                        # Sent back, it still read only a part of the days asked for.
+                        before = len(self.facts.blocks)
+                        self._run("case_db_summary", one)
+                        self.facts.beside.update(self.facts.blocks[before:])
                 settled = canvas_asked.answered(self.facts)
                 again = "" if settled or late or other or self.retried else canvas_answer.again(self.facts, said, self.described) or ""
                 hours, cut = ([], []) if settled or late or self.retried else canvas_hours.short(self.facts)

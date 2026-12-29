@@ -12,9 +12,14 @@ _HALF = re.compile(r"(?:(\d{4})年)?([上下])半年")
 SAMPLES = "如 三月、2026年3月5日、4月1日到4月15日、5月以后、每周二"
 _WEEK = r"(?:周|星期|礼拜)"
 _DAYS = "一二三四五六日"
-# 上周二 and 第一个周二 are single days, and 周一三五 is not read.
-_WEEKLY = re.compile(rf"(?<![上下本这])(?<![上下本这]个)(?<![第一二三四五六七八九十两几0-9]个)(?:每周(?=周)|每一?个?|每?逢|所有|全部|各个?)?的?{_WEEK}[一二三四五六日天末]"
-                     rf"(?:(?:[、,，和与及跟]|以及)(?:每个?)?{_WEEK}[一二三四五六日天末]|[到至]{_WEEK}?[一二三四五六日天](?![月日号笔千万百个点年次十]))*(?![一二三四五六七日天])(?:的?(?:全天|整天|当天|当日))?")
+# 周一三五 and 周一、三、五 go on without the word. 周二三笔, 周二三月 and 周五一共 do not.
+_NUMBERED = r"[百千万亿多几来点笔个次条年月日号天块元分成位家人份张种]"
+MORE = rf"(?:[二三四五六](?![二三四五六]*{_NUMBERED})|日(?![均常期子记内间前后])|一(?![共起些直般定笔次个下点月天百千万]))"
+# 上周二 and 第一个周二 are single days.
+_WEEKLY = re.compile(rf"(?<![上下本这])(?<![上下本这]个)(?<![第一二三四五六七八九十两几0-9]个)(?:每周(?=周)|每一?个?|每?逢|所有|全部|各个?)?的?{_WEEK}(?:[一二三四五六日]{MORE}*|[天末])"
+                     rf"(?:(?:[、,，和与及跟]|以及)(?:(?:每个?)?{_WEEK}(?:[一二三四五六日]{MORE}*|[天末])|{MORE}+)|[到至]{_WEEK}?[一二三四五六日天](?![月日号笔千万百个点年次十]))*"
+                     rf"(?![一二三四五六七日天](?!共))(?:的?(?:全天|整天|当天|当日))?")
+_TO_THE_END = re.compile(r"(?<=[日号月份年])(?:[到至](?:最后一天|最末一天|现在|目前|今天|今日|如今)(?:为止)?|至今(?![年天日]))")
 
 
 class Unread(Exception):
@@ -193,11 +198,14 @@ _YEAR = {"今年": 0, "去年": -1}
 
 def years(text, first, last):
     """今年 and 去年 by the computer's date, where the books reach that year: 今年 where they end in it, 去年 where they
-    hold it. Anywhere else the words stay, and nobody guesses which year is meant."""
+    hold it. Anywhere else the words stay, and nobody guesses which year is meant. 到最后一天 is the last day of the books."""
     def written(match):
         year = today().year + _YEAR[match[0]]
         return f"{year}年" if (last.year == year if match[0] == "今年" else first.year <= year <= last.year) else match[0]
-    return re.sub("|".join(_YEAR), written, text) if first and last else text
+    if not first or not last:
+        return text
+    # 从6月15日到最后一天 ends with the books.
+    return re.sub("|".join(_YEAR), written, _TO_THE_END.sub(f"到{last.year}年{last.month}月{last.day}日", text))
 
 
 def beyond(question, first, last):
@@ -217,7 +225,10 @@ def weekly(text):
     rest = plain[:match.start()] + plain[match.end():]
     if _WEEKDAY.search(rest):
         return None
-    for one in re.finditer(rf"([一二三四五六日天末])(?:[到至]{_WEEK}?([一二三四五六日天]))?", re.sub("每一?个?|每?逢|所有|全部|各个?|周(?=[一二三四五六日天末])|星期|礼拜|的?(?:全天|整天|当天|当日)$|的", "", match[0])):
+    written = re.sub("每一?个?|每?逢|所有|全部|各个?|周(?=[一二三四五六日天末])|星期|礼拜|的?(?:全天|整天|当天|当日)$|的", "", match[0])
+    if any([*run] != sorted(run, key="一二三四五六日".index) or len({*run}) < len(run) for run in re.findall("[一二三四五六日]+", written)):
+        return None
+    for one in re.finditer(r"([一二三四五六日天末])(?:[到至]([一二三四五六日天]))?", written):
         start, stop = (one[1] or "").replace("天", "日"), (one[2] or "").replace("天", "日")
         if start == "末":
             days |= {6, 7}

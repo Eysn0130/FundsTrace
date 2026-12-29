@@ -210,12 +210,12 @@ def test_the_days_of_the_week_no_search_kept_to_are_searched_and_stand_first(tol
 
 @pytest.mark.parametrize("text, rest, days", [
     ("每周二", "", {2}), ("星期天", "", {7}), ("周末", "", {6, 7}), ("周一到周五", "", {1, 2, 3, 4, 5}), ("周五至周一", "", {5, 6, 7, 1}), ("周二、周四", "", {2, 4}),
-    ("5月每周二", "5月", {2}), ("每个礼拜二晚上10点以后", "晚上10点以后", {2})])
+    ("5月每周二", "5月", {2}), ("每个礼拜二晚上10点以后", "晚上10点以后", {2}), ("周一三五", "", {1, 3, 5}), ("周二四", "", {2, 4}), ("周一、三、五", "", {1, 3, 5}), ("每周一和周三", "", {1, 3}), ("周六日付款", "付款", {6, 7}), ("周五一共付了多少", "一共付了多少", {5})])
 def test_days_of_the_week_are_read(text, rest, days):
     assert canvas_dates.weekly(text)[:2] == (rest, days)
 
 
-@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周一三五", "5月", "周转", "周一和上周三"])
+@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周二三百元", "周二三笔", "周二日均", "周三一", "5月", "周转", "周一和上周三"])
 def test_what_is_no_day_of_every_week_is_not_read(text):
     assert canvas_dates.weekly(text) is None
 
@@ -249,8 +249,8 @@ def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, q
 
 
 @pytest.mark.parametrize("question, sql, words", [
-    ("5月以前有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time < '2026-05-01'", "2026-05-01"),
-    ("最近都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-01'", "2026-06-01"),
+    ("5月以前有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time < '2026-05-01'", "查询条件：时间早于 2026-05-01。"),
+    ("最近都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-01'", "查询条件：时间从 2026-06-01 起。"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-05-01'", "全案共 22 笔，其中 8 笔不在查询结果里"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows WHERE amount > 100 LIMIT 3", "查询只取 3 行"),
     ("都有哪些转账？", "SELECT flow_no FROM ledger_rows", "全案共 22 笔，都在查询结果里")])
@@ -346,3 +346,69 @@ def test_what_is_missing_is_counted_in_the_time_asked_about(lenient):
 def test_the_month_asked_for_as_well_is_shown(told):
     _, shown = told("5月13日付了几笔？那个月付了几笔？", {"when": "5月13日", "payer": "本方"}, {"when": "5月", "payer": "本方"})
     assert any("2026-05-01 至 2026-05-31" in one for one in results(shown)), shown
+
+
+@pytest.mark.parametrize("sql, words", [
+    ("CAST(time AS date) = '2026-05-12' AND amount > 100", "时间在 2026-05-12；金额超过 100。"), ("time::date BETWEEN '2026-05-01' AND '2026-05-31' AND summary LIKE '%费%'", "时间从 2026-05-01 到 2026-05-31；摘要含“费”。"),
+    ("currency IN ('CNY','USD') AND 100 < amount", "币种是 CNY、USD 之一；金额超过 100。"), ("time >= '2026-05-01' AND abs(amount) > 5", "时间从 2026-05-01 起。其他条件未核对。"),
+    ("amount > 100 OR summary = '费'", "查询条件：未核对。"), ("contains(summary, '费') AND own_name <> 'x'", "摘要含“费”；本方户名不是 x。")])
+def test_the_conditions_are_said_in_the_person_s_words(lenient, sql, words):
+    _, _, shown = lenient("最近都有哪些转账？", f"SELECT flow_no FROM ledger_rows WHERE {sql}")
+    assert words in shown and not re.search("SELECT|WHERE|CAST|AND|LIKE|\"", shown), shown
+
+
+@pytest.mark.parametrize("call", [{"order": "不分组"}, {"by": "时间从早到晚"}, {"order": "随便"}, {"by": "随便", "order": "不分组"}, {"by": "不分组", "order": "对方"}])
+def test_a_word_for_sorting_that_is_none_stops_no_search(told, call):
+    said, shown = told("从6月15日到最后一天一共有几笔流水？", {"when": "6 月 15 日到 6 月 30 日", **call})
+    assert "2026-06-15 至 2026-06-30" in results(shown)[0] and "共 4 笔" in shown and "不在可选范围" not in said[0], shown
+
+
+def one_by_one(client, desktop, books, question):
+    grant = register(desktop, binding(client, books))
+    return lambda name, arguments: send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})
+
+
+def test_a_part_of_the_period_does_not_end_the_answer(books, client, desktop):  # noqa: F811
+    call = one_by_one(client, desktop, books, "从6月15日到最后一天一共有几笔流水？")
+    call("case_db_summary", {"when": "6月15日"})
+    back = call("case_db_answer", {"text": "[[R1]]"})
+    assert "2026-06-15 到 2026-06-30" in back["again"]
+    call("case_db_summary", {"when": "6月15日"})  # It goes on as before: the program searches the whole.
+    shown = call("case_db_answer", {"text": "[[R1]]"})["content"][0]["text"]
+    assert "2026-06-15 至 2026-06-30" in results(shown)[0] and "共 4 笔" in shown.split("| ---")[0] and "没有确认" not in shown, shown
+
+
+def test_a_search_that_was_refused_is_not_forgotten(books, client, desktop):  # noqa: F811
+    call = one_by_one(client, desktop, books, "海港代理都有哪些流水？")
+    call("case_db_summary", {"party": "测试海港代理"})
+    assert "没有执行" not in call("case_db_summary", {"party": "测试海港代理"})["content"][0]["text"]
+    call("case_db_summary", {"party": "测试海港代理", "over": "很多"})
+    told = call("case_db_summary", {"party": "测试海港代理"})["content"][0]["text"]
+    assert "有一次查询没有执行" in told and "直接结束" not in told
+    assert "没有执行" in call("case_db_answer", {"text": "[[R1]]"})["again"]
+    assert "再" not in call("case_db_answer", {"text": "[[R1]]"}).get("again", "")
+
+
+@pytest.mark.parametrize("question", ["周一三五都有哪些转账？", "周一、三、五都有哪些转账？", "周一、周三和周五的转账"])
+def test_days_written_without_the_word_are_searched(told, question):
+    _, shown = told(question, "SELECT flow_no FROM ledger_rows")
+    assert results(shown) == [shown.splitlines()[0]] and shown.startswith("**时间：每周一、周三、周五**") and "共 22 笔" not in shown
+
+
+@pytest.mark.parametrize("question, call", [("上周二都有哪些转账？", {"when": "上周二"}), ("第一个周二有哪些转账？", {"when": "第一个周二"})])
+def test_the_whole_book_is_no_answer_to_a_time_nothing_kept_to(books, client, desktop, question, call):  # noqa: F811
+    ask = one_by_one(client, desktop, books, question)
+    ask("case_db_summary", call), ask("case_db_summary", {}), ask("case_db_query", {"sql": "SELECT flow_no FROM ledger_rows"})
+    shown = ask("case_db_answer", {"text": "[[R1]]"})
+    shown = (ask("case_db_answer", {"text": "[[R1]]"}) if "again" in shown else shown)["content"][0]["text"]
+    assert f"没有按“{call['when']}”筛选" in shown and "|" not in shown, shown
+
+
+def test_a_role_is_no_name(told):
+    said, shown = told("SYN0006 对方的流水有多少？", {"party": "对方"})
+    assert "不是名称" in said[0] and "没有出现" not in shown and "往来涉及：测试海港代理" in results(shown)[1]
+
+
+def test_the_way_asked_for_stands_first_though_nothing_was_paid(told):
+    _, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日"}, {"when": "5月12日", "payer": "本方"})
+    assert results(shown)[0].startswith("**没有查到符合条件的流水**：付款方：本方；时间：2026-05-12") or "没有查到" in shown.splitlines()[0], shown

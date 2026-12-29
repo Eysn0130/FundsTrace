@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_asked, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
+from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -83,6 +83,8 @@ def again(facts, text, described=False):
         return "这个条件没有查到。换成 case_db_summary 填条件再核对一次。" + _reminder(facts)
     if facts.cut:
         return facts.cut + _reminder(facts)
+    if facts.refused:
+        return f"有一次查询没有执行：{facts.refused}那次要查的还没有查，改好再查一次。" + _reminder(facts)
     if facts.unshown or not facts.blocks and not facts.flows:
         return "刚才查到的数不会显示给用户。用 case_db_summary 填条件再查，或者在 case_db_query 里带上 flow_no。" + _reminder(facts)
     if _ASKS.search(text) and facts.empties and not facts.found():
@@ -175,9 +177,13 @@ def _results(facts, cited, held=False):
     cited = {facts.blocks[number - 1] for number in cited if 0 < number <= len(facts.blocks)}
     cited = set().union(*map(told, cited))
     unasked = canvas_asked.aside(facts)
+    # The whole book is no answer to a question that names a time nothing kept to.
+    unapplied = canvas_asked.unapplied(facts)
+    if unapplied:
+        unasked = unasked | broad
     aside = [one for one in every if one not in facts.documents and (one in unasked or canvas_claims.unasked(facts, one))]
     every = [one for one in every if one not in aside]
-    lead = {one.block for one in canvas_asked.none_that_day(facts)} if fits.isdisjoint(facts.found()) else set()
+    lead = canvas_asked.lead(facts)
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
@@ -186,7 +192,7 @@ def _results(facts, cited, held=False):
         kept |= {*[one for one in empty if one in fits][-SHOWN:]}
     shown = [one for one in every if one in kept]
     # Beside the payments of 测试周二, a table of the model's own about others is none that was asked for.
-    if (listed := canvas_flows.listing(facts)) and (canvas_claims.unasked(facts, listed) or facts.weekdays and fits & {*found}):
+    if (listed := canvas_flows.listing(facts)) and (canvas_claims.unasked(facts, listed) or facts.weekdays and fits & {*found} or facts.everything and (unapplied or canvas_free.narrower(facts))):
         aside, listed = [*aside, listed], ""
     if listed:
         shown = [one for one in shown if one not in facts.documents and (found or one in fits)] + [listed] + [
@@ -209,6 +215,8 @@ def _results(facts, cited, held=False):
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
     said += filter(None, (canvas_hours.told(facts), canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
+    if unapplied or facts.everything and canvas_free.narrower(facts) and not blocks:
+        said.insert(0, f"没有按“{unapplied or canvas_free.narrower(facts)}”筛选，所以没有列出流水。请写成具体日期再问，如 6月1日到6月15日。" if not blocks else f"以上没有按“{unapplied}”筛选。")
     if facts.cut:
         said.append("模型自己写的一次查询漏掉了首日或末日的流水，那次的结果没有列出。")
     if facts.late:

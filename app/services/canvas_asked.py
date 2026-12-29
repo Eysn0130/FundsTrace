@@ -38,7 +38,7 @@ _CURRENCY = re.compile("元|块|人民币|美元|港币")
 
 WEEK = "周[一二三四五六日天]"
 # 每周二, 所有周二, 5月的周二, 周二那天 and 周一到周五 are days.
-_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])(?<!每周)(?<!个月)({WEEK})(?![(（]\d|那天|这天|当[天日]|[全整]天|\d{{1,2}}[:点时]|晚|夜|早|上午|下午|中午|凌晨|白天|[到至]周)")
+_DAY = re.compile(rf"(?<![每上下本这逢日号个按的)）])(?<!所有)(?<![到至])(?<!每周)(?<!个月)({WEEK})(?![(（]\d|那天|这天|当[天日]|[全整]天|\d{{1,2}}[:点时]|晚|夜|早|上午|下午|中午|凌晨|白天|[到至](?:周|[一二三四五六日天](?!月))|[、,，和与]?{canvas_dates.MORE})")
 _DATED = re.compile(r"\d[日号]|\d{1,4}[-./]\d{1,2}(?![\d.]*[万千百亿元块%])")  # 3.5万 is no date.
 _BY_WEEKDAY = re.compile(r"dayname|dayofweek|isodow|weekday|yearweek|extract\s*\(\s*dow|date_part\s*\(\s*'(?:iso)?dow|\bdow\b|%[aAwu]", re.I)
 
@@ -265,6 +265,28 @@ def _said(facts, one):
 def none_that_day(facts):
     """The searches for the very days the question names, and for nothing else, that found none."""
     return [one for one in facts.searches if one.days is not None and one.block not in facts.found() and named(facts, one) and _said(facts, one)]
+
+
+def lead(facts):
+    """What stands first though nothing was found: the days asked for, and the one way that was asked about."""
+    one_way = len([1 for words in (canvas_limits._OUT, canvas_limits._IN) if re.search(words, facts.question)]) == 1
+    none = none_that_day(facts)
+    found = any(one.block in facts.found() and named(facts, one) for one in facts.searches)
+    return {one.block for one in none if not found or one_way and "本方" in (one.given.get("payer"), one.given.get("payee"))}
+
+
+def unapplied(facts):
+    """The person's words for a time that nothing which was read kept to, and that the program cannot read, or ''."""
+    if not facts.question or any(one.days is not None or one.timed for one in facts.searches) or facts.weekdays or facts.surnamed or _FULL.search(facts.question):
+        return ""
+    plain = re.sub(r"\s", "", facts.question)
+    if facts.undated and re.sub(r"\s", "", facts.undated) in plain and not any(one.endswith(re.sub(r"\s", "", facts.undated)) for one in facts.parties):
+        return re.sub(r"\s", "", facts.undated)
+    word = re.search(rf"[上下本这]*个?(?:第[一二三四五]个)?{canvas_dates._WEEK}[一二三四五六日天末]+", plain)
+    return word[0] if word else ""
+
+
+_FULL = re.compile("全案|本案|占|比例|整个案")
 
 
 def _wider(facts):
