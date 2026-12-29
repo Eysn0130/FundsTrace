@@ -34,6 +34,8 @@ OWN_NAME = "own_name"
 OWN_NUMBER = "own_number"
 # Marks a row that writes another party than its posting was booked with, or a blank (counterparty_copies).
 PARTY = "party"
+# Columns that number the pages of a statement.
+PAGE_NUMBERS = frozenset(("页码", "页号", "页次", "页数", "页"))
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -207,6 +209,23 @@ def _tables_of(plan, by_position):
     return tables, headed, lines
 
 
+def _lines(rows, ordinals=()):
+    """What each line of a sheet writes, but for the columns ``ordinals``."""
+    lines = [tuple("" if index in ordinals else (table._text(cell), getattr(cell, "formula", False), table._text(getattr(cell, "stored", None)))
+                   for index, cell in enumerate(line)) for line in rows]
+    # Blank lines and cells at the end say nothing.
+    lines = [line[:max((place + 1 for place, cell in enumerate(line) if cell and cell[0]), default=0)] for line in lines]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def _ordinals(rows, header, numbers):
+    """The columns of a table that only count its rows (``numbers``: their lines)."""
+    return {index for index, name in enumerate(overlap._row_numbers_named(tuple(map(table._text, rows[header - 1])), rows, header, (), numbers))
+            if table._norm(name) in overlap._ROW_ORDINAL}
+
+
 def same_tables(plan, by_position, sheets_of):
     """``{position: (position, note)}``: the rows of a table the upload holds twice, the same in every cell.
 
@@ -242,17 +261,7 @@ def same_tables(plan, by_position, sheets_of):
     wanted = {name for group in whole for name, _ in group} | {name[0] for group in parts for name, _ in group}
     if not wanted:
         return {}
-    said = {}
-
-    def written(rows, ordinals=()):
-        lines = [tuple("" if index in ordinals else (table._text(cell), getattr(cell, "formula", False), table._text(getattr(cell, "stored", None)))
-                       for index, cell in enumerate(line)) for line in rows]
-        # Blank lines and cells at the end say nothing.
-        lines = [line[:max((place + 1 for place, cell in enumerate(line) if cell and cell[0]), default=0)] for line in lines]
-        while lines and not lines[-1]:
-            lines.pop()
-        return lines
-
+    said, written = {}, _lines
     for member, rows in sheets_of(wanted):
         said[member] = written(rows)
         ends = [0]
@@ -264,9 +273,7 @@ def same_tables(plan, by_position, sheets_of):
             # What closes the table before stands above the next one's title.
             if start and tail and above[:len(tail)] == tail:
                 above = above[len(tail):]
-            ordinals = {index for index, name in enumerate(overlap._row_numbers_named(
-                tuple(map(table._text, rows[header - 1])),
-                rows, header, (), [*map(row_of, tables.get((member, header), ()))])) if table._norm(name) in overlap._ROW_ORDINAL}
+            ordinals = _ordinals(rows, header, [*map(row_of, tables.get((member, header), ()))])
             while above and not above[0]:
                 above.pop(0)
             said[member, header] = above, written(rows[header:end], ordinals)
@@ -284,6 +291,106 @@ def same_tables(plan, by_position, sheets_of):
                         found[pos] = first, (f"本行与同一次导入内{note}第{row_of(first)}行逐格相同，是同一张表再列一遍，"
                                              "与该行是同一笔，不新增资金。")
     return found
+
+
+def _overlap(first, second):
+    """How many of the last of ``first`` are the first of ``second``, in the same order: the most that are."""
+    joined = [*second, None, *first[-len(second):]]
+    lengths = [0]
+    for item in joined[1:]:
+        length = lengths[-1]
+        while length and joined[length] != item:
+            length = lengths[length - 1]
+        lengths.append(length + (joined[length] == item))
+    return lengths[-1]
+
+
+def page_heads(plan, by_position, sheets_of, taken):
+    """``(proved, asked)`` of the first rows under a repeated header that are the last rows before it once more, the same in
+    every cell and in the same order (coordinator rulings of 2026-12-29): a page that begins with the end of the page before.
+
+    ``proved``: ``{position: (position, note)}``. The balances run on through these rows, and together the rows move the account:
+    paid once more, they would leave other balances. They count once, whatever their clock. ``asked``: ``{position:
+    (position, header row)}``, where the rows add up to nothing or no balance tells: both count, and one question is asked for the
+    page. Rows equal to earlier ones that do not stand right before the header are not looked at. ``taken``: rows of a table told
+    to be another's copy.
+    """
+    if all(len(document.get("header_rows") or ()) < 2 for document in plan["documents"]):
+        return {}, {}
+    tables, headed, lines_of = _tables_of(plan, by_position)
+    found = []
+    for member, headers in headed.items():
+        for before, header in zip(headers, headers[1:]):
+            first, second = (tables.get((member, at), ()) for at in (before, header))
+            if not first or not second or not taken.keys().isdisjoint((first[-1], second[0])):
+                continue
+            facts = [[(by_position[pos].get("_occurrence_scope") if overlap._declared(by_position[pos].get("_occurrence_scope")) else "",
+                       _facts(by_position[pos])) for pos in positions] for positions in (first[-len(second):], second)]
+            if many := _overlap(*facts):
+                found.append((member, before, header, first, second, many))
+    if not found:
+        return {}, {}
+    sheets, unread = dict(sheets_of({member for member, *_ in found})), defaultdict(list)
+    for record in plan["records"]:
+        if record["disposition"] in ("unresolved", "review") and record["source_row"] is not None:
+            unread[record["member_path"]].append(record["source_row"])
+    headings = defaultdict(list)
+    for column in plan.get("mapping_evidence") or ():
+        if column.get("field") == "balance":
+            headings[column.get("member_path")].append(column.get("column"))
+    proved, asked = {}, {}
+    for member, before, header, first, second, many in found:
+        tail, head, told = first[-many:], second[:many], True
+        if rows := sheets.get(member):
+            if _lines([rows[before - 1]]) != _lines([rows[header - 1]]):
+                continue
+            aside = set().union(*(_ordinals(rows, at, [lines_of[pos] for pos in positions]) for at, positions in ((before, first), (header, second))))
+            aside |= {index for index, cell in enumerate(rows[header - 1]) if table._norm(table._text(cell)) in PAGE_NUMBERS}
+            told = all(_lines([rows[lines_of[pos] - 1]], aside) == _lines([rows[lines_of[kept] - 1]], aside) for pos, kept in zip(head, tail))
+        # A line nobody read between them may be a payment, but for one that writes a single cell, as a page's number.
+        missing = any(lines_of[tail[0]] < line < lines_of[head[-1]] and (not rows or sum(bool(cell[0]) for cells in _lines([rows[line - 1]]) for cell in cells) > 1)
+                      for line in unread[member])
+        proof = (not missing and bool(headings[member]) and all(map(balance_chain.eligible_heading, headings[member]))
+                 and _runs_on(plan, by_position, first, second[many:], tail))
+        if proof and told and rows:
+            proved.update({pos: (kept, f"本行是重复表头下面再印的上一页末行，与同表第{lines_of[kept]}行逐格相同，交易后余额也相同，账户只变动过一次，"
+                                 "与该行是同一笔，不新增资金。") for pos, kept in zip(head, tail)})
+        elif proof or told:
+            # A cell nobody read that differs shows two rows, unless the balance says that the account moved once.
+            asked.update({pos: (kept, header) for pos, kept in zip(head, tail)})
+    return proved, asked
+
+
+def _runs_on(plan, by_position, first, rest, tail):
+    """Whether the balances prove that the rows ``tail``, the last of ``first``, were not paid a second time right after.
+
+    ``rest``: the rows that follow the repeated ones. Of every account the balance after each row of the tail is the
+    one before it, moved by its amount, in one of the two orders a statement is printed in: a bank that prints the balance of the day
+    beside each row proves nothing. And the tail moves the account, so that rows paid once more would start from another balance."""
+    ledgers, wanted = defaultdict(list), set(tail)
+    for pos in (*first, *rest):
+        row, details = by_position[pos], plan["records"][pos - 1]["details"]
+        change, balance = same_ledger_repeat.movement(row), same_ledger_repeat.decimal(row.get("balance"))
+        if change is not None and details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK:
+            change = -change    # The balance states what is owed.
+        if pos in wanted and (not change or balance is None or not row.get("self_account")):
+            return False
+        ledgers[row.get("self_account") or "", row.get("currency") or ""].append((pos, change, balance))
+    for lines in ledgers.values():
+        places = [place for place, (pos, *_) in enumerate(lines) if pos in wanted]
+        if not places:
+            continue
+
+        def runs(step):
+            """Whether the row at ``place + step`` left the balance each row starts from. One without such a row, the first of
+            the statement, is told by the row that goes on from it."""
+            held = [place for place in places if 0 <= place + step < len(lines)] or [
+                place for place in (places[0] - step,) if 0 <= place < len(lines)]
+            return bool(held) and all(None not in (lines[place][1], lines[place][2], lines[place + step][2])
+                                      and lines[place + step][2] + lines[place][1] == lines[place][2] for place in held)
+        if not (runs(-1) or runs(1)) or not sum(lines[place][1] for place in places):
+            return False
+    return True
 
 
 def _holders(case, accounts):
