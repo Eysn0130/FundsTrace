@@ -830,3 +830,11 @@ Verified 9bd04c1a44c9dbbc0cb4650a777e71771b60f58b. Ran transfer_score --record o
 Eight positions in each domain. Each gained two exact autonomous results from zero and withheld six. Nine contradictions, five missing evidence and four incompatible scopes. All six supported resolved with 49 registered rows and eight sources withdrawn. No financial errors, false adoption, timeout, model write or avoidable abstention on this study. This is one interchange family only. No change to prior denominators or safety findings.
 
 The public mixed handoff at 8e4085354b025aa072a9cef6fa719151caef6cee adds no recommended treatment. A separate synthetic cancellation control is running. Next recheck the published score, then complete isolated payment intake validation and the original blind work.
+
+### Independent intake control and study design · 20:07 UTC
+
+Verified 9c34c02297062ac13a2f225ad418105a028ed3ba. Re-ran transfer_score without arguments against the published result. Exact digest matched fca3c2c86c0b1e6253b8f84fa42ac37ca6caba830cd59e3a7e1defe7ab0c5088. Twenty-four unseen institutions across the three domains and 51 across all splits.
+
+Added the separate study and process boundaries in CURRENCY_TRIAL.md. Ran currency_spec. The independent event generator and Rust verifier agreed on all 72 open development controls, 12 reciprocal proofs in all four orientations, 12 incompatible currencies and 48 refusals. No financial credit. The public currency_practice --control completed the first real application check. One acknowledged source was withdrawn on revocation. A fresh empty check remains in progress. No private trial input has yet been created for this extension.
+
+The legacy verifier reached the window reader. All six native business controls passed cold read and reached retirement. The original locked comparison continues unchanged. Next save the independent last read, verify publication, pin the new unit exercise and run it only on new synthetic cases.
