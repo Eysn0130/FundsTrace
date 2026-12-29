@@ -739,6 +739,41 @@ def _row_partitions():
         yield index, f"hash({_K}) % {buckets} = {index}" if buckets > 1 else "true"
 
 
+def _lost_payments():
+    """Every formerly contributing physical occurrence must still have a posting.
+
+    Compare per registration, including copies that were not replaced but
+    could have had their links moved. A posting may have different facts
+    or a different representative after a correction. Neither a new row nor
+    another member, upload or visit can stand in for a missing occurrence.
+    ``counted`` is source membership before any mirror pairing: it includes
+    duplicate support. A nonfinancial observation can have a link too.
+    A newly inferred cancellation of a former posting needs confirmation.
+    """
+    missing = {}
+    for _, predicate in _row_partitions():
+        # Combine the two multisets in the engine, in bounded partitions.
+        # An imported row and a duplicate both carry the link. Only the
+        # per-source shortfall and its display label cross into Python.
+        rows = db.q_raw(f"""
+            with links as (
+                select s.old_source, {_K}, b.filename, 1 delta from reread_before b
+                    join reread_sources s on s.old_source=b.source_id
+                    where b.counted and {predicate}
+                union all
+                select s.old_source, {_K}, null, -1 from reread_after a
+                    join reread_sources s on s.new_source=a.source_id
+                    where a.counted and {predicate}),
+            losses as (
+                select old_source, min(filename) filename, sum(delta) n from links
+                    group by old_source, {_K} having sum(delta)>0)
+            select old_source import_id, min(filename) filename, sum(n) n from losses group by old_source""")
+        for row in rows:
+            item = missing.setdefault(row["import_id"], _review_item(row, "reread_loses_payments", 0))
+            item["rows"] += row["n"]
+    return [missing[source] for source in sorted(missing)]
+
+
 def _diff():
     """What the re-read changed, by original-row identity, with the flow each row now uses.
 
@@ -1518,6 +1553,8 @@ def reread_case(case_id):
                 if held:
                     raise _NeedsReview(held)
                 _follow(case_id)
+                if missing_links := _lost_payments():
+                    raise _NeedsReview(missing_links)
                 summary = _diff()
                 if not _changed(summary):
                     raise _Unchanged(_labels(), _identity_cells_read(directory))
@@ -1910,6 +1947,8 @@ def status(case_id):
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
+        if state == "review" and any(item["reason"] == "reread_loses_payments" for item in review):
+            message = "新读法会漏掉已入账的原行，本案保留原读法。请核对下列原件及金额。"
         if state == "review" and not review:
             message = REVIEWED  # the user went through every original the write held
             rereadable = len(_eligible(case_id))  # what "完成重读" reads again

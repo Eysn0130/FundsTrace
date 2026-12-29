@@ -147,6 +147,14 @@ describe('a re-read that waits for the user', () => {
     expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true });
   });
 
+  it('reports lost postings separately from new holds and offers a preview', async () => {
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 旧账.csv', reason: 'reread_loses_payments', rows: 1 }] }),
+      reviewRereadSource: vi.fn() })} caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect(await screen.findByText('合成 旧账.csv · 新读法会漏掉已入账的原行，请核对原件及金额（1 行）')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新预览' })).toBeTruthy();
+  });
+
   it('lists what the write held and lets the user try again', async () => {
     render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,
       message: '写入时出现了预览时没有的待核行，本案没有写入任何新读法，请核对下列原件',
