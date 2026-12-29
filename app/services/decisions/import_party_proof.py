@@ -14,7 +14,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import account_identity, counterparty, db, table_import
+from ... import account_identity, counterparty, db, party_sides, table_import
 from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
@@ -68,14 +68,13 @@ _PURPOSE = re.compile(
 _TO = re.compile(r"收款|收方|收钱|转入|汇入|存入|付给|付往|付至|汇往|汇给|汇至|转给|转往|转至|转到|打给|打到|去向|去处|去路|流向|payee|benefi|(?<![a-z])(?:ben|bene|rcv|rcpt|in)(?![a-z])|recei|transferee|recipient|dest|credit|(?<![a-z])to(?![a-z])", re.I)
 _FROM = re.compile(r"付款|付方|转出|汇出|支出|打款|出款|来源|来自|来处|来路|汇自|转自|收自|payer|(?<![a-z])out(?![a-z])|remit|sender|transferor|origin|source|debit|(?<![a-z])from(?![a-z])", re.I)
 _OTHER_SIDE = re.compile(r"对[方手端家面向]|相对(?!应)|交易(?:另一)?方|往来|来往|彼|他方|另一方|收付|counter|oppo?s?|other[\W_]*(?:party|side)", re.I)
-# The characters of the lists above in traditional writing, and 帐 for 账.
-_SIMPLER = str.maketrans(
-    "與專業個親體儲關內衝凍辦務動協單歷參變號員團墊處備實對屬帳應開歸當錄總戶擴擔擬撥掛換據數舊機權來構標欄橋匯現監碼筆籌簽約"
-    "級細終紹經綁結給統續編繳聯薦虛補計記證識詢該調財賬貨質貸貿費資軋轉輔過還進錢銀銷間際項預額介繫係註劃週裡沖併佔擡託庫户臺"
-    "檯羣滙帐",
-    "与专业个亲体储关内冲冻办务动协单历参变号员团垫处备实对属账应开归当录总户扩担拟拨挂换据数旧机权来构标栏桥汇现监码笔筹签约"
-    "级细终绍经绑结给统续编缴联荐虚补计记证识询该调财账货质贷贸费资轧转辅过还进钱银销间际项预额介系系注划周里冲并占抬托库户台"
-    "台群汇账")
+# What a heading must say itself before anybody is asked: that the other party of the payment is meant, and that the
+# number is an account's or a card's. A side alone, a word for opposite (对面, 对应, opposite) or a number of no named
+# kind (对方编号, 对方户号) says too little, in any language.
+_SAYS_OTHER_PARTY = re.compile(r"对方|对手|对端|(?:交易|收付款?)对象|交易另一方|往来(?:方|单位|客户|对象|人|企业|公司)|来往(?:方|单位|客户|对象)|另一方|彼方|他方|相对[方人]|(?:counter|contra)[\W_]*part(?:y|ies)|counterpart(?![a-z])|(?<![a-z])cpty(?![a-z])"
+                               r"|(?:other|opposite|opposing)[\W_]*(?:party|parties|side)", re.I)
+_SAYS_ACCOUNT = re.compile(r"[账帐][号户/卡]|卡片?号|卡[/、或]?账号|(?<![a-z])(?:acc(?:oun)?t|acnt|a/c|iban|card)(?:s|no|num(?:ber)?|id)?(?![a-z])", re.I)
+
 
 
 # A heading that speaks of an account or a card. Booking and transferring (记账, 转账) are no account.
@@ -160,10 +159,10 @@ def rivals(region, column):
 
 
 def heading_speaks(heading):
-    """Whether a heading says anything a reader could tell the other party by, and names no other holder.
+    """Whether a heading says itself that it means the other party and an account or a card, and names no other holder.
     What it means is for the models: 字段7, a letter, 账号二 or 相关账号 tells nobody anything, 划转账号 or 货款账号 says
     what the money does, and 付给谁的账号 names one side, which is the holder's own on the other rows."""
-    plain = unicodedata.normalize("NFKC", str(heading or "")).translate(_SIMPLER)
+    plain = unicodedata.normalize("NFKC", str(heading or "")).translate(party_sides.SIMPLER)
     if _OTHER_HOLDER.search(plain) or table_import._NO_PARTY_ACCOUNT.search(plain):
         return False
 
@@ -171,6 +170,9 @@ def heading_speaks(heading):
         rest = _NOBODY.sub("", _NOTHING_SAID.sub("", text))
         return len(re.findall(r"[\u3400-\u9fff]", rest)) >= 1 or len(rest) >= 3
     if not _OTHER_SIDE.search(plain) and bool(_TO.search(plain)) != bool(_FROM.search(plain)):
+        return False
+    latin = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", plain)  # counterpartyAccountNo
+    if not _SAYS_OTHER_PARTY.search(latin) or not _SAYS_ACCOUNT.search(_BOOKING.sub("", latin)) or _OF_AN_ACCOUNT.search(_plain(plain)):
         return False
     # Each way, so that a vague word cut out of another one (项目标识) can only refuse a heading.
     return left(plain) and left(_VAGUE.sub(" ", plain)) and left(_PURPOSE.sub(" ", _VAGUE.sub(" ", plain)))

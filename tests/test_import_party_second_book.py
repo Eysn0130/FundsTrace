@@ -16,7 +16,7 @@ from test_import_column_decision import repreview
 from test_row_direction_answer import waited
 
 HEAD = "交易时间,本方账号,本方户名,{},对方户名,收付标志,交易金额,币种,交易流水号,摘要{}\n"
-OWN, ASKED = "6222000000000018", "交易伙伴账号"
+OWN, ASKED = "6222000000000018", "交易对象账号"
 
 
 def account(party):
@@ -222,18 +222,22 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", False), ("交易伙伴账号", False), ("PEER_ACCT", False), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
                                 "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号", "对应账号", "相关账号", "参考账号", "目标账号",
                                 "对应客户账号", "实际使用账号", "linked_account", "target_acct")),
-    *((word, True) for word in ("对应往来账号", "交易对象账号", "另一方账号", "other_party_acct", "other_side_acct", "OTHER SIDE ACCOUNT NO")),
+    *((word, True) for word in ("交易对象账号", "另一方账号", "other_party_acct", "other_side_acct", "OTHER SIDE ACCOUNT NO")),
     # One side of the payment alone: the holder's own account on every second row.
     *((word, False) for word in ("对应收款账号", "对应付款卡号", "钱款去处账号", "付给谁的账号", "转入账号", "转出卡号", "汇往账号", "来源账号", "beneficiary_acct", "payer_account", "to_account")),
-    *((word, True) for word in ("收付对象账号", "收付款对象卡号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct", "对方收款账号")),
+    *((word, True) for word in ("收付对象账号", "收付款对象卡号", "对方收款账号")),
+    # Neither the other party nor an account said word for word (2026-12-29): opposite, a far end, a number of no kind.
+    *((word, False) for word in ("对应往来账号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct",
+                                "彼端卡号", "far_end_account", "remote_acct_no", "对面账号", "opposite_acct", "相对账号", "对方编号", "对方户号", "对方代码", "对方标识号", "对方账户类型")),
+    *((word, True) for word in ("counterpart_account", "contra_party_account", "counterpartyAccountNo", "对端账号", "往来单位账号", "对方IBAN", "相對方賬號")),
     # What the money does or an account is for, and the bookkeeping entry against it.
     *((word, False) for word in ("划转账号", "周转账号", "货款账号", "专用账号", "交割账号", "渠道账号", "集团账号", "拆借賬號", "contra_account", "transfer_account", "cash_account", "offset account")),
-    *((word, True) for word in ("货款往来对象账号", "contra_party_account", "transfer_counterparty_account", "彼端卡号", "far_end_account", "remote_acct_no", "交易相对人账号")),
+    *((word, True) for word in ("货款往来对象账号", "contra_party_account", "transfer_counterparty_account", "交易相对人账号")),
     *((word, False) for word in ("相关人账号", "涉案人账号", "对应方账号", "目标对象账号", "涉及单位账号", "操作员账号", "本次账号", "对应账户方账号", "銀行賬號", "交易賬號",
                                 "單位賬號", "经办人账号", "項目標識", "项目标识", "栏目标识", "对应的账号", "所对应账号", "目标卡", "對應賬號", "相關帳號", "secondary_acct", "corresponding_acct", "擔保人賬號"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
@@ -267,7 +271,7 @@ def test_a_purpose_one_side_or_a_bare_relation_is_asked_in_no_writing(heading):
     assert not import_party_proof.heading_speaks(heading)
 
 
-@pytest.mark.parametrize("heading", ["对应往来账号", "另一方账号", "other_side_acct"])
+@pytest.mark.parametrize("heading", ["对应往来方账号", "另一方账号", "other_side_acct"])
 def test_a_vague_word_beside_another_leaves_a_heading_that_may_be_asked(heading):
     assert import_party_proof.heading_speaks(heading) and heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several")
 
@@ -356,7 +360,7 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
     for party in (0, 1, 2):
         book(client, case, MADE, party)
     # A heading that says 账号 is no rival by rule; 号码 alone keeps the open column one.
-    raw = table(MADE, heading="交易伙伴号码", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    raw = table(MADE, heading="交易对象卡号", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
     view = preview(client, case, raw, filename="own.csv")
     assert import_queue.settle(client.app, 10)
     first = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["admission"] == "auto"]
@@ -807,6 +811,6 @@ def test_the_headings_a_review_is_shown_hold_no_identity_value_and_no_instructio
     # The asked heading is never masked: the question quotes it.
     assert all(f'第4列"{asked}"' in line({**headings, 4: asked}, 4) for asked in ("交易伙伴账号", "PEER_ACCT"))
     # A column without a heading keeps its place in the count.
-    assert '第4列"交易伙伴账号"' in line({1: "交易时间", 4: ASKED}, 4)
+    assert '第4列"交易对象账号"' in line({1: "交易时间", 4: ASKED}, 4)
     many = line({n: f"合成列名{n}" + "甲" * 50 for n in range(1, 400)}, 200)
     assert len(many) <= heading_meaning.TABLE_CHARS and "第200列" in many and "因篇幅未列" in many

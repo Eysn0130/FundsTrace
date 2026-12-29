@@ -30,7 +30,7 @@ import zipfile
 
 from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import counterparty, direction_totals, import_progress, money
+from . import counterparty, direction_totals, import_progress, money, party_sides
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -3064,6 +3064,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
+    if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and not query_owner:
+        _payer_and_payee(headers, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.counted_rows():
@@ -3308,6 +3310,28 @@ def _row_counters(found, region_rows):
             del found["trade_no"]
             if times:
                 found["trade_time"] = [{**item, "row_count": items[0]["index"]} for item in found["trade_time"]]
+
+
+def _payer_and_payee(headers, found, region_rows):
+    """收入时付款人账号/支出时收款人账号: whatever way a row moves money, the party that is not the holder. The heading says
+    it (party_sides), so no question is asked; a row whose direction is not proved waits for that. A column that writes
+    the row's own account anywhere, or one of several such headings, is left to the user."""
+    if (any(found.get(field) for field in ("counter_account", "counter_card", "payer_account", "payee_account"))
+            or not found.get("trade_time") or not (own := [item for field in ("self_account", "self_card") for item in found.get(field, ())])
+            or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
+        return
+    placed = {item.get("index") for items in found.values() for item in items}
+    named = [index for index, header in enumerate(headers) if index not in placed and party_sides.names_payer_and_payee(_text(header))]
+    if len(named) != 1:
+        return
+    rows, first = region_rows[:2]
+    for row in rows[first:]:
+        if not row or len(row) <= named[0] or not (text := _text(row[named[0]])):
+            continue
+        if _party_key(text) in {_party_key(_text(_value(row, item))) for item in own}:
+            return
+    found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                                 "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
 
 
 def _party_account(headers, profile, found, region_rows):
