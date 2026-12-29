@@ -1798,22 +1798,22 @@ def _overlap(left, right):
 
 
 def _sum_alone(ledger, rows, before):
-    """Whether the account's own balances say nothing from the anchor to the chosen records: none is written, or one
-    figure stands beside every record although each of them moved money. An equal sum is then all that joins them."""
+    """Whether the account's own balances do not follow from the anchor to the chosen records (``closed_from``,
+    ``balance_chain.closed_rows``): none is written, one figure stands beside every record, or a record between is
+    missing. An equal sum is then all that joins them."""
+    from . import balance_chain
+    case_id, key = ledger.case_id, (ledger.account, ledger.currency)
     ids = {int(row["id"]) for row in rows}
-    clocks, own = _once(("own", ledger.case_id, ledger.account, ledger.currency),
-                        lambda: _own_ledger(ledger.case_id, ledger.account, ledger.currency))
-    places = [place for place, row in enumerate(own) if row["id"] in ids]
-    if len(places) < len(ids):
+    _clocks, own = _once(("own", case_id, *key), lambda: _own_ledger(case_id, *key))
+    times = {row["id"]: row["trade_time"] for row in own if row["id"] in ids}
+    if len(times) < len(ids):
         return True
-    import os
-    if os.environ.get("SUM_ALONE") == "closed":
-        from . import balance_chain
-        index = _movements(ledger.case_id, (ledger.account, ledger.currency))
-        times = [own[place]["trade_time"] for place in places]
-        return closed_from(ledger.case_id, (ledger.account, ledger.currency), int((rows[1] if before else rows[0])["id"]), min(times), max(times), index, _once("rebuilt", dict)) is None and balance_chain.closed_rows(
-            ledger.case_id, ledger.account, ledger.currency, min(times), max(times), after=False) is None
-    return len({row["balance"] for row in own[min(places):max(places) + 1] if row["balance"] is not None}) < 2
+    span = min(times.values()), max(times.values())
+    first = min(ids, key=times.get) if before else int(rows[0]["id"])
+    if closed_from(case_id, key, first, *span, _movements(case_id, key), _once("rebuilt", dict)):
+        return False
+    closed = balance_chain.closed_rows(case_id, *key, *span)
+    return not closed or bool(told_by_balances(case_id, ledger.account, closed))
 
 
 def _others_between(case_id, window, chosen, before, dated, minutes):
