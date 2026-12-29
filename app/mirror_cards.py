@@ -831,7 +831,8 @@ class _Step:
         and the table's account has no book here. No name may speak against it: the table's holder of the card and the book's
         holder are not two people, nor is either another than the row names. Where nobody knows the book's holder that is missing and
         no contradiction (v73): the card then rests on the record itself, but a name the row writes must be the one the table gives,
-        and so must every name the rest of the case calls that holder by (_Links.called): then he is known after all."""
+        and so must every name the rest of the case calls that holder by (_Links.called): then he is known after all. A name the
+        table does not give is missing likewise: the names the row and the rest of the case write need only agree among themselves."""
         card, account = row["card"], other["self_account"]
         holders = _holders({name for one in stated for name in self.links.names[one]})
         ours = _holders(self.names[account] | self.links.holders(account))
@@ -841,8 +842,8 @@ class _Step:
         return (card in self._prints[other["id"]] and len(stated) == 1 and stated.isdisjoint(self.links.own) and self.links.printed.get(card) == {account}
                 and self.links.listed.get(card, set()) <= {account}
                 and not any(_apart(name, ours) or _apart(name, said) or _apart(name, holders - {name}) for name in holders)
-                and not any(_apart(name, called - {name}) or holders and not _agrees(name, holders) for name in called)
-                and bool(ours or said and holders or not counterparty.given(written, name=True)))
+                and not any(names and not _agrees(name, names) for name in called for names in (called - {name}, holders))
+                and bool(ours or said or not holders or not counterparty.given(written, name=True)))
 
     @cached_property
     def _prints(self):
