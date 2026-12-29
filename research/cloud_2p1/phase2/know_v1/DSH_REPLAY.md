@@ -240,3 +240,25 @@ python -B -m research.cloud_2p1.phase2.know_v1.attempt_spec "$SIDE" "$REF_AB" "$
 ```
 
 The four observation pairs have eight separate synthetic aliases and 26 ordered deliveries. Each matched the exact input, archive, revision, arm, order and tool chain. The compatibility reader preserves business verification false, runtime verification null and measured financial write null. Both issuer streams were rejected. The two matched window terminals ended at an unmeasured vote and a failed proof respectively. No adoption in any archive and no financial inference. Test coverage includes all 24 fixed join examples, 11 negotiation cases per domain, 288 additional denials per producer and six changes during use.
+
+## Pinned placement · independent business decision
+
+**Reject pinned placement for acceptance.** All four paired attempts match their original first seven sends. All twelve first responses including single calls match the originals. The pinned orders have one terminal investigation out of four and 25 forwarded results. Reference has two out of four and 26. Neither passed a business gate. Each reported zero adoptions. There is no measured application write or replacement financial score. Preserve the two original `native_http_timeout` events on their original denominator. A shorter rejected response earns no gain.
+
+| Order and domain | Paired seconds | Delivered | Direct source reads | Terminal and disposition |
+| --- | ---: | ---: | ---: | --- |
+| AB window | 549.66 | 7 | 2 | No terminal. Bounded stream rejected after 131073 bytes. |
+| AB issuer | 508.87 | 5 | 0 | Complete stream rejected, no terminal. |
+| BA issuer | 453.40 | 5 | 0 | Complete stream rejected, no terminal. |
+| BA window | 582.83 | 8 | 1 | Terminal matched. Program proof failed. |
+
+The AB window received a final POST with the seventh result. The product's bounded read stops at the 131072-byte limit plus one. The prefix and chunk hashes agree. There is no final body hash or observed completion. About 1251 seconds remained. The gate reason `input_over_budget` accompanies `native_response_over_budget`. The issuer streams have end markers, text and tool events. Those events alone cannot identify the parser line or establish a usable call. Neither issuer investigation proves or excludes a transfer. Neither window resolves mixed funds. See [AB](pinned_cut.json) and [BA](pinned_reverse.json) for stage, arm, input, chain and approval checks.
+
+Use the [bounded AB receipt](https://github.com/Eysn0130/FundsTrace/blob/bf671882bfe05ed536364ad8b1a8793dc293a8b9/research/cloud_ai_runtime/evidence/ft25_pinned_ab_cut.json) and [reverse BA receipt](https://github.com/Eysn0130/FundsTrace/blob/73564753654f16703639d837d27de3fbe39d462a/research/cloud_ai_runtime/evidence/ft25_pinned_ba.json) as `CUT` and `PIN_BA`. Both readers check their Git blobs and SHA-256 values. Preserve the omitted terminal record on the rejected AB attempts. The [peer clarification](https://github.com/Eysn0130/FundsTrace/blob/73564753654f16703639d837d27de3fbe39d462a/research/cloud_ai_runtime/ft25/INTEROP.md) agrees on separate aliases and nullable measurements. Keep these pinned attempts outside the four reference joins.
+
+```sh
+python -B -m research.cloud_2p1.phase2.know_v1.pinned_cut "$CUT" "$REF_AB"
+python -B -m research.cloud_2p1.phase2.know_v1.pinned_reverse "$PIN_BA" "$REF_BA" "$CUT" "$REF_AB"
+```
+
+This compares published synthetic observations. This branch independently verified the exact executable bytes. It has yet to invoke a selected runtime treatment on fresh controls. A rejected order is ineligible for selection.
