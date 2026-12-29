@@ -18182,6 +18182,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers, bare=True)
             if own_account:
                 actual_mode = "B"
+            elif (not own_pending and table_structure_reading.clocks_and_parties() and _shape(candidates, profile) == "A"
+                  and not candidates.get("self_account") and not candidates.get("self_card")):
+                own_account = table_unseen_headings.owner_above(sys.modules[__name__], raw_rows[:preamble_end], candidates, raw_rows[header_no + 1:])
         if inherits and header_no is not None and not sections and not own_account and not own_pending:
             own_account, own_pending = _own_account_named(sheet["name"], raw_rows, header_no, candidates, profile,
                                                           headers)
