@@ -2030,6 +2030,8 @@ def _currency_in_every_row(rows, header_no, headers, candidates):
         if column in own:
             text = re.sub(r"(?<=\d)(?=[A-Za-z]{3}(?![A-Za-z]))|(?<![A-Za-z])([A-Za-z]{3})(?=\d)", lambda found: (found[0] or "") + " ", text)
             return frozenset(code for found in mention.finditer(text) for code in _currency_codes(found[0]))
+        if re.search("多币种|[不未无没]", text) and not any(_currency_codes(told[0]) - {""} for told in mention.finditer(text)):
+            return frozenset()  # 多币种借记卡, 未开通外币: what the card can do.
         codes = _says_currency(text, free=True) if len(text) <= 40 else frozenset()
         return codes - {""} or codes  # 美元钞户 is one currency's.
     found, entries, out, filled = {}, 0, set(), Counter()
@@ -5257,7 +5259,71 @@ def _watch_moves(watch, record, row, candidates, headers):
                 held[0]["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
                                           reason=f"读到的金额为零，而余额恰好变动了同一行“{heading}”一列的数，本行不按零金额略过。")
                 held[0].update(disposition="unresolved", reason_code="missing_amount")
+    if table_structure_reading.clocks_and_parties():
+        # A posting day beside a clock orders nothing within that day.
+        days = {_date_only(_value(row, item)) for item in candidates.get("trade_time", ()) if _time(_value(row, item)) is not None}
+        steps = watch.setdefault("steps", {}).setdefault(ledger, {"way": 0, "zeros": [], "blank": []})
+        here = balance, zero, time, movement, days
+        if before is None:
+            steps["last"] = None
+        if zero is not None and balance == 0 and steps["last"] is not None and steps["last"][0]:
+            steps["blank"].append(here)  # 0.00 beside 0.00 may only stand for no balance: the next row tells.
+        else:
+            _close_blank(steps, here)
+            if steps["last"] is not None:
+                _watch_steps(steps, steps["last"], here)
+            steps["last"] = here
     watch[ledger] = balance, zero, time, movement
+
+
+def _close_blank(steps, here=None):
+    """Zero rows that print a balance of 0.00: none was printed where the balances go on across them, from the row before to
+    the row after by the movement of the later one; else each is a step like any other."""
+    blank, steps["blank"] = steps["blank"], []
+    if blank and here is not None and (
+            _moves_by(here[0] - steps["last"][0], here[3]) or _moves_by(steps["last"][0] - here[0], steps["last"][3])):
+        return
+    for row in blank:
+        _watch_steps(steps, steps["last"], row)
+        steps["last"] = row
+
+
+def _watch_steps(steps, above, below):
+    """Two neighbouring rows of one account, (balance, zero row, time, movement, day only): which of them is the later one,
+    and so whose movement the step between their balances is. A zero row's step has to be none (_settle_steps)."""
+    change, times = below[0] - above[0], (above[2], below[2])
+    later = 0 if None in times else (times[1] > times[0]) - (times[1] < times[0])
+    if later and above[4] != below[4] and times[0].date() == times[1].date():
+        later = 0
+    down, up = bool(change and _moves_by(change, below[3])), bool(change and _moves_by(-change, above[3]))
+    steps["way"] += later or down - up
+    # A zero row knows the step on either side of it, whether the payment there explains it, and which row is the later one.
+    if below[1] is not None:
+        steps["zeros"].append((below[1][0], {"above": (change, up, later)}))
+    if above[1] is not None:
+        if steps["zeros"] and steps["zeros"][-1][0] is above[1][0]:
+            steps["zeros"][-1][1]["below"] = change, down, -later
+        else:
+            steps["zeros"].append((above[1][0], {"below": (change, down, -later)}))
+
+
+def _settle_steps(watch):
+    """At the end of the table, once it is known which way it runs: a zero row waits where the balance steps to it from the
+    row before it in time. Not where the rows beside it explain it as they stand: one has its balance, the other's own payment is the step."""
+    for steps in watch.get("steps", {}).values():
+        _close_blank(steps)
+        for record, sides in steps["zeros"]:
+            if record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount":
+                continue
+            if len(sides) == 2 and any(not one[0] and (not other[0] or other[1]) for one, other in (tuple(sides.values()), tuple(sides.values())[::-1])):
+                continue
+            for side, (change, explained, later) in sides.items():
+                later = later or (steps["way"] > 0) - (steps["way"] < 0) if side == "above" else later or (steps["way"] < 0) - (steps["way"] > 0)
+                if change and (later > 0 or not later and not explained):
+                    record["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
+                                             reason=f"读到的金额为零，而本行余额与上一笔相差 {abs(change):,.2f}，本行不按零金额略过。")
+                    record.update(disposition="unresolved", reason_code="missing_amount")
+                    break
 
 
 def _figures_making(moved, figures):
@@ -20122,6 +20188,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     titles[index] = list(row)
             member_count += index != named_only
         settle_titles()
+        _settle_steps(last_entry.get("moves", {}))
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":
