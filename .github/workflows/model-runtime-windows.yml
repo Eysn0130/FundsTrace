@@ -44,6 +44,10 @@ on:
         description: Also import this many synthetic rows beside the loaded models (0 = no; the 16 GB check uses 300000)
         type: string
         default: '0'
+      old_case_rows:
+        description: Also open a synthetic case of this many rows as an earlier version left it (0 = no; not together with large_import_rows)
+        type: string
+        default: '0'
 
 permissions:
   contents: read
@@ -186,7 +190,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2022
-    timeout-minutes: ${{ inputs.large_import_rows != '0' && 180 || 65 }}
+    timeout-minutes: ${{ inputs.old_case_rows != '0' && 355 || inputs.large_import_rows != '0' && 180 || 65 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -238,7 +242,23 @@ jobs:
           $setup = Start-Process -FilePath $file -ArgumentList "/S /D=$root" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
           Write-Host "Installed verified candidate $built"
+      - name: Install the application's DuckDB version, to make the marks of the closed synthetic case old
+        if: inputs.old_case_rows != '0'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lock = Get-Content -Raw requirements-desktop.lock
+          $pin = [regex]::Match($lock, '(?m)^duckdb==[^\r\n]*\\\r?\n(?:[ ]+--hash=sha256:[0-9a-f]{64}(?: \\)?\r?\n)+').Value
+          if (-not $pin) { throw 'No locked DuckDB' }
+          $wanted = Join-Path $env:RUNNER_TEMP 'duckdb.txt'
+          Set-Content -LiteralPath $wanted -Value $pin
+          $place = Join-Path $env:RUNNER_TEMP 'duckdb-python'
+          python -m venv $place
+          & "$place\Scripts\python.exe" -m pip install --disable-pip-version-check --no-deps --only-binary :all: --require-hashes -r $wanted
+          if ($LASTEXITCODE) { throw 'DuckDB was not installed' }
+          "FT_DUCKDB_PYTHON=$place\Scripts\python.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Check the installed model controls with public model files
         env:
           FT_LARGE_IMPORT_ROWS: ${{ inputs.large_import_rows }}
+          FT_OLD_CASE_ROWS: ${{ inputs.old_case_rows }}
         run: node desktop/harness/tests/installed-model-journey.mjs
