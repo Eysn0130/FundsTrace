@@ -82,7 +82,8 @@ from .services.import_posting_overlap import vector_relation
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
-POLICY = "same-side-pending-v28"
+# v29 (the same day): a row that takes a payment back is no late print of that payment (``near_times``).
+POLICY = "same-side-pending-v29"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"

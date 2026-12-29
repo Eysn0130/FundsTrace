@@ -246,6 +246,27 @@ def test_a_reversal_that_copies_its_payment_is_no_second_print_of_it(client, mak
         left, left + 2, int(bool(before) and "10:00:08" in back[0] and order != "one file"))
 
 
+@pytest.mark.parametrize("order", ["ab", "ba"])
+@pytest.mark.parametrize("why,paid,back,left,asked", [
+    # The one earlier row is the payment, whatever else the 冲正 shares with it.
+    ("its number and balance", [_copied(word="")], [_copied("10:05:09")], 0, False),
+    ("no number", [_copied(word="", number="")], [_copied("10:05:09", number="")], 0, False),
+    # The first file has settled its pair, and the 冲正 comes again at another time: it counts, and is asked about.
+    ("the reversal twice", [_copied(word=""), _copied("10:05:09")], [_copied("10:05:41")], 1, True),
+    # The nearer of two rows of one number may be the payment, or the 冲正 without its word: never settled in silence.
+    ("two rows of one number", [_copied(word=""), _copied("10:04:30", "")], [_copied("10:05:09")], None, True)],
+    ids=lambda value: value if isinstance(value, str) else "")
+def test_a_reversal_minutes_after_its_payment_is_no_late_print_of_it(client, make_case, why, paid, back, left, asked, order):
+    """The way, number and balance are the payment's own, five minutes later and in another file (``near_times``)."""
+    cid, first = make_case("迟到的冲正"), _row("01-02 09:00:00", "进", "1000.00", "1000.00", C, "", "310020260102090000321")
+    last = _row("01-12 11:00:00", "进", "30.00", "1030.00", C, "", "310020260104110000456")
+    files = {"a": [first, *paid], "b": [*back, last]}
+    _load(client, cid, **{name: files[name] for name in order})
+    count = len([flow for flow in _money_flows(client, cid) if flow[2] == "100.00"])
+    seen = _dots(client, cid)
+    assert (left is None or count == left) and bool(seen) == asked, (why, count, seen)
+
+
 @pytest.mark.parametrize("order", ["ab", "ba", "abc", "cba", "bca"])
 @pytest.mark.parametrize("numbered,balance", [(True, "0.00"), (True, ""), (False, "")])
 def test_a_copied_flag_printed_again_without_the_word_leaves_no_payment_unasked(client, make_case, order, numbered, balance):
