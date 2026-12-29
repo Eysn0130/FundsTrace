@@ -22,7 +22,7 @@ case's journals take about a minute to read again.
 """
 from collections import defaultdict
 
-from . import counterparty, db
+from . import counterparty, db, native
 
 # What one row's journal states: the way the import read it (table_import.OWN_ACCOUNT_DIRECTION_FIELD), a typed
 # posting's direction, or the flag of a fixed bank format.
@@ -178,6 +178,17 @@ def _find(connection, case_id=None):
     of_case = " where case_id=?" if scope else ""
     connection.execute("create or replace temp table _own_before as select * from own_transfers" + of_case, scope)
     connection.execute("delete from own_transfers" + of_case, scope)
+    # Neither source-only reports nor the live endpoint view reads
+    # own_transfers. Check both before copying *every* name, amount,
+    # timestamp and balance into a writable temporary relation.
+    _reported(connection, case_id)
+    if (native.core and not connection.execute("select 1 from _own_reported limit 1").fetchone()
+            and not connection.execute(f"""select 1 from {db.ledger_keys(case_id)} f
+                where f.payer_account=f.payee_account and f.payer_account<>''{where} limit 1""", scope).fetchone()):
+        changed = connection.execute("select 1 from _own_before limit 1").fetchone() is not None
+        connection.execute("drop table _own_before")
+        connection.execute("drop table _own_reported")
+        return changed
     # The key view resolves all cards, partial numbers and typed endpoints.
     # A single transaction-local selection is shared by own moves,
     # stated directions, balance evidence and names. It contains no journal text.
@@ -191,7 +202,6 @@ def _find(connection, case_id=None):
             when f.raw_payer_account is distinct from f.raw_payee_account and f.raw_self_account=f.raw_payer_account then 'out'
             when f.raw_payer_account is distinct from f.raw_payee_account and f.raw_self_account=f.raw_payee_account then 'in' end direction
         from _own_keys f where f.payer_account=f.payee_account and f.payer_account<>''""" + where, scope)
-    _reported(connection, case_id)
     # Recheck the live keys. A record already identified by equal ends
     # before a change in aliases may need the raw statement afterwards.
     connection.execute("""create or replace temp table _own_told as

@@ -1142,3 +1142,36 @@ def test_a_main_accounts_name_tells_its_own_moves_at_once(client, database, make
     assert marks() == "out" and opened() == "out"
     client.request("DELETE", "/api/main-accounts", json={"case_id": int(case_id), "account": A}).raise_for_status()
     assert marks() is None and opened() is None
+
+
+def test_empty_own_move_recheck_uses_resolved_ends_and_removes_stale_state(database, make_case, monkeypatch):
+    from app import native, own_transfers
+    if native.core is None:
+        pytest.skip("build the native candidate for comparison")
+    case, other = make_case("SYN no own movement"), make_case("SYN untouched")
+    with database.transaction():
+        con = database.con()
+        database.x("""insert into flows(case_id,id,payer_account,payee_account,self_account,currency,amount)
+            values (?,77,'A','B','A','CNY',1.01),(?,78,'C','C','C','USD',2.02)""", [case, other])
+        database.x("insert into own_transfers(case_id,flow_id,direction,own) values (?,77,'out',true),(?,78,'in',true)",
+                   [case, other])
+
+        class Probe:
+            def execute(self, sql, *args):
+                assert "temp table _own_keys" not in sql
+                return con.execute(sql, *args)
+
+        assert own_transfers._find(Probe(), case)
+        assert not own_transfers._find(Probe(), case)
+        assert database.q_raw("select flow_id from own_transfers") == [{"flow_id": 78}]
+        with monkeypatch.context() as reference:
+            reference.setattr(native, "core", None)
+            assert not own_transfers._find(con, case)
+        # The raw strings are different. The stored spelling makes the
+        # two live ends one, even in the absence of a supporting original.
+        database.x("insert into account_spellings(case_id,raw,account) values (?,'B','A')", [case])
+        assert own_transfers._find(con, case)
+        found = database.q_raw("select flow_id,direction from own_transfers where case_id=?", [case])
+        assert found == [{"flow_id": 77, "direction": "out"}]
+        monkeypatch.setattr(native, "core", None)
+        assert not own_transfers._find(con, case)
