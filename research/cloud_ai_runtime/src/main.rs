@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, SyncSender},
@@ -79,27 +80,34 @@ struct Worker {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        // The child is ours and has not been reaped, so its pid cannot be recycled.
-        if self.child.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(self.child.id() as i32, libc::SIGTERM);
+        // Each adapter is a process-group leader. The pid is pinned until
+        // wait(), and no unrelated group is addressed. Interrupt both
+        // processes before waiting, including an in-flight model load.
+        // If Python dies while exiting, subreaping transfers the server here.
+        let group = -(self.child.id() as i32);
+        self.child.stdin.take();
+        unsafe {
+            libc::kill(group, libc::SIGKILL);
+        }
+        let _ = self.child.wait();
+        loop {
+            let n = unsafe { libc::waitpid(group, std::ptr::null_mut(), 0) };
+            if n >= 0 {
+                continue;
             }
-            let until = Instant::now() + Duration::from_secs(6);
-            while Instant::now() < until {
-                if self.child.try_wait().ok().flatten().is_some() {
-                    return;
-                }
-                thread::sleep(Duration::from_millis(10));
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            assert_eq!(e.raw_os_error(), Some(libc::ECHILD), "group cleanup");
+            break;
         }
     }
 }
 impl Worker {
     fn start(root: &Path, role: Role, n: u8, gen: u64, tx: SyncSender<Event>) -> io::Result<Self> {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("worker.py");
-        let mut child=Command::new("python3").args(["-IB"]).arg("-c")
+        let mut child=Command::new("python3").process_group(0).args(["-IB"]).arg("-c")
  .arg("import runpy,sys;sys.path.insert(0,sys.argv[1]);del sys.argv[1];runpy.run_module('worker',run_name='__main__')")
  .arg(script.parent().unwrap()).arg(root).arg(role).arg(n.to_string())
  .env_clear().env("PATH",env::var_os("PATH").unwrap_or_default())
@@ -582,6 +590,12 @@ fn authorize_chat(body: &str, previous: Option<&Prefix>, scope: &Scope) -> Optio
 }
 
 fn main() {
+    // The driver owns only its isolated adapters, no other host children.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) },
+        0,
+        "subreaper"
+    );
     let mut args = env::args().skip(1);
     let root = PathBuf::from(args.next().expect("external artifact directory"))
         .canonicalize()

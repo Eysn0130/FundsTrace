@@ -36,6 +36,7 @@ def crash(c,w):
         for child,parent in [(pid,w['adapter']),(w['adapter'],c.proc.pid)]:
             path=Path('/proc',str(child))
             check(int((path/'stat').read_text().split()[3])==parent,'unowned process')
+            check(os.getpgid(child)==w['adapter'],'unowned group')
         check(Path('/proc',str(pid),'exe').resolve().name=='llama-server','foreign server')
         signal.pidfd_send_signal(fd,signal.SIGKILL)
     finally:

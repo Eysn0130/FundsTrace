@@ -115,9 +115,12 @@ class Gate:
         self.answer=None
         self.events=[]
         self.methods=[]
+        self.tools=[]
+        self.first_ns=None
         self.history=[]
 
     def mcp(self,x,headers):
+        start=CLOCK()
         check(self.active() and x.get('jsonrpc')=='2.0' and self.answer is None,'inactive MCP')
         m=x['method']
         p=x.get('params',{})
@@ -146,6 +149,8 @@ class Gate:
                 self.history.extend([dict(role='assistant',content=None,tool_calls=[self.pending]),
                                      dict(role='tool',content=self.source,tool_call_id=self.pending['id'])])
                 res=dict(content=[dict(type='text',text=self.source)],isError=False)
+                self.tools.append(dict(name=TOOL,call_sha256=sha(encode(self.pending).encode()),
+                    facts_sha256=sha(self.source.encode()),tool_ms=(CLOCK()-start)/1e6))
         return 200,encode(dict(**reply,result=res))
 
     def chat(self,body,ask):
@@ -166,10 +171,18 @@ class Gate:
         if self.options:
             x['json_schema']=dict(type='object',properties=dict(choice=dict(type='string',enum=self.options)),
                                   required=['choice'],additionalProperties=False)
+        # Preserve exact transmitted bytes. In a separate comparison digest
+        # replace just the server-assigned correlation id, after MCP validation.
+        compared=decode(encode(x))
+        if self.delivered:
+            compared['messages'][1]['tool_calls'][0]['id']='turn-1'
+            compared['messages'][2]['tool_call_id']='turn-1'
         resp=ask(encode(x))
+        if self.first_ns is None and resp.get('first_ms'):
+            self.first_ns=resp['start_ns']+int(min(resp['first_ms'].values())*1e6)
         check(self.active(),'revoked on return')
         text,call,usage=terminal(resp['raw'])
-        self.events.append(dict(native=sha(body.encode()),usage=usage,**{k:v for k,v in resp.items() if k not in ('raw','answer','usage')}))
+        self.events.append(dict(native=sha(body.encode()),comparison=sha(encode(compared).encode()),usage=usage,**{k:v for k,v in resp.items() if k not in ('raw','answer','usage')}))
         check(usage['prompt_tokens']+x['max_tokens'] <= (32768 if self.front else 16384),'context')
         if call:
             check(self.source and not self.pending,'unexpected tool')
@@ -197,7 +210,9 @@ class Gate:
                 if 'exit' in msg:
                     check(msg['exit']==0 and proc.wait(timeout=5)==0,'CLI failed')
                     check(self.active() and self.answer and self.answer==msg['answer'],'terminal mismatch')
+                    check((0 if not self.delivered else 1)==len(self.tools),'tool count')
                     return dict(answer=self.answer,ms=(CLOCK()-start)/1e6,events=self.events,
+                                tools=self.tools,first_upstream_ms=(self.first_ns-start)/1e6 if self.first_ns else None,
                                 methods=self.methods,delivered=self.delivered)
                 if msg['path']=='/mcp':
                     status,body=self.mcp(decode(msg['body']),msg['versions'])

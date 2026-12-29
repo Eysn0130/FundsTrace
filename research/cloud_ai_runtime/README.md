@@ -3,7 +3,7 @@
 **Opt-in research only.** M6 supersedes the historical static pause.
 The isolated crate dispatches to pinned Linux CPU workers. The original app
 is unchanged. The source studies below describe the target and earlier
-hypotheses. Use [progress](PROGRESS.md) for measured evidence and gaps.
+hypotheses. See [setup and callable interface](RUN.md) and [progress](PROGRESS.md).
 Compilation and synthetic results do not authorize financial adoption,
 integration or deployment. Hardware validation is deferred.
 
@@ -25,7 +25,7 @@ integration or deployment. Hardware validation is deferred.
 - **Chat latency and correctness depend on the full transcript.** A prefix hit, a smaller tool catalog or a shortened prompt can look like a gain. Require unchanged grants, evidence, ordered options and token accounting, plus proof that the right response reached the same current owner.
 - **There is no calibrated adoption path for this experiment.** At the frozen base the calibration table is empty. A valid proposal, a verified synthetic transaction and a formal adoption are separate outcomes. No financial throughput number can be inferred from a model benchmark.
 
-## Later implementation order
+## Work packages and qualification boundaries
 
 Each row is conditional on a new authorization. Do not advance after a failed gate. Keep work in the dedicated research directory and all build outputs, model files, traces and private replay packages outside Git. No deployment is implied.
 

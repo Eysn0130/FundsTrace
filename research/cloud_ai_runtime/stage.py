@@ -12,6 +12,13 @@ ARCHIVE = 'e98e27262d2406be5f0cd7681c7918ba143d1851feefc314dbbd9369aaf2dce4'
 BLOCK = 64 << 20
 
 
+RELEASES={
+    'b12548':('llama.tar.gz',23009747,ARCHIVE,'f8caa5ea30b5775512906ae3b7ee53b21a7a6e1d'),
+    'b13368':('b13368.tar.gz',24501903,'20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83',
+              '7b923e60af99239b876f33c192b736623ab573cf')
+}
+
+
 def verify(path, size, digest):
     if path.is_symlink() or path.stat().st_size != size:
         raise ValueError(f'bad file or length: {path.name}')

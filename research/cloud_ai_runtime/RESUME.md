@@ -5,20 +5,22 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M8 Verify paired and serial judge parity and guard chat reuse
-Parent c56c3f95c258a1ee82e31dfb029496165f50a944. Verify this candidate with git rev-parse HEAD and remote.
-M7 binary in evidence/judges-dev.json. All 4 runs match 48/48 native
-responses. Direct controls 281.66/265.98 s, Rust serial 249.90 s, Rust
-paired 284.72 s with 24/24 intervals overlapping. Both right on 14/24.
-No speed conclusion from this non-interleaved trace. No formal adoption.
-First tree sampler saw only parent RSS (absent /proc task children).
-Discarded that metric. Now Rust samples known child PIDs after readiness.
-Ten Rust and nine Python tests passed. Preflight checks budget and exact
-rendered usage. Prefix permission requires host ack and verbatim continuation.
-Separate b13368 CPU archive verified against upstream v1.2.0 marker, unrun.
-Active dev/rust_product session 42736, binary e77ce3681029f728affdd0c093168712995973de853f4b16135ea4e87091fc2f.
-Next inspect real CLI and KB receipts, run faults.py, then CPU ablations,
-scoped dialogues, source readback and independent fresh holdout.
+### M9 Reap owned groups and verify CPU recovery and CLI delivery
+Parent 5c6215aa33adf251a4dc715489cfb4564db32228. Verify this candidate with git rev-parse HEAD and remote.
+Faults first run stopped at 14. A server remained as an exited zero-RSS
+zombie under PID 1 after timeout (6655). No rights over init. Added
+isolated process groups and Rust subreaping. Rerun dev/faults2 passed
+24/24 statuses, A/B rotation, 20.019 s grace, imports and cleanup.
+No OOMs. M8 DSH matched both answers and 3/3 KB ranks including batches.
+Second chat wire differed following generated call IDs. Compare separately
+with new correlation-only digest. Reported TTFT is upstream, not UI.
+Stock and v1.2.0 b13368 CPU comparison in evidence/versions.json, 8/8
+judge digests identical on each. No release or threshold changes.
+Fourteen Python and ten Rust tests, Clippy passed. See RUN.md.
+Active dev/flow_direct then flow_serial (session 3854), M9 binary
+abd96bab5e536d723972f0e0a39834a4d6564783a61b7f5b0e5d90aba7059985.
+Next check 2+1 readback, scoped cache and multi-session tools, isolated
+ablations, independent blinded holdout and integration limits.
 
 ## Permanent priority · ordinary Windows laptops
 

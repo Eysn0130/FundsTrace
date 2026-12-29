@@ -47,10 +47,11 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def verify_server(root):
-    archive = root / 'llama.tar.gz'
-    stage.verify(archive, 23009747, stage.ARCHIVE)
-    folder = root / 'b12548'
+def verify_server(root,build='b12548'):
+    file,size,digest,_=stage.RELEASES[build]
+    archive = root / file
+    stage.verify(archive, size, digest)
+    folder = root / build
     check(not folder.is_symlink(), 'server directory')
     names = set()
     with tarfile.open(archive) as tf:
@@ -82,10 +83,10 @@ def owner(pid, port):
           and 'socket:['+listeners[0][9]+']' in inodes, 'unowned endpoint')
 
 
-def death_signal():
+def death_signal(parent=None):
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0):
         os._exit(71)
-    if os.getppid() == 1:
+    if os.getppid()==1 or (parent is not None and os.getppid()!=parent):
         os._exit(72)
 
 
@@ -147,14 +148,15 @@ def choice(role, body, response):
 
 
 class Server:
-    def __init__(self, root, role, threads=4):
+    def __init__(self, root, role, threads=4, *, experiment=None):
         start = CLOCK()
         root = Path(root).resolve()
         self.role = role
         rec = next(i for i in stage.manifest() if i['id']==role)
         weight = root/(role+'.gguf')
         stage.verify(weight, rec['bytes'], rec['sha256'])
-        exe = verify_server(root)
+        build,slots,extra=('b12548',1,[]) if experiment is None else experiment.launch(role)
+        exe = verify_server(root,build)
         check(threads in (1,2,3,4), 'threads')
         self.key = secrets.token_hex(32)
         with socket.socket() as sock:
@@ -169,10 +171,14 @@ class Server:
             args += '--batch-size 8192 --ubatch-size 8192'.split()
         if role==EMBED:
             args += '--embedding --pooling last --batch-size 2048 --ubatch-size 2048'.split()
+        args += extra
+        if slots!=1:
+            args[args.index('--parallel')+1]=str(slots)
+            args[args.index('--ctx-size')+1]=str(ctx*slots)
         launch = CLOCK()
         self.proc = subprocess.Popen([exe,'--model',weight,'--alias',role,'--port',str(self.port),*args],
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,cwd=exe.parent,
-            env={'LLAMA_API_KEY':self.key,'LD_LIBRARY_PATH':str(exe.parent)}, preexec_fn=death_signal)
+            env={'LLAMA_API_KEY':self.key,'LD_LIBRARY_PATH':str(exe.parent)}, preexec_fn=lambda parent=os.getpid():death_signal(parent))
         pid = self.proc.pid
         try:
             while CLOCK()-launch < 120_000_000_000:
@@ -191,11 +197,16 @@ class Server:
                 raise TimeoutError('health')
             status, raw, _ = self.http('/props',None,2)
             props = decode(raw)
-            check(status==200 and props['build_info'].startswith('b12548-f8caa5ea3')
-                  and props['model_alias']==role and props['total_slots']==1
-                  and props['default_generation_settings']['n_ctx']==ctx, 'wrong server properties')
+            check(status==200 and stage.RELEASES[build][3][:9] in props['build_info']
+                  and build[1:] in props['build_info']
+                  and props['model_alias']==role and props['total_slots']==slots
+                  and props['default_generation_settings']['n_ctx']==ctx,
+                  'wrong server properties '+str([props.get('build_info'),props.get('total_slots'),
+                                                   props.get('default_generation_settings',{}).get('n_ctx')]))
+            if experiment is None:
+                check(props['build_info']=='b12548-f8caa5ea3','unqualified build')
             self.info = dict(pid=pid,birth=Path(f'/proc/{pid}/stat').read_text().split()[21],
-                role=role,weight=rec['sha256'],server=sha(exe.read_bytes()),archive=stage.ARCHIVE,
+                role=role,weight=rec['sha256'],server=sha(exe.read_bytes()),archive=stage.RELEASES[build][2],slots=slots,
                 build=props['build_info'],params=sha(encode(args).encode()),threads=threads,context=ctx,
                 verify_ms=(launch-start)/1e6,load_ms=(CLOCK()-launch)/1e6,peak_kib=usage(pid))
         except BaseException:

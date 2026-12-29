@@ -1,0 +1,118 @@
+{
+  "first": {
+    "sha256": "1210a0b9e1316ec6b0d1e830062b3a6a60dc2be040e2820f5e00464e18400427",
+    "counts": {
+      "stale": 5,
+      "invalid_request": 1,
+      "insufficient_memory": 1,
+      "cancelled": 2,
+      "timeout": 2,
+      "pressure": 1,
+      "worker_failed": 1,
+      "ok": 1
+    },
+    "shutdown": null,
+    "rotation": [],
+    "interactive_wait_ms": null,
+    "queue_ms": {
+      "13": 0.06
+    },
+    "timeout_elapsed_ms": [
+      null,
+      3985
+    ],
+    "failure": "After job 14, one server was a zero-RSS zombie adopted by init."
+  },
+  "rerun": {
+    "sha256": "42810467f4c50258874936f0aa720d0e5e51dde47d1194458203e6b7d28282c3",
+    "counts": {
+      "stale": 5,
+      "invalid_request": 1,
+      "insufficient_memory": 1,
+      "cancelled": 2,
+      "timeout": 2,
+      "pressure": 1,
+      "worker_failed": 1,
+      "ok": 8,
+      "preempted": 1,
+      "held": 2
+    },
+    "shutdown": {
+      "binary": "abd96bab5e536d723972f0e0a39834a4d6564783a61b7f5b0e5d90aba7059985",
+      "mode": "paired",
+      "samples": 2916,
+      "sampled_rss_kib": 4672932
+    },
+    "rotation": [
+      15,
+      17,
+      16,
+      18
+    ],
+    "interactive_wait_ms": 4288.876859,
+    "queue_ms": {
+      "13": 0.01,
+      "15": 0.01,
+      "17": 14908.718,
+      "16": 25295.532,
+      "18": 35678.501,
+      "21": 62.601,
+      "23": 0.027,
+      "24": 20019.294
+    },
+    "timeout_elapsed_ms": [
+      null,
+      121
+    ]
+  },
+  "readback": {
+    "control": {
+      "synthetic_receipts": 24,
+      "proposals": 6,
+      "consistent_proposals": 6,
+      "adoptions": 0,
+      "settled": 0,
+      "unresolved": 24,
+      "readback_ms": {
+        "p50": 0.223,
+        "p95": 0.394
+      }
+    },
+    "serial2": {
+      "synthetic_receipts": 24,
+      "proposals": 6,
+      "consistent_proposals": 6,
+      "adoptions": 0,
+      "settled": 0,
+      "unresolved": 24,
+      "readback_ms": {
+        "p50": 0.218,
+        "p95": 0.44
+      }
+    },
+    "rust_serial": {
+      "synthetic_receipts": 24,
+      "proposals": 6,
+      "consistent_proposals": 6,
+      "adoptions": 0,
+      "settled": 0,
+      "unresolved": 24,
+      "readback_ms": {
+        "p50": 0.252,
+        "p95": 0.424
+      }
+    },
+    "paired": {
+      "synthetic_receipts": 24,
+      "proposals": 6,
+      "consistent_proposals": 6,
+      "adoptions": 0,
+      "settled": 0,
+      "unresolved": 24,
+      "readback_ms": {
+        "p50": 0.225,
+        "p95": 0.314
+      }
+    }
+  }
+}

@@ -67,8 +67,8 @@ def summarize(root,control,names):
                     correct=(decode(a)=={'choice':decode((root/'oracle').read_bytes())[0]['answer']}
                              if lane=='review' else a.replace(' ','')=='V-240[R1]'),
                     tool_deliveries=x['methods'].count('tools/call'),
-                    total_ms=round(x['ms'],3),cli_overhead_ms=round(x['ms']-sum(e['ms'] for e in es),3),
-                    native=[{k:e[k] for k in ('usage','peak_kib','first_ms','ms','request','response','native')}
+                    total_ms=round(x['ms'],3),other_including_queue_load_ms=round(x['ms']-sum(e['ms'] for e in es),3),
+                    native=[{k:e[k] for k in ('usage','peak_kib','first_ms','ms','request','response','native','timings','budget','preflight_ms') if k in e}
                             for e in es])
     out={control:dict(sha256=sha((root/control).read_bytes()),rank=k0['ranks'],
         vector_sha256=k0['vector_sha'],kb_native_ms=sum(e['ms'] for e in k0['events']),
@@ -89,7 +89,10 @@ def summarize(root,control,names):
             if 'kb' in x:
                 batches[x['batch']].append(x)
             elif 'mode' in x:
-                entry[x['mode']]=report(x['mode'],x['result'])
+                item=report(x['mode'],x['result'])
+                item['queue_ms']=[leg['queue_ms'] for leg in x['receipts']]
+                item['elapsed_ms']=[leg['elapsed_ms'] for leg in x['receipts']]
+                entry[x['mode']]=item
         entry['workers']=seen
         entry['batches']={}
         for b,xs in batches.items():
