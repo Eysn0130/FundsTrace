@@ -333,7 +333,7 @@ What is derived from a case (accounts, events, same-payment pairs) carries the v
 
 **Generation 88, clocks, own accounts and the other party (`table-structure-reading-v25`).** After a reread a row whose clock was held or lost has its clock, or counts by its day with the clock named in its note. An account written `6200990000000000001.0` joins the same number without the decimal, so one payment in both files is no longer two. 账号 leads a 主账号 of another number, rows whose 账号 is short or stands under two 主账号 wait, and more headings name the other party; such an original changes its columns, which no reread does by itself, so it is listed for the user (`reread_needs_review`) and **keeps its earlier reading until the user imports it again**. The previous version stays and can be returned to with one click.
 
-**第 89 代的欠款账与往来账。** 按 `amount-sign-reading-v30` 认读：余额是欠款或表是两家公司往来账的，各行不再按余额差或正负号反向计入，改为待核并只出一道题；写明是卡且由消费、还款证明的，按信用卡账计入。口径见[自动导入](automatic-import.md)。
+**第 89 代的欠款账与往来账。** 按 `amount-sign-reading-v30` 认读：余额是欠款或表是两家公司往来账的，各行不再按余额差或正负号反向计入，改为待核并只出一道题；写明是卡且由消费、还款证明的，按信用卡账计入。企业自己的银行存款账（借方为收入）改按余额或标题证明的一侧计入，以前收付相反；证明不了的待核并出一道题。口径见[自动导入](automatic-import.md)。
 
 **第 86 代的收付方向。** 按 `amount-sign-reading-v28` 认读：退回之后又付了同样一笔的，退回那一行也按余额改向，题仍留着（除非它写着退回）。以前照标志计入并出一题。金额、余额和行数不变，可一键退回。
 

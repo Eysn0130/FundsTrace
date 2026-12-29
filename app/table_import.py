@@ -13347,6 +13347,10 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
+        "bank": book.get("bank"), "subject": bool(book.get("subject")),
+        "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
+                                          for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
+                                          for item in candidates.get(field, ()) if "index" in item),
         "card_word": owed_tables.word(text, book.get("type")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
@@ -18767,6 +18771,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "kind": kind or (sign_book["kind"] if same else None),
                                  "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"],
                                  "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
+                                 "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["bank"],
+                                 "subject": owed_tables.subject_column(region_header),
                                  "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
                                  "side": owed_tables.side_column(region_header, {
                                      item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
@@ -18781,8 +18787,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
                 sign_options = ({"off": sign_off,
                                  "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
-                                 "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds, "side": sign_book["side"] and (
-                                     owed_tables.side(_text(row[sign_book["side"][0]]) if sign_book["side"][0] < len(row) else ""), sign_book["side"][1])},
+                                 "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds,
+                                          "subject": sign_book["subject"] is not None and sign_book["subject"] < len(row) and owed_tables.own_subject(
+                                              _text(row[sign_book["subject"]])), "side": sign_book["side"] and (
+                                     owed_tables.side(marked := _text(row[sign_book["side"][0]]) if sign_book["side"][0] < len(row) else ""),
+                                     sign_book["side"][1] or owed_tables.marks_debt(marked))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(

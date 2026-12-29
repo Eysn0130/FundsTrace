@@ -4777,9 +4777,16 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     if cards_read:
         facts = [{**fact, "card_ledger": True} if (fact["path"], fact["header"]) in cards_read else fact for fact in facts]
         debts.update((fact["path"], fact["row"]) for fact in facts if (fact["path"], fact["header"]) in cards_read)
+    written = facts
+    own_books, unsaid_sides = owed_tables.mirrored(facts, lambda rows: _chain_movements(rows, (), chain_breaks(rows)))
+    if own_books:
+        facts = [owed_tables.turn(fact) if (fact["path"], fact["row"]) in own_books else fact for fact in facts]
+    # A table waits for one thing at a time.
+    held = {(fact["path"], fact["row"]) for _, rows, _ in waits for fact in rows}
+    waits += [item for item in unsaid_sides if not any((fact["path"], fact["row"]) in held for fact in item[1])]
     # A ledger whose flags all stand against its balances is turned first, so
     # that every step below (reversal pairs too) reads its rows as they moved.
-    books, as_written = _printed_once(facts, table_restorations.copies(facts)), facts
+    books, as_written = _printed_once(facts, table_restorations.copies(facts)), written
     turned = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict in TURNED_BOOKS
               for fact in ledger if _plain_flag(fact)}
     if turned:
@@ -5325,6 +5332,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     # Where the balance is no money held on this account, nothing it or a sign says is taken: the rows wait, and one of
     # them asks for all.
     speaks_for = {}
+    for outcomes in (final, fallback):
+        for key in own_books & outcomes.keys():
+            if outcomes[key][0] == "direction" and outcomes[key][2] in {"split_amount", "explicit_direction"}:
+                outcomes[key] = (*outcomes[key][:2], BOOK_BASIS, *(*outcomes[key][3:5], False, None)[:2], owed_tables.OWN_CONVENTION)
     for reason, rows, moved in waits:
         rows = [fact for fact in rows if (fact["path"], fact["row"]) not in paired]
         ways, owes = owed_tables.follow(rows, moved, answers or {})
@@ -5338,7 +5349,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
             taken.pop(key, None)
             minuses.discard(key)
             debts.discard(key)
-            (debts if owes and (way or key in answers) else unread).add(key)
+            (debts if owes and reason != owed_tables.WAITS[owed_tables.BOOK] and (way or key in answers) else unread).add(key)
             if not way and first is not None and fact is not first:
                 speaks_for[key] = first["row"]
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
