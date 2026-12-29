@@ -122,13 +122,12 @@ def test_an_account_overdrawn_all_the_time_waits_with_one_question(client, make_
     _one_question(waits, questions, records, owed_tables.WAITS["side"])
 
 
-@pytest.mark.parametrize("title,reason", [("贷款账户交易明细", "loan"), ("白金卡交易明细", "card")])
-def test_a_title_alone_that_names_a_debt_leaves_the_rows_open(client, make_case, title, reason):
-    moves = [("归还本金" if Decimal(money) > 0 else "放款", money) if reason == "loan" else ("合成商店", money) for _, money in CARD]
-    ways, waits, questions, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
+def test_a_credit_cards_title_alone_leaves_the_rows_open(client, make_case):
+    moves = [("合成商店", money) for _, money in CARD]
+    ways, waits, questions, records, _ = _read(client, make_case, [["白金卡交易明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
                                                _rows(moves, DEBT, "50000.00"))
     assert ways == {} and len(waits) == len(moves)
-    _one_question(waits, questions, records, owed_tables.WAITS[reason])
+    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.CARD])
 
 
 @pytest.mark.parametrize("row", [3, 6])

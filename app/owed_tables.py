@@ -29,13 +29,11 @@ WAITS = {
     PARTY: "party_ledger_open",
     CARD: "owed_balance_open",
     "side": "overdrawn_balance_open",
-    "loan": "loan_balance_open",
 }
 _ONCE = "；全表只问这一次，回答对同表余额能核对的各行一并生效"
 REASONS = {
     WAITS[PARTY]: "标题写明是往来账，记的是双方欠款的增减，不是银行账户自己的流水，不能按金额正负或余额认定收付" + _ONCE,
     WAITS[CARD]: "表里的写法像信用卡账（消费使余额增加、还款使余额减少，或标题写明是卡而没有凭据说明余额），余额可能是欠款，不能按存款余额认定收付" + _ONCE,
-    WAITS["loan"]: "标题写明是贷款账户，余额是欠款，不能按存款余额认定收付" + _ONCE,
     WAITS["side"]: "余额旁一列整列都写借或 OD，余额可能是透支欠款，不能按存款余额认定收付" + _ONCE,
 }
 
@@ -207,13 +205,12 @@ def verdicts(facts, movements):
             constant = _sides(rows)
             constant = titled != OWN and constant["debit"] >= 2 and constant["debit"] == constant.total()
             named = titled == CARD and rows[0].get("credit")
-            loan = rows[0].get("balance_kind") == "owed"
-            if constant or named or loan or any(fact.get("card_word") for fact in rows) and _steps(rows):
-                read[key] = rows, constant, named, loan
+            if constant or named or any(fact.get("card_word") for fact in rows) and _steps(rows):
+                read[key] = rows, constant, named
         if not read:
             continue
         proven = movements([fact for rows, *_ in read.values() for fact in rows])
-        for rows, constant, named, loan in read.values():
+        for rows, constant, named in read.values():
             moved = _moved(rows, proven)
             told = Counter((fact["card_word"], moved[fact["row"]] > 0) for fact in rows if fact.get("card_word") and fact["row"] in moved)
             spent, saved, repaid, lent = (told["spent", True], told["spent", False], told["repaid", False], told["repaid", True])
@@ -228,11 +225,10 @@ def verdicts(facts, movements):
                 (fact.get("earned") or fact.get("wages")) and moved.get(fact["row"], 0) > 0 for fact in rows))
             ups = sum(change > 0 for change in moved.values())
             overdrawn = constant and (rows[0]["side"][1] or not any(fact["flag"] for fact in rows) or ups * 5 >= len(moved) and ups)
-            lent_out = loan and moved and not saved
-            if owed or unsaid or overdrawn or lent_out:
+            if owed or unsaid or overdrawn:
                 waiting = [fact for fact in rows if not _written(fact)]
                 if waiting:
-                    waits.append((WAITS["loan" if loan else "side" if overdrawn and not owed else CARD], waiting, moved))
+                    waits.append((WAITS["side" if overdrawn and not owed else CARD], waiting, moved))
     return cards, waits
 
 
