@@ -216,6 +216,19 @@ def test_a_zero_row_whose_balance_moves_by_a_figure_beside_it_waits(client, make
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3, "missing_amount": 2, "zero_amount": 1}
 
 
+@pytest.mark.parametrize("cell", ["₩40", "₹ 40", "支出40元", "40元0角", "金额100", "付款 12", "四十块", "40 USD"])
+def test_a_figure_beside_a_sign_or_word_of_money_holds_a_zero_row(cell):
+    raw = f"账号,交易日期,收入金额,某栏,对方账号\n6200990000000000001,2024-03-01,0.00,{cell},6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n"
+    assert read(raw.encode())["stats"]["reason_counts"] == {"transaction_valid": 1, "missing_amount": 1}
+
+
+@pytest.mark.parametrize("heading, held", [("用款额度", 1), ("增加额度", 1), ("减少额度", 1), ("现额", 1), ("额度", 1), ("数量", 1),
+                                           ("授信额度", 0), ("可用额度", 0), ("单笔限额", 0), ("冻结金额", 0)])
+def test_only_a_heading_that_proves_a_limit_lets_a_zero_row_pass(heading, held):
+    raw = f"账号,交易日期,收入金额,{heading},对方账号\n6200990000000000001,2024-03-01,0.00,100.00,6000990000000000011\n6200990000000000001,2024-03-02,40.00,,6000990000000000012\n"
+    assert read(raw.encode())["stats"]["reason_counts"].get("missing_amount", 0) == held
+
+
 def charged(rows, heads="手续费,税额"):
     """What becomes of rows (account, day, amount, charges, balance)."""
     raw = f"账号,交易时间,交易金额,借贷标志,{heads},账户余额,对方账号\n" + "".join(
@@ -223,7 +236,7 @@ def charged(rows, heads="手续费,税额"):
     return read(raw.encode())["stats"]["reason_counts"]
 
 
-@pytest.mark.parametrize("tax, left", [("0.12", "897.88"), ("2.00", "896.00")])
+@pytest.mark.parametrize("tax, left", [("0.12", "897.88"), ("2.00", "896.00"), ("-0.50", "898.50")])
 @pytest.mark.parametrize("newest_first", [False, True])
 def test_two_charges_that_together_moved_the_balance_hold_the_zero_row(newest_first, tax, left):
     rows = [(1, 1, "100.00", "0.00,0.00", "900.00"), (1, 2, "0.00", f"2.00,{tax}", left), (1, 3, "0.00", "7.00,1.00", left)]
