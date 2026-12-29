@@ -116,3 +116,76 @@ def test_borrowed_ledger_page_is_validated_before_mutation():
     book.seal([])
     with pytest.raises(ValueError):
         book.extend((row,))
+
+
+def test_selected_groups_keep_unshown_folds_without_reading_unrelated_members(database, make_case, monkeypatch):
+    from app import funds_projection, same_side_pairs
+
+    cid, other = make_case("SYN shown members"), make_case("SYN other members")
+    # The only open pair names 1 and 3, while 2 is the posting of 1
+    # actually in the selection. Group B is a large unresolved group.
+    database.x("""insert into same_side_groups(case_id,group_key,oversize,policy,settled)
+        values (?,'A',false,'SYN',null),(?,'B',true,'SYN',false),
+               (?,'C',true,'SYN',true),(?,'D',true,'SYN',false),(?,'D',true,'SYN',false)""",
+               [cid, cid, cid, cid, other])
+    database.x("""insert into same_side_group_members
+        select ?,k,f from (values ('A',1),('A',2),('A',3),('B',4),('B',5),('B',6),('C',7),('C',8)) t(k,f)
+        union all select ?,'D',i from range(9,8201) t(i)
+        union all select ?,'D',i from range(1,5) t(i)""", [cid, cid, other])
+    database.x("insert into same_side_group_pairs values (?,'A',1,3,'SYN',null)", [cid])
+    database.x("insert into same_side_folds values (?,1,2)", [cid])
+    ids = [9, 8, 7, 6, 5, 3, 2, 9, 2]
+    selections = [[[2], [3]], [[2, 3]], [[5], [6], [3], [2]], [[7], [8]], [[9]], []]
+
+    def read():
+        return (same_side_pairs.undecided_groups(cid, ids),
+                funds_projection.undecided_among(cid, selections))
+
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        expected = read()
+    assert expected == ([
+        {"group_key": "A", "oversize": False, "member_ids": ["1", "2", "3"], "open_pairs": [["2", "3"]]},
+        {"group_key": "B", "oversize": True, "member_ids": ["4", "5", "6"], "open_pairs": None},
+    ], [1, 0, 2, 0, 0, 0])
+    observed = []
+    pending = same_side_pairs._pending
+
+    def seen(case, rows):
+        observed.append([r["flow_id"] for r in rows])
+        return pending(case, rows)
+
+    monkeypatch.setattr(same_side_pairs, "_pending", seen)
+    assert read() == expected
+    assert observed == [list(range(1, 7))] * 2
+    assert not same_side_pairs.undecided_groups(cid, [])
+    assert not same_side_pairs.undecided_groups(cid, [1, 2])
+    assert same_side_pairs.undecided_groups(other, [2, 3])[0]["member_ids"] == ["1", "2", "3", "4"]
+    # Loading the whole group must still include its last member.
+    assert same_side_pairs.undecided_groups(cid, [9, 8200])[0]["member_ids"] == list(map(str, range(9, 8201)))
+
+
+def test_only_an_open_mirror_in_this_read_can_require_projecting_the_selection(database, make_case, monkeypatch):
+    from app import funds_projection
+
+    cid, other = make_case("SYN empty mirror"), make_case("SYN open mirror")
+    database.x("""insert into mirror_groups
+        (case_id,group_key,stage,question,candidates,candidates_complete,location_json,
+         source_revision,oversize,score_same,facts_json,policy,verdict)
+        select i,'SYN','SYN','SYN','[]',true,'{}','SYN',false,0,'{}','SYN',verdict
+        from (values (?, 'separate'), (?, null)) t(i,verdict)""", [cid, other])
+    calls = []
+    query = database.q_raw
+
+    def audit(sql, params=None):
+        if "effective_flows_among(" in sql:
+            calls.append(params[0])
+        return query(sql, params)
+
+    monkeypatch.setattr(database, "q_raw", audit)
+    for verdict, reads in (("separate", []), (None, [cid]), ("same", [cid])):
+        database.x("update mirror_groups set verdict=? where case_id=?", [verdict, cid])
+        assert funds_projection.undecided_among(cid, [[[7], [11]]]) == [0]
+        assert calls == reads
+    assert funds_projection.undecided_among(other, [[[7], [11]]]) == [0]
+    assert calls == [cid, other]

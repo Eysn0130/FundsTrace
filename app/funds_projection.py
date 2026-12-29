@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 import re
 
-from . import db
+from . import db, native
 from .bank_single_postings import POLICY as SINGLE_POSTING_POLICY
 from .money import money_decimal
 from .table_import import _ISO_CURRENCIES
@@ -85,6 +85,23 @@ def undecided_by_currency(case_id, two_sided, same_side):
     return counts
 
 
+def _selected_mirror_members(case_id, wanted):
+    # Projecting even an empty set binds the entire effective-flow view.
+    # Test the same opening condition under the reader's current snapshot.
+    with db.read_lock():
+        if native.core is not None and not db.q_raw(
+                "select 1 from mirror_groups where case_id=? and verdict is null limit 1", [case_id]):
+            return ()
+        return db.q_raw("""with included as materialized (
+            select m.group_key,m.side,m.flow_id
+            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[])))
+        select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+               f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from included m join effective_flows_among(?,(select list(distinct flow_id) from included)) f
+                on f.id=m.flow_id order by m.group_key,m.flow_id""", [case_id, wanted, case_id])
+
+
 def undecided_among(case_id, selections):
     """For each selection of facts, how many undecided groups it holds both records of.
 
@@ -104,14 +121,7 @@ def undecided_among(case_id, selections):
     # Resolve names only for members of an open group in this selection.
     # The per-selection competition below still sees every selected row
     # of the group, including both ledger observations of a folded fact.
-    for row in db.q_raw("""with included as materialized (
-            select m.group_key,m.side,m.flow_id
-            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[])))
-        select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-               f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-            from included m join effective_flows_among(?,(select list(distinct flow_id) from included)) f
-                on f.id=m.flow_id order by m.group_key,m.flow_id""", [case_id, wanted, case_id]):
+    for row in _selected_mirror_members(case_id, wanted):
         groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
     groups = [group for group in groups.values() if group["payer"] and group["payee"]]
     # Each group as its open pairs, a pair as the records either end may be.

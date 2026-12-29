@@ -51,7 +51,7 @@ import heapq
 from itertools import islice
 import json
 
-from . import db, importer, table_import
+from . import db, importer, native, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
@@ -1380,6 +1380,22 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
 def undecided_groups(case_id, flow_ids=None):
     """The case's groups with an open pair, or those with one among the records an export shows."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    if shown is not None and native.core is not None:
+        # Only groups with at least two shown records can contribute.
+        # Each record occurs at most once per case. Carry *all* members
+        # of those groups to _pending, even the unshown ends of a fold.
+        rows = db.q_raw("""with visible as materialized (select unnest(?::bigint[]) id),
+                possible as (
+                    select x.group_key from same_side_group_members x
+                    semi join visible v on v.id=x.flow_id
+                    where x.case_id=? group by x.group_key having count(*)>1)
+            select g.group_key,g.oversize,false settled,m.flow_id,v.id is not null shown
+            from same_side_groups g join possible p on p.group_key=g.group_key
+            join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            left join visible v on v.id=m.flow_id
+            where g.case_id=? and not coalesce(g.settled,false)
+            order by g.group_key,m.flow_id""", [shown, case_id, case_id])
+        return _pending(case_id, rows)
     rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
             (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
         from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
