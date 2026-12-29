@@ -666,7 +666,7 @@ def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, 
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions}, case, excluded)
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
-    takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
+    takes_back = lambda pos: any(sign.reversal(text, later=True) or sign.offset(text, later=True) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
     # A balance that never follows its account brings no rows together.
     groups = [positions for positions in groups if by_position[positions[0]]["self_account"] not in still
               or all(overlap.stated_trade_no(by_position[pos]) for pos in positions)]

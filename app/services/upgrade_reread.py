@@ -368,13 +368,17 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-REREAD_GENERATION = 88
+#  89  table-structure-reading-v25, 撤消, 冲消, 沖正, 抹賬, 撤单 and every other spelling (reversal_spelling): a payment and its
+#      reversal so written leave the count together; formerly both counted. A closed bank layout (31 and 37 columns)
+#      records no structure reading, so only this generation has it read again: there 红冲, 反交易 and 冲红 counted as well,
+#      and the charge 冲正手续费 left the count with its payment. 冲借, 冲贷, 账务调整 and 调账 count and ask beside a payment they may undo.
+REREAD_GENERATION = 89
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {88: "fc1249450b906b3b4a3617ab8baaeb20"}
+READINGS_PINNED = {89: "fc1249450b906b3b4a3617ab8baaeb20"}
 
 
 def readings_digest():

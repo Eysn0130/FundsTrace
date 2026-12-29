@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 
-from . import posting_proposal, retained_directions as original, sheet_statements
+from . import posting_proposal, retained_directions as original, reversal_spelling, sheet_statements
 from . import table_import as table
 from . import table_status
 
@@ -152,7 +152,7 @@ def _predicate(text):
 
 def _assertion(text, event):
     before, after = text[:event.start()].strip(), text[event.end():].strip()
-    dependent = _AFTER_SERVICE.match(after)
+    dependent = _AFTER_SERVICE.match(reversal_spelling.read(after))
     if dependent:
         remainder = after[dependent.end():].strip()
         if ((not remainder and _ACTIVE.fullmatch(before))
@@ -225,7 +225,7 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
         # different transaction was mentioned first or quoted in the cell.
         adverse = (_EFFECT_MARKER.search(sentence) or _NEGATIVE.search(sentence) or _UNCERTAIN.search(sentence)
                    or events and any(e["scope"] not in _OTHER | _PRIOR for e in events)
-                   and _SUBJECT_OUTCOME.search(sentence))
+                   and _SUBJECT_OUTCOME.search(reversal_spelling.read(sentence)))
         # The word 失败 alone is a status literal. Inside a summary or remark it
         # needs a named row or table to be a statement about a posting.
         failed = table.source_transaction_status.explicitly_failed(sentence) or _UNSUCCESSFUL.search(sentence)

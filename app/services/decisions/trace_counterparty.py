@@ -9,7 +9,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import account_keys, counterparty, db, source_ledger, table_import, transaction_time
+from ... import account_keys, counterparty, db, reversal_spelling, source_ledger, table_import, transaction_time
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
@@ -129,7 +129,7 @@ def _compact(text):
     return "".join(unicodedata.normalize("NFKC", text or "").split())
 
 
-_AGENT = re.compile("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|撤销|失败|代為|代为")
+_AGENT = re.compile(reversal_spelling.pattern("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|冲销|抹账|红冲|撤销|失败|代為|代为"))
 _OTHER = re.compile("订单|单号|流水|凭证|批次|终端|参考|商户号|证件|身份证|手机|电话|编号|序号")
 
 

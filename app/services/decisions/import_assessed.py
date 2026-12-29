@@ -24,7 +24,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import balance_chain, import_balance_proof, table_financial, table_import
+from ... import balance_chain, import_balance_proof, reversal_spelling, table_financial, table_import
 from . import calibration, claims, import_columns, registry
 
 
@@ -97,7 +97,7 @@ _OTHER_SUBJECT = re.compile(
 # A day of the row's own handling by somebody's system, beside those `table_import._OTHER_ITEM` lists.
 _OTHER_EVENT = re.compile(
     r"提交|递交|轧[账帐]|导入|导出|入库|落库|采集|上传|下载|同步|抓取|转换|推送|接收|受理|复核|核准|稽核|交收|交割|清算|结算|对[账帐]|录入|制单|生成|回单|签收"
-    r"|上次|上笔|上一|上个|上日|前次|前笔|前一|下次|下笔|下一|下个|(?<![本此每])次日|原交易|原业务|原日|对方|对手|退款|退汇|撤销|冲正|扫描|核销|挂失"
+    r"|上次|上笔|上一|上个|上日|前次|前笔|前一|下次|下笔|下一|下个|(?<![本此每])次日|原交易|原业务|原日|对方|对手|退款|退汇|" + reversal_spelling.pattern("撤销|冲正|冲销|抹账|红冲") + r"|扫描|核销|挂失"
     r"|处理|归档|确认|登记|授权|放款|[结计付]息|承兑|出票|生效|失效|通知|送达|调取|调证|跑批|批量|兑付|冻结|解冻|起始|截止|预约|计划"
     r"|submit|import|export|upload|download|clear|clr_|settl|stl_|review|audit|approv|accept|acpt|val(?:ue)?_?d(?:a?t|ay)|val_|matur|due_?d"
     r"|effect|expir|recei?v|rcv|process|proc_|etl|load|sync|sys_?(?:time|date|dt)|archiv|confirm|notif|regist|batch|creat|updat|modif"

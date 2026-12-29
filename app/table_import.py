@@ -40,7 +40,7 @@ from .table_mapping import (
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, table_quotes, table_structure_reading
+from . import original_currency, reversal_spelling, table_quotes, table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -9399,7 +9399,7 @@ def _sign_words(row, candidates):
 def _told_by_remark(item, text):
     """Whether a text cell speaks of its posting. A remark column read for its reversals alone (remark_columns) says
     nothing else: no way, no hold, no refund."""
-    return not item.get("remark") or table_amount_sign.reversal(text) or table_amount_sign.offset(text)
+    return not item.get("remark") or table_amount_sign.reversal(text) or table_amount_sign.offset(text) or table_amount_sign.adjusts(text)
 
 
 def _remarks_disagree(row, candidates):
@@ -13477,7 +13477,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         # F69: the one reversal recognition and the original its text names.
         "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
-        "original_number": table_amount_sign.original_number(text),
+        "adjusts": table_amount_sign.adjusts(text), "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "letter": sign.get("letter") if sign else None,
@@ -16098,7 +16098,7 @@ def deposit_direction_column(headings, rows):
             return None
         if any(_text(row[index]) for index in explanations):
             return None
-        if any(any(term in _text(row[index]) for term in ("手续费", "费用", "服务费", "冲正", "撤销"))
+        if any(any(term in reversal_spelling.read(_text(row[index])) for term in ("手续费", "费用", "服务费", "冲正", "撤销"))
                for index in texts):
             return None
         if any(_DEPOSIT_SIDE_CONFLICT.search(_norm(text).translate(_DEPOSIT_QUOTING))

@@ -4,7 +4,7 @@ import json
 import re
 from threading import Lock
 
-from app import db, table_direction_recheck, table_import
+from app import db, reversal_spelling, table_direction_recheck, table_import
 from app.table_mapping import identity_field
 
 from . import assistance, desktop_model_trial as models, import_ready_evidence as evidence, imports
@@ -18,10 +18,10 @@ from .import_verbatim_counterparty import _page
 _OTHER_DIRECTION_HEADING = re.compile(
     r"方向|正负|收款方|付款方|资金归属|(?:收付|收支|进出|出入|借贷)(?:标志|标识|标记|类别|类型|性质|代码|方|主体|口径)"
 )
-_SCOPED_CLAIM = re.compile(
+_SCOPED_CLAIM = re.compile(reversal_spelling.pattern(
     r"本表|同表|整表|全表|本列|该列|此列|以下|上述|所有明细|全部|各笔|以.{0,12}为准|"
     r"方向|视角|口径|反记|反向|逆向|相反|冲正|冲销|撤销|退回|退汇"
-)
+))
 _SOURCE_CARD = re.compile(r"(?:本方|本户|交易|银行|借记|银行卡|本人)?卡号")
 _ROW_LABEL = re.compile(r"[\u3400-\u9fff]{1,4}")
 _SCOPE_LABEL = re.compile(r"对方|对手|对端|本方|本账|本表|他账|他户|各笔|全表|均按|正负|入为|出为|[反倒逆冲撤错]")

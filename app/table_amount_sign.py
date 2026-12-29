@@ -299,6 +299,7 @@ PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这
 CAME_MINUS_REASON = "标志写“出”而金额带负号，余额、冲正字样或同样写法的行显示是收入，与标志不符，已按收入计入"
 CARD_WORD_REASON = "本表写明是信用卡账单，但余额、收付标志和交易类型都没有证明这些行的方向；暂按摘要写的消费、还款计入"
 CARD_ROW_REASON = "本行写的消费、还款与正负号在本账单里的含义相反，两样只有一样对，已按较可靠的一样暂定方向计入"
+ADJUSTED_BESIDE = "本行写有冲借、冲贷或账务调整字样，金额、对方与{}相同，余额也对得上，可能是把那一笔冲掉；原表没有写明，两行已照常计入"
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
@@ -444,6 +445,10 @@ _LATER_ORIGINAL_NUMBER = re.compile(
     r"原(?:交易|业务|核心|凭证)?(?:流水|编号|序号|单号)号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 
 
+# 冲借方 and 冲贷方 turn a debit or credit back, 账务调整 and 调账 correct the books; 冲借款 pays a loan.
+_ADJUSTS = re.compile("(?<![未不无無非免])(?:冲[借贷貸](?!款)|账[务務][调調]整|[调調]账(?![户戶]))(?!\\s*(?:失败|未成功|不成功))")
+
+
 # As these were read before v25: an earlier reading is repeated as it was.
 _FORMER = (
     re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE)),
@@ -454,14 +459,19 @@ _FORMER = (
 _LATER_MARKS = re.compile("红冲|紅沖|反交易|reversal")
 
 
-def _words():
+def _words(later=False):
     """What names a reversal, what revokes something else, one that failed and one denied."""
-    return (_REVERSAL, _NOT_REVOKED, _FAILED, _NEGATED) if _later_words() else _FORMER
+    return (_REVERSAL, _NOT_REVOKED, _FAILED, _NEGATED) if later or _later_words() else _FORMER
 
 
 def _later_words():
     from . import table_structure_reading
-    return table_structure_reading.clocks_and_parties()
+    return table_structure_reading.reversal_words()
+
+
+def _one_spelling(text, later=False):
+    from . import reversal_spelling
+    return reversal_spelling.plain(text) if later else reversal_spelling.read(text)
 
 
 DECIDED = "decided"
@@ -469,37 +479,44 @@ CONFLICT_STATUS = "conflict"
 UNDECIDED = "undecided"
 
 
-def reversal(text):
+def reversal(text, later=False):
     """Whether text names a reversal (F69: never a negated one, nor a row
-    table_status reads as a hold or another limit action)."""
+    table_status reads as a hold or another limit action). ``later``: by the present words, outside of an import."""
     from . import table_status
-    words, not_revoked, failed, negated = _words()
-    if _later_words():
+    words, not_revoked, failed, negated = _words(later)
+    text = _one_spelling(text, later)
+    later = later or _later_words()
+    if later:
         text = _NO_REVERSAL.sub(" ", _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", _SPREAD.sub(r"\1\2", text or ""))))
     text = failed.sub(" ", negated.sub(" ", text or ""))
     if table_status.action(text) in {"hold", "unclear"}:
         return False
     return any(words.search(cell) or _REVOKED.search(not_revoked.sub(" ", cell))
                for cell in text.split("；") if not _either(cell)) or bool(
-                   _later_words() and _LATER_REVERSAL.search(_LATER_DENIED.sub(" ", text)))
+                   later and _LATER_REVERSAL.search(_LATER_DENIED.sub(" ", text)))
 
 
 def charge_of_reversal(text):
     """Whether a cell names the charge for a reversal (冲正手续费) and no reversal: it may be charged or given back."""
-    return _later_words() and bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
+    return _later_words() and bool(_CHARGE_OF.search(_NEGATED.sub(" ", _one_spelling(text)))) and not reversal(text)
 
 
 def denies_reversal(text):
     """Whether a cell says that its row is no reversal (未冲正, 非冲正) and nothing else of one."""
-    return bool(_DENIED_REVERSAL.search(text or "")) and not reversal(text)
+    return bool(_DENIED_REVERSAL.search(_one_spelling(text))) and not reversal(text)
 
 
-def offset(text):
+def offset(text, later=False):
     """Whether text says 冲账, which names a reversal only where its original is proven (_reversal_pairs)."""
     from . import table_status
-    _reversal, _not_revoked, failed, negated = _words()
-    text = failed.sub(" ", negated.sub(" ", text or ""))
-    return bool(_OFFSET.search(text) or _later_words() and _LATER_OFFSET.search(_LATER_DENIED.sub(" ", text))) and table_status.action(text) not in {"hold", "unclear"}
+    _reversal, _not_revoked, failed, negated = _words(later)
+    text = failed.sub(" ", negated.sub(" ", _one_spelling(text, later)))
+    return bool(_OFFSET.search(text) or (later or _later_words()) and _LATER_OFFSET.search(_LATER_DENIED.sub(" ", text))) and table_status.action(text) not in {"hold", "unclear"}
+
+
+def adjusts(text):
+    """Whether text says 冲借, 冲贷, 账务调整 or 调账 (v25): it may undo the payment before it, or book something new."""
+    return _later_words() and bool(_ADJUSTS.search(_one_spelling(text)))
 
 
 def _says(fact):
@@ -524,7 +541,7 @@ def _either(cell):
 
 
 def refund(text):
-    return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _words()[3].sub(" ", text or ""))))
+    return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _words()[3].sub(" ", _one_spelling(text)))))
 
 
 def came_back(text):
@@ -587,6 +604,7 @@ def mark_heading(name):
     """Whether a heading asks for a mark of reversals: 是否冲正, 冲正标志, 撤销状态, 是否已冲正."""
     if not _later_words() and _LATER_MARKS.search(name):
         return False
+    name = _one_spelling(name)
     if name in REVERSAL_MARK_HEADINGS:
         return True
     found = _MARK_HEADING.fullmatch(name)
@@ -596,7 +614,7 @@ def mark_heading(name):
 def marked(heading, value):
     """What a cell under such a heading says of its row: "reversal", that it takes another back; "reversed", that it
     was itself taken back (已冲正, or 是 under 是否撤销); None for 正常, 否, 0, a blank and all else."""
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower()
+    heading, text = _one_spelling(heading), _one_spelling(re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower())
     if text in REVERSAL_MARK_VALUES and (text != "true" or _later_words()) or _MARK_REVERSAL.fullmatch(text):
         return "reversal" if heading in REVERSAL_MARK_HEADINGS else "reversed"
     return "reversed" if _MARK_REVERSED.fullmatch(text) else None
@@ -605,6 +623,7 @@ def marked(heading, value):
 def silent_heading(name):
     """What a column no reading takes tells of its rows: "mark" (冲正标志), "either" (冲补标志), "success"
     (success_flag), "original" (原交易流水号), else None."""
+    name = _one_spelling(name)
     return ("mark" if mark_heading(name) else "either" if _EITHER_MARK_HEADING.fullmatch(name) else
             "success" if _SUCCESS_FLAG.fullmatch(name) else "original" if _ORIGINAL_NUMBER_HEADING.fullmatch(name) else None)
 
@@ -1108,7 +1127,7 @@ _FLAG_PARTS = re.compile(r"[-\u2010-\u2015\u2212~_:：.．·、,，;；|/\\()（
 
 def compound_flag(value):
     from . import table_structure_reading
-    return _compound_flag(value, table_structure_reading.open_currencies())
+    return _compound_flag(_one_spelling(value), table_structure_reading.open_currencies())
 
 
 @lru_cache(4096)
@@ -1189,7 +1208,7 @@ def flag_word(value, *, beside=None):
     parts = {plain(part) for part in (value or "").split("/")} if "/" in (value or "") else ()
     if len(parts) == 1 and None not in parts:
         return next(iter(parts))
-    if (stated := compound_flag(value)) and (stated["direction"] or stated["currencies"] or _FLAG_MARKED.search(value)):
+    if (stated := compound_flag(value)) and (stated["direction"] or stated["currencies"] or _FLAG_MARKED.search(_one_spelling(value))):
         return stated["direction"]
     found = _FLAG_CODED.fullmatch(re.sub(r"\s+", "", value or ""))
     if not found:
@@ -3293,6 +3312,34 @@ def _days(first, second):
 
 def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
+
+
+def _adjusted_beside(facts, paired, ledgers):
+    """{(path, row) of a row that says 账务调整, 冲借 or the like: the nearest payment before it that it may undo}: of one
+    book, amount and party, moved the other way, at most a week before, and the balance is what stood before it. Where a
+    row writes no balance both have to name the party, a day apart at most. Both count; the later one is asked about."""
+    found = {}
+    for fact in facts:
+        key = fact["path"], fact["row"]
+        if not fact.get("adjusts") or _says(fact) or key in paired or not _pairable(fact):
+            continue
+        went = ledgers.went(fact) or ledgers.way(fact)
+        rows = ledgers.rows[_book(fact)]
+        for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
+            if _days(other, fact) > ADJACENT_DAYS:
+                break
+            if (other is fact or other["amount"] != fact["amount"] or _says(other) or (other["path"], other["row"]) in paired
+                    or not _pairable(other) or not went or ledgers.way(other) != _turned(went) or not _may_be_one(other, fact)
+                    or ledgers.moment(other) == ledgers.moment(fact) and ledgers.place(other) > ledgers.place(fact)):
+                continue
+            if None in (ledgers.balance(other), ledgers.balance(fact)):
+                fits = _same_party(other, fact) and _days(other, fact) <= 1
+            else:
+                fits = ledgers.returned(other, fact)
+            if fits:
+                found[key] = other["row"]
+                break
+    return found
 
 
 def _named_beside(facts, paired, ledgers):
@@ -5536,6 +5583,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         mark.setdefault("suspect", (row, TAKEN_BACK))
     for key, row in _named_beside(facts, paired, ledgers).items() if PAIRS else ():
         (held_marks if watched_rows[key] else marks).setdefault(key, {"why": NAMED_BESIDE.format(f"第 {row} 行")})
+    for key, row in _adjusted_beside(facts, {**paired, **rescue}, ledgers).items() if PAIRS else ():
+        (held_marks if watched_rows[key] else marks).setdefault(key, {"why": ADJUSTED_BESIDE.format(f"原第 {row} 行")})
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     for found, pairs in ((rivals, paired), (held_rivals, rescue)):
         for key, row in found.items():

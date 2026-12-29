@@ -305,6 +305,13 @@ def clocks_and_parties():
     return _since(25)
 
 
+def reversal_words():
+    """Whether every word and spelling of a reversal is known (reversal_spelling), in a closed bank layout too, which keeps
+    its version in _FIXED: its 红冲 and 撤消 counted in silence, and the charge 冲正手续费 left with the payment it pays for."""
+    version = _ACTIVE.get() or _FIXED.get()
+    return version is True or version >= 25
+
+
 def bare_quotes():
     """F94. A replay of an earlier version refuses the file, as it did; a closed layout keeps its version in _FIXED."""
     version = _ACTIVE.get() or _FIXED.get()

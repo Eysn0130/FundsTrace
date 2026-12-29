@@ -11,6 +11,7 @@ from functools import lru_cache, partial
 import re
 import unicodedata
 
+from . import reversal_spelling
 from .importer import UNSEEN_SYNONYMS
 
 
@@ -601,7 +602,7 @@ def legend(parser, cells):
     return found if outcomes else {}
 
 
-_OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤销|冲|fail|succ|reject|declin|cancel|revers|void", re.I)
+_OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤|冲|沖|fail|succ|reject|declin|cancel|revers|void", re.I)
 
 
 def legend_cells(parser, sheets):
@@ -852,6 +853,7 @@ class Unsaid:
 
 
 def _taken_back(text):
+    text = reversal_spelling.read(text)
     return bool(_TAKEN_BACK.search(text) and not _NOT_TAKEN_BACK.search(text))
 
 
@@ -861,6 +863,7 @@ _CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|
 
 
 def _called_off(text):
+    text = reversal_spelling.read(text)
     return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
 
 

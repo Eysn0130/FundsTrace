@@ -1,0 +1,246 @@
+"""A payment and its reversal don't both count because the bank writes the word another way (撤消, 冲消, 沖正, 撤单).
+
+In a real table two reversals written 撤消, minutes after their payments and with the balance back where it was, counted as
+payments without a question. All data here is invented.
+"""
+import ast
+import csv
+import io
+import pathlib
+import re
+import zipfile
+
+import pytest
+
+from app import feedback_cancellations, feedback_import, reversal_spelling, source_posting_scope, table_amount_sign as sign, table_import
+from app import table_status, table_structure_reading, table_unseen_headings
+from app.services import import_row_direction, import_source_direction_review, trial_delayed_pair
+from app.services.decisions import import_assessed, import_party_proof, pair_assessed, trace_counterparty
+from test_reselect_unread_column import booked, commit
+from test_statements_of_unseen_banks import ABOVE, OWN, PARTY, workbook
+
+SPELLINGS = {"撤销": ("撤销", "撤消", "撤銷", "撤 消", "撤单", "撤單"), "冲正": ("冲正", "沖正", "衝正"), "冲销": ("冲销", "冲消", "沖銷", "沖消", "衝銷"),
+             "抹账": ("抹账", "抹帐", "抹賬", "抹帳"), "红冲": ("红冲", "紅沖", "红沖"), "冲账": ("冲账", "冲帐", "沖賬", "沖帳", "冲賬")}
+EVERY = [(word, written) for word, ways in SPELLINGS.items() for written in ways]
+STRONG = [(word, written) for word, written in EVERY if word != "冲账"]
+WORDS = "撤[销消銷]|[冲沖衝][正销銷账帐帳回红抵]|抹[账帐帳]|[红紅][冲沖衝]"
+
+
+# Every list -----------------------------------------------------------------
+
+@pytest.mark.parametrize("word,written", EVERY)
+def test_every_list_knows_every_spelling(word, written):
+    """What a list says of the word it says of each spelling."""
+    present, old = dict.fromkeys(("摘要说明", "备注", "交易类型"), ""), re.sub(r"\s", "", written)
+    lists = {
+        "words": lambda text: (sign.reversal(text), sign.offset(text), sign.reversal(f"消费{text}"), sign.reversal(f"{text}交易")),
+        "denied": lambda text: [sign.reversal(said.format(text)) or sign.offset(said.format(text)) for said in ("未{}", "非{}", "{}失败", "可{}", "反{}")],
+        "charge": lambda text: sign.charge_of_reversal(f"{text}手续费"),
+        "marks": lambda text: (sign.mark_heading(f"是否{text}"), sign.mark_heading(f"{text}标志"), sign.marked(f"{text}标志", "是"), sign.marked("冲正标志", f"已{text}"),
+                               sign.silent_heading(f"被{text}流水号")),
+        "flag": lambda text: sign.compound_flag(f"贷-{text}") and sign.compound_flag(f"贷-{text}")["mark"],
+        "strict pairing": lambda text: feedback_cancellations.cancellation_text({**present, "摘要说明": f"已{text}"}),
+        "net": lambda text: (table_unseen_headings._reversing(table_import, text), table_unseen_headings._taken_back(text)),
+        "status": lambda text: [table_status.status([("交易状态", said.format(text), "state")]) for said in ("已{}", "未{}", "{}失败", "退款{}")],
+        "hold": lambda text: (table_status.action(f"预授权{text}"), table_status.limit_label(f"预授权{text}")),
+        "said of a row": lambda text: [kind for *_where, kind in source_posting_scope._claims(f"本笔已{text}", 0, statement_field=False, mention=False, identifiers=False)],
+    }
+    with table_structure_reading.reading(True):
+        for name, said in lists.items():
+            assert said(old) == said(word), name
+        assert sign.reversal(written) == sign.reversal(word) and sign.offset(written) == sign.offset(word)
+    # Rules that decide outside of an import.
+    assert sign.reversal(old, later=True) == sign.reversal(word, later=True) and sign.offset(old, later=True) == sign.offset(word, later=True)
+    assert feedback_cancellations.has_reported_cancellation_fragment(f"已{old}") == feedback_cancellations.has_reported_cancellation_fragment(f"已{word}")
+    for expression in (pair_assessed._OTHER_EVENT, trace_counterparty._AGENT, import_row_direction._REVERSED_STATUS, import_row_direction._EFFECT_HEADING,
+                       import_source_direction_review._SCOPED_CLAIM, import_assessed._OTHER_EVENT, import_party_proof._OTHER_HOLDER):
+        for text in ("{}", "已{}", "{}标志"):
+            assert bool(expression.search(text.format(old))) == bool(expression.search(text.format(word))), expression.pattern[:60]
+    assert reversal_spelling.plain(old) in trial_delayed_pair._REVERSAL_STATES or word not in trial_delayed_pair._REVERSAL_STATES
+
+
+def test_no_list_of_these_words_stands_apart():
+    """A new list of reversal words has to be looked at here: it goes by reversal_spelling, and the test above asks it."""
+    decides = {"feedback_cancellations.py", "source_posting_scope.py", "table_amount_sign.py", "table_import.py", "table_status.py", "table_unseen_headings.py",
+               "reversal_spelling.py", "services/import_row_direction.py", "services/import_source_direction_review.py", "services/trial_delayed_pair.py",
+               "services/decisions/import_assessed.py", "services/decisions/import_party_proof.py", "services/decisions/pair_assessed.py",
+               "services/decisions/trace_counterparty.py"}
+    # feedback_import repeats the archives of its own old profiles; mirror_pairs and import_reference_trial read headings of
+    # instructions and numbers, trial_pair_decision a letter's own sentences. The rest read contracts, papers, names and questions.
+    others = {"feedback_import.py", "mirror_pairs.py", "services/import_reference_trial.py", "services/trial_pair_decision.py", "services/canvas_claims.py",
+              "services/decisions/party_mentions.py", "services/decisions/party_text.py", "services/knowledge/evidence.py", "services/knowledge/reversals.py"}
+    app, found = pathlib.Path(reversal_spelling.__file__).parent, set()
+
+    def says(node):
+        return any(isinstance(part, ast.Constant) and isinstance(part.value, str) and re.search(WORDS, part.value) for part in ast.walk(node))
+    for path in app.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in {
+                    "re.compile", "re.search", "re.match", "re.fullmatch", "re.sub", "re.findall", "frozenset", "set"} and says(node.args[0])
+                    or isinstance(node, (ast.Set, ast.Tuple, ast.List)) and any(
+                        isinstance(item, ast.Constant) and isinstance(item.value, str) and len(item.value) < 9 and re.search(WORDS, item.value) for item in node.elts)
+                    or isinstance(node, ast.Compare) and isinstance(node.left, ast.Constant) and says(node.left)):
+                found.add(path.relative_to(app).as_posix())
+    assert found - decides - others == set()
+
+
+def test_a_spelling_is_put_letter_for_letter():
+    for text in ("网银消费撤消20.00，沖正", "沖銷 冲消", "基金申购撤单", "", "红冲 抹賬"):
+        assert len(reversal_spelling.plain(text)) == len(text)
+    assert reversal_spelling.plain("撤消消费") == "撤销消费" and reversal_spelling.plain("冲消费积分") == "冲消费积分"
+    assert reversal_spelling.plain("冲消费用") == "冲销费用" and reversal_spelling.plain("撤单位账户") == "撤单位账户"
+    assert reversal_spelling.plain("撤单退款") == "撤单退款" and reversal_spelling.plain("取消订单") == "取消订单"
+    for text in ("取消", "冲消费", "撤单位", "撤单退款", "消费"):
+        assert not re.search(reversal_spelling.pattern("撤销|冲销|冲正|抹账|红冲"), text)
+
+
+@pytest.mark.parametrize("written", ["撤消", "冲消", "抹賬", "衝正", "撤单"])
+def test_an_earlier_reading_is_repeated_as_it_was(written):
+    for version in (24, 12, False):
+        with table_structure_reading.reading(version, fixed=version):
+            assert not sign.reversal(written) and not sign.adjusts("账务调整") and reversal_spelling.read(written) == written
+            assert table_status.status([("交易状态", f"已{written}", "state")]) == {"撤消": "not_happened"}.get(written, table_status.status([("交易状态", f"已{written}", "state")]))
+    # A closed bank layout keeps its version apart.
+    with table_structure_reading.reading(False, fixed=True):
+        assert sign.reversal(written) and sign.adjusts("账务调整")
+
+
+# Through the upload ---------------------------------------------------------
+
+HEADS = ["交易日期", "交易时间", "借贷标志", "交易金额", "余额", "对方户名", "对方账号", "摘要"]
+
+
+def statement(word, *, balance=True, name="合成乙", number=PARTY, amount="10.00", after="1000.00", between=False, minutes=34, first="转账", heading="摘要"):
+    rows = [["09:00:00", "贷", "50.00", "1000.00", "合成乙", PARTY, "转账"], ["09:30:00", "借", "10.00", "990.00", "合成乙", PARTY, first]]
+    if between:
+        rows.append(["09:31:00", "借", "7.00", "983.00", "合成丙", "6000990000000000099", "货款"])
+        after = "993.00"
+    rows += [[f"09:{minutes}:00", "贷", amount, after, name, number, word], ["11:00:00", "借", "5.00", f"{float(after) - 5:.2f}", "合成乙", PARTY, "转账"]]
+    heads, rows = [*HEADS[:-1], heading], [["2025-03-01", *row] for row in rows]
+    return [heads, *rows] if balance else [[cell for at, cell in enumerate(row) if at != 4] for row in (heads, *rows)]
+
+
+def bank31(word, *, flag="进", amount="10.00"):
+    """The 31-column bank feedback, which keeps its own closed layout."""
+    heads = sorted(table_import.BANK_FEEDBACK_31_COLUMNS)
+    rows = []
+    for at, (clock, way, money, after, said) in enumerate((("09:00:00", "进", "50.00", "1000.00", "转账"), ("09:30:00", "出", "10.00", "990.00", "转账"),
+                                                           ("09:34:00", flag, amount, "1000.00", word), ("11:00:00", "出", "5.00", "995.00", "转账"))):
+        row = dict.fromkeys(heads, "")
+        row.update({"交易卡号": OWN, "交易账号": OWN, "交易时间": f"2025-03-01 {clock}", "收付标志": way, "交易金额": money, "交易余额": after, "交易币种": "CNY",
+                    "交易对手账卡号": PARTY, "对手户名": "合成乙", "摘要说明": said, "交易流水号": f"SYN{at}", "交易是否成功": "01"})
+        rows.append([row[head] for head in heads])
+    out = io.StringIO()
+    csv.writer(out).writerows([heads, *rows])
+    return out.getvalue().encode("utf-8-sig")
+
+
+@pytest.fixture
+def told(client, make_case, monkeypatch):
+    """What each payment of an uploaded file came to: "pair", "asks", "counts" or its reason."""
+    from app.services import imports
+    plans, told_before, parse = [], [], imports._parse
+
+    def kept(*args, **options):
+        plans.append(result := parse(*args, **options))
+        return result
+    monkeypatch.setattr(imports, "_parse", kept)
+
+    def upload(content, name="a.xlsx"):
+        plans.clear()
+        told_before.append(name)
+        answer = client.post(f"/api/v1/cases/{make_case(f'Synthetic {len(told_before)}')}/imports/preview", files={"file": (name, content)})
+        assert answer.status_code == 200, answer.text
+        plan = plans[-1][0].attrs["table_plan"]
+        found = []
+        for record in plan["records"]:
+            if record["disposition"] in {"auxiliary", "non_transaction"} and record["reason_code"] != "reversal_pair":
+                continue
+            details = record["details"]
+            found.append("pair" if record["reason_code"] in {"reversal_pair", "matched_cancellation"} else record["reason_code"] if record["disposition"] != "accepted"
+                         else "asks" if sign.QUESTION in details or sign.SUSPECT_REASON_FIELD in details else "counts")
+        return found
+    return upload
+
+
+@pytest.mark.parametrize("word,written", STRONG)
+def test_a_payment_and_its_reversal_leave_the_count_together(told, word, written):
+    for options in ({}, {"balance": False}, {"heading": "备注"}, {"between": True}):
+        rows = told(workbook(*ABOVE, *statement(written if " " in written else f"消费{written}", **options)))
+        assert rows == ["counts", "pair", *["counts"] * bool(options.get("between")), "pair", "counts"], options
+
+
+@pytest.mark.parametrize("written", ["撤销", "撤消", "冲消", "抹賬", "紅沖", "反交易", "撤单"])
+@pytest.mark.parametrize("form", ["csv", "zip", "minus"])
+def test_so_they_do_in_a_closed_bank_layout(told, written, form):
+    """Its 红冲 and 反交易 counted in silence as well: these layouts keep their own reading of headings, not of words."""
+    content = bank31(written, **({"flag": "出", "amount": "-10.00"} if form == "minus" else {}))
+    if form == "zip":
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("交易明细.csv", content)
+        content = packed.getvalue()
+    assert told(content, "a.zip" if form == "zip" else "a.csv") == ["counts", "pair", "pair", "counts"]
+
+
+def test_a_charge_in_a_closed_layout_leaves_its_payment_alone(told):
+    assert told(bank31("冲正手续费"), "a.csv") == ["counts", "counts", "asks", "counts"]
+    assert told(bank31("转账"), "a.csv") == ["counts"] * 4
+
+
+@pytest.mark.parametrize("said", ["可撤消", "未撤消", "非冲消", "撤消失败", "撤单失败", "反沖正", "撤消预约", "撤單委托", "撤单退款", "退款", "退汇", "退票", "汇款退回", "退货", "冲消费积分", "未調賬", "冲借款"])
+def test_what_is_no_reversal_counts_in_every_spelling(told, said):
+    assert told(workbook(*ABOVE, *statement(said))) == ["counts"] * 4
+
+
+@pytest.mark.parametrize("said", ["冲正手续费", "沖正手续费", "撤消手续费", "撤单手续费", "抹賬手续费"])
+def test_a_charge_for_a_reversal_counts_and_asks(told, said):
+    assert told(workbook(*ABOVE, *statement(said))) == ["counts", "counts", "asks", "counts"]
+
+
+@pytest.mark.parametrize("said", ["撤消", "撤单", "冲消"])
+def test_without_a_payment_that_fits_it_counts_and_asks(told, said):
+    assert told(workbook(*ABOVE, *statement(said, amount="11.00", after="1001.00"))) == ["counts", "counts", "asks", "counts"]
+    # The balance alone ties it to a payment of somebody else.
+    assert told(workbook(*ABOVE, *statement(said, name="某某商贸有限公司", number="6000990000000000099"))) == ["counts", "counts", "asks", "counts"]
+
+
+@pytest.mark.parametrize("said", ["撤消", "冲消", "抹賬", "撤单"])
+def test_under_a_heading_nobody_reads_both_count_and_ask(told, said):
+    assert told(workbook(*ABOVE, *statement(said, heading="XQ"))) == ["counts", "asks", "asks", "counts"]
+
+
+@pytest.mark.parametrize("said", ["冲借", "冲贷", "冲借方", "沖貸方", "账务调整", "帳務調整", "调账", "調賬"])
+def test_a_correction_of_the_books_asks_once_where_a_payment_before_it_fits(told, said):
+    for options in ({}, {"balance": False}, {"heading": "备注"}, {"first": "账务调整"}):
+        assert told(workbook(*ABOVE, *statement(said, **options))) == ["counts", "counts", "asks", "counts"], options
+    for options in ({"amount": "11.00", "after": "1001.00"}, {"name": "某某商贸有限公司", "number": "6000990000000000099"}):
+        assert told(workbook(*ABOVE, *statement(said, **options))) == ["counts"] * 4, options
+
+
+def test_the_correction_names_the_payment_and_its_row(client, make_case):
+    case = make_case()
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*ABOVE, *statement("账务调整")))})
+    assert answer.status_code == 200, answer.text
+    if answer.json().get("ready_evidence"):
+        commit(client, case, answer.json())
+    from app import db
+    reasons = [row["reason"] for row in db.q("""select json_extract_string(details_json, '$.possible_reversal_reason') as reason from import_records
+        where source_id in (select source_id from flows where case_id=?)""", [case]) if row["reason"]]
+    assert reasons == [sign.ADJUSTED_BESIDE.format(f"原第 {len(ABOVE) + 3} 行")]
+    assert sorted(str(row["amount"]) for row in db.q("select amount from flows where case_id=?", [case])) == ["10.00", "10.00", "5.00", "50.00"]
+
+
+@pytest.mark.parametrize("written", ["撤消", "撤单", "沖正"])
+def test_the_pair_is_not_booked_and_the_source_text_stays(client, make_case, written):
+    case = make_case()
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.csv", bank31(written, flag="出", amount="-10.00"))})
+    assert answer.status_code == 200, answer.text
+    if answer.json().get("ready_evidence"):
+        commit(client, case, answer.json())
+    assert set(booked(client, case)) == {"50.00", "5.00"}
+    case = make_case("Synthetic other")
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*ABOVE, *statement(f"{written}失败")))})
+    commit(client, case, answer.json()) if answer.json().get("ready_evidence") else None
+    from app import db
+    assert f"{written}失败" in {row["summary"] for row in db.q("select summary from flows where case_id=?", [case])}
