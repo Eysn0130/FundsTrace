@@ -149,10 +149,10 @@ def prepared(case_id, *, whole, gives_way=False):
     with _turn:
         others = [row["case_id"] for row in db.q_raw(
             "select distinct case_id from import_records where case_id<>? order by case_id", [case_id])] if whole else []
+        brief = case_derivation.records(case_id) <= case_derivation.OPENING_ROWS
         if cases := [case for case in (case_id, *others) if upgrade_reread.large_write(case)]:
             _keep(cases, whole)
-        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole, gives_way,
-                                          brief=case_derivation.records(case_id) <= case_derivation.OPENING_ROWS)
+        foreground.work = foreground.Work(threading.get_ident(), int(case_id), whole, gives_way, brief)
         try:
             yield
         finally:

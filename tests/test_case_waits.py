@@ -746,16 +746,18 @@ def test_a_page_and_a_save_wait_for_work_on_a_small_case(client, database, monke
         for thread in asking:
             thread.start()
         return asking
-    with monkeypatch.context() as short:
-        short.setattr(foreground, "BRIEF", 0.5)
-        for thread in both():
-            thread.join(30)
-        assert found == dict.fromkeys(("GET", "POST"), (409, "后台正在核对流水，请稍后再试。"))
-    found.clear()
-    asking = both()
-    time.sleep(1.0)
-    assert not found and all(thread.is_alive() for thread in asking)
-    go.set()
+    try:
+        with monkeypatch.context() as short:
+            short.setattr(foreground, "BRIEF", 0.5)
+            for thread in both():
+                thread.join(30)
+            assert found == dict.fromkeys(("GET", "POST"), (409, "后台正在核对流水，请稍后再试。"))
+        found.clear()
+        asking = both()
+        time.sleep(1.0)
+        assert not found and all(thread.is_alive() for thread in asking)
+    finally:
+        go.set()
     for thread in (worker, *asking):
         thread.join(60)
     assert found == {"GET": "answered", "POST": "answered"} and foreground.work is None
