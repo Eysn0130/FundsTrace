@@ -18974,6 +18974,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     row_money_candidates = printed_parties().candidates(index, row_money_candidates)
                     if party_note := printed_parties().note(index):
                         details[table_printed_party.NOTE] = party_note
+                        structure_used.add("printed_party")
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
