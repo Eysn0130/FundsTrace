@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M82 Verify authorized reuse on all four dialogue positions
+Verified parent dea1474df647e86042bbe4dfdaa750f0fcb3c684.
+M22 45d5ddae4 frozen. See RESULTS.md and evidence/ft25_dialogue.json.
+24 correct per policy and two stale refusals each. Only 16 permitted
+hits. Complete response hashes differ, peak memory rises. Four reader
+tests and exact reprojection passed. Peer ab66e16ad9164f4492cbb85d24456977941d1aee.
+M80 five-position series live, starting with sessions_serial_m22.
+Read closed observations, retain failures, then M81 six 2+1 probes,
+pilot, published commitment before blind work, V6 and V7. Keep
+all earlier misses, late notice, Lite ambiguity, FT25 mixed denials,
+cuts and timeouts. No physical GPU tests or adoption.
+
 ### M81 Bind both orders of the M22 development chain
 Verified parent 7eb0df146fc9cddaa84f3148e6b6519a14e9f0af.
 Historical 752-byte disagreement, exact counts, scaled totals

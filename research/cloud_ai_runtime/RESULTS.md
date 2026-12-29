@@ -217,3 +217,48 @@ The 20 ms queued timeout has no separate elapsed field. The warm
 It checks the deadline at delivery. Detection and reaping time
 cannot be separated from that measurement. No tight notification
 bound, successful service rate or adoption is implied.
+
+## M82 · Exact dialogue repeats on the M22 worker
+
+[Commands](RUN.md#m22-native-dialogue-readback) · [Observations](evidence/ft25_dialogue.json)
+at SHA-256 `86b8d5b6da6b22d285e0ddee95f5f365e6bf318b6816bcc7fc67472fd802fd86`.
+Same binary and workload in all four positions, one Qwen3.5-9B
+process per cold arm. Wall time in order was 279.990, 114.782,
+111.761 and 235.588 s. These are native conversational recall
+tests on synthetic archive codes. The separate DSH and blind
+review series have their own denominators.
+
+| Per two runs | Uncached | Authorized prefix |
+|---|---:|---:|
+| Correct generated turns / completed | 24 / 24 | 24 / 24 |
+| Stale refused before dispatch / offered | 2 / 2 | 2 / 2 |
+| Host first content P50 / P95 s | 19.641 / 30.530 | 2.231 / 28.393 |
+| Host final P50 / P95 s | 20.925 / 31.833 | 3.542 / 29.662 |
+| Continuations first / final P50 s | 19.017 / 20.287 | 2.207 / 3.495 |
+| Fresh scope transitions first / final P50 s | 20.789 / 22.101 | 20.437 / 21.748 |
+| Actual hit turns / cache tokens | 0 / 0 | 16 / 6,264 |
+| Prefill tokens / seconds | 9,822 / 446.018 | 3,558 / 160.599 |
+| Generated tokens / decode seconds | 144 / 31.956 | 144 / 31.276 |
+| Total load / verification seconds | 25.190 / 11.183 | 21.790 / 11.710 |
+| Correct per wall minute | 2.793 | 6.356 |
+| CPU seconds per correct | 79.748 | 32.974 |
+| Peak sampled tree KiB | 9,767,232 | 10,550,116 |
+
+Each policy includes two cold turns, 16 continuations and six
+transitions. No group of fewer than 20 gets a P95. Full-turn
+quantiles use nearest rank. No timeouts, reloads, surviving
+workers or memory limit events. The cache only hit approved
+continuations. No cache benefit was expected on the other eight.
+The rendered token count stayed 9,822. Against the first arm,
+only jobs 2 through 9 change request hashes under reuse. Input
+bodies, rendered prompts, answer digests and correctness match
+at every corresponding turn. All later response envelopes differ
+in digest, including the uncached repeat. All four arms also match
+the earlier respective input, request, rendered prompt and answer
+digests. Four reader tests passed and the projection rebuilt exactly.
+
+The repeat supports opt-in prefix reuse for this unchanged,
+authorized scope at 8.0% higher peak memory. Cold time varied
+substantially. Use uncached operation on an authorized switch or insufficient
+cache headroom if admitted. Refuse stale requests.
+There is no tool, financial or general review qualification here.
