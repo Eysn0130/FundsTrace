@@ -4029,6 +4029,21 @@
             "title": "Scope",
             "type": "string"
           },
+          "unread_file_records": {
+            "default": 0,
+            "title": "Unread File Records",
+            "type": "integer"
+          },
+          "unread_files": {
+            "default": 0,
+            "title": "Unread Files",
+            "type": "integer"
+          },
+          "unread_sheets": {
+            "default": 0,
+            "title": "Unread Sheets",
+            "type": "integer"
+          },
           "unresolved_records": {
             "title": "Unresolved Records",
             "type": "integer"

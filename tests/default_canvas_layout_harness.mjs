@@ -11,7 +11,7 @@ function page() {
       edgeTypes: {}, lastGraph: { nodes: [{ account: 'SYN-A' }, { account: '__proto__' }], edges: [{ source: 'SYN-A', target: '__proto__' }] } },
     layoutJob: null, edgeKey: e => `${e.source}|${e.target}`, savePositions() { return 'kept'; }, selectCase(id) { env.state.caseId = id; env.state.caseGeneration++; }, activateCanvas(id) { env.state.canvasId = id; env.state.canvasGeneration++; },
     caseContext: () => ({ caseId: env.state.caseId, canvasId: env.state.canvasId, generation: env.state.caseGeneration, canvasGeneration: env.state.canvasGeneration }),
-    fetch: async (path, options) => { sent.push([path, JSON.parse(options.body)]); await env.hold; return { ok: !env.fail, status: 500 }; },
+    fetch: async (path, options) => { sent.push([path, JSON.parse(options.body)]); await env.hold; return { ok: !env.fail, status: env.fail || 200 }; },
     setTimeout: run => { timers.set(++ids, run); return ids; }, clearTimeout: id => timers.delete(id),
     document: { querySelector: () => null },
   });
@@ -48,9 +48,16 @@ const plain = value => JSON.parse(JSON.stringify(value));
   assert.equal(next.state.positions['SYN-A'].x, 99);
 }
 { // A failed write is tried again with the next change; the picture stays.
-  const { env, state, sent } = page(); place(state); env.fail = true;
+  const { env, state, sent } = page(); place(state); env.fail = 500;
   env.savePositions(); await env.settle(); env.fail = false; env.savePositions(); await env.settle();
   assert.equal(sent.length, 2);
+}
+{ // Refused while a case is recalculated, it is sent again without a change, also from another case; the newest wins.
+  const { env, state, sent } = page(); place(state); env.fail = 409;
+  env.savePositions(); await env.settle(); assert.equal(env.timers.size, 1);
+  state.positions['SYN-A'] = { x: 77, y: 0 }; env.savePositions(); env.selectCase(8);
+  env.fail = 0; await env.settle(); await env.settle();
+  assert.deepEqual(sent.slice(1).map(([, body]) => [body.case_id, body.layout.positions['SYN-A'][0]]), [[7, 77]]);
 }
 for (const change of [s => { s.canvasId = 3; }, s => { s.graphLoading = true; }, s => { s.screenFailed = true; }, s => { s.firstScreen = {}; }]) {
   const { env, state, sent } = page(); place(state); env.savePositions(); change(state); await env.settle();

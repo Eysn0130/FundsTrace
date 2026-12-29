@@ -68,7 +68,7 @@ import json
 import re
 import unicodedata
 
-from . import counterparty, db, mirror_relations, time_precision
+from . import counterparty, db, foreground, mirror_relations, time_precision
 from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
@@ -122,7 +122,10 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_mutual.LATER_RULE).
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
-POLICY = "ledger-mirror-pairs-v64"
+# v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
+# by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
+# sum (mirror_sums). v65 and v66 belong to other changes.
+POLICY = "ledger-mirror-pairs-v67"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -2485,7 +2488,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
     relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
     that record may be either one's counterpart. So it does when a lone payment and a lone receipt within
-    WHOLE_REACH could be this receipt's and this payment's own (v39). The pair waits; the lone records are
+    WHOLE_REACH could be this receipt's and this payment's own (v39), and when one clock that is off by a fixed time would
+    read a lone payment, a lone receipt and all pairs between them otherwise (``_crossed``, v67). The pair waits; the lone records are
     left to the later rules, and those no rule folds wait in the pair's group. A pair let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
     proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
     folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
@@ -2502,6 +2506,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
             if near or _swaps(payer, payee, lone, dated):
                 released.append((payer, payee))
         if not released:
+            released = _read_crosswise(by_key, key, standing, dated, reversals, paired, independent)
+        if not released:
             return standing
         gone = {row["id"] for pair in released for row in pair}
         for payer, payee in released:
@@ -2512,11 +2518,59 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
         paired -= gone
 
 
+def _read_crosswise(by_key, key, standing, dated, reversals, paired, independent):
+    """The standing pairs that ``_crossed`` finds on their own relation."""
+    groups, found = defaultdict(list), []
+    for pair in standing:
+        if not independent(*pair):
+            groups[key(pair[0])].append(pair)
+    for name, pairs in groups.items():
+        lone = [row for row in by_key[name] if row["id"] not in paired and row["id"] not in reversals]
+        paid = [row for row in lone if row["self_account"] == row["payer_account"]]
+        got = [row for row in lone if row["self_account"] != row["payer_account"]]
+        if paid and got:
+            open_ones = [*paid, *(payer for payer, _ in pairs)]
+            crossed = _crossed(pairs, got, lambda receipt: open_ones, dated)
+            found += [pair for pair in pairs if pair[0]["id"] in crossed]
+    return found
+
+
 def _swaps(payer, payee, lone, dated):
     """Whether a lone payment may be this receipt's own and a lone receipt this payment's own, within WHOLE_REACH."""
     paid, got = ([row for row in lone if (row["self_account"] == row["payer_account"]) == paying] for paying in (True, False))
     return (any(_within(row, payee, dated, WHOLE_REACH) and posting_order(row, payee, dated) != VIOLATES for row in paid)
             and any(_within(payer, row, dated, WHOLE_REACH) and posting_order(payer, row, dated) != VIOLATES for row in got))
+
+
+def _crossed(pairs, got, payments, dated):
+    """The payer record IDs of the pairs that may be read crosswise by one clock that is off by a fixed time: a lone receipt
+    (``got``) is then the first payment's own, each receipt the next payment's, and the last one a lone payment's. All these stand
+    equally far apart, whichever comes first, within WHOLE_REACH; what a transfer takes may differ by LONE_REACH.
+    ``payments(receipt)``: the open payments that may be this receipt's by their ends, those of ``pairs`` among them."""
+    receipt_of, crossed, met = {payer["id"]: payee for payer, payee in pairs}, set(), {}
+    def around(receipt):
+        """[(payment, least, most time from it to the receipt)] within reach."""
+        if receipt["id"] not in met:
+            low, high = _reach(receipt, dated)
+            met[receipt["id"]] = [(row, low - _reach(row, dated)[1], high - _reach(row, dated)[0]) for row in payments(receipt)
+                                  if _within(row, receipt, dated, WHOLE_REACH)]
+        return met[receipt["id"]]
+    for first in got:
+        for payer, least, most in around(first):
+            if payer["id"] not in receipt_of:
+                continue
+            seen, paths = {payer["id"]}, [(payer["id"],)]
+            while paths:
+                path = paths.pop()
+                for other, low, high in around(receipt_of[path[-1]]):
+                    if other["id"] in seen or low > most + LONE_REACH or least > high + LONE_REACH:
+                        continue
+                    if other["id"] in receipt_of:
+                        seen.add(other["id"])
+                        paths.append((*path, other["id"]))
+                    else:
+                        crossed.update(path)
+    return crossed
 
 
 def _within(row, other, dated, reach):
@@ -3109,7 +3163,7 @@ def _three_day(buckets, rules, boundary, spans=None):
         for own, others, paying in ((payers, payees, True), (payees, payers, False)):
             others = sorted(others, key=order)
             days = [_day(node) for node in others]
-            for node in own:
+            for node in foreground.steps(own):
                 low = bisect_left(days, _shift(_day(node), -RULE_DAYS))
                 high = bisect_right(days, _shift(_day(node), RULE_DAYS))
                 if high - low > RULE_SCAN:
@@ -3123,7 +3177,7 @@ def _three_day(buckets, rules, boundary, spans=None):
                     elif frozenset((payer["id"], payee["id"])) in rules.apart:
                         near[node["cls"]].add(other["cls"])
     pairs = []
-    for (first, second), (payer, payee) in sorted(meets.items(), key=lambda item: item[0]):
+    for (first, second), (payer, payee) in foreground.steps(sorted(meets.items(), key=lambda item: item[0])):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
@@ -3329,7 +3383,7 @@ def _stretches(pairs, dated):
     for numbers in relations.values():
         receipts = sorted((*_reach(pairs[number][1], dated), number) for number in numbers)
         starts = [low for low, _, _ in receipts]
-        for number in numbers:
+        for number in foreground.steps(numbers):
             low, high = _reach(pairs[number][0], dated)
             for _, latest, other in receipts[bisect_left(starts, _clamped(low, -TOLERANCE - DAY)):
                                              bisect_right(starts, _clamped(high, WHOLE_REACH + TOLERANCE))]:
@@ -5248,7 +5302,8 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_identity, account_keys, event_resolution, mirror_cards
+    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards
+    case_derivation.require(case_id)
     mirror_cards.clear(case_id)
     aliased = account_keys.refresh(case_id)
     # Whether an answer makes a card an account's is asked of the records as written: an alias that
@@ -5428,24 +5483,31 @@ def rebuild(case_id):
     return before != after or changed_groups or aliased or joined != stored
 
 
-def ensure():
-    """Startup: compute pairs for cases written before this policy existed."""
+def stale(case_id=None):
+    """The cases (or this one) written before this policy existed."""
+    return [row["case_id"] for row in db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
+        where coalesce(m.policy,'')<>? and (?::integer is null or c.id=?)
+          and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY, case_id, case_id])]
+
+
+def ensure(only=None):
+    """Startup (``case_derivation``): compute pairs for cases written before this policy existed; of the case ``only``
+    inside its caller's transaction."""
     from . import analysis_snapshot
-    stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
-        where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
-    if stale:
+    if cases := stale(only):
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.
-        for row in stale:
+        for case_id in cases:
             # Like an import, this joins both complete ledgers. Keep old and
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
             with budget, db.import_transaction(single_thread=True):
                 # Only a case whose counts actually change gets a new revision.
-                if rebuild(row["case_id"]):
-                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        with db._lock:
-            db.con().execute("checkpoint")
+                if rebuild(case_id):
+                    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,

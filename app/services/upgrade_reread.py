@@ -24,7 +24,7 @@ import uuid
 
 import duckdb
 
-from .. import analysis_snapshot, db, diagnostics, foreground, import_progress
+from .. import analysis_snapshot, case_derivation, db, diagnostics, foreground, import_progress
 from . import tracing
 from .cases import ServiceError
 
@@ -350,13 +350,17 @@ from .cases import ServiceError
 #  83  posting-identity-v20: a payment made again under one number after its return at the same written time counts
 #      twice where the balance the next moment starts from needs both; formerly the second was read as a reprint.
 #      (82, posting-identity-v19, was a candidate that did not join.)
-REREAD_GENERATION = 83
+#  85  amount-sign-reading-v27: a payment that came back within ten minutes in a row writing 出 again, a stretch with both
+#      words exchanged and several returns in a row count as the balances say; formerly as written, with a question.
+#  86  amount-sign-reading-v28: such a return counts as the balances say, with its question, where the payment is made again
+#      after it; formerly as written, with a question.
+REREAD_GENERATION = 86
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {83: "f71305b32eaf306923ae00cc202f7362"}
+READINGS_PINNED = {86: "5b83edcb8a6be14b3740be86c15e506d"}
 
 
 def readings_digest():
@@ -651,7 +655,9 @@ def _candidate_ids(candidates):
 
 
 def _busy(case_id, own=()):
-    return bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+    """Whether an import of the case runs, or the case waits to be derived after an update: read again before, it would
+    lose the user's marks on accounts the new rules name otherwise (``case_derivation``)."""
+    return case_derivation.waits(case_id) or bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
         and import_id not in (select unnest(?::varchar[])) limit 1""", [case_id, list(own)]))
 
 
@@ -1475,7 +1481,8 @@ class _GivesWay(import_progress.Rows):
         watcher = threading.Thread(target=watch, daemon=True, name="upgrade-reread-watch")
         watcher.start()
         try:
-            yield
+            with foreground.giving_way(self.check):
+                yield
         except BaseException as error:
             if self.asked.is_set():
                 raise foreground.GaveWay() from error
@@ -2222,9 +2229,9 @@ def _mark_due():
 QUEUED_IMPORT_LIMIT = 300.0
 
 
-def _yield_to_user(gave_way=0, since=0.0):
+def _yield_to_user(gave_way=0, since=0.0, *, requested=True):
     """Before a case is taken: wait while the user writes, waits for an answer or imports; False when a
-    case the user asks for meanwhile comes first.
+    case the user asks for meanwhile comes first (not unless ``requested``).
 
     One that gave way ``gave_way`` times, the last time at ``since``, also waits for a longer quiet.
 
@@ -2236,7 +2243,7 @@ def _yield_to_user(gave_way=0, since=0.0):
                                 and import_intake_queue.unread()) or (
             gave_way and foreground.idle_for() < RETRY_AFTER[min(gave_way, len(RETRY_AFTER)) - 1]
             and time.monotonic() - since < RETRY_LIMIT):
-        if gave_way and _requeued:
+        if requested and gave_way and _requeued:
             return False
         time.sleep(0.1)
     return True
@@ -2305,6 +2312,7 @@ def run_pending():
     if REREAD_GENERATION <= 0:
         return {"reread": 0, "skipped": 0}
     from . import imports
+    case_derivation.settle_all()  # before the interrupted imports, which wait for their own case
     try:
         imports.wait_resumed()  # interrupted imports are redone first (F45)
     except Exception as error:  # noqa: BLE001 - the re-read still runs; each case checks for busy imports itself
@@ -2617,6 +2625,7 @@ def apply(case_id, force_large=False):
         row = _row(case_id) or {}
         if row.get("state") not in ("reverted", "pending", "failed", "review", "deferred", "waiting"):
             raise ServiceError(409, "reread_apply_unavailable", "当前没有可以重新应用的升级重读")
+        case_derivation.require(case_id)
         if _busy(case_id):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后再按新版本重读。")
         sources, missing = _candidates(case_id)

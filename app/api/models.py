@@ -107,6 +107,10 @@ class ImportCoverage(ContractModel):
     non_monetary_records: int
     cancelled_records: int = 0
     excluded_flows: int = 0
+    # Files and sheets that were not read. Each of ``unread_file_records``, counted in unresolved_records, stands for a whole one.
+    unread_files: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_sheets: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_file_records: int = Field(default=0, exclude_if=lambda count: not count)
     financial_interpretation_complete: bool
 
 

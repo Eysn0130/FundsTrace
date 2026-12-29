@@ -2287,10 +2287,22 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
+def archived_text(document, filename):
+    """Whether a document is a text table (CSV, TSV, TXT) of a ZIP, a folder or another archive: a text file uploaded alone is
+    "table.csv", and says so itself when its header is unknown."""
+    path = document["member_path"]
+    return not document.get("sheet") and "pdf_status" not in document and "/worksheets/" not in f"/{path}" and (
+        path != "table.csv" or PurePosixPath(filename or "").suffix.lower() in (".zip", ".rar", ".7z"))
+
+
 def headerless_sheet_reason(workbook, number, sheet, *, money_missing=False):
-    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one. A text
+    table (``number`` empty) is one file, whose path stands beside the reason: 「未识别表头」."""
+    missing = "未识别到交易金额列" if money_missing else "未识别表头"
+    if not number:
+        return missing
     named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
-    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{'未识别到交易金额列' if money_missing else '未识别表头'}"
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{missing}"
 
 
 def plain_member_reason(reason):

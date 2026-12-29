@@ -31,14 +31,14 @@ from urllib.parse import urlencode
 import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat
+from app import same_ledger_repeat, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -2002,10 +2002,11 @@ def _table_summary(plan, filename=None):
             failures.append({"member_path": record["member_path"], "reason": reason, "rows": 1,
                              **({"detail": detail} if detail != reason else {})})
             kept += table_archive.member_kept(detail)
-    # A sheet or table without a header the ordinary rules recognise, whose
-    # rows were all left as an unknown table, is listed as not imported.
+    # A sheet, or a text table of an archive, without a header the ordinary rules
+    # recognise, whose rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document for document in plan["documents"]
-                  if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+                  if "role" not in document and document.get("header_row") is None
+                  and (document.get("sheet") or table_archive.archived_text(document, filename))}
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
@@ -2025,7 +2026,7 @@ def _table_summary(plan, filename=None):
         for path, document in headerless.items():
             workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
             failures.append({"member_path": path, "rows": counts[path],
-                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), document["sheet"],
+                             "reason": table_archive.headerless_sheet_reason(workbook, document["sheet"] and int(path[-4:]), document["sheet"],
                                  money_missing=table_import.HEADING_WITHOUT_MONEY in document)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
@@ -4828,6 +4829,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         if session["stage"] in (*_active_stages, "done"):
             result = {"import_id": import_id, "started": False}
         else:
+            case_derivation.require(session["case_id"])
             _source(session)
             if trial_roles:
                 from . import import_column_trial
@@ -5333,6 +5335,7 @@ def _withdrawal(case_id):
             yield _cid(case_id), nullcontext
             return
         cid = _cid(case_id)
+        case_derivation.require(cid)
         # A graph reader may keep its old snapshot until the withdrawal
         # returns. Do not wait for that reader to change global settings,
         # except where the rebuild needs the borrowed budget: a large case.
@@ -6055,6 +6058,22 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             'issue': issue, 'original_error': original_error}
 
 
+def _written_record(record):
+    """One row of the report for a reader: the times the program read, also those inside the evidence kept as JSON
+    text, by transaction_time.written. What the original's own cells write stays as they write it."""
+    def written(text):
+        if not isinstance(text, str) or not text.startswith("{") or "00:00" not in text:
+            return text
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text  # a cell's own text
+        shown = transaction_time.written_times(value)
+        return text if shown == value else _json(shown)
+    record = transaction_time.written_times(record)
+    return {**record, "details": {key: written(value) for key, value in record["details"].items()}}
+
+
 def get_disposition_report(case_id, source_id):
     """Snapshot the complete journal before download; no pagination truncation."""
     stream = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b", dir=db.DATA_DIR)
@@ -6073,7 +6092,7 @@ def get_disposition_report(case_id, source_id):
                 for record in items:
                     if not first:
                         stream.write(b",")
-                    stream.write(_json(record).encode("utf-8"))
+                    stream.write(_json(_written_record(record)).encode("utf-8"))
                     first = False
                 offset += len(items)
             stream.write(b"]}")
@@ -6151,6 +6170,14 @@ def _list_sessions(case_id, limit, import_id):
     return {"case_id": str(cid), "items": items}
 
 
+def _resuming(import_id, request, same_code):
+    """Marked once: a redo stopped again is never redone. A request frozen by other code counts its attempt when it
+    is committed again."""
+    db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
+              error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
+         [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, _now(), import_id])
+
+
 def recover_interrupted():
     """Call once during startup, after the single database owner is established.
 
@@ -6191,13 +6218,15 @@ def recover_interrupted():
                     unavailable += 1
                 continue
             same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
-            # Marked once here: a redo stopped again is never redone. A request
-            # frozen by other code counts its attempt when it is committed again.
-            db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
-                      error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
-                 [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, now, row["import_id"]])
+            if waited := case_derivation.waits(row["case_id"]):
+                # Not tried before the case is derived: marked then (``_resuming``), so that a stop until then leaves
+                # it to the next start.
+                db.x("update import_sessions set stage='parsing',done=0,total=0,owner_token=? where import_id=?",
+                     [OWNER_TOKEN, row["import_id"]])
+            else:
+                _resuming(row["import_id"], request, same_code)
             queue.append((request.get(_COMMITTED_AT_KEY) or row["updated_at"].isoformat(), row["import_id"],
-                          same_code, row["case_id"], row["surface"], request))
+                          same_code, row["case_id"], row["surface"], request, waited))
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
@@ -6209,7 +6238,7 @@ def recover_interrupted():
     for row in interrupted:
         diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
                            import_id=row["import_id"], stage=row["stage"])
-    queue.sort(key=lambda item: (item[0], item[1]))
+    queue.sort(key=lambda item: (item[6], item[0], item[1]))  # nothing waits for the derivation of another case
     if queue:
         global _resume_worker
         try:
@@ -6545,9 +6574,17 @@ def _commit_after_update(case_id, import_id, surface, frozen):
 
 
 def _redo_interrupted(queue):
-    """One worker, in commit order: each redo finishes before the next begins."""
-    for _, import_id, same_code, case_id, surface, frozen in queue:
+    """One worker, in commit order: each redo finishes before the next begins. Those of a case that waited to be derived
+    come last."""
+    for _, import_id, same_code, case_id, surface, frozen, waited in queue:
         try:
+            if waited:
+                case_derivation.settle(case_id)
+                if case_derivation.ending():
+                    return  # the program closes: the next start redoes it and those after it
+                case_derivation.require(case_id)
+                with db.transaction():
+                    _resuming(import_id, frozen, same_code)
             if same_code or _commit_after_update(case_id, import_id, surface, frozen):
                 _run(import_id)
         except Exception as error:

@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_claims, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
+from . import canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -189,7 +189,7 @@ def _results(facts, cited, held=False):
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
-    said += filter(None, (canvas_hours.told(facts), canvas_limits.told(facts)))
+    said += filter(None, (canvas_hours.told(facts), canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
     if left:

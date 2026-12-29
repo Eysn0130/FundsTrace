@@ -114,10 +114,13 @@ SESSION_KEY = "_amount_sign_interpretation"
 # before an earlier one, and the one asked about may be of another day of the week.
 # 26: a written reversal takes back a payment of another party, as written, where the balance returns exactly to what
 # stood before it and all between cancels out, or where both bear one issued number and the parties may be one.
-VERSION = 26
+# 27: a row whose word the balances deny on both sides moves as they say where a second sign says so as well: its payment
+# stands right before it, both words of a stretch are exchanged, or several returns follow each other (_Book.beyond).
+# 28: so does a return whose payment is made again after it, though the like round could be one printed twice.
+VERSION = 28
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v26"
+READING = "amount-sign-reading-v28"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -131,7 +134,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v19", "amount-sign-reading-v20",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                             "amount-sign-reading-v26"))
+                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28"))
 
 
 def session_read(request):
@@ -373,6 +376,7 @@ _REVOKED = re.compile(r"撤销|撤銷")
 # A refund reversed (退货撤销) is a reversal, not a refund.
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
+_PAID_OUT = re.compile("付|支出|支取|[转轉划劃汇匯]出|扣|给|給")
 _NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS + REFUND_WORDS) + ")")
 _OFFSET = re.compile("(?:" + "|".join(OFFSET_WORDS) + ")(?![户戶])")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
@@ -427,6 +431,11 @@ def _either(cell):
 
 def refund(text):
     return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _NEGATED.sub(" ", text or ""))))
+
+
+def came_back(text):
+    """Whether text says that money came back, and nothing that a refund paid out says as well (退货付款, 付退款)."""
+    return refund(text) and not _PAID_OUT.search(text)
 
 
 def original_number(text):

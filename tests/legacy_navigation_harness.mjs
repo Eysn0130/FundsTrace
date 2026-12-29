@@ -247,6 +247,20 @@ test('transport retries stay silent and only an uncaught current owner reports a
   assert.equal(h.run('feedbackNotices.length'), 1, 'successful retry does not repeat feedback');
 });
 
+test('an answer that the case is recalculated is told from every other refusal', async () => {
+  const h = harness('app.js');
+  h.run('state.caseId=1');
+  const text = '后台正在核对本案流水，请稍后再试。';
+  const refused = (body, waits) => ({ ...response({}), ok: false, status: 409, text: async () => JSON.stringify(body),
+    headers: { get: name => name === 'X-FundsTrace-Case' && waits ? 'waits' : null } });
+  for (const [answer, waits] of [[refused({ detail: text }, true), true], [refused({ error: { code: 'case_waits', message: text } }), true],
+    [refused({ detail: text }), false], [refused({ error: { code: 'analysis_revision_stale', message: text } }), false]]) {
+    h.network(async () => answer);
+    const error = await h.run("api('/api/synthetic-read').catch(error=>error)");
+    assert.deepEqual([error.status, error.message, error.waits], [409, text, waits]);
+  }
+});
+
 test('late network and malformed JSON errors retain their original A-B-A binding', async () => {
   for (const phase of ['network', 'json']) {
     const h = harness('app.js'), pending = deferred();

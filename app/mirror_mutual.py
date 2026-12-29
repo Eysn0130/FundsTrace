@@ -36,7 +36,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 
-from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
+from . import account_identity, account_keys, counterparty, db, foreground, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
 
 # NAMED_RULE: the two books call the holder by names of two people (v60).
 RULE, GROUP_RULE, NAMED_RULE, LATER_RULE = "mutual", "mutual_group", "mutual_name", "mutual_later"
@@ -61,7 +61,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
     references = event_resolution.declared_references(case_id, sorted({one for row in rows for one in row["records"]}))
     reach = {row["id"]: mirror_pairs._reach(row, dated) for row in rows if row["clock"] is not None}
     books = defaultdict(_Book)
-    for place, row in enumerate(rows):
+    for place, row in enumerate(foreground.steps(rows)):
         row["place"] = place
         books[row["self_account"], row["amount"]].add(row)
     names = defaultdict(set)
@@ -69,7 +69,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset()):
         names[row["self_account"]].add(row["payer_name"] if _paying(row) else row["payee_name"])
     found, around, seen, late = [], {}, set(), []
     for own in list(books.values()):
-        for row in own.rows:
+        for row in foreground.steps(own.rows):
             key = row["payer_account"], row["payee_account"], row["amount"], row["currency"]
             if (row["id"] in settled or key in seen or not _paying(row) or row["payee_account"] == row["self_account"]
                     or (row["payee_account"], row["amount"]) not in books):
@@ -289,7 +289,7 @@ def _rows(case_id, classes, settled):
     keys = classes.stable({row["id"] for row in rows})
     order = lambda row: (row["clock"] or datetime.min, keys.get(row["id"], ()), row["id"])  # noqa: E731
     read = []
-    for kept, records in of.items():
+    for kept, records in foreground.steps(of.items()):
         records.sort(key=lambda row: (row["id"] != kept, *order(row)))
         one, copies = records[0], {}
         for row in records:
@@ -391,7 +391,7 @@ class _Relation:
             return []
         clocks = [[row["clock"] for row in rows] for rows in self.sides]
         found = {}
-        for payment in self.sides[0]:
+        for payment in foreground.steps(self.sides[0]):
             if payment["id"] in settled:
                 continue
             low, high = (mirror_pairs._clamped(payment["clock"], delta) for delta in (-REACH, REACH))
