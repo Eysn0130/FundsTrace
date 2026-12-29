@@ -11,7 +11,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from interaction_lab import idle, open_page, report
-from lab import Peak, serve
+from lab import Peak, serve, stop_service
 from workbench import mount
 
 
@@ -120,8 +120,7 @@ def run(args):
             assert not errors, errors
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

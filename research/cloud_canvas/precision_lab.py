@@ -7,7 +7,7 @@ import tempfile
 
 from playwright.sync_api import sync_playwright
 
-from lab import serve
+from lab import serve, stop_service
 from workbench import mount
 
 WIDE = [str(2**53), str(2**53 + 1), str(2**63 - 1)]
@@ -123,8 +123,7 @@ def run(args):
             assert not errors, errors
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

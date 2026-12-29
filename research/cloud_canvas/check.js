@@ -126,3 +126,60 @@ window.sceneDigest = async (capture=false) => {
   return {bitmap,nodeHash:await hash(rows(g.getNodes())),edgeHash:await hash(rows(g.getEdges())),
     camera:g.get('group').getMatrix()};
 };
+
+// Run outside the timer, after preserving the live bitmap. Distinguish equal
+// counts from equal readable content, placement, centre picks and draw order.
+// The comparison intentionally records failures instead of fixing the drawing.
+window.auditVisibleFrame = async () => {
+  const g=state.graph, graph=state.lastGraph, canvas=g.get('canvas');
+  const width=g.getWidth(), height=g.getHeight(), zoom=g.getZoom();
+  const texts=[], boxes=[], picks=[];
+  let mismatched=0, wrongOwner=0, minimum=Infinity;
+  const idOf=item=>{
+    const m=item?.getModel();
+    return !m?null:m.source!==undefined?edgeKey(m):m.id;
+  };
+  function target(item,kind,shape) {
+    const b=shape.getCanvasBBox();
+    if (b.maxX<0 || b.maxY<0 || b.minX>width || b.minY>height) return;
+    const id=idOf(item), x=(b.minX+b.maxX)/2, y=(b.minY+b.maxY)/2;
+    if (kind!=='body') {
+      const text=shape.attr('text'), size=shape.attr('fontSize')*zoom;
+      if (!Number.isFinite(size) || size<=0) throw Error('invalid text size '+id);
+      if (text!==item.getModel().fundsLabel) mismatched++;
+      minimum=Math.min(minimum,size);
+      texts.push([kind,id,text]);
+      boxes.push([kind,id,size,b.minX,b.minY,b.maxX,b.maxY]);
+    }
+    if (x<0 || y<0 || x>=width || y>=height) return;
+    const owner=canvas.getShape(x,y,{type:'mousemove',buttons:0})?.get('parent')?.get('item');
+    if (owner!==item) wrongOwner++;
+    picks.push([kind,id,idOf(owner)]);
+  }
+  for (const [kind,items] of [['node',g.getNodes()],['edge',g.getEdges()]]) {
+    for (const item of items) {
+      if (item.getContainer().get('visible')===false) continue;
+      if (kind==='node' && item.getKeyShape().get('visible')!==false)
+        target(item,'body',item.getKeyShape());
+      const text=labelShapes(item).find(s=>s.get('name')==='text-shape' && s.get('visible')!==false);
+      if (text?.attr('text')) target(item,kind,text);
+    }
+  }
+  const compare=(a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0;
+  const digest=async value=>{
+    const data=new TextEncoder().encode(JSON.stringify(value));
+    const bytes=await crypto.subtle.digest('SHA-256',data);
+    return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  };
+  const paint=group=>g.get(group).get('children').map(child=>idOf(child.get('item')));
+  const layers=[paint('nodeGroup'),paint('edgeGroup')];
+  if (layers.some(ids=>ids.includes(null)) || layers[0].length!==graph.nodes.length ||
+      layers[1].length!==graph.edges.length) throw Error('incomplete G6 group order');
+  const [wire,order,labels,positions,hits]=await Promise.all([
+    digest([graph.nodes.map(r=>r.account),graph.edges.map(edgeKey)]),digest(layers),
+    digest(texts.sort(compare)),digest(boxes.sort(compare)),digest(picks.sort(compare))
+  ]);
+  if (graph!==state.lastGraph || g!==state.graph) throw Error('retired frame');
+  return {wire,order,labels,positions,hits,visible:texts.length,minimum,targets:picks.length,
+    mismatched,wrongOwner};
+};

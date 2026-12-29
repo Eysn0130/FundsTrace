@@ -125,6 +125,19 @@ def serve(n, wasm, ordered=False, stable_wire=False):
     return server, thread, 'http://127.0.0.1:%d' % sock.getsockname()[1], spans
 
 
+def stop_service(server, thread):
+    """Only for the single disposable service in this runner process."""
+    from app import db
+
+    server.should_exit = True
+    thread.join(60)
+    if thread.is_alive():
+        raise TimeoutError('Temporary canvas server did not shut down')
+    # Match the repository synthetic preview. Finish under the writer lock
+    # before removing FUND_DATA_DIR or starting interpreter teardown.
+    db.close()
+
+
 class Peak:
     """Sample this runner and its private browser descendants only."""
 
@@ -256,6 +269,7 @@ def run(args):
                     page.locator('#graphContainer').screenshot(path=path.with_suffix('.png'))
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))
+                sample['frame'] = page.evaluate('auditVisibleFrame()')
                 if motion:
                     sample['motion']['hover'] = page.evaluate(
                         '[state.graphView.hoveredAccount,state.graphView.hoveredEdge]'
@@ -289,8 +303,7 @@ def run(args):
             assert not errors, errors
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

@@ -73,6 +73,69 @@ def table(headers, rows):
     print()
 
 
+class FrameChecks:
+    """Compare actual label and pick identities separately from camera counts."""
+
+    def __init__(self):
+        self.pairs = []
+        self.detail = []
+
+    def add(self, n, paired, reference):
+        if not any('frame' in row for pair in paired for row in pair):
+            return  # Older pilot reports have only clarity counts.
+        frames = [(a['frame'], b['frame']) for a, b in paired]
+        for i, arm in enumerate((reference, 'rust')):
+            data = [pair[i] for pair in frames]
+            for pair, row in zip(paired, data, strict=True):
+                counts = pair[i].get('clarity', pair[i])
+                assert row['visible'] == counts['nodes'] + counts['edges'] > 0 and row['targets'] > 0
+                assert row['minimum'] > 0 and (row['minimum'] < 10) == (counts['small'] > 0)
+                for name in ['labels', 'positions', 'hits', 'wire', 'order']:
+                    assert len(row[name]) == 64 and len(bytes.fromhex(row[name])) == 32
+            self.detail.append(
+                [
+                    n,
+                    arm,
+                    sum(r['visible'] for r in data),
+                    min(r['minimum'] for r in data),
+                    sum(r['mismatched'] for r in data),
+                    sum(r['targets'] for r in data),
+                    sum(r['wrongOwner'] for r in data),
+                ]
+            )
+
+        def bitmap(pair):
+            a, b = (v.get('scene', v) for v in pair)
+            return a['bitmap'] == b['bitmap']
+
+        self.pairs.append(
+            [
+                n,
+                len(frames),
+                *(
+                    sum(a[k] == b[k] for a, b in frames)
+                    for k in ['wire', 'order', 'labels', 'positions', 'hits']
+                ),
+                sum(
+                    a['order'] == b['order'] and not bitmap(pair)
+                    for pair, (a, b) in zip(paired, frames, strict=True)
+                ),
+                sum(
+                    a['order'] != b['order'] and not bitmap(pair)
+                    for pair, (a, b) in zip(paired, frames, strict=True)
+                ),
+            ]
+        )
+
+    def report(self):
+        if self.pairs:
+            table(
+                'N Pairs WireOrder DrawOrder Text Positions Hits DiffSameOrder DiffChangedOrder'.split(),
+                self.pairs,
+            )
+            table('N Arm Labels MinPx WrongText Picks WrongOwner'.split(), self.detail)
+
+
 def workload(folder, sizes, rounds):
     manifest = folder / 'workload.json'
     if not manifest.exists():
@@ -99,6 +162,7 @@ def matched_arms(blocks, n, rounds):
 def summarize(folder, sizes, rounds):
     blocks = workload(folder, sizes, rounds)
     latency, stages, tail, visual, motion = [], [], [], [], []
+    frame_checks = FrameChecks()
     contrasts = []
     intervals = []
     inputs = []
@@ -211,6 +275,7 @@ def summarize(folder, sizes, rounds):
                 ]
             )
         pairs = list(zip(arms['full' if 'full' in arms else 'base'], arms['rust'], strict=True))
+        frame_checks.add(n, pairs, 'full' if 'full' in arms else 'base')
         if len(blocks) > 1:
             for add in [True, False]:
                 changes = [b['queryMs'] - a['queryMs'] for a, b in pairs if a['add'] == add]
@@ -298,6 +363,7 @@ def summarize(folder, sizes, rounds):
     if inputs:
         table('Accounts Arm Target Moves Queue Queue95 Worst TwoFrames TwoFrames95 Worst'.split(), inputs)
     table('Accounts Pairs Models Camera Bitmap Clarity OverlapMax ClippedMax'.split(), visual)
+    frame_checks.report()
     if neutral:
         table('Accounts Pairs SameLiveHover NeutralModels Camera Bitmap Clarity'.split(), neutral)
     if matched:

@@ -13,7 +13,7 @@ import zlib
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
-from lab import HERE, seed_fan, serve
+from lab import HERE, seed_fan, serve, stop_service
 from workbench import mount
 
 
@@ -272,8 +272,7 @@ def run(args):
         results = [compare(phase, base[phase], candidate[phase]) for phase in base]
         assert all(results), 'preserve the differential above'
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
         main._graph = original
 
 

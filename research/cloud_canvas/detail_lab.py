@@ -11,7 +11,7 @@ import time
 import httpx
 from playwright.sync_api import sync_playwright
 
-from lab import HERE, serve
+from lab import HERE, serve, stop_service
 
 
 def fixture(url):
@@ -241,8 +241,7 @@ def run(args):
             assert not errors, errors
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

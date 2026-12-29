@@ -9,7 +9,7 @@ import tempfile
 from playwright.sync_api import sync_playwright
 
 from interaction_lab import check_html, open_page, report
-from lab import HERE, serve
+from lab import HERE, serve, stop_service
 from workbench import mount
 
 
@@ -236,8 +236,7 @@ def run(args):
             assert not errors, errors
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

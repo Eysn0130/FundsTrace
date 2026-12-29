@@ -14,7 +14,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 from detail_lab import fixture, open_edge
-from lab import serve
+from lab import serve, stop_service
 from workbench import mount
 
 
@@ -245,8 +245,7 @@ def run(args):
             print(stats, flush=True)
             browser.close()
     finally:
-        server.should_exit = True
-        thread.join(15)
+        stop_service(server, thread)
 
 
 if __name__ == '__main__':

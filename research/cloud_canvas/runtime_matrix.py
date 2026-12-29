@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from summarize import p95, table
+from summarize import FrameChecks, p95, table
 
 
 def read(path, arm, n, rounds):
@@ -35,6 +35,7 @@ def read(path, arm, n, rounds):
 def report(folder, sizes, rounds):
     timings = []
     comparisons = []
+    frame_checks = FrameChecks()
     for n in sizes:
         results = {}
         for arm in ['base', 'rust']:
@@ -61,6 +62,8 @@ def report(folder, sizes, rounds):
                 )
         pairs = list(zip(results['base'], results['rust'], strict=True))
 
+        frame_checks.add(n, pairs, 'base')
+
         def matches(*keys):
             return sum(all(a['scene'][k] == b['scene'][k] for k in keys) for a, b in pairs)
 
@@ -80,6 +83,7 @@ def report(folder, sizes, rounds):
         'N Arm Edit GET50 GET95 Edit50 Down95 Index50 Render50 Frame95Median Worst PeakMiB'.split(), timings
     )
     table('N Pairs Models Camera Bitmap Clarity Collisions Tiny'.split(), comparisons)
+    frame_checks.report()
 
 
 def run(args):

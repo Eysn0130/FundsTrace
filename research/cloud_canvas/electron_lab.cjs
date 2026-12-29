@@ -91,7 +91,7 @@ app.whenReady().then(async()=>{
       const sample=await lab.end();
       await auditCanvas(${count},${included});
       return {...sample,included:${included},renderer:G6.version,viewport:[innerWidth,innerHeight],
-        wasm:window.canvasDelta||null,clarity:clarity(),scene:await sceneDigest()};
+        wasm:window.canvasDelta||null,clarity:clarity(),scene:await sceneDigest(),frame:await auditVisibleFrame()};
     })()`);
     if (result.viewport[0]!==1600 || result.viewport[1]!==1000) throw Error('invalid viewport');
     if (candidate && (result.wasm.patches!==i+1 || result.wasm.fallbacks)) throw Error('missing delta');

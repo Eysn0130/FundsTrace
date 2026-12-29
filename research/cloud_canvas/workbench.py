@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from lab import HERE, serve
+from lab import HERE, serve, stop_service
 
 
 def mount(app, *, probes=False, base=False, reuse=False, reader=False, settle_hover=False):
@@ -99,8 +99,7 @@ def main(args):
         except KeyboardInterrupt:
             pass
         finally:
-            server.should_exit = True
-            thread.join(15)
+            stop_service(server, thread)
 
 
 if __name__ == '__main__':

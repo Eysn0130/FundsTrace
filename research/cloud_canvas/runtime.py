@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from lab import HERE, serve
+from lab import HERE, serve, stop_service
 
 
 def run(cli):
@@ -48,8 +48,7 @@ def run(cli):
                 timeout=180 + 90 * cli.rounds,
             )
         finally:
-            server.should_exit = True
-            thread.join(15)
+            stop_service(server, thread)
 
 
 if __name__ == '__main__':
