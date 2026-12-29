@@ -122,7 +122,10 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_mutual.LATER_RULE).
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
-POLICY = "ledger-mirror-pairs-v64"
+# v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
+# by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
+# sum (mirror_sums). v65 and v66 belong to other changes.
+POLICY = "ledger-mirror-pairs-v67"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -2485,7 +2488,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
     relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
     that record may be either one's counterpart. So it does when a lone payment and a lone receipt within
-    WHOLE_REACH could be this receipt's and this payment's own (v39). The pair waits; the lone records are
+    WHOLE_REACH could be this receipt's and this payment's own (v39), and when one clock that is off by a fixed time would
+    read a lone payment, a lone receipt and all pairs between them otherwise (``_crossed``, v67). The pair waits; the lone records are
     left to the later rules, and those no rule folds wait in the pair's group. A pair let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
     proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
     folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
@@ -2502,6 +2506,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
             if near or _swaps(payer, payee, lone, dated):
                 released.append((payer, payee))
         if not released:
+            released = _read_crosswise(by_key, key, standing, dated, reversals, paired, independent)
+        if not released:
             return standing
         gone = {row["id"] for pair in released for row in pair}
         for payer, payee in released:
@@ -2512,11 +2518,59 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
         paired -= gone
 
 
+def _read_crosswise(by_key, key, standing, dated, reversals, paired, independent):
+    """The standing pairs that ``_crossed`` finds on their own relation."""
+    groups, found = defaultdict(list), []
+    for pair in standing:
+        if not independent(*pair):
+            groups[key(pair[0])].append(pair)
+    for name, pairs in groups.items():
+        lone = [row for row in by_key[name] if row["id"] not in paired and row["id"] not in reversals]
+        paid = [row for row in lone if row["self_account"] == row["payer_account"]]
+        got = [row for row in lone if row["self_account"] != row["payer_account"]]
+        if paid and got:
+            open_ones = [*paid, *(payer for payer, _ in pairs)]
+            crossed = _crossed(pairs, got, lambda receipt: open_ones, dated)
+            found += [pair for pair in pairs if pair[0]["id"] in crossed]
+    return found
+
+
 def _swaps(payer, payee, lone, dated):
     """Whether a lone payment may be this receipt's own and a lone receipt this payment's own, within WHOLE_REACH."""
     paid, got = ([row for row in lone if (row["self_account"] == row["payer_account"]) == paying] for paying in (True, False))
     return (any(_within(row, payee, dated, WHOLE_REACH) and posting_order(row, payee, dated) != VIOLATES for row in paid)
             and any(_within(payer, row, dated, WHOLE_REACH) and posting_order(payer, row, dated) != VIOLATES for row in got))
+
+
+def _crossed(pairs, got, payments, dated):
+    """The payer record IDs of the pairs that may be read crosswise by one clock that is off by a fixed time: a lone receipt
+    (``got``) is then the first payment's own, each receipt the next payment's, and the last one a lone payment's. All these stand
+    equally far apart, whichever comes first, within WHOLE_REACH; what a transfer takes may differ by LONE_REACH.
+    ``payments(receipt)``: the open payments that may be this receipt's by their ends, those of ``pairs`` among them."""
+    receipt_of, crossed, met = {payer["id"]: payee for payer, payee in pairs}, set(), {}
+    def around(receipt):
+        """[(payment, least, most time from it to the receipt)] within reach."""
+        if receipt["id"] not in met:
+            low, high = _reach(receipt, dated)
+            met[receipt["id"]] = [(row, low - _reach(row, dated)[1], high - _reach(row, dated)[0]) for row in payments(receipt)
+                                  if _within(row, receipt, dated, WHOLE_REACH)]
+        return met[receipt["id"]]
+    for first in got:
+        for payer, least, most in around(first):
+            if payer["id"] not in receipt_of:
+                continue
+            seen, paths = {payer["id"]}, [(payer["id"],)]
+            while paths:
+                path = paths.pop()
+                for other, low, high in around(receipt_of[path[-1]]):
+                    if other["id"] in seen or low > most + LONE_REACH or least > high + LONE_REACH:
+                        continue
+                    if other["id"] in receipt_of:
+                        seen.add(other["id"])
+                        paths.append((*path, other["id"]))
+                    else:
+                        crossed.update(path)
+    return crossed
 
 
 def _within(row, other, dated, reach):
