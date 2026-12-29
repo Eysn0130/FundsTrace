@@ -2076,11 +2076,15 @@ def _beyond(case_id, account, anchor, step):
     if proof.get("certain") and Decimal(proof["certain"]) == followed:
         step["used_up"] = True
         return
-    if "used_up" in step or not (later := ledger_navigation.later_shares(case_id, account, anchor)):
-        return
-    step["used_up"] = later["used_up"]
-    if rest := [share for share in later["proof"]["allocations"] if share["flow_id"] not in step["row_ids"]]:
-        step["later"] = {"currency": later["proof"]["currency"], "allocations": rest}
+    rest = []
+    if "used_up" not in step and (later := ledger_navigation.later_shares(case_id, account, anchor)):
+        step["used_up"] = later["used_up"]
+        if rest := [share for share in later["proof"]["allocations"] if share["flow_id"] not in step["row_ids"]]:
+            step["later"] = {"currency": later["proof"]["currency"], "allocations": rest}
+    # What is left out is said, unless nothing of the receipt was left for it.
+    if not step.get("used_up") and (left := ledger_navigation.payments_after(
+            case_id, account, anchor, {*step["row_ids"], *(share["flow_id"] for share in rest)})):
+        step["left_out"] = left
 
 
 def affirmed(case_id, canvas_id, flow_ids):

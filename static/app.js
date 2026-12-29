@@ -8777,7 +8777,8 @@ function renderSuggestions(rows) {
     const later = proof && step.later ? '<p class="sg-step-proof">之后的支出：</p>' + step.later.allocations.map(row => share(row, step.later.currency)).join('') : '';
     const allocations = (proof && reviewedRange && Array.isArray(proof.allocations)
       ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row => share(row, proof.currency)).join('') : '')
-      + later + (proof && step.used_up ? '<p class="sg-step-proof">本笔到此全部付出，再往后的支出与本笔无关。</p>' : '');
+      + later + (proof && step.used_up ? '<p class="sg-step-proof">本笔到此全部付出，再往后的支出与本笔无关。</p>'
+        : proof && step.left_out ? `<p class="sg-step-proof">再往后还有 ${esc(step.left_out)} 笔支出未列出，本笔在其中的份额待核。</p>` : '');
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')

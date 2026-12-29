@@ -1186,8 +1186,21 @@ def _later_shares(case_id, account, anchor):
             debits.append(place)
             if own[place]["balance"] <= 0 or len(debits) == _LATER_PAYMENTS[0]:
                 break
-    rows = next((rows for count in dict.fromkeys(min(most, len(debits)) for most in _LATER_PAYMENTS)
-                 if count and (rows := _closed_after(case_id, account, currency, anchor, clocks, own, first, debits[count - 1]))), None)
+    def closed(count):
+        return _closed_after(case_id, account, currency, anchor, clocks, own, first, debits[count - 1])
+
+    rows, failed = None, len(debits) + 1
+    for count in dict.fromkeys(min(most, len(debits)) for most in _LATER_PAYMENTS):
+        if count and (rows := closed(count)):
+            break
+        failed = count
+    # As far as the ledger closes, not only to the lengths tried first.
+    while rows and failed - count > 1:
+        middle = (count + failed) // 2
+        if longer := closed(middle):
+            rows, count = longer, middle
+        else:
+            failed = middle
     if not rows:
         return None
     paid = [row for row in rows if row["payer_account"] == account]
@@ -1221,6 +1234,14 @@ def _later_shares(case_id, account, anchor):
                          "source_row": printed.get(int(share["id"]))} for share in shares["targets"]]}}
 
 
+def payments_after(case_id, account, anchor, shown):
+    """How many payments of the ledger after the receipt are none of those ``shown``."""
+    anchor, _ = own_record(case_id, account, anchor)
+    _, own = _once(("own", case_id, account, anchor.get("currency") or ""), lambda: _own_ledger(case_id, account, anchor.get("currency") or ""))
+    place = next((place for place, row in enumerate(own) if row["id"] == int(anchor["id"])), len(own))
+    return sum(row["payer_account"] == account != row["payee_account"] and str(row["id"]) not in shown for row in own[place + 1:])
+
+
 def _closed_after(case_id, account, currency, anchor, clocks, own, first, last):
     """The records of the ledger from the anchor (place ``first`` in ``own``) to the payment at ``last`` in posting order,
     where nothing is missing among them and nothing else may have moved money there unseen, else None."""
@@ -1232,7 +1253,8 @@ def _closed_after(case_id, account, currency, anchor, clocks, own, first, last):
             or undone_between(case_id, account, currency, low, high)
             or _other_ledgers_between(case_id, account, anchor, low, high, [own_id])):
         return None
-    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=bisect_right(clocks, high) < len(own), opening=own_id)
+    # The payment's own balance follows from the one before it: what comes later, attached or not, changes no share of it.
+    rows = balance_chain.closed_rows(case_id, account, currency, *span, after=False, opening=own_id)
     if not rows:
         # No file orders them all: the balances of the whole ledger may, one record right after the other.
         key, index, kept = (account, currency), _movements(case_id, (account, currency)), _once("rebuilt", dict)
@@ -1374,6 +1396,7 @@ class _Waiting(NamedTuple):
     single: bool = False        # its table has one column of amounts: it moves money once, one way, also by an amount nobody read
     own: str = ""           # the own number it writes
     balance: str | None = None  # and the balance beside it
+    place: tuple = ()           # (source, member) it stands in
 
 
 # What the import notes of a row whose counterparty's account is blank.
@@ -1439,7 +1462,8 @@ def waiting_rows(case_id, *, batch_id=None):
         found.append(_Waiting(_printed_metal(row["question"]) if "invalid_currency" in issues else raw.get("currency") or facts.get("currency") or row["canonical"], stamp,
                               frozenset(account_keys.spelling_key(end) or end for end in (*ends, *(row["written"] or ())) if end),
                               units, owner if kept else None, table, single,
-                              account_keys.spelling_key(raw.get("self_account") or row["own"]) or "", facts.get("balance")))
+                              account_keys.spelling_key(raw.get("self_account") or row["own"]) or "", facts.get("balance"),
+                              (row["source_id"], row["member_path"])))
     return found
 
 
@@ -1749,6 +1773,21 @@ def unposted_of(case_id, account, currency, rows, start, end, others=None):
 
 
 @held_if_unread(True)
+def _tables_of_all(case_id, account, currency, first, last):
+    """The tables that each print every record of the ledger between two times, with a time of day. Their clocks are of one
+    column: a row of such a table that prints a later one moved its money later, and needs none of the slack for clocks
+    of different tables."""
+    clocks, own = _once(("own", case_id, account, currency), lambda: _own_ledger(case_id, account, currency))
+    rows = own[bisect_left(clocks, first):bisect_right(clocks, last)]
+    if not rows or any(row["_clock"].time() == time.min for row in rows) or _dated(case_id, rows):
+        return set()
+    ids = [row["id"] for row in rows]
+    return {(row["source_id"], row["member_path"]) for row in db.q_raw("""select r.source_id,r.member_path from flow_sources s
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) group by all having count(distinct s.flow_id)=?""",
+        [case_id, ids, len(ids)])}
+
+
 def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
@@ -1757,9 +1796,14 @@ def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     read may, or several. One that moves money once does not alone, whatever its amount, but beside any other.
     Rows of another account, currency or period are left out by what their own originals state (``_concerning``),
     and so is one of no amount; the rest must have no signed sum of zero, those ``beside`` (their units) included."""
-    low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
+    first, last = low.replace(tzinfo=None), high.replace(tzinfo=None)
+    low, high = _shift(first, -WAITING_SLACK), _shift(last, WAITING_SLACK)
     rows = [row for row in _of_case("waiting", case_id, lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
+    if later := [row for row in rows if row.balance is not None and row.clock is not None and row.clock.replace(second=0) > last
+                 and row.clock.time() != time.min]:
+        written = _once(("written in", case_id, account, currency, first, last), lambda: _tables_of_all(case_id, account, currency, first, last))
+        rows = [row for row in rows if row not in later or row.place not in written]
     # One that does not name its account may be of any: this one's numbers are read only where they decide.
     if any(row.units is None and not (row.owner or row.table or row.single)
            and not principal_ledger.another_currency(row.currency, currency) for row in rows):

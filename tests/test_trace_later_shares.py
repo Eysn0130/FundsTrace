@@ -48,7 +48,37 @@ def test_a_doubt_further_on_takes_nothing_from_the_payments_before_it(client, ma
     """A row is missing before the third payment: the first two depend on what was before them alone."""
     rows = [SMALL, FIRST, ("2026-05-25 11:00:00", D, "出", "10.00", "40.00"), ("2026-05-25 12:00:00", D, "出", "20.00", "0.00"), END]
     shares = shown(client, make_case, *BEFORE, CAME, *rows)
-    assert shares == [("50.00", "50.21")]
+    assert shares == [("50.00", "50.21"), ("9.79", "10.00")]
+
+
+def test_what_is_left_out_is_said(client, make_case):
+    cid = make_case("SYN left out")
+    imported(client, cid, _dated_book(*BEFORE, CAME, SMALL, FIRST, ("2026-05-25 11:00:00", D, "出", "10.00", "40.00"),
+                                      ("2026-05-25 12:00:00", D, "出", "20.00", "0.00"), END), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    assert step["left_out"] == 1 and step["used_up"] is False
+
+
+@pytest.mark.parametrize("stamp, shares", [
+    ("2026-05-25 12:00:00", [("50.00", "50.21"), ("9.79", "10.00")]),
+    # One that may have moved the money between the payments, by its day alone, leaves the step open.
+    ("2026-05-25", None),
+])
+def test_a_row_nobody_can_read_hides_nothing_before_it(client, make_case, stamp, shares):
+    cid = make_case("SYN unread amount")
+    book = _dated_book(*BEFORE, CAME, SMALL, FIRST, ("2026-05-25 11:00:00", D, "出", "10.00", "40.00"),
+                       ("2026-05-25 12:00:00", D, "出", "77.77", "20.00"), END).decode()
+    assert book.count("77.77") == 1
+    book = "\n".join(line.replace("77.77", "2O.x").replace("2026-05-25 12:00:00", stamp) for line in book.split("\n"))
+    imported(client, cid, book.encode(), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    anchor = rows_by(client, cid)[B, A, "100.00"]
+    trace(client, cid, anchor)
+    step = _step(client, cid, anchor)
+    assert ([(share["lower"], share["upper"]) for share in step["proof"]["allocations"]] if shares else step["status"]) == (shares or "pending")
 
 
 def test_the_balances_order_what_the_file_does_not(client, make_case):
