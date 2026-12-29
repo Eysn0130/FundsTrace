@@ -368,10 +368,7 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-#  90  2026-12-29: every column whose heading plainly names a remark is read (客户附言, 业务摘要, 资金来源和用途), several
-#      together: a 冲正 written there was not seen and its payment counted. Of such a column nothing but a written
-#      reversal decides anything. A code under 冲正标志 and an original number that is another payment's are asked about.
-REREAD_GENERATION = 90
+REREAD_GENERATION = 88
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program

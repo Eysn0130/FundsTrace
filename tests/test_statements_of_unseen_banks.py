@@ -1,0 +1,498 @@
+"""Statements of banks no rule was written for (0.2.1): a clock column beside its day, plain headings, codes explained
+below the table, sides named above the heading, reversals in other words.
+
+Every file goes through the upload. All rows are invented; what each is worth was written down before the program read
+it. Each rule has its near misses: what must be read, and what must be left to the user."""
+import asyncio
+import io
+
+from fastapi import UploadFile
+import openpyxl
+import pytest
+
+from app import table_structure_reading, table_unseen_headings
+from app.services import imports
+
+OWN, PARTY = "6200990000000000001", "6000990000000000011"
+ABOVE = [["虚构商业银行 账户交易明细"], ["户名：合成甲", "", f"账号：{OWN}"]]
+
+
+def workbook(*lines, sheet="Sheet1"):
+    book = openpyxl.Workbook()
+    book.active.title = sheet
+    for line in lines:
+        book.active.append([cell or None for cell in line])
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.fixture
+def upload(database, make_case, monkeypatch):
+    """(rows that will count by line, reason of each line that waits, the records by line) of a workbook."""
+    plans, real = [], imports._parse_read
+    monkeypatch.setattr(imports, "_parse_read", lambda *a, **k: plans.append(real(*a, **k)) or plans[-1])
+    cid = make_case()
+
+    def read(*lines, above=ABOVE, **options):
+        plans.clear()
+        asyncio.run(imports.upload(cid, UploadFile(file=io.BytesIO(workbook(*above, *lines, **options)), filename="a.xlsx")))
+        plan = next(found for item in (plans[-1] if isinstance(plans[-1], tuple) else plans[-1:])
+                    if (found := item if isinstance(item, dict) else getattr(item, "attrs", {}).get("table_plan")))
+        # Lines are counted from the heading: 1 is the first below it.
+        records = {int(record["source_row"]) - len(above) - 1: record for record in plan["records"]}
+        lines = {record["record_no"]: line for line, record in records.items()}
+        counted = {lines[row["_source_row"]]: row for row in plan["rows"]}
+        return counted, {line: record["reason_code"] for line, record in records.items()
+                         if record["disposition"] == "unresolved"}, records
+    return read
+
+
+def signed(row):
+    return ("-" if row["payer_account"] == row["self_account"] else "") + format(row["amount"], ".2f")
+
+
+def sums(counted):
+    return {line: signed(row) for line, row in counted.items()}
+
+
+def note(records, line):
+    return records[line]["details"].get("table_structure_basis", "")
+
+
+# The clock column ---------------------------------------------------------
+
+HEAD = ["{day}", "{clock}", "支出金额", "收入金额", "余额", "对方户名", "对方账号", "摘要", "交易流水号"]
+CLOCKS = ("09:30:15", "8:05:09", "23:59:01")
+
+
+def pair(day, clock, clocks=CLOCKS, days=("2025-03-01", "2025-03-02", "2025-03-04")):
+    money = [("10.00", "", "990.00"), ("", "25.00", "1015.00"), ("5.00", "", "1010.00")]
+    return [[cell.format(day=day, clock=clock) for cell in HEAD],
+            *([d, c, *m, "合成乙", PARTY, "货款", f"20250301000{n}"] for n, (d, c, m) in enumerate(zip(days, clocks, money)))]
+
+
+def times(counted):
+    return [str(counted[line]["trade_time"]) for line in sorted(counted)]
+
+
+WHOLE = ["2025-03-01 09:30:15", "2025-03-02 08:05:09", "2025-03-04 23:59:01"]
+DAYS = ["2025-03-01 00:00:00", "2025-03-02 00:00:00", "2025-03-04 00:00:00"]
+
+
+def test_one_clock_column_belongs_to_the_one_day_whatever_its_name(upload):
+    for day, clock in (("发生日期", "入账时间"), ("入账日期", "时间"), ("日期", "记账时刻"), ("交易日期", "时刻"), ("业务日期", "钟点"),
+                       ("交易日", "HMS"), ("账务日期", "时间")):
+        counted, waits, _ = upload(*pair(day, clock))
+        assert (times(counted), waits) == (WHOLE, {}), (day, clock)
+
+
+def test_a_payments_clock_beside_a_booking_day_is_a_note(upload):
+    """入账日期 and 交易时间 may be of two days (ruling P1): the row counts by the day and says so."""
+    for day, clock in (("记账日", "发生时间"), ("入账日期", "交易时间"), ("账务日期", "记账时刻")):
+        counted, waits, records = upload(*pair(day, clock))
+        assert (times(counted), waits) == (DAYS, {}), (day, clock)
+        assert "09:30:15" in note(records, 1), (day, clock)
+
+
+def test_a_row_without_its_clock_says_only_its_day(upload):
+    counted, waits, _ = upload(*pair("发生日期", "入账时间", ("09:30:15", "", "23:59:01")))
+    assert (times(counted), waits) == ([WHOLE[0], DAYS[1], WHOLE[2]], {})
+
+
+def test_a_clock_of_something_else_is_left(upload):
+    for clock in ("打印时间", "查询时间", "预约时间", "登录时间", "处理时长"):
+        counted, waits, _ = upload(*pair("发生日期", clock))
+        assert (times(counted), waits) == (DAYS, {}), clock
+
+
+def test_two_days_and_one_clock_ask_unless_the_names_tie_them(upload):
+    def with_second_day(day, second, clock):
+        head, *rows = pair(day, clock)
+        return [[second, *head], *(["2025-03-05", *row] for row in rows)]
+    counted, waits, _ = upload(*with_second_day("交易日期", "起息日", "交易时间"))
+    assert (times(counted), waits) == (WHOLE, {})
+    counted, waits, _ = upload(*with_second_day("记账日期", "清算日期", "时间"))
+    assert counted == {} and set(waits.values()) == {"invalid_time"}
+
+
+def test_a_column_that_is_no_clock_throughout_is_none(upload):
+    counted, waits, _ = upload(*pair("发生日期", "钟点", ("09:30:15", "上午", "23:59:01")))
+    assert (times(counted), waits) == (DAYS, {})
+
+
+# Plain headings -------------------------------------------------------------
+
+def book(out, into, after, name="对方户名", number="对方账号", text="摘要", serial="交易流水号", day="交易日期"):
+    return [[day, out, into, after, name, number, text, serial],
+            ["2025-03-01", "10.00", "", "990.00", "合成乙", PARTY, "货款", "2025030100001"],
+            ["2025-03-02", "", "25.00", "1015.00", "合成丙", PARTY[:-1] + "2", "往来款", "2025030200002"],
+            ["2025-03-04", "5.00", "", "1010.00", "合成乙", PARTY, "运费", "2025030400003"]]
+
+
+BOOKED = {1: "-10.00", 2: "25.00", 3: "-5.00"}
+
+
+def test_plain_headings_of_money_and_balance(upload):
+    for out, into, after in (("付出金额", "收入金额", "结存"), ("付方金额", "收方金额", "账户结余"), ("支取", "存入", "账面余额"),
+                             ("提取", "存入", "結餘"), ("Paid Out", "Paid In", "Balance"), ("支出金額", "收入金額", "餘額"),
+                             ("付出金额(元)", "收入金额(元)", "期后余额")):
+        counted, waits, _ = upload(*book(out, into, after))
+        assert (sums(counted), waits) == (BOOKED, {}), out
+        assert [str(counted[line]["balance"]) for line in (1, 2, 3)] == ["990.00", "1015.00", "1010.00"], after
+
+
+def test_plain_headings_of_the_other_side_and_the_serial(upload):
+    for name, number, text, serial in (("往来户名", "往来账号", "交易详情", "核心流水"), ("对方单位名称", "对方账号", "Details", "业务编号"),
+                                       ("Other Party", "Other Account", "交易詳情", "核心流水号")):
+        counted, waits, _ = upload(*book("支出金额", "收入金额", "余额", name, number, text, serial))
+        assert (sums(counted), waits) == (BOOKED, {}), name
+        row = counted[1]
+        assert (row["payee_name"], row["payee_account"], row["summary"], row["trade_no"]) == ("合成乙", PARTY, "货款", "2025030100001"), name
+
+
+def test_one_side_of_the_money_alone_is_not_guessed(upload):
+    for out, into in (("付出金额", "其他"), ("其他", "存入")):
+        counted, waits, _ = upload(*book(out, into, "余额"))
+        assert counted == {} and set(waits.values()) <= {"missing_amount", "unknown_table"} and {1, 2, 3} <= waits.keys(), out
+
+
+def test_a_period_sum_is_no_payment(upload):
+    """本期支出 of a table of days or months states sums; beside a clock or a serial number and one side a row, payments."""
+    counted, waits, _ = upload(*book("本期支出", "本期收入", "账户结余"))
+    assert (sums(counted), waits) == (BOOKED, {})
+    counted, waits, _ = upload(["日期", "本期支出", "本期收入", "余额"], ["2025-03-01", "10.00", "", "990.00"], ["2025-03-02", "", "25.00", "1015.00"])
+    assert counted == {} and {1, 2} <= waits.keys()
+    head, *rows = book("本期支出", "本期收入", "余额")
+    counted, waits, _ = upload(head, *([row[0], "10.00", "25.00", *row[3:]] for row in rows))
+    assert counted == {} and {1, 2, 3} <= waits.keys()
+
+
+def test_the_balance_before_is_never_the_balance_after(upload):
+    rows = [["交易日期", "金额", "期前余额", "期后余额", "对方户名", "对方账号", "摘要"],
+            ["2025-03-01", "10.00", "1000.00", "990.00", "合成乙", PARTY, "货款"],
+            ["2025-03-02", "25.00", "990.00", "1015.00", "合成乙", PARTY, "货款"]]
+    counted, waits, _ = upload(*rows)
+    assert (sums(counted), waits) == ({1: "-10.00", 2: "25.00"}, {})
+    assert [str(counted[line]["balance"]) for line in (1, 2)] == ["990.00", "1015.00"]
+    # Alone it is no balance after; and a pair that a row denies proves nothing by itself.
+    counted, waits, _ = upload(*(row[:3] + row[4:] for row in rows))
+    assert counted == {} and set(waits.values()) == {"missing_direction"}
+    counted, waits, _ = upload(*rows[:2], ["2025-03-02", "25.00", "0.00", "1700.00", "合成乙", PARTY, "货款"])
+    assert counted == {} and set(waits.values()) == {"missing_direction"}
+
+
+def test_one_balance_on_every_row_is_the_day_of_the_exports(upload):
+    head, *rows = book("支出金额", "收入金额", "账面余额")
+    counted, waits, _ = upload(head, *([*row[:3], "1010.00", *row[4:]] for row in rows))
+    assert (sums(counted), waits) == (BOOKED, {}) and all(row["balance"] is None for row in counted.values())
+
+
+def test_a_kind_of_business_is_no_serial_number(upload):
+    head, *rows = book("支出金额", "收入金额", "余额", serial="业务编号")
+    for numbers in (("80010001", "80010001", "80010002"), ("1", "2", "3")):
+        # 核心流水 may count the rows as well.
+        counted, _, _ = upload(head, *([*row[:7], number] for row, number in zip(rows, numbers)))
+        assert sums(counted) == BOOKED and not any(row["trade_no"] for row in counted.values()), numbers
+
+
+def test_the_own_account_in_a_column_of_its_own(upload):
+    head, *rows = book("付出金额", "收入金额", "结存", "往来户名", "往来账号")
+    counted, waits, _ = upload(["所属账号", "所属户名", *head], *([OWN, "合成甲", *row] for row in rows), above=())
+    assert (sums(counted), waits) == (BOOKED, {})
+    assert {(row["self_account"], row["self_name"]) for row in counted.values()} == {(OWN, "合成甲")}
+    assert counted[1]["payee_account"] == PARTY
+    # Nobody named anywhere: 往来账号 may be either side, and the rows wait.
+    counted, waits, _ = upload(head, *rows, above=())
+    assert counted == {} and {1, 2, 3} <= waits.keys()
+
+
+# A code explained below the table ------------------------------------------
+
+def coded(codes, *legend, heading="应答"):
+    head, *rows = book("支出金额", "收入金额", "余额")
+    return [[*head, heading], *([*row, code] for row, code in zip(rows, codes)), [], *legend]
+
+
+def test_a_failing_code_of_a_legend_moves_nothing(upload):
+    for codes, legend in ((("A", "D", "A"), ["说明：A=交易成功；D=交易未成功，资金未划转"]), (("0000", "E102", "0000"), ["0000：成功，E102：失败"]),
+                          (("Y", "N", "Y"), ["注：“N”表示交易失败"]), (("1", "0", "1"), ["1-交易成功 0-交易失败"])):
+        counted, waits, records = upload(*coded(codes, legend))
+        assert (sums(counted), waits) == ({1: "-10.00", 3: "-5.00"}, {}), legend
+        assert records[2]["reason_code"] == "failed_transaction", legend
+
+
+def test_a_code_the_legend_leaves_out_asks_unless_the_balance_tells(upload):
+    lines = coded(("A", "X", "A"), ["说明：A=交易成功；D=交易未成功"])
+    counted, waits, records = upload(*lines)
+    assert (sums(counted), waits) == (BOOKED, {}) and not records[2]["details"].get("amount_sign_question")
+    counted, waits, records = upload(*(line[:3] + line[4:] for line in lines))
+    assert (sums(counted), waits) == (BOOKED, {})
+    assert [bool(records[line]["details"].get("amount_sign_question")) for line in (1, 2, 3)] == [False, True, False]
+
+
+def test_a_legend_of_something_else_fails_nobody(upload):
+    for legend in (["说明：A=柜面；D=网银"], ["A=本行；D=他行，失败请致电客服"], ["2025-03-05 10:20:30 打印成功"], []):
+        counted, waits, _ = upload(*coded(("A", "D", "A"), legend))
+        assert (sums(counted), waits) == (BOOKED, {}), legend
+
+
+# Two header lines -----------------------------------------------------------
+
+def test_the_side_named_above_the_heading_holds_its_account(upload):
+    lower = ["户名", "账号", "开户行", "户名", "账号", "交易日期", "支取", "存入", "余额"]
+    rows = [["合成乙", PARTY, "虚构银行", "合成甲", OWN, "2025-03-01", "10.00", "", "990.00"],
+            ["合成丙", PARTY[:-1] + "2", "虚构银行", "合成甲", OWN, "2025-03-02", "", "25.00", "1015.00"]]
+    for other, own in (("交易对象", "客户"), ("对方信息", "我方信息"), ("往来单位", "本人")):
+        counted, waits, _ = upload([other, "", "", own, "", "交易信息"], lower, *rows, above=[["交易明细查询结果"]])
+        assert ({line - 1: value for line, value in sums(counted).items()}, waits) == ({1: "-10.00", 2: "25.00"}, {}), other
+        assert {row["self_account"] for row in counted.values()} == {OWN}, other
+
+
+def test_two_groups_nobody_names_give_no_own_account(upload):
+    lower = ["户名", "账号", "户名", "账号", "交易日期", "支出金额", "收入金额", "余额"]
+    rows = [["合成乙", PARTY, "合成甲", OWN, "2025-03-01", "10.00", "", "990.00"], ["合成乙", PARTY, "合成甲", OWN, "2025-03-02", "", "25.00", "1015.00"]]
+    for above in ([["客户", "", "其他", ""]], [["查询结果"]], []):
+        counted, waits, _ = upload(lower, *rows, above=above)
+        assert counted == {} and {1, 2} <= waits.keys(), above
+    # The same account twice is one side written twice.
+    counted, waits, _ = upload(lower, *(["合成甲", OWN, *row[2:]] for row in rows), above=())
+    assert (sums(counted), waits) == ({1: "-10.00", 2: "25.00"}, {})
+
+
+# Reversals ------------------------------------------------------------------
+
+def reversed_book(remark, second="", heading="补充信息", back=("", "10.00", "1000.00"), number="2025030100002"):
+    head = ["交易日期", "交易时间", "支出金额", "收入金额", "余额", "对方户名", "对方账号", "摘要", "交易流水号", heading]
+    return [head, ["2025-03-01", "09:00:00", "", "50.00", "1000.00", "合成丙", PARTY[:-1] + "2", "货款", "2025030100000", ""],
+            ["2025-03-01", "09:10:00", "10.00", "", "990.00", "合成乙", PARTY, "转账", "2025030100001", ""],
+            ["2025-03-01", "09:12:00", *back, "合成乙", PARTY, remark, number, second],
+            ["2025-03-02", "10:00:00", "5.00", "", "995.00", "合成丙", PARTY[:-1] + "2", "运费", "2025030200003", ""]]
+
+
+def test_a_reversal_in_other_words_takes_both_rows_out(upload):
+    for remark, second in (("错账冲回 原业务编号2025030100001", ""), ("红冲", ""), ("REVERSAL REF 2025030100001", ""),
+                           ("转账", "更正记账差错，冲回2025030100001"), ("转账", "REVERSAL REF 2025030100001"), ("转账", "冲正")):
+        counted, waits, _ = upload(*reversed_book(remark, second))
+        assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), (remark, second)
+    counted, waits, _ = upload(*reversed_book("红字冲销", back=("-10.00", "", "1000.00"), number="2025030100001"))
+    assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {})
+
+
+def test_words_that_reverse_nothing_leave_the_rows(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for remark, second in (("转账", ""), ("还款（非冲回）", ""), ("未红冲", ""), ("转账", "non-reversal"), ("转账", "补充说明"),
+                           ("转账", "冲回失败"), ("转账", "可撤销"), ("可撤销存款", ""), ("反冲正", "")):
+        counted, waits, _ = upload(*reversed_book(remark, second))
+        assert (sums(counted), waits) == (whole, {}), (remark, second)
+
+
+# A title with a space -------------------------------------------------------
+
+def test_a_title_may_part_its_words_by_a_space_and_a_payment_may_not():
+    def title(text):
+        with table_structure_reading.reading(True):
+            return table_structure_reading.title_or_note(text)
+    for text in ("云岭村镇银行 账户交易明细", "Bank of Somewhere 交易明细表", "虚构银行　对账单", "虚构银行 信托专户 资金明细"):
+        assert title(text), text
+    for text in ("转账 10.00 交易明细", f"{OWN} 交易明细", "合成乙 货款", "对方信息 交易明细", "工资 转账"):
+        assert not title(text), text
+
+
+def opened(day="发生日期", clock="入账时间"):
+    head, *rows = pair(day, clock)
+    return [[*head[:2], "划出数", "划入数", *head[4:]], *rows]
+
+
+def test_a_table_whose_money_no_word_names_opens_and_waits_for_the_money(upload):
+    for day, clock in (("发生日期", "入账时间"), ("记账日", "发生时间")):
+        for above in (ABOVE, [["云岭村镇银行 账户交易明细"]], [["云岭村镇银行账户交易明细"]]):
+            counted, waits, _ = upload(*opened(day, clock), above=above)
+            assert (counted, waits) == ({}, {1: "missing_amount", 2: "missing_amount", 3: "missing_amount"}), (day, above)
+
+
+def test_under_a_line_that_may_be_a_payment_or_name_a_side_it_stays_closed(upload):
+    for line in (["合成乙 货款"], ["对方信息 交易明细"], ["转账 10.00 交易明细"]):
+        counted, waits, _ = upload(*opened(), above=[line])
+        assert counted == {} and set(waits.values()) == {"unknown_table"}, line
+
+
+# What stands above the table --------------------------------------------------
+
+def test_a_bare_account_column_beside_the_account_of_the_title(upload):
+    """The balance runs on through rows of several numbers: one book, that of the title, and the numbers are the others'."""
+    head = ["交易日期", "发生金额", "余额", "账号", "摘要"]
+    numbers = [PARTY[:-1] + str(at) for at in range(4)]
+    rows = [["2025-03-01", "10.00", "990.00", numbers[0], "货款"], ["2025-03-02", "25.00", "1015.00", numbers[1], "货款"],
+            ["2025-03-03", "5.00", "1010.00", numbers[2], "货款"], ["2025-03-04", "7.00", "1017.00", numbers[3], "货款"]]
+    counted, _, _ = upload(head, *rows)
+    assert {line: value for line, value in sums(counted).items() if line > 1} == {2: "25.00", 3: "-5.00", 4: "7.00"}
+    assert {row["self_account"] for row in counted.values()} == {OWN} and counted[2]["payer_account"] == numbers[1]
+    # The title's own number in the column: as before.
+    counted, _, _ = upload(head, *([*row[:3], OWN, row[4]] for row in rows))
+    assert {row["self_account"] for row in counted.values()} == {OWN} and not any(row["payer_account"] in numbers for row in counted.values())
+
+
+def test_accounts_under_a_main_account_are_not_one_book(upload):
+    head = ["交易日期", "支出金额", "收入金额", "余额", "账号", "摘要"]
+    one, two = PARTY[:-1] + "1", PARTY[:-1] + "2"
+    rows = [["2025-03-01", "10.00", "", "990.00", one, "货款"], ["2025-03-02", "", "25.00", "325.00", two, "货款"],
+            ["2025-03-03", "5.00", "", "985.00", one, "货款"], ["2025-03-04", "", "7.00", "332.00", two, "货款"]]
+    counted, _, _ = upload(head, *rows)
+    assert {row["self_account"] for row in counted.values()} == {one, two}
+    # Ever new numbers, no balance: whose they are cannot be told.
+    counted, waits, _ = upload([*head[:3], *head[4:]], *([*row[:3], PARTY[:-1] + str(at), row[5]] for at, row in enumerate(rows)))
+    assert counted == {} and {1, 2, 3, 4} <= waits.keys()
+
+
+def test_a_name_and_a_number_alone_above_a_statement_state_its_account(upload):
+    counted, waits, _ = upload(*book("支出金额", "收入金额", "余额"), above=[["虚构商业银行"], ["合成甲", OWN]])
+    assert (sums(counted), waits) == (BOOKED, {}) and {(row["self_account"], row["self_name"]) for row in counted.values()} == {(OWN, "合成甲")}
+    for above in ([["客户号", OWN]], [["合成甲", OWN], ["合成丙", PARTY]], [["合成甲", "13800000000"]], [["合成甲", "11010119900307123X"]],
+                  [["合成甲", OWN, "第1页"]], [["对方户名", OWN]]):
+        counted, waits, _ = upload(*book("支出金额", "收入金额", "余额"), above=above)
+        assert counted == {} and {1, 2, 3} <= waits.keys(), above
+
+
+# Gross, fee and net; pages; several currencies ---------------------------------
+
+def netted(rows=None):
+    return [["交易日期", "资金方向", "订单金额", "通道费", "实际入账金额", "账面余额", "对方户名", "对方账号"],
+            *(rows or [["2025-03-01", "转入", "100.00", "0.60", "99.40", "1099.40", "合成乙", PARTY],
+                       ["2025-03-02", "转出", "50.00", "0.00", "50.00", "1049.40", "合成丙", PARTY[:-1] + "2"],
+                       ["2025-03-03", "转入", "200.00", "1.20", "198.80", "1248.20", "合成乙", PARTY]])]
+
+
+def test_the_net_that_moves_the_balance_is_the_payment(upload):
+    counted, waits, _ = upload(*netted())
+    assert (sums(counted), waits) == ({1: "99.40", 2: "-50.00", 3: "198.80"}, {})
+
+
+def test_without_the_proof_no_sum_is_chosen(upload):
+    head, one, two, three = netted()
+    broken = [*three[:5], "1300.00", *three[6:]]
+    unequal = [*three[:3], "1.00", *three[4:]]
+    for last in (broken, unequal):
+        counted, waits, _ = upload(head, one, two, last)
+        assert counted == {} and {1, 2, 3} <= waits.keys()
+    counted, waits, _ = upload(*(row[:5] + row[6:] for row in (head, one, two, three)))
+    assert counted == {} and {1, 2, 3} <= waits.keys()
+
+
+def test_a_balance_taken_over_from_the_page_before_goes_on(upload):
+    head, *rows = book("支出金额", "收入金额", "余额")
+    more = [["2025-03-05", "", "4.00", "1014.00", "合成乙", PARTY, "货款", "2025030500004"]]
+    for word in ("接上页", "承前页", "Brought forward"):
+        counted, waits, _ = upload(head, *rows, [], head, [word, "", "", "1010.00"], *more, [], head, [word, "", "", "1014.00"],
+                                   ["2025-03-06", "4.00", "", "1010.00", "合成乙", PARTY, "货款", "2025030600005"])
+        assert (sums(counted), waits) == ({**BOOKED, 7: "4.00", 11: "-4.00"}, {}), word
+    total = ["Page total", "15.00", "25.00"]
+    counted, waits, _ = upload(head, *rows, total, [], head, ["Brought forward", "", "", "1010.00"], *more, ["Grand total", "15.00", "29.00"])
+    assert (sums(counted), waits) == ({**BOOKED, 8: "4.00"}, {})
+    # Another balance than the page before had: a page is missing, and the line waits.
+    counted, waits, _ = upload(head, *rows, [], head, ["接上页", "", "", "2000.00"], *more)
+    assert 6 in waits
+
+
+def test_each_currency_of_a_table_runs_on_its_own(upload):
+    head, *rows = book("支出金额", "收入金额", "余额")
+    counted, waits, _ = upload([*head, "币种"], [*rows[0], "人民币"], ["2025-03-01", "", "7.00", "507.00", "合成乙", PARTY, "货款", "2025030100009", "美元"],
+                               [*rows[1], "人民币"], above=[["合成甲", OWN]])
+    assert (sums(counted), waits) == ({1: "-10.00", 2: "7.00", 3: "25.00"}, {})
+    assert [counted[line]["currency"] for line in (1, 2, 3)] == ["CNY", "USD", "CNY"]
+
+
+def test_one_day_above_twelve_settles_the_order_of_day_and_month(upload):
+    head, *rows = book("Paid Out", "Paid In", "Balance", day="Date")
+    counted, waits, _ = upload(head, *([day, *row[1:]] for day, row in zip(("04-02-2025", "04-05-2025", "04-16-2025"), rows)), above=[["合成甲", OWN]])
+    assert not waits and [str(counted[line]["trade_time"])[:10] for line in (1, 2, 3)] == ["2025-04-02", "2025-04-05", "2025-04-16"]
+    counted, waits, _ = upload(head, *([day, *row[1:]] for day, row in zip(("04-02-2025", "04-05-2025", "04-06-2025"), rows)), above=[["合成甲", OWN]])
+    assert counted == {} and {1, 2, 3} <= waits.keys()
+
+
+def test_the_new_balance_headings_settle_a_missing_direction(upload):
+    rows = [["2025-03-01", "10.00", "990.00"], ["2025-03-02", "25.00", "1015.00"], ["2025-03-03", "5.00", "1010.00"]]
+    for heading in ("结存", "账户结余", "结余", "結餘", "期后余额"):
+        counted, waits, _ = upload(["交易日期", "交易金额", heading], *rows)
+        assert {line: value for line, value in sums(counted).items() if line > 1} == {2: "25.00", 3: "-5.00"}, heading
+    for heading in ("期前余额", "欠款余额", "可用额度"):
+        counted, waits, _ = upload(["交易日期", "交易金额", heading], *rows)
+        assert counted == {}, heading
+
+
+# What a table that is read leaves unread or open ----------------------------
+
+def asked(records, field="amount_sign_question"):
+    return [line for line, record in sorted(records.items()) if field in record["details"]]
+
+
+def codes_of(codes, heading, sides="oiio"):
+    """Payments without a balance, a code beside each."""
+    return [["交易日期", "支出金额", "收入金额", "对方户名", "对方账号", "摘要", heading],
+            *([f"2025-03-0{n}", *((f"{n}.00", "") if side == "o" else ("", f"{n}.00")), "合成乙", PARTY, "货款", code]
+              for n, (code, side) in enumerate(zip(codes, sides), 1))]
+
+
+def test_two_codes_nothing_explains_are_asked_about(upload):
+    for heading in ("核对码", "处理码", "标志", "应答", "Flag", "冲补标志"):
+        counted, waits, records = upload(*codes_of("1211", heading))
+        assert (sums(counted), waits, asked(records)) == ({1: "-1.00", 2: "2.00", 3: "3.00", 4: "-4.00"}, {}, [1, 2, 3, 4]), heading
+
+
+def test_codes_that_say_nothing_of_the_outcome_raise_no_question(upload):
+    for codes, heading in (("1211", "渠道代码"), ("1211", "网点"), ("1211", "钞汇标志"), ("1211", "交易类型"), ("1211", "客户级别"),
+                           ("1221", "核对码"),  # One code for money out, one for money in.
+                           ("1111", "核对码"), (("货款", "运费", "货款", "货款"), "核对码")):
+        counted, waits, records = upload(*codes_of(codes, heading))
+        assert (len(counted), waits, asked(records)) == (4, {}, []), (codes, heading)
+
+
+def test_a_cancellation_in_a_column_nobody_reads_is_asked_about(upload):
+    whole = {1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}
+    for note in ("客户撤单退回", "已取消", "customer cancelled", "作废"):
+        counted, waits, records = upload(*reversed_book("转账", note, heading="经办意见"))
+        assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), note
+    # The other row names another party, or another sum came back: nothing fits.
+    lines = reversed_book("转账", "客户撤单退回", heading="经办意见")
+    lines[3][3], lines[3][4], lines[4][4] = "9.00", "999.00", "994.00"
+    assert asked(upload(*lines)[2]) == []
+    lines = reversed_book("转账", "客户撤单退回", heading="经办意见")
+    lines[3][5:7] = "合成丁", PARTY[:-1] + "7"
+    assert asked(upload(*lines)[2]) == []
+    for note, heading in (("可撤销", "经办意见"), ("未冲正", "经办意见"), ("撤销失败", "经办意见"), ("客户要求加急", "经办意见"),
+                          ("撤单路支行", "开户网点"), ("取消贸易公司", "商户名称")):
+        counted, waits, records = upload(*reversed_book("转账", note, heading=heading))
+        assert (sums(counted), waits, asked(records)) == (whole, {}, []), (note, heading)
+
+
+def test_a_read_table_names_the_columns_it_leaves_unread(upload, monkeypatch):
+    seen, finish = [], table_unseen_headings.Unsaid.finish
+    monkeypatch.setattr(table_unseen_headings.Unsaid, "finish", lambda self, plan, write: (finish(self, plan, write), seen.append(plan))[0])
+    head, *rows = book("支出金额", "收入金额", "余额")
+    upload([*head, "经办意见", "网点", "空列", "可用余额"], *([*row, "加急", "0101", "", "7.00"] for row in rows))
+    [document] = seen[-1]["documents"]
+    assert document["unread_columns"] == [{"header_row": 3, "column": len(head) + 1, "heading": "经办意见"},
+                                          {"header_row": 3, "column": len(head) + 4, "heading": "可用余额"}]
+    upload(head, *rows)
+    assert "unread_columns" not in seen[-1]["documents"][0]
+
+
+def test_a_number_a_spreadsheet_cut_is_asked_about_once(upload):
+    head, *rows = book("支出金额", "收入金额", "余额")
+    place = head.index("对方账号")
+    counted, waits, records = upload(head, *([*row[:place], number, *row[place + 1:]] for row, number in zip(rows, ("6.00099E+18", PARTY, "6.00099E+18"))))
+    assert (sums(counted), waits, asked(records, "party_account_question")) == (BOOKED, {}, [1])
+    assert asked(upload(head, *rows)[2], "party_account_question") == []
+
+
+def ends(*pairs):
+    return [["交易日期", "付款账号", "付款户名", "收款账号", "收款户名", "金额"],
+            *([f"2025-03-0{n}", payer, "合成甲", payee, "合成乙", f"{n}.00"] for n, (payer, payee) in enumerate(pairs, 1))]
+
+
+def test_payers_and_payees_without_an_owner_are_asked_whose_they_are(upload):
+    third = PARTY[:-1] + "9"
+    for pairs, expected in ((((OWN, PARTY), (PARTY, OWN), (OWN, PARTY)), [1]), (((OWN, PARTY), (PARTY, third), (third, OWN)), [1]),
+                            (((OWN, PARTY), (third, OWN)), []), (((OWN, PARTY),), [])):
+        counted, waits, records = upload(*ends(*pairs), above=[["转账明细"]])
+        assert (len(counted), waits, asked(records, "party_account_question")) == (len(pairs), {}, expected), pairs

@@ -24,6 +24,7 @@ from itertools import chain, combinations, islice, pairwise, takewhile, zip_long
 import json
 from pathlib import Path
 import re
+import sys
 import typing
 import unicodedata
 import zipfile
@@ -43,7 +44,7 @@ from . import original_currency, table_quotes, table_structure_reading
 from . import feedback_limits, long_number_reading
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement
+from . import identity_complement, table_unseen_headings
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
 )
@@ -3066,6 +3067,21 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 if table_structure_reading.clocks_and_parties() else _JOINT_COUNTERPARTY))
         _late_fields(headers, profile, found, {base: field for header in headers
                                                if (field := _PLAIN_FIELDS.get(base := _header_parts(header, profile)[0])) and not found.get(field)})
+    if reading and table_structure_reading.clocks_and_parties():
+        rows = []
+
+        def dated():
+            if not rows and region_rows is not None:
+                rows.append(table_unseen_headings.dated_rows(sys.modules[__name__], profile, found, region_rows, len(headers)))
+            return rows[0] if rows else []
+        if region_rows is not None:
+            table_unseen_headings.pair_clock(sys.modules[__name__], headers, profile, found, region_rows, dated)
+        table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
+        if region_rows is not None:
+            table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
+            table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
+            table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
+            table_unseen_headings.read_reversing_note(sys.modules[__name__], headers, found, dated)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -4297,12 +4313,16 @@ def _open_header(rows, profile, *, wordless=False):
         return None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
         written = [_norm(cell) for cell in row or () if isinstance(cell, str) and cell.strip()]
-        if len(written) < 3 or any(_OTHER_LIST.search(cell) for cell in written):
+        other = any(_OTHER_LIST.search(cell) for cell in written)
+        if len(written) < 3 or other and not table_structure_reading.clocks_and_parties():
             continue
-        candidates = _candidates(row, profile)
+        # Since v25 with the rows below: a clock column is the time of its day only where they show it (记账日, 发生时间).
+        candidates = _candidates(row, profile, region_rows=(rows, index + 1) if table_structure_reading.clocks_and_parties() else None)
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
-        if bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
+        if timed and paid and paid[0].get("basis") == table_unseen_headings.NET_BASIS:
+            return index  # The figures name the sum that no heading names.
+        if other or bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
             continue
         postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS] if line and not _closing_note(line) and (
             any(_time(_value(line, item)) is not None for item in timed)
@@ -4402,7 +4422,12 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
+    if table_structure_reading.clocks_and_parties() and table_unseen_headings.carried_page(sys.modules[__name__], row, candidates,
+                                                                                              previous or bound.get("page_before")):
+        return "note"
     found = _closing_note(row)
+    if table_structure_reading.clocks_and_parties() and table_unseen_headings.english_total(sys.modules[__name__], row):
+        found = "total", True
     timed = any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()))
     if found is None or found == ("total", True) and timed:
         # A total word in any text column, the first included, is judged
@@ -6081,7 +6106,7 @@ def _without_late_own(candidates):
     return {field: kept for field, items in candidates.items() if (kept := [item for item in items if not item.get("late_own")])}
 
 
-def _own_account_above(preamble, candidates, profile, headers):
+def _own_account_above(preamble, candidates, profile, headers, *, bare=False):
     """(own account, pending note) the rows above an own-ledger header state (F3).
 
     Only a region with no own account or card column whose shape an own
@@ -6089,12 +6114,16 @@ def _own_account_above(preamble, candidates, profile, headers):
     row's own account, citing its cell; several or masked numbers leave the
     own-account mapping cell for a decision. A query condition (查询卡号) is
     the own one only where no payment-institution field marks a statement
-    found by a bound card (F48).
+    found by a bound card (F48). ``bare``: above a table with a balance, a
+    line of a name and a number alone states them too (v25).
     """
     if (candidates.get("self_account") or candidates.get("self_card")
             or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
         return None, None
     stated = table_structure_reading.own_account(preamble, _text)
+    if (stated is None and bare and table_structure_reading.clocks_and_parties() and candidates.get("balance")
+            and (pair := table_unseen_headings.holder_and_number(preamble, _text))):
+        stated = {"status": "one", "account": pair[1], "query": False, "card": None, "name": pair[0]}
     if stated is None:
         return None, None
     if stated["status"] == "one" and stated["query"] and _PAYMENT_LAYOUT_HEADINGS.intersection(
@@ -11692,6 +11721,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         stated_status = [*(_text(_value(row, item)) for item in status_candidates),
                          *(_text(row[index]) for index, _heading in amount_sign.get("status_columns", ()) if index < len(row))]
 
+        codes, coded_outcomes, bare_codes = amount_sign.get("legend") or ({}, {}, {})
+
         def reported(text):
             # A status I or A that the source says nothing about is no record of the outcome.
             return "" if _no_entry(text) or amount_sign.get("status_unexplained") and table_status.unexplained(text) else text
@@ -11703,7 +11734,21 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                   else "") for item in status_candidates]
         cells += [(heading, reported(_text(row[index])) if index < len(row) else "", table_status.outcome_heading(heading))
                   for index, heading in amount_sign.get("status_columns", ())]
+        if coded_outcomes:
+            # A code that the source explains itself says what its meaning says (A=交易成功；D=交易未成功). Beside a note on
+            # one code alone the others are read as ever where the heading names an outcome.
+            places = [*(item["index"] for item in status_candidates), *(index for index, _ in amount_sign.get("status_columns", ()))]
+            told = {index: _text(row[index]) if index < len(row) else "" for index in coded_outcomes}
+            taken = {index for index, text in told.items() if index not in places or len(codes) > 1 or codes.get(text.strip().upper())}
+            cells = [cell for cell, index in zip(cells, places) if index not in taken]
+            cells += [("交易状态", table_unseen_headings.outcome(codes, text), "state") for index, text in told.items() if index in taken]
+        # A few bare codes on every payment that nothing explains (核对码 1, 2) may say that some of them failed.
+        bare_codes = {index: heading for index, heading in bare_codes.items() if index not in coded_outcomes}
+        cells += [("交易状态", table_unseen_headings.outcome({}, _text(row[index]) if index < len(row) else ""), "state") for index in bare_codes]
+        status_places += [(index, heading) for index, heading in (*coded_outcomes.items(), *bare_codes.items()) if (index, heading) not in status_places]
         for index, heading in amount_sign.get("report_columns", ()):
+            if index in coded_outcomes or index in bare_codes:
+                continue
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
             if text and table_structure_reading.remark_columns() and (told := table_status.plain_word(heading, text)):
@@ -13330,7 +13375,7 @@ def _posting_kind_columns(headers):
 def _reversal_mark_columns(headers, _cache={}):
     """Columns whose heading marks a reversal (是否冲正), for the D6 pairs."""
     names = tuple(_text(value) for value in headers)
-    key = names, table_structure_reading.exported_codes()
+    key = names, table_structure_reading.exported_codes(), table_structure_reading.clocks_and_parties()
     if key not in _cache:
         if len(_cache) > 256:
             _cache.clear()
@@ -17936,6 +17981,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     status_unexplained = exported_codes and not table_status.explains_codes(
         cell for sheet in sheets for row in sheet["rows"] for cell in row or () if isinstance(cell, str)) and not any(
         _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
+    outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
+        sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
+    coded_columns = {}
+    unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.clocks_and_parties() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
         text for sheet in sheets for row in sheet["rows"] if row
         if table_amount_sign.names_letter(text := " ".join(filter(None, map(_text, row))))
@@ -18130,7 +18179,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and not candidates.get("self_account") and not candidates.get("self_card")
                     and _shape({**candidates, "self_account": [{}]}, profile) == "B")
         if inherits and preamble_end and not sections:
-            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
+            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers, bare=True)
             if own_account:
                 actual_mode = "B"
         if inherits and header_no is not None and not sections and not own_account and not own_pending:
@@ -18557,6 +18606,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # What reads the rows below a header (units, merges, accounts) finds them by it: an archive keeps it too.
                 raw_rows[index - 1] = row
                 former, headers = headers, party_labels(above, row) or row
+                last_entry["page_before"] = previous_entry or last_entry.get("page_before")
                 previous_entry = None
                 last_entry.pop("zero", None)
                 if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
@@ -18829,6 +18879,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
+                                 "legend": (outcome_codes, _carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
+                                                                    lambda: table_unseen_headings.legend_columns(
+                                                                        sys.modules[__name__], headers, candidates, raw_rows, outcome_codes)),
+                                            unsaid.region(sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows)["codes"]
+                                            if unsaid else {}),
                                  "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
@@ -19547,6 +19602,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
                 asked_states.add(sheet["path"])
+            if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
+                    cut := unsaid.damaged(sheet["path"], row, row_candidates)):
+                details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
+                    {f"column_{cell['column']}" for cell in cut}, cut, table_amount_sign.DAMAGED_REASON, field="party")
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
@@ -19592,6 +19651,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
+            if unsaid and disposition == "accepted" and result is not None and len(row) == len(headers):
+                unsaid.counted(record, result, row, unsaid.region(
+                    sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows), row_candidates)
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
@@ -19926,6 +19988,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if found := next(((record, debt) for record, debt in asking if record["disposition"] == "accepted"), None):
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
+    if unsaid:
+        def put(record, field, question):
+            if record["disposition"] == "accepted" and field not in record["details"]:
+                details = {**record["details"], field: question}
+                record["details"] = details_pool.pack(details) if details_pool is not None else details
+        unsaid.finish(plan, put)
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

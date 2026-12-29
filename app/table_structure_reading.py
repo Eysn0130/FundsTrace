@@ -401,7 +401,7 @@ _DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 _REMARK = re.compile(
     "(?:本笔|本次|交易|业务|转账|汇款|支付|付款|资金来源|资金|客户|用户|银行|行内|柜员|柜面|网银|零售|对公|存取款|存款|取款|技术|系统|"
     "扩充|扩展|附加|补充|其他|其它|详细|原始|中文|长)*"
-    "(?:(?:摘要|附言|附注|附记|备注|用途|留言|事由)+(?:(?:附加|详细|长)?(?:信息|内容|说明|描述|文字|栏))?|(?<=交易)(?:描述|内容|说明)|(?<=附加)(?:信息|说明|内容))[0-9一二三]{0,2}|"
+    "(?:(?:摘要|附言|附注|附记|备注|用途|留言|事由)+(?:(?:附加|详细|长)?(?:信息|内容|说明|描述|文字|栏))?|(?<=交易)(?:描述|内容|说明)|(?<=附加)(?:信息|说明|内容)|(?<=补充)(?:信息|说明))[0-9一二三]{0,2}|"
     "(?:transaction|trans|trade|txn|payment|customer|bank)?(?:remarks?|memo|narrative|description|particulars)[0-9]?")
 
 
@@ -456,6 +456,7 @@ AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
 PARTY_BASIS = "party_word_and_values"
+CLOCK_BASIS = "clock_column_beside_its_day"
 EITHER_WAY_BASIS = "either_way_heading_over_flags"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
@@ -1227,8 +1228,25 @@ _OTHER_PARTY_HEADING = re.compile(r"对方|对手|对端|收付款[方人]")
 _LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
 
 
+# The same in further words (v25). 客户 and 本人 mean the own side only beside a group of the other one (_groups).
+_LATER_PARTY_GROUPS = {label + rest: party for party, labels in {
+    "本方": ("客户", "本人", "己方"), "对方": ("交易对象", "往来方", "往来单位")}.items()
+    for label in labels for rest in ("", "信息", "资料", "账户", "帐户", "账户信息", "帐户信息")}
+
+
+_KNOWN_GROUPS = {**_PARTY_GROUPS, **_LATER_PARTY_GROUPS}
+_GROUPS_ALONE = {label: party for label, party in _KNOWN_GROUPS.items() if label in _PARTY_GROUPS or party == "对方"}
+
+
+def _groups(above=()):
+    """The labels that name a side, over a header whose upper row is ``above``."""
+    if not clocks_and_parties():
+        return _PARTY_GROUPS
+    return _KNOWN_GROUPS if any(_KNOWN_GROUPS.get(label) == "对方" for label in above) else _GROUPS_ALONE
+
+
 def _names_party(label):
-    return label in _PARTY_GROUPS or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
+    return label in _groups() or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
 
 
 # A title that speaks of the other party (交易对手明细表) groups no columns.
@@ -1246,7 +1264,7 @@ def _party_title(label, column, above, below, spans):
     if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
         return False
     words = [match.end() for match in _PARTY_TITLE.finditer(label)]
-    return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
+    return (label not in _groups() and _names_party(label) and len(label) in words
             and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
 
 
@@ -1276,6 +1294,7 @@ def party_header(upper, lower, upper_row, merges, text):
     below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
     spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
     above = ["" if _party_title(label, column, above, below, spans) else label for column, label in enumerate(above, 1)]
+    groups = _groups(above)
     if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
         return None
     parent, reach = {}, []
@@ -1285,21 +1304,21 @@ def party_header(upper, lower, upper_row, merges, text):
     for column, label in enumerate(above, 1):
         if column in spans:
             covered = range(column, min(spans[column], width) + 1)
-            if label in _PARTY_GROUPS or not _names_party(label):
+            if label in groups or not _names_party(label):
                 parent.update((place, label) for place in covered)
             elif len(covered) >= sum(map(bool, below)):
                 # A title over the whole table names no group of columns.
                 continue
             else:
                 parent.update((place, None) for place in covered if below[place - 1] in _PARTY_LEAVES)
-        elif _names_party(label):
+        elif _names_party(label) or label in groups:
             taken = set()
             for covered in range(column, width + 1):
                 leaf = below[covered - 1]
                 if covered > column and above[covered - 1] or leaf not in _PARTY_LEAVES or leaf in taken:
                     break
                 taken.add(leaf)
-                parent[covered] = label if label in _PARTY_GROUPS else None
+                parent[covered] = label if label in groups else None
             reach.append((column, len(taken)))
             # The label may stand over the middle or the end of its columns.
             left, seen = [], {below[column - 1]}
@@ -1336,9 +1355,9 @@ def party_header(upper, lower, upper_row, merges, text):
         elif label is None:
             bound = True
             labels.append(written + PARTY_UNTOLD)
-        elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
+        elif label in groups and leaf in _PARTY_LEAVES:
             bound = True
-            labels.append(_PARTY_GROUPS[label] + _PARTY_SPELLINGS.get(leaf, leaf))
+            labels.append(groups[label] + _PARTY_SPELLINGS.get(leaf, leaf))
         elif label in _MOVEMENT_PARENTS and _child_side(leaf):
             labels.append(f"{label}·{leaf}")
         else:
@@ -1466,9 +1485,23 @@ _TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报
 _NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
+def names_side(text):
+    """Whether a cell above a heading names one side of the payments (对方, 本方信息, 交易对象)."""
+    return bool(_SIDE_WORD.search(text) or re.search("交易对象|往来", text))
+
+
+def _spaced_title(text):
+    """A title that parts the bank's name from its last word by a space (云岭村镇银行 账户交易明细, v25). What writes a
+    day with its clock, a sum or a long number behind such a space is a cell of a payment."""
+    if not clocks_and_parties() or len(text) > 60 or re.search(r"\d:\d|\d[.,]\d|\d{5}", text):
+        return False
+    *names, last = text.split()
+    return bool(names and (_TITLE.fullmatch(last) or re.fullmatch(r"(?:账户|资金)明细[表单]?", last)))
+
+
 def title_or_note(text):
     """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
     heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
     text = unicodedata.normalize("NFKC", text).strip()
     return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
-                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
+                or (_TITLE.fullmatch(text) or _spaced_title(text)) and not _SIDE_WORD.search(text))

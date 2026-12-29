@@ -289,6 +289,8 @@ UNREAD_PARTY_REASON = "这一列的表头说的是对方，本行却没有读出
 # Cells beside a counted row that may be another payment: named with the same mark.
 OTHER_TABLE_REASON = "这几列没有表头说明，写有另一笔金额，可能是并排的另一张表，没有读入"
 OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
+OWN_OPEN_REASON = "本表每行写明付款方和收款方，没有写明这是哪一个账户的流水，各行没有认定本方"
+DAMAGED_REASON = "账号被表格软件写成科学计数，后面的数字已丢失，本表这个号码的各行都按残缺号码保留"
 BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
@@ -418,7 +420,7 @@ _DENIED_REVERSAL = re.compile(r"(?:未|非|不是|没有|沒有|没|沒|并未|�
 # What explains reversals or is charged by the rules on them, and is none itself (冲正手续费说明, 冲正规则).
 _OF_REVERSALS = re.compile("(?:" + "|".join(REVERSAL_WORDS) + r")[^；;，,。\s]{0,8}(?:说明|說明|须知|规则|規則|规定|通知|提示)")
 # What is charged for a reversal (冲正手续费) and is none itself, or gives that charge back: the row doesn't say which.
-_CHARGE_OF = re.compile("(?:" + "|".join(_TAKES_BACK) + r")(?:交易|业务)?的?(?:[\u4e00-\u9fff]{0,4}(?:手续费|手續費|查询费|查詢費|服务费|服務費|管理费|管理費|短信费|工本费)|收费|收費|费用|費用)")
+_CHARGE_OF = re.compile("(?:" + "|".join((*_TAKES_BACK, "冲回", "沖回", "冲红")) + r")(?:交易|业务)?的?(?:[\u4e00-\u9fff]{0,4}(?:手续费|手續費|查询费|查詢費|服务费|服務費|管理费|管理費|短信费|工本费)|收费|收費|费用|費用)")
 # 冲 正: a bank spreads the two letters over the cell.
 _SPREAD = re.compile(r"(?<![\u4e00-\u9fff])([冲沖撤抹红紅])\s+([正销銷账帐帳冲沖])(?![\u4e00-\u9fff])")
 _OFFSET = re.compile("(?:" + "|".join(OFFSET_WORDS) + ")(?![户戶])")
@@ -427,6 +429,39 @@ _ORIGINAL_NUMBER = re.compile(r"原(?:交易)?流水号?\s*(?:为|是)?\s*[:：=
 _BLOCK = {True: re.compile("|".join(BLOCK_NEGATIVE)), False: re.compile("|".join(BLOCK_POSITIVE))}
 _PERSPECTIVE = re.compile(r"视角|口径|相反|反记|反向|对方|对手|對方|對手")
 _SIGN_WORDS = re.compile(r"正负|正負|符号|符號|正数|负数|正數|負數|正值|负值|負值|负号|負號|正号|正號")
+
+# Read since table-structure-reading-v25. 冲回 says so as 冲账 does: only beside an original that is proven.
+_LATER_REVERSAL = re.compile(r"(?<!发票)(?:冲红|红字冲)(?!销?的?(?:电子)?发票)|(?<![a-z])revers(?:al|ed)(?![a-z])", re.I)
+_LATER_OFFSET = re.compile("冲回|沖回")
+_LATER_DENIED = re.compile(r"(?:(?:未|非|不|没有|没|并未|尚未|未经|未被|不予|不得|不可|无法|不能)\s*|无|無)(?:红冲|冲红|红字冲|冲回|沖回)|"
+                           r"(?<![a-z])(?:non|not|no|un|never|without|cannot|can't)[\s_-]*(?:be(?:en)?\s*)?revers\w*|"
+                           r"(?:红冲|冲红|冲回|沖回|revers(?:al|ed))\s*(?:交易|操作)?\s*(?:失败|未成功|不成功|未完成|处理中|待定|待确认|failed|rejected|declined|pending)|"
+                           r"(?:红冲|冲回|沖回|reversal)\s*(?:手续费|工本费|申请|说明|通知|fee|request)", re.I)
+# What may be revoked, or takes a reversal back, reverses nothing (可撤销存款, 反冲正; ruling of 2026-12-29).
+_NO_REVERSAL = re.compile("可(?:撤销|撤銷|冲正|沖正)|反(?:冲正|沖正|撤销|撤銷)")
+_LATER_ORIGINAL_NUMBER = re.compile(
+    r"原(?:交易|业务|核心|凭证)?(?:流水|编号|序号|单号)号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
+
+
+# As these were read before v25: an earlier reading is repeated as it was.
+_FORMER = (
+    re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE)),
+    re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:" + "|".join(NON_TRANSACTION_REVOCATIONS) + ")"
+               + r"|(?:预约|挂失|止付|圈存|冻结|签约|绑定|登记|协议|合同|额度|限额|授信)\s*已?(?:撤销|撤銷)"),
+    re.compile("(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS) + r")\s*(?:交易|操作)?\s*(?:失败|失敗|未成功|不成功|未完成|处理中|待定|待确认)"),
+    re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS + REFUND_WORDS) + ")"))
+_LATER_MARKS = re.compile("红冲|紅沖|反交易|reversal")
+
+
+def _words():
+    """What names a reversal, what revokes something else, one that failed and one denied."""
+    return (_REVERSAL, _NOT_REVOKED, _FAILED, _NEGATED) if _later_words() else _FORMER
+
+
+def _later_words():
+    from . import table_structure_reading
+    return table_structure_reading.clocks_and_parties()
+
 
 DECIDED = "decided"
 CONFLICT_STATUS = "conflict"
@@ -437,17 +472,20 @@ def reversal(text):
     """Whether text names a reversal (F69: never a negated one, nor a row
     table_status reads as a hold or another limit action)."""
     from . import table_status
-    text = _FAILED.sub(" ", _NEGATED.sub(" ", _SPREAD.sub(r"\1\2", text or "")))
-    text = _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", text))
+    words, not_revoked, failed, negated = _words()
+    if _later_words():
+        text = _NO_REVERSAL.sub(" ", _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", _SPREAD.sub(r"\1\2", text or ""))))
+    text = failed.sub(" ", negated.sub(" ", text or ""))
     if table_status.action(text) in {"hold", "unclear"}:
         return False
-    return any(_REVERSAL.search(cell) or _REVOKED.search(_NOT_REVOKED.sub(" ", cell))
-               for cell in text.split("；") if not _either(cell))
+    return any(words.search(cell) or _REVOKED.search(not_revoked.sub(" ", cell))
+               for cell in text.split("；") if not _either(cell)) or bool(
+                   _later_words() and _LATER_REVERSAL.search(_LATER_DENIED.sub(" ", text)))
 
 
 def charge_of_reversal(text):
     """Whether a cell names the charge for a reversal (冲正手续费) and no reversal: it may be charged or given back."""
-    return bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
+    return _later_words() and bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
 
 
 def denies_reversal(text):
@@ -458,8 +496,9 @@ def denies_reversal(text):
 def offset(text):
     """Whether text says 冲账, which names a reversal only where its original is proven (_reversal_pairs)."""
     from . import table_status
-    text = _FAILED.sub(" ", _NEGATED.sub(" ", text or ""))
-    return bool(_OFFSET.search(text)) and table_status.action(text) not in {"hold", "unclear"}
+    _reversal, _not_revoked, failed, negated = _words()
+    text = failed.sub(" ", negated.sub(" ", text or ""))
+    return bool(_OFFSET.search(text) or _later_words() and _LATER_OFFSET.search(_LATER_DENIED.sub(" ", text))) and table_status.action(text) not in {"hold", "unclear"}
 
 
 def _says(fact):
@@ -478,13 +517,13 @@ def kind_text(cell):
 def _either(cell):
     """Whether a cell names two kinds of posting, a reversal or another."""
     parts = [_TAG.sub("", part) for part in cell.split("/")]
-    named = [part for part in parts if _REVERSAL.search(part) or _REVOKED.search(part)]
+    named = [part for part in parts if _words()[0].search(part) or _REVOKED.search(part)]
     return (len(parts) > 1 and bool(named) and all(re.search(r"[\u4e00-\u9fff]{4}", part) for part in named)
             and any(part not in named and _KIND_ELSE.search(part) for part in parts))
 
 
 def refund(text):
-    return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _NEGATED.sub(" ", text or ""))))
+    return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _words()[3].sub(" ", text or ""))))
 
 
 def came_back(text):
@@ -494,7 +533,7 @@ def came_back(text):
 
 def original_number(text):
     """The original's issued number a reversal's text states, or ""."""
-    found = _ORIGINAL_NUMBER.search(text or "")
+    found = _ORIGINAL_NUMBER.search(text or "") or _later_words() and _LATER_ORIGINAL_NUMBER.search(text or "") or None
     return found.group(1) if found and not placeholder_number(found.group(1)) else ""
 
 
@@ -545,6 +584,8 @@ def blocked(text, negative):
 
 def mark_heading(name):
     """Whether a heading asks for a mark of reversals: 是否冲正, 冲正标志, 撤销状态, 是否已冲正."""
+    if not _later_words() and _LATER_MARKS.search(name):
+        return False
     if name in REVERSAL_MARK_HEADINGS:
         return True
     found = _MARK_HEADING.fullmatch(name)
@@ -555,7 +596,7 @@ def marked(heading, value):
     """What a cell under such a heading says of its row: "reversal", that it takes another back; "reversed", that it
     was itself taken back (已冲正, or 是 under 是否撤销); None for 正常, 否, 0, a blank and all else."""
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value or "")).lower()
-    if text in REVERSAL_MARK_VALUES or _MARK_REVERSAL.fullmatch(text):
+    if text in REVERSAL_MARK_VALUES and (text != "true" or _later_words()) or _MARK_REVERSAL.fullmatch(text):
         return "reversal" if heading in REVERSAL_MARK_HEADINGS else "reversed"
     return "reversed" if _MARK_REVERSED.fullmatch(text) else None
 
