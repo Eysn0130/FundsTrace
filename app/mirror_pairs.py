@@ -60,7 +60,6 @@ from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
-from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 from itertools import accumulate
@@ -69,6 +68,7 @@ import re
 import unicodedata
 
 from . import counterparty, db, foreground, mirror_relations, time_precision
+from .lazy_value import lazy_value
 from .services.import_posting_overlap import is_placeholder as _numberless
 from .table_import import _ISO_CURRENCIES
 
@@ -4887,15 +4887,15 @@ class _Classes:
         self.order = {}
         self.stable(set(self.kept) | set(self.kept.values()))
 
-    @cached_property
+    @lazy_value
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
 
-    @cached_property
+    @lazy_value
     def one_book(self):
         return mirror_relations.one_book(self.case_id)
 
-    @cached_property
+    @lazy_value
     def _list_sizes(self):
         return {row["self_account"]: row["n"] for row in db.q_raw(
             f"""select self_account,count(*) n from {db.case_flows(self.case_id)}
@@ -4914,29 +4914,29 @@ class _Classes:
             return {**row, "self_account": one["book"], "raw_self_account": one["raw_self_account"], "balance": one["balance"]}
         return [(under(payer), under(payee)) for payer, payee in pairs]
 
-    @cached_property
+    @lazy_value
     def owed(self):
         from . import balance_chain
         return balance_chain.owed_ledgers(self.case_id, account_claims=self.ledger_claims[1], same_side=self.kept)
 
-    @cached_property
+    @lazy_value
     def reversals(self):
         return _reversals(self.case_id)
 
-    @cached_property
+    @lazy_value
     def pending_rows(self):
         # One rebuild can reopen disputed pairs. Only the candidate records
         # are fixed; each pass selects its own rows and recomputes their order.
         return self.distinct(_pending_candidates(self.case_id, set(), self), _pending_key)
 
-    @cached_property
+    @lazy_value
     def pending_coverage(self):
         # Each own ledger is one of the two endpoints. Include both ends
         # even for records the first pass holds out of a date-only check.
         return _coverage(self.case_id, {row[side] for row in self.pending_rows
                                        for side in ("payer_account", "payee_account")})
 
-    @cached_property
+    @lazy_value
     @db.read_lock()
     def reused_serial_rows(self):
         """A repeated number in one issuing account, side and source region.
@@ -5008,12 +5008,12 @@ class _Classes:
         affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
         return {flow_id for scope in affected for flow_id in supports[scope]}
 
-    @cached_property
+    @lazy_value
     def reused_numbers(self):
         """``reused_numbers`` of the case, read once per rebuild."""
         return reused_numbers(self.case_id, self.books, self.rep)
 
-    @cached_property
+    @lazy_value
     def unposted(self):
         """``_unposted_rows`` of the case, those that write no ledger's account among them, read once per rebuild."""
         return _unposted_rows(self.case_id, unnamed=True)
