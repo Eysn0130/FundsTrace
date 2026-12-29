@@ -93,6 +93,8 @@ impl Device {
             || !self.power_ok
             || self.chassis == Chassis::Unknown
             || self.free > self.dedicated
+            || self.budget > self.dedicated
+            || self.backend_free > self.dedicated
             || self.reserve == 0
         {
             return None;
@@ -122,6 +124,9 @@ pub fn select(
     profiles: &[Profile],
     min_ctx: u32,
 ) -> Option<(Backend, Option<u32>, u16)> {
+    if !matches!(min_ctx, 16384 | 32768) {
+        return None;
+    }
     for p in profiles {
         if !p.qualified
             || p.physical_ctx < min_ctx
@@ -162,6 +167,7 @@ pub enum Failure {
     Pressure,
     Cancel,
     Interrupted,
+    OutOfMemory,
 }
 pub fn may_fallback(
     failure: Failure,
@@ -255,6 +261,9 @@ mod tests {
                 let d = Device {
                     dedicated: gb * 1024,
                     free: gb * 1024 - 400,
+                    budget: gb * 1024 - 100,
+                    used: 300,
+                    backend_free: gb * 1024 - 400,
                     ..gpu()
                 };
                 let uma = Device {
@@ -362,6 +371,7 @@ mod tests {
             Failure::Pressure,
             Failure::Cancel,
             Failure::Interrupted,
+            Failure::OutOfMemory,
         ] {
             assert!(!may_fallback(f, true, true, true, 0));
             assert!(!may_fallback(f, false, false, true, 0));

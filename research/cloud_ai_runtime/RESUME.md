@@ -5,22 +5,20 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M9 Reap owned groups and verify CPU recovery and CLI delivery
-Parent 5c6215aa33adf251a4dc715489cfb4564db32228. Verify this candidate with git rev-parse HEAD and remote.
-Faults first run stopped at 14. A server remained as an exited zero-RSS
-zombie under PID 1 after timeout (6655). No rights over init. Added
-isolated process groups and Rust subreaping. Rerun dev/faults2 passed
-24/24 statuses, A/B rotation, 20.019 s grace, imports and cleanup.
-No OOMs. M8 DSH matched both answers and 3/3 KB ranks including batches.
-Second chat wire differed following generated call IDs. Compare separately
-with new correlation-only digest. Reported TTFT is upstream, not UI.
-Stock and v1.2.0 b13368 CPU comparison in evidence/versions.json, 8/8
-judge digests identical on each. No release or threshold changes.
-Fourteen Python and ten Rust tests, Clippy passed. See RUN.md.
-Active dev/flow_direct then flow_serial (session 3854), M9 binary
-abd96bab5e536d723972f0e0a39834a4d6564783a61b7f5b0e5d90aba7059985.
-Next check 2+1 readback, scoped cache and multi-session tools, isolated
-ablations, independent blinded holdout and integration limits.
+### M10 Stream verified chat continuations and exercise laptop simulations
+Parent 448f682f21b6f254420fa87e084992c1e8f60f7d. Verify this candidate with git rev-parse HEAD and remote.
+M9 binary plus stream support adee8f62fde08917af807ec948a3bab299d1573318e29e6383d9698d636aea69.
+Native A-B-A and rebind 5/5 correct per arm. One eligible continuation
+hit 630/659 tokens, host first content 28.15 to 2.55 s. All other hits
+zero. Total host service 146.97 vs 120.17 s, TTFT median slightly worse.
+See evidence/dialogue.json. Repeat before generalizing. 13 Rust and 14
+Python tests, Clippy clean. Offline laptop-policy exercised on synthetic
+4 GiB sample only. No Windows, CUDA or Vulkan validation.
+Both dev/flow_direct and flow_serial refused missing source after blind
+abstention. No writes. Separate diagnostic with witness-only receipt
+running dev/witness_direct then witness_serial (session 63873).
+Next capture both failures and new results, compare repeated cache and
+CPU profiles, run long DSH tools and frozen fresh blinded tests.
 
 ## Permanent priority · ordinary Windows laptops
 

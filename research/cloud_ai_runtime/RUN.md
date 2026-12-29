@@ -102,3 +102,20 @@ external scratch. Compare semantic CLI answers and exact wire digests
 separately. Upstream stream timings measure first content or tool delta
 at the local gateway. The CLI bridge validates a complete reply before
 relaying it. These times cannot establish first paint in a desktop UI.
+
+## Scoped native chat and policy fixtures
+
+Use `dialogue.py "$R" "$d/dialog_uncached" uncached 14` followed by
+`dialogue.py "$R" "$d/dialog_scoped" scoped 14`. Compare both using
+`dialog_report.py "$d" dialog_uncached dialog_scoped`. These are synthetic
+OpenAI chat streams on the pinned 32K server. The optional `stream` argument
+after `scoped` or `uncached` enables provisional plain-chat text on the
+private Rust pipe. The host checks sequence, authority, generation and final
+text. No partial output grants tools, creates a receipt or authorizes caching.
+The DSH path still validates complete native replies before forwarding.
+
+`"$R/target/release/laptop-policy" < "$P/laptop.json"` runs the portable
+offline simulator. The fictional numbers and 1-second freshness bound are
+test inputs. No physical adapter or driver is read. A simulated fit has no
+authority to load hardware. Multiple slots increase the assumed charge.
+Review still reserves the full 32K physical context on the shared profile.

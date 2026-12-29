@@ -17,14 +17,16 @@ def scope(session, case=1, epoch=1, **overrides):
 
 class Client:
     """Exclusive host control. Serialize host writes, allow many outstanding jobs."""
-    def __init__(self, root, mode='serial', cache=False, **kwargs):
+    def __init__(self, root, mode='serial', cache=False, stream=False, **kwargs):
         root = Path(root).resolve()
         exe = Path(os.getenv('FT_LAB_BIN', root/'target/release/ft-lab')).resolve()
         self.binary = sha(exe.read_bytes())
         self.mode, self.next_id = mode, 0
         self.ready = collections.OrderedDict()
         self.order = []
-        self.proc = subprocess.Popen([exe,root,mode]+(['scoped'] if cache else []),
+        self.deltas = collections.defaultdict(list)
+        self.on_delta = None
+        self.proc = subprocess.Popen([exe,root,mode,'scoped' if cache else 'uncached']+(['stream'] if stream else []),
             env={'PATH':os.environ['PATH']},stdin=-1, stdout=-1,**kwargs)
         self.peak, self.samples = 0, 0
 
@@ -52,6 +54,14 @@ class Client:
         check(line.endswith(b'\n'), 'daemon lost or frame too large')
         v = decode(line)
         check('error' not in v, 'bad host command')
+        if v.get('event')=='delta':
+            j=v['job']
+            check(j not in self.order and v['provisional'] is True and
+                  v['sequence']==len(self.deltas[j])+1,'late or missing delta')
+            self.deltas[j].append((CLOCK(),v))
+            if self.on_delta:
+                self.on_delta(v)
+            return v
         if v.get('ack')=='status':
             self.peak, self.samples = v['sampled_rss_kib'],v['samples']
         if 'id' in v:
@@ -64,7 +74,7 @@ class Client:
         self.send(op,**data)
         while True:
             v=self.read()
-            if 'id' not in v:
+            if 'id' not in v and 'event' not in v:
                 check(v.get('ack')==op, 'ack mismatch')
                 return v
 
@@ -79,7 +89,8 @@ class Client:
 
     def wait(self,jid):
         while jid not in self.ready:
-            check('id' in self.read(), 'unexpected ack')
+            msg=self.read()
+            check('id' in msg or msg.get('event')=='delta','unexpected ack')
         return self.ready.pop(jid)
 
     def invoke(self,s,lane,body,ms=None):

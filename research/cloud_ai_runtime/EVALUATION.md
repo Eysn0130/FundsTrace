@@ -1,6 +1,6 @@
-# Independent evaluation plan for a later authorized phase
+# Independent evaluation plan
 
-No runs are authorized by this document. No results or labels have been generated. The following is a proposed preregistration. Freeze the actual corpus, schedule, metrics, stopping rule, revisions and hardware before collecting a result. Preserve failures through every rerun.
+This proposed preregistration predates M6. Follow [progress](PROGRESS.md) for scope, completed measurements and limitations. Freeze the actual corpus, schedule, metrics, stopping rule, revisions and hardware before collecting a result. Preserve failures through every rerun.
 
 ## Evidence tiers
 

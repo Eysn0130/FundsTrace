@@ -1,6 +1,6 @@
 # Protocol, authority and recovery
 
-This specification follows FundsTrace bdb6ea4567e3e54f00f3291c40e76a43e4cfded3. All tests described here are deferred. Preserve the Python host as the authority for business outcomes. Keep model and agent transport observable without allowing the scheduler to see oracle labels, write credentials or general tools.
+This specification follows FundsTrace bdb6ea4567e3e54f00f3291c40e76a43e4cfded3. This target predates M6. [Progress](PROGRESS.md) distinguishes executed checks and outstanding qualification. Preserve the Python host as the authority for business outcomes. Keep model and agent transport observable without allowing the scheduler to see oracle labels, write credentials or general tools.
 
 ## 1. The two independent decisions
 

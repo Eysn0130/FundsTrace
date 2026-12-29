@@ -10,7 +10,7 @@ from worker import CLOCK,FIRST,QWEN,Server,check,choice,decode,encode,sha
 from workloads import blind
 
 
-def investigation(packet,first,blind_answer):
+def investigation(packet,first,blind_answer,witness=False):
     src=decode(packet)
     q=src['questions']['choice']
     check(blind_answer in q['criteria'] and set(first)==set(FIRST),'unbound review')
@@ -20,18 +20,35 @@ def investigation(packet,first,blind_answer):
             ' Respond only with JSON containing choice (one of the options), confidence '
             '(a number from 0 to 1), and citation (the string R1).\n'+
             encode(dict(options=q['criteria'],first=first,blind=blind_answer)))
-    return Gate(prompt,source=src['state'])
+    source=src['state']
+    if witness:
+        # This independent diagnostic asks for a synthetic page receipt as
+        # well as the classification. It cannot replace the original trace.
+        prefix=('Read page R1 using read_source_witness now. What is its receipt code? '
+                'Only this tool has the original target, rows and receipt. '
+                'After reading the page, check the competing suggestions against every row. '
+                +q['instructions']+' Return JSON with choice, numeric confidence between 0 and 1, '
+                'citation equal to R1, and receipt copied from the page.\n')
+        prompt=prefix+encode(dict(options=q['criteria'],first=first,blind=blind_answer))
+        source=encode(dict(receipt=stamp(source),original=decode(source)))
+    return Gate(prompt,source=source)
 
 
-def parse(text,options):
+def stamp(source):
+    return 'R-'+sha(('synthetic original '+source).encode())[:8].upper()
+
+
+def parse(text,options,receipt=None):
     x=decode(text)
+    if receipt is not None:
+        check(x.pop('receipt',None)==receipt,'wrong page receipt')
     check(set(x)=={'choice','confidence','citation'} and x['choice'] in options
           and type(x['confidence']) in (float,int) and 0<=x['confidence']<=1
           and x['citation']=='R1','investigation format')
     return x
 
 
-def run(root,inputs,output,mode,index=2):
+def run(root,inputs,output,mode,index=2,witness=False):
     inventory(root)
     packet=decode(Path(inputs).read_bytes())[index]
     src=decode(packet)
@@ -97,11 +114,13 @@ def run(root,inputs,output,mode,index=2):
         a=decode(isolated['answer'])
         check(not isolated['delivered'] and len(isolated['events'])==1 and set(a)=={'choice'}
               and a['choice'] in options,'blind answer')
-        g=investigation(packet,first,a['choice'])
+        g=investigation(packet,first,a['choice'],witness)
         review=execute('investigation',g)
         check(review['delivered'] and len(review['events'])==2 and len(review['tools'])==1
-              and review['tools'][0]['facts_sha256']==sha(src['state'].encode()),'citation delivery')
-        answer=parse(review['answer'],options)
+              and review['tools'][0]['facts_sha256']==sha(g.source.encode()),'citation delivery')
+        if witness:
+            check(decode(g.source)['original']==decode(src['state']),'altered original')
+        answer=parse(review['answer'],options,stamp(src['state']) if witness else None)
         left(start,1800)
         # The two model stages cannot write decisions. A fresh readback records
         # a non-adopting synthetic receipt under the original active scope.
@@ -115,4 +134,4 @@ def run(root,inputs,output,mode,index=2):
 
 
 if __name__=='__main__':
-    run(Path(sys.argv[1]),*sys.argv[2:5],int(sys.argv[5]) if len(sys.argv)>5 else 2)
+    run(Path(sys.argv[1]),*sys.argv[2:5],int(sys.argv[5]) if len(sys.argv)>5 else 2,sys.argv[6:]==['witness'])

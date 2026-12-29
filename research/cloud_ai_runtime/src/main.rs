@@ -146,6 +146,8 @@ struct Active {
     started: Instant,
     replies: HashMap<Role, Value>,
     reuse: bool,
+    provisional: String,
+    sequence: u64,
 }
 struct Runtime {
     root: PathBuf,
@@ -160,6 +162,7 @@ struct Runtime {
     grace: Instant,
     idle: Duration,
     cache: bool,
+    stream: bool,
     failures: u32,
     reserve_mib: u64,
     rss_peak: u64,
@@ -384,9 +387,36 @@ impl Runtime {
             self.end("unexpected_response");
             return;
         };
+        if let Some(text) = v["delta"].as_str() {
+            if r != Q
+                || !self.stream
+                || a.job.lane != Lane::Chat
+                || id != a.job.id
+                || v["request"] != hash
+                || v["pid"] != w.info.as_ref().unwrap()["pid"]
+                || text.is_empty()
+                || a.provisional.len() + text.len() > 16 << 20
+            {
+                self.end("unapproved_delta");
+                return;
+            }
+            if !self.queue.current(&a.job) || a.job.deadline <= Instant::now() {
+                self.sweep(None);
+                return;
+            }
+            a.provisional.push_str(text);
+            a.sequence += 1;
+            w.pending = Some((id, hash));
+            emit(
+                json!({"event":"delta","job":id,"epoch":a.job.scope.epoch,"generation":g,
+                "sequence":a.sequence,"content":text,"provisional":true}),
+            );
+            return;
+        }
         if id != a.job.id
             || v["request"] != hash
             || v["pid"] != w.info.as_ref().unwrap()["pid"]
+            || (a.sequence > 0 && v["answer"] != a.provisional)
             || v["response"] != digest(v["raw"].as_str().unwrap_or(""))
         {
             self.end("provenance_failed");
@@ -442,6 +472,8 @@ impl Runtime {
                     started: Instant::now(),
                     replies: HashMap::new(),
                     reuse: false,
+                    provisional: String::new(),
+                    sequence: 0,
                 });
             } else {
                 return;
@@ -544,7 +576,11 @@ impl Runtime {
                     }
                 }
             }
-            let cmd = json!({"body":body,"review":a.job.lane==Lane::Review,"timeout":a.job.deadline.saturating_duration_since(Instant::now()).as_secs_f64()});
+            let deltas = self.stream
+                && a.job.lane == Lane::Chat
+                && serde_json::from_str::<Value>(&body)
+                    .is_ok_and(|v| v.get("tools").is_none() && v.get("json_schema").is_none());
+            let cmd = json!({"body":body,"deltas":deltas,"review":a.job.lane==Lane::Review,"timeout":a.job.deadline.saturating_duration_since(Instant::now()).as_secs_f64()});
             if writeln!(w.child.stdin.as_mut().unwrap(), "{cmd}").is_err() {
                 self.end("send_failed");
                 return;
@@ -607,7 +643,17 @@ fn main() {
         "serial1" => (false, 1),
         _ => panic!("unsupported CPU mode"),
     };
-    let cache = matches!(args.next().as_deref(), Some("scoped"));
+    let cache = match args.next().as_deref() {
+        Some("scoped") => true,
+        Some("uncached") | None => false,
+        _ => panic!("unknown cache policy"),
+    };
+    let stream = match args.next().as_deref() {
+        Some("stream") => true,
+        None => false,
+        _ => panic!("unknown stream policy"),
+    };
+    assert!(args.next().is_none(), "unexpected arguments");
     let (tx, rx) = mpsc::sync_channel(32);
     let input = tx.clone();
     thread::spawn(move || {
@@ -640,6 +686,7 @@ fn main() {
         grace: Instant::now(),
         idle: Duration::from_secs(300),
         cache,
+        stream,
         failures: 0,
         reserve_mib: 0,
         rss_peak: 0,

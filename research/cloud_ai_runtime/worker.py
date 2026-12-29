@@ -222,7 +222,7 @@ class Server:
                 self.proc.kill()
                 self.proc.wait()
 
-    def http(self,path,body,timeout):
+    def http(self,path,body,timeout,emit=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port,timeout=timeout)
         try:
             conn.connect()
@@ -247,6 +247,10 @@ class Server:
                             for k in ('content','tool_calls'):
                                 if delta.get(k):
                                     first.setdefault(k,CLOCK())
+                                    if emit is not None:
+                                        check(k=='content' and type(delta[k]) is str and part['index']==0,
+                                              'unsupported streaming delta')
+                                        emit(delta[k])
                 raw=bytes(buf)
             else:
                 expected=res.length
@@ -286,7 +290,7 @@ class Server:
         return dict(window=window,estimate=estimate,material=n,rendered=length,
                     prompt_sha256=sha(prompt.encode()),reserved=predict)
 
-    def ask(self,body,timeout=180,review=False):
+    def ask(self,body,timeout=180,review=False,deltas=False):
         path=validate(self.role,body)
         wire=body.encode()
         extra={}
@@ -296,7 +300,14 @@ class Server:
         start=CLOCK()
         timeout-=(start-before)/1e9
         check(timeout>0,'preflight deadline')
-        status,raw,first=self.http(path,wire,timeout)
+        emit=None
+        if deltas:
+            check(self.role==QWEN and not review and 'tools' not in decode(body)
+                  and 'json_schema' not in decode(body),'stream authority')
+            request=sha(wire)
+            def emit(text):
+                print(encode(dict(request=request,pid=self.proc.pid,delta=text)),flush=True)
+        status,raw,first=self.http(path,wire,timeout,emit)
         end=CLOCK()
         check(status==200, f'HTTP {status}')
         if self.role in FIRST:
@@ -332,6 +343,6 @@ if __name__=='__main__':
         print(encode(server.info),flush=True)
         for line in sys.stdin:
             cmd=decode(line)
-            print(encode(server.ask(cmd['body'],cmd['timeout'],cmd['review'])),flush=True)
+            print(encode(server.ask(cmd['body'],cmd['timeout'],cmd['review'],cmd.get('deltas',False))),flush=True)
     finally:
         server.close()

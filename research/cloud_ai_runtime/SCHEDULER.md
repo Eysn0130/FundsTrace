@@ -1,6 +1,6 @@
 # Rust supervisor design
 
-Status: proposed for future authorization. The inactive skeleton does not implement this design. The original desktop remains the sole rollback target. [Protocol](PROTOCOL.md), [device admission](WINDOWS.md), [engine alternatives](BACKENDS.md) and [evaluation](EVALUATION.md) define separate obligations.
+This design predates M6. See [the runnable subset](RUN.md) and measured evidence before assuming coverage. The original desktop remains the sole rollback target. [Protocol](PROTOCOL.md), [device admission](WINDOWS.md), [engine alternatives](BACKENDS.md) and [evaluation](EVALUATION.md) define separate obligations.
 
 ## Boundary and decision
 
