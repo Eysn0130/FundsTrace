@@ -26,7 +26,7 @@
   const endsInsideDay = value => bareBound(value) && !/[ T]23:59:59\.999999$/.test(value);
   const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
   // The downloaded file states a payment whose time of day is not proved by its day alone (transaction_time.written_times).
-  const paymentTimes = new Set(['trade_time', 'trade_time_wall', 'time', 'first_time', 'last_time', 'tmin', 'tmax']);
+  const paymentTimes = new Set(['trade_time', 'trade_time_wall', 'time', 'first_time', 'last_time', 'tmin', 'tmax', 'time_min', 'time_max']);
   const writtenTimes = value => Array.isArray(value) ? value.map(writtenTimes) : !value || typeof value !== 'object' ? value
     : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, paymentTimes.has(key) && typeof item === 'string' && !value.trade_time_utc
       ? item.replace(/^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/, '$1') : writtenTimes(item)]));

@@ -6,8 +6,10 @@ import re
 
 import pytest
 
-from app import transaction_time
+from app import principal_routes, transaction_time
+from app.services import imports
 from test_export_integrity import imported, records, track, workbook
+from test_row_direction_answer import line, opened, table  # noqa: F401
 
 HEADERS = ["交易时间", "本方账号", "对方账号", "收支标志", "金额", "余额"]
 OWN, PEER, THIRD = "SYN-OWN-1", "SYN-PEER-2", "SYN-PEER-3"
@@ -113,8 +115,7 @@ def test_a_proved_midnight_stays_beside_an_unknown_time_of_the_same_day(client, 
 
     book = workbook(client, cid)
     for name in ("追踪流水", "原始账簿观察"):
-        assert {row["对方账号"] if "对方账号" in row else row["收款方账号"]: row["交易时间"]
-                for row in records(book[name])} == {PEER: day, THIRD: proved}, name
+        assert {row["收款账号"]: row["交易时间"] for row in records(book[name])} == {PEER: day, THIRD: proved}, name
     assert {row["账号"]: row["首次交易"] for row in records(book["待调取账号"])} == {PEER: day, THIRD: instant}
 
     items = client.get(f"/api/v1/cases/{cid}/sources/{source}/report").json()["items"]
@@ -129,6 +130,35 @@ def test_a_proved_midnight_stays_beside_an_unknown_time_of_the_same_day(client, 
         "algorithms": ["paths"], "path_src": OWN, "path_dst": THIRD, "path_order": "time"}}).text
     assert re.search(r"（2024-03-05[T ]00:00:00Z）", page)
     assert {edge["target"]: edge["tmin"] for edge in graph(client, cid)[1]["edges"]} == {PEER: day, THIRD: instant}
+
+
+@pytest.mark.parametrize("written, stated", [
+    ("2026-03-02 00:00:00", "2026-03-02"), ("2026/03/02 00:00:00", "2026-03-02"), ("2026-03-02", "2026-03-02"),
+    ("20260302000000", "2026-03-02"), ("2026/03/02 10:00:00", "2026/03/02 10:00:00"),
+    ("2026-03-02T00:00:00+08:00", "2026-03-02T00:00:00")])
+def test_a_row_that_waits_for_its_direction_is_listed_the_same_way(client, database, opened, written, stated):
+    case = opened(table(line(2, "", "50.00").replace("2026-03-02 10:00:00", written)))
+    flows = [row["id"] for row in database.q_raw("select id from effective_flows where case_id=?", [case])]
+    assert client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": flows}).status_code == 200
+    [row] = records(workbook(client, case)["收付待定"])
+    assert row["交易时间"].replace("T", " ") == stated.replace("T", " ")
+    [listed] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+    assert "written_time" not in listed and (listed["trade_time"] == written or "+08:00" in written)  # the screen has its own words
+
+
+def test_the_source_share_file_and_a_marked_posting():
+    midnight = "2024-03-05 00:00:00"
+    page = principal_routes.export_snapshot({"status": "unknown", "revision": "r", "targets": [], "opening_record": {
+        "trade_time": midnight, "trade_time_utc": None}, "start": midnight}).body.decode()
+    assert "trade_time&quot;:&quot;2024-03-05&quot;" in page and f"start&quot;:&quot;{midnight}&quot;" in page
+    posting = json.dumps({"time": midnight, "midnight": False}), json.dumps({"time": midnight, "midnight": True})
+    shown = imports._written_record({"details": {"proved": posting[0], "unknown": posting[1], "cell": "{00:00}"}})["details"]
+    assert (json.loads(shown["proved"])["time"], json.loads(shown["unknown"])["time"], shown["cell"]) == (midnight, "2024-03-05", "{00:00}")
+
+
+def test_the_time_of_an_original_cell_the_program_cannot_read():
+    assert transaction_time.written_cell("05/03/2024 00:00:00", None) == "05/03/2024"
+    assert transaction_time.written_cell("05/03/2024 10:00", None) == "05/03/2024 10:00"
 
 
 @pytest.mark.parametrize("value, utc, shown", [

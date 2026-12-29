@@ -3456,7 +3456,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                          ).pipe(w.add, "资金统计")
             if snapshot["open_rows"]:
                 pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
-                               "交易时间": row["trade_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
+                               "交易时间": row["written_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
                                "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
                               for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]

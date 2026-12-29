@@ -71,7 +71,7 @@ _BARE_MIDNIGHT = re.compile(r"(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?")
 # The names under which results state the time of a payment. Bounds a user chose
 # (start, end, until) and calendar limits are no payment's time and keep theirs.
 _PAYMENT_TIMES = frozenset({"trade_time", "trade_time_wall", "time", "start_time", "end_time", "first_time", "last_time",
-                            "tmin", "tmax", "source_time", "cancellation_time"})
+                            "tmin", "tmax", "time_min", "time_max", "source_time", "cancellation_time"})
 
 
 def written(value, utc=None):
@@ -86,10 +86,20 @@ def written(value, utc=None):
     return value
 
 
+def written_cell(raw, stamp, utc=None):
+    """``written`` for the text of an original's own cell and the time ``stamp`` the program reads in it, if any."""
+    if utc is None and stamp is not None and stamp.time() == datetime.min.time():
+        return stamp.date().isoformat()
+    return raw if utc is not None or not isinstance(raw, str) else re.sub(r"(?<=\d)[ T]+0?0:00(?::00(?:\.0+)?)?$", "", raw.strip())
+
+
 def written_times(value):
-    """``value``, a result of dicts and lists, with every payment's time in it as ``written``."""
+    """``value``, a result of dicts and lists, with every payment's time in it as ``written``.
+
+    A proved midnight is known by its own Z or offset, by the instant beside it, or by the mark
+    ``midnight`` a posting carries: False where the source writes an offset (table_amount_sign)."""
     if isinstance(value, dict):
-        utc = value.get("trade_time_utc") or value.get("source_time_utc")
+        utc = value.get("trade_time_utc") or value.get("source_time_utc") or value.get("midnight") is False or None
         return {key: written(item, utc) if key in _PAYMENT_TIMES and isinstance(item, (str, datetime))
                 else written_times(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):

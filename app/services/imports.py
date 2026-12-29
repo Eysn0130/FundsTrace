@@ -6061,7 +6061,10 @@ def _written_record(record):
     def written(text):
         if not isinstance(text, str) or not text.startswith("{") or "00:00" not in text:
             return text
-        value = json.loads(text)
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text  # a cell's own text
         shown = transaction_time.written_times(value)
         return text if shown == value else _json(shown)
     record = transaction_time.written_times(record)

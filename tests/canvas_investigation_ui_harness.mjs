@@ -612,7 +612,7 @@ test('the downloaded path file states an unknown time of day by its day alone', 
   const pending = h.element('pathSearch').click();
   await flush();
   const day = '2026-03-05 00:00:00', proved = { trade_time: '2026-03-05T00:00:00+08:00', trade_time_wall: day, trade_time_utc: '2026-03-04T16:00:00Z' };
-  h.respond(0, { complete: true, window: { start: day, end: null }, flows: [
+  h.respond(0, { complete: true, window: { start: day, end: null }, summary: { time_min: day, time_max: '2026-03-06 00:00:00Z' }, flows: [
     { id: '1', trade_time: day, trade_time_wall: day, trade_time_utc: null, trade_time_precision: 'date', provenance: [{ flow_id: '1', trade_time: day }] },
     { id: '2', ...proved }],
   paths: [{ accounts: ['A', 'B'], currency: 'CNY', steps: [{ source: 'A', target: 'B', amount: '1.00', first_time: day, last_time: '2026-03-06 09:00:00', flow_ids: ['1', '2'] }] }] });
@@ -623,6 +623,7 @@ test('the downloaded path file states an unknown time of day by its day alone', 
     trade_time_precision: 'date', provenance: [{ flow_id: '1', trade_time: '2026-03-05' }] });
   assert.deepEqual(result.flows[1], { id: '2', ...proved });
   assert.equal(result.paths[0].steps[0].first_time, '2026-03-05'); assert.equal(result.paths[0].steps[0].last_time, '2026-03-06 09:00:00');
+  assert.deepEqual(result.summary, { time_min: '2026-03-05', time_max: '2026-03-06 00:00:00Z' });
   assert.equal(result.window.start, day, 'a bound the user chose is no payment time');
 });
 
