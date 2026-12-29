@@ -1229,7 +1229,9 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v20 (2026-12-28; v19 was a candidate that did not join): two rows of one number, moment, amount and balance are two
 # postings where the balance the next moment goes on from needs both, as after a payment, its return and the payment again
 # (import_reprints._times).
-POSTING_IDENTITY_VERSION = 20
+# v21 (rulings of 2026-12-29): the number of an order or a voucher proves no two rows one, and a column nobody has read
+# that two files write alike elsewhere tells two of their rows apart; both count and are asked.
+POSTING_IDENTITY_VERSION = 21
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

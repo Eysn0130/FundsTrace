@@ -40,7 +40,8 @@ def _answerable(case_id, source_id, places, copies=()):
 def _for_its_table(details):
     """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
     question = details.get(table_amount_sign.QUESTION)
-    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith((
+        table_amount_sign.UNREACHED_REASON, table_amount_sign.EITHER_WAY_REASON))
 
 
 def _marked(case_id, source_id, places):
