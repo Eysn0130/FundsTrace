@@ -274,6 +274,13 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline, *, ori
         result["formatBackend"] = format_backend(candidate, sums)
         verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"],
                              identity=identity, application_icon=application)
+        # A build without the in-app update check says so or says nothing; neither counts for a release.
+        name = PREFIX + "update-user/compatibility.json"
+        require(checks.get("inAppUpdate") == "passed" and name in actual
+                and sums[name] == candidate.get("updateUserCompatibilitySha256"),
+                "The in-app update check did not run in this build")
+        verify_update_user(base / "update-user", baseline, target_sha256, target_bytes,
+                           identity=identity, application_icon=application)
     return result
 
 
@@ -374,8 +381,8 @@ def verify_optional_close(folder, read):
                 "Startup-close diagnostic contradicts installer")
 
 
-def verify_production_update(read, installer):
-    # Only the published-release journey retains both old-client helpers.
+def verify_production_update(read, installer, *, private_feed=False):
+    # Only the journeys that start in the old client retain both of its helpers.
     def report(name):
         return passed_report(read(name), name, current=dual_library(installer["currentVersion"]))
 
@@ -405,7 +412,7 @@ def verify_production_update(read, installer):
             cycle.get("nextVersion") == installer["currentVersion"] and
             cycle.get("installerSha256") == installer["currentInstallerSha256"] and
             type(cycle.get("installerBytes")) is int and cycle["installerBytes"] == installer["currentInstallerBytes"] and
-            cycle.get("productionFeed") is True and cycle.get("privateFixtureOnly") is False and
+            cycle.get("productionFeed") is (not private_feed) and cycle.get("privateFixtureOnly") is private_feed and
             cycle.get("productionFeedModified") is False and cycle.get("tlsVerificationDisabled") is False and
             cycle.get("cacheInitiallyEmpty") is True and cycle.get("downloadedInstallerIntegrityVerified") is True and
             isinstance(cycle.get("installerSha512"), str) and re.fullmatch(r"[A-Za-z0-9+/]{86}==", cycle["installerSha512"]),
@@ -434,6 +441,19 @@ def verify_account_files(folder, installer, app, application_icon, *, private_up
         path = folder / name
         require(path.is_file() and not path.is_symlink(), f"Invalid screenshot file: {account}/{name}")
         release_evidence.validate_screenshot(path.read_bytes(), f"{account}/{name}", capture, current=True)
+
+
+def verify_update_user(folder, baseline, sha256, size, *, identity, application_icon):
+    """The account that went from the prior release to this candidate, and on to the next one, inside the app."""
+    def read(name):
+        return read_report(folder, name)
+
+    read = lifecycle_reader(read, identity, "update-user")
+    installer, app = validate_upgrade_account(read, baseline, sha256, size, standard=True,
+                                              private_update=True, prior_update=True)
+    verify_optional_close(folder, read)
+    _, images = verify_production_update(read, installer, private_feed=True)
+    verify_account_files(folder, installer, app, application_icon, private_update=True, production_images=images)
 
 
 def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,
