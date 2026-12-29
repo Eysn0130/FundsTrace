@@ -1337,7 +1337,8 @@ class MirrorDecisionRequest(ContractModel):
     group too large to answer as a whole. A whole-group answer to an
     oversized group (more than 64 members), and a whole-group "same" whose
     suggested pairs do not pair every member, are refused with 409
-    ``mirror_pair_scope_required``. Other refusals name their reason:
+    ``mirror_pair_scope_required``. "Same" for records of unlike amounts is
+    refused with ``mirror_unequal_amounts``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
     ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing

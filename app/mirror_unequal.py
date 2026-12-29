@@ -168,19 +168,23 @@ def _read(case_id, classes, closed):
             select unnest(?::varchar[]) number,unnest(?::varchar[]) book
         ), rows as materialized (
             select {_COLUMNS},coalesce(d.book,f.self_account) book,f.self_account=f.payer_account paying,cast(f.trade_time as date) on_day,
-                coalesce(case when f.self_account=f.payer_account then f.payee_account else f.payer_account end,'') other,
+                -- A statement delivered under several numbers is one book, whichever of them a row names.
+                coalesce(p.book,f.payer_account) from_book,coalesce(r.book,f.payee_account) to_book,
+                coalesce(case when f.self_account=f.payer_account then coalesce(r.book,f.payee_account) else coalesce(p.book,f.payer_account) end,'') other,
                 coalesce(case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end,'') raw_other
             from {source} f left join delivered d on d.number=f.self_account
+                left join delivered p on p.number=f.payer_account left join delivered r on r.number=f.payee_account
             where f.case_id=? and f.amount>0 and f.trade_time is not null and coalesce(f.self_account,'')<>''
               and f.self_account in (f.payer_account,f.payee_account) and f.payer_account is distinct from f.payee_account
               and coalesce(f.currency,'')<>'' and not exists(select 1 from closed c where c.id=f.id)
-        ), books as materialized (select distinct self_account own from {db.case_flows(case_id)} where case_id=? and coalesce(self_account,'')<>''
+        ), books as materialized (select distinct coalesce(d.book,f.self_account) own from {db.case_flows(case_id)} f left join delivered d on d.number=f.self_account
+            where f.case_id=? and coalesce(f.self_account,'')<>''
         ), both_ways as (
-            select payer_account,payee_account from rows where other in (select own from books)
+            select from_book,to_book from rows where other in (select own from books)
             group by all having bool_or(paying) and bool_or(not paying)
         ), payrolls as materialized (
             -- A payroll row names no account; only its receipts may name it.
-            select id,self_account own from rows where paying and other='' and raw_other='' and regexp_matches(coalesce(summary,''),'{_SQL_COUNT}')
+            select id,book from rows where paying and other='' and raw_other='' and regexp_matches(coalesce(summary,''),'{_SQL_COUNT}')
         ), bare as materialized (
             select id,book,paying,amount,currency,on_day from rows where other='' and raw_other='' and trim(coalesce(summary,''))<>''
         ), texts as (
@@ -202,9 +206,9 @@ def _read(case_id, classes, closed):
             select token,count(distinct amount) amounts from plain where token in (select token from met) group by 1
         ), chosen as (
             select 'named' lead,id,null::bigint partner,null::varchar token,null::varchar written from rows
-                where other<>self_account and (payer_account,payee_account) in (select (payer_account,payee_account) from both_ways)
+                where other<>book and (from_book,to_book) in (select (from_book,to_book) from both_ways)
             union all select 'payroll',id,null,null,null from payrolls
-            union all select 'receipt',id,null,null,null from rows where not paying and payer_account in (select own from payrolls)
+            union all select 'receipt',id,null,null,null from rows where not paying and from_book in (select book from payrolls)
             -- Neither party written: only amounts that stand on both sides, in two books, within a day.
             union all select 'bare',id,null,null,null from bare b where exists(select 1 from bare o where o.amount=b.amount and o.currency=b.currency
                 and o.paying<>b.paying and o.book<>b.book and abs(date_diff('day',o.on_day,b.on_day))<=1)
@@ -416,8 +420,7 @@ def with_leads(case_id, classes, settled, apart, groups):
         and (status='confirmed' or status='conflict' and reason<>'conflicting_event_facts')""", [case_id])}
     closed = {*settled, *asked, *fixed, *(classes.rep(flow_id) for marks in classes.reversals for flow_id in marks)}
     # Each payment is read through the print kept for it.
-    links = leads(case_id, classes, closed | {flow_id for flow_id, kept in classes.kept.items() if flow_id != kept}
-                  | {flow_id for flow_id in classes.members if flow_id in closed})
+    links = leads(case_id, classes, closed | {flow_id for flow_id, kept in classes.kept.items() if flow_id != kept})
     if not links:
         return groups
     apart = classes.expand(apart)
