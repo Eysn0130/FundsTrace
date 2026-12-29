@@ -25,22 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M62 Freeze a separate CPU admission stress schedule
-Verified parent 5a69cf65167307d1fe8c9af0cae1be94eaae2daf.
-See ft25/INTAKE.md and ft25/intake_spec.py. Three tests against M21
-pass. V7 one cold lookup plus 132 total burst offers per position,
-eager AB, window AB, window BA, eager BA only after V6. Still needs
-opt-in Rust producer, executable verification and real measurement.
+### M63 Bind the third measured prefix to its own exchange
+Verified parent 22840285be1abfecc1978475a6a99b7f809a5b2d.
+M43 spread BA sealed. M46 projection independently reproduced, 24
+checks pass. Initial mutation selected a different case, corrected
+by case and sequence in the new test. Window ninth response stopped
+at 131073 bytes, no ninth parser, original observer refused. Issuer
+721 at 758570 ns belongs to this attempt only. Preserve every prior
+timeout and cut. See ft25/TOPOLOGY.md for exact observations.
 Peer 0970199c726cd28ba527dc213ff29277414fbf4c unchanged.
-M43 spread BA sealed. Original observer exited on incomplete stream.
-M46 confirms 131073 bytes upstream of window reader, 1199.092 s
-remaining. Keep observation 1 in private scratch. Next publish the
-bounded prefix with exact provenance and independent parser timing.
-Remaining position packed BA active after clean predecessor exit.
-Keep all first failures, cuts and timeouts. No competing heavy work.
-Then V5, M57 clean builds, M59 checks, M60 offline replay, Linux Lite,
-M22 mixed reverse, profiles, faults, pilot and published commitment
-before fresh scoring, V6 and V7. Never modify measured targets.
+Packed BA active, only remaining V4 position. Next verify closing
+stamp, observer, worker births, costs and both directions in
+ft25/paired_trials.py. Do not re-run or rebuild earlier trials.
+After V4 exit, V5, M57 clean pairs, M59 checks, M60 offline replay,
+Linux Lite, M22 mixed reverse, profiles, faults, development pilot
+and published commitment before fresh scoring. V6 then M62 V7.
+No hardware approval or business verification.
 
 ## Permanent priority · ordinary Windows laptops
 

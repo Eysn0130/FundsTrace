@@ -959,3 +959,19 @@ be distinct and their bytes identical. A public-only read has
 the candidate, establishes the historical provenance of a different
 executable or grants inference authority. Four synthetic negative and
 positive controls passed alongside the four build-input tests.
+
+### V4 spread BA · measured separation of two failures
+
+[Spread BA](ft25/TOPOLOGY.md#spread-ba--third-position) and its
+[public rejection record](evidence/ft25_topo_spread_ba_cut.json)
+bind seven issuer and eight window parser events to complete replies.
+Issuer hit line 721 in 758,570 ns. Window chat nine reached the
+131,073-byte prefix at the fixed 131,072-byte cap upstream of the
+parser, with 1,199.092 s remaining. There is no completion or speed
+credit. The final window request was
+`edb7b14b7c2b88a846de64f68812998c0231659a84c1bdd6e1e5691070b86d5d`.
+It differs from both pinned AB and mixed resident AB. Each attempt
+keeps its own delivery history. Do not backfill the two original
+1,800 s timeouts or earlier unknown parser locations. The public
+handoff at `0970199c726cd28ba527dc213ff29277414fbf4c` leaves this
+runtime boundary intact.

@@ -247,3 +247,63 @@ sampled tree RSS 10,745,300 KiB and total loading 40.106 s. No
 memory maximum event, OOM or survivor. Use `name=topo_spread_ab`
 for the cost reader. Its output SHA-256 including the newline is
 `912a5da9a0fb8d85d1041da496e2a11a6e4e569785916ed380008a56b1c42fb3`.
+
+## Spread BA · third position
+
+The [rejection receipt](../evidence/ft25_topo_spread_ba_cut.json)
+has SHA-256 `43cc82caec6db5e0ba37132bed8dd48ef433ac64f07bfb3fb64295d1d629732d`.
+Capture checkout `62ee6a128aaa22ef119694981fad16413af6150f`.
+The M43 launcher, M44 probe, M27 controller and mask 0, 1, 2, 4
+matched. Six workers, two per role, all first-judge bytes equal.
+All twelve delivered results were forwarded. No local closing
+serialization, complete investigation, passing gate or adoption.
+
+| Case | Case s | Paired s | Chats | Delivered reads | Final observed HTTP s | Budget left s | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Issuer | 484.837 | 461.40 | 7 | 5 | 52.974 | 1,339.275 | Non-submission mixed reply rejected |
+| Window | 614.806 | 601.50 | 9 | 7 | 191.219 | 1,199.092 | Incomplete bounded prefix |
+
+Issuer reused 6,018 tokens and processed 448 in 22.314 s. First text
+took 22.337 s. The worker generated 97 tokens in 30.639 s. The final
+15,348-byte body included 51 text and six tool deltas with a tool
+finish and a terminator. After six returns, the reader raised
+`TerminalFailure` at line 721 in 758,570 ns. Total measured parsing
+was 3.135 ms. Paired tail 0.723 s and post-lease readback 0.038 s.
+
+Window's first eight native calls had 5,905 new prompt tokens, 24,216
+reused and 361 generated. Their total prefill and decode took 259.038
+and 110.626 s. Eight native parsers returned in 3.510 ms combined.
+First text on call nine arrived after 10.740 s. The observer saw 540
+text deltas and 131,073 bytes at the 131,072-byte limit. No terminal
+frame, complete body digest, native counters or ninth parser call is
+established. The prefix has SHA-256
+`7a0c47b0e3a46b7525424d21ea9e938519e10653a0eb9d84518e871923d72ce4`.
+Keep the runtime stage `native_response_over_budget` separate from
+the review reason `input_over_budget`. This is not evidence of a
+shortened input. The paired tail was 0.621 s and post-lease readback
+0.028 s. No inference about missing text or its cost is warranted.
+
+The namespace exited cleanly without survivors, OOMs or memory
+maximum events. Launcher wall 1,127.947 s, CPU 4,049.637 s, peak
+sampled tree RSS 10,848,552 KiB and model load 40.662 s. Lightweight
+checks including a 7.098 s Python suite overlapped this position.
+The original observer then exited with `incomplete stream`. It
+produced no successful report. Retain that error, use the separate
+failure-only reader and resume with the fourth position only.
+
+```sh
+name=topo_spread_ba
+python3 -B "$P/ft25/cut_trial.py" "$R" "$name" | cmp - "$P/evidence/ft25_${name}_cut.json"
+python3 -B "$P/ft25/cut_trial.py" verify "$R/ft25/v1/transport.json" "$P/evidence/ft25_${name}_cut.json"
+python3 -B "$P/ft25/reader_cost.py" "$R/ft25/v1/transport.json" "$P/evidence" "$name" | sha256sum
+python3 -B "$P/ft25/test_observed_cuts.py"
+```
+
+Cost readback SHA-256 including newline
+`6daad855b50a91d2e61f7537b50655e71241c7961b51bc4baa22814bc0af5747`.
+The [measured checks](test_observed_cuts.py) keep three distinct
+window prefixes and final requests for the same public input. The
+original negative test selected an unrelated array position in the
+case-grouped parser records. Selecting by case and sequence now
+tests the intended mutation. All 24 focused checks passed. No
+capture, original reader, limit or classification was changed.

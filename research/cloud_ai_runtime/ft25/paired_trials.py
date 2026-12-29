@@ -21,6 +21,7 @@ RECEIPTS = {
     'mix_serial_ba': ('', '4896ad5a8e4bb8df4936e256a183707aabe9073c6f6b5a2571875fccab0aa165'),
     'topo_packed_ab': ('', 'c3badddd01fdf1cf28822df259c5377efad2d8963594f593decdb62177bb16b3'),
     'topo_spread_ab': ('', '83d948768ea0fb7736655ce909c5253a53a9ebfaeaacd1be46e7ce436155785e'),
+    'topo_spread_ba': ('_cut', '43cc82caec6db5e0ba37132bed8dd48ef433ac64f07bfb3fb64295d1d629732d'),
 }
 GROUPS = {'mixed': MIXED, 'topology': TOPOLOGY}
 TOOL_FIELDS = ('turn', 'name', 'call_id_sha256', 'arguments_sha256', 'result_sha256')
