@@ -7,6 +7,8 @@ from ..engine import require
 from .peer_control import HERE, WORKERS, PIN, REVISION, digest_ok, observed
 
 PINS = {
+    "registered_ba": ("e633b6415f0db8cfd4afe500aff5b0399f4f78fa",
+                      "ef5716055ebaa8ec2c4520b4edf195d134e7b0c35ef792c2bd453766d330a3d1"),
     "registered_ab": ("64ac4f70f54fa914e97fb6fb82240ca6121dc6f6",
                       "58fd22e0ab7f5e08814235014280488bb4a2ba3479dc9c9e88bb153de1e80b2b"),
 }
