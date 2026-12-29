@@ -430,6 +430,18 @@ def batches(case_id, numbers):
     return found
 
 
+def _shared_numbers(case_id, keys):
+    """The numbers ``batches`` may be asked about for two of ``keys``: under more than two own numbers of the case, and under
+    two of the keys as one the bank may have issued (``issued_numbers``: long enough, at one time or two)."""
+    return {row["number"] for row in _query("""select number from (
+            select number,own,count(*) times from (select distinct trim(trade_no) number,self_account own,
+                    date_trunc('minute',coalesce(trade_time_utc,trade_time)) stands
+                from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and length(trim(trade_no))>=?)
+            group by number,own)
+        group by number having count(*)>2 and count(*) filter(times<=2 and own in (select unnest(?::varchar[])))>1""",
+                                            [case_id, ISSUED_DIGITS, keys])}
+
+
 def names_batch(rows, owns, postings):
     """Whether a number names a batch and no posting, though it looks issued under each of ``owns``: of its ``rows`` in
     the case (``batches``), one stands under a third own number with another sum or balance than ``postings``,
@@ -686,7 +698,7 @@ def _whole(alike, only, sides, renumbered=False, unbalanced=(), related=False, b
     rows is one batch: where the two do not hold all of it alike, its rows
     count for nothing. ``renumbered``: no number of one stands in the other.
     ``unbalanced``: legs both state, one of the two without the balance.
-    ``related``: one own number is the other with a sequence, and nothing in the case names them two (``kin`` in ``_joined``).
+    ``related``: one own number is the other with a sequence, and nothing in the case names them two (``kindred`` in ``_joined``).
     """
     numbers = [{_serial(leg) for leg in side} - {""} for side in sides]
     torn = {_serial(leg) for legs in only for leg in legs} & numbers[0] & numbers[1]
@@ -1977,7 +1989,7 @@ def _joined(case_id, withheld):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
     found, held, links, counted = {}, {}, [], {}
-    tables, written, cells_read, in_batches, kindred = _tables(case_id, keys), {}, set(), {}, {}
+    tables, written, cells_read = _tables(case_id, keys), {}, set()
 
     def one_table(left, right):
         """Whether a table that states one of two keys states the other as well, for all but a few of its rows."""
@@ -1985,22 +1997,18 @@ def _joined(case_id, withheld):
         return any(rows and sum(rows.get(table, 0) for table in ours.keys() & theirs.keys()) >= LISTED_SHARE * sum(rows.values())
                    for rows in (ours, theirs))
 
-    def kin(left, right):
-        """Whether one of two own numbers is the other with a sequence (``_related``), as two exports write one account.
-        They are two where one table states both, a third number of that stem holds rows, or the cards printed differ."""
-        if (left, right) not in kindred:
-            kindred[left, right] = (_related(left, right) and tables.get(left, {}).keys().isdisjoint(tables.get(right, {}))
-                                    and not _named_apart(case_id, left, right))
-        return kindred[left, right]
+    # Whether one of two own numbers is the other with a sequence (``_related``), as two exports write one account. They are
+    # two where one table states both, a third number of that stem holds rows, or the cards printed differ. This and the
+    # numbers of batches are read here: a statement within ``settle`` would end the stream of the components.
+    kindred = {pair for pair in pairs if _related(*pair) and tables.get(pair[0], {}).keys().isdisjoint(tables.get(pair[1], {}))
+               and not _named_apart(case_id, *pair)}
+    in_batches = batches(case_id, _shared_numbers(case_id, keys))
 
     def batch_of(left, right, legs, numbers):
         """Those of ``numbers`` that name a batch: what a third own number of the case writes beside them (``names_batch``)."""
-        if missing := numbers - in_batches.keys():
-            found = batches(case_id, missing)
-            in_batches.update((number, found.get(number, ())) for number in missing)
         held = {}
         for leg in legs:
-            if in_batches.get(number := (leg.serial or "").strip()) and number in numbers:
+            if (number := (leg.serial or "").strip()) in in_batches and number in numbers:
                 held.setdefault(number, set()).add((leg.direction > 0, leg.amount, leg.balance))
         return {number for number, postings in held.items() if names_batch(in_batches[number], (left, right), postings)}
 
@@ -2103,7 +2111,7 @@ def _joined(case_id, withheld):
                                     lambda leg, side: parties[(left, right)[side]][leg.posting()], batch=batch)
                 by_files = None
                 if not (beside and (verdict := listed_as())) and not dealt:
-                    by_files = _copies_unpaired(ours, theirs, (taken.get(left), taken.get(right)), related=kin(left, right), batch=batch)
+                    by_files = _copies_unpaired(ours, theirs, (taken.get(left), taken.get(right)), related=(left, right) in kindred, batch=batch)
                     verdict = beside and by_files.status == "same" and listed_as(proved=True) or None
                 if verdict:
                     reason = other_reason
@@ -2134,7 +2142,7 @@ def _joined(case_id, withheld):
             if reason is None and beside and (left, right) not in by_table:
                 # The rule for two files takes a blank counterparty for none that differs: rows of one table need more.
                 reason = "copy_union_open"
-            if (reason or "").startswith("copy_short_") and not beside and kin(left, right) and _short_book(ours, theirs, verdict, batch):
+            if (reason or "").startswith("copy_short_") and not beside and (left, right) in kindred and _short_book(ours, theirs, verdict, batch):
                 reason = None
                 by_table.add((left, right))
                 not_one.add((left, right))
@@ -2310,15 +2318,29 @@ def _joined(case_id, withheld):
                 yield part, legs, names, unread, flows, parties
 
     # A pair one table lists may need its original rows (``same_cells``), and another statement on the connection
-    # ends an open stream without an error: such a component is read to its end first, the others in one pass.
+    # ends an open stream: such a component is read to its end first, the others in one pass.
     looks = {number for number, group in compared.items() if any(one_table(*pair) for pair in group)}
     # The numbers that the last reading joined, where it stands.
     stands = {number for row in db.q_raw("""select member one,ledger other from standing_ledger_identities where case_id=?
         union all select left_key,right_key from standing_ledger_identity_pairs where case_id=? and verdict=?""",
                                         [case_id, case_id, ONCE]) for number in row.values()}
-    for reading in ([compared.keys() - looks] if compared.keys() - looks else []) + [{number} for number in sorted(looks)]:
-        found_here = components(reading)
-        for number, legs, names, unread, flows, parties in found_here if looks.isdisjoint(reading) else list(found_here):
+    readings, read = ([compared.keys() - looks] if compared.keys() - looks else []) + [{number} for number in sorted(looks)], set()
+
+    def each(reading):
+        """The components of one reading. Where a statement ended their stream all the same, the rest are read one by one."""
+        try:
+            for component in components(reading) if looks.isdisjoint(reading) else list(components(reading)):
+                read.add(component[0])
+                yield component
+        except db.ReadEnded as error:
+            if not (rest := reading - read) or reading <= rest:
+                raise
+            from . import diagnostics
+            diagnostics.record("ledger_identity_reread", error=error, code="failed")
+            readings.extend({number} for number in sorted(rest))
+
+    for reading in readings:
+        for number, legs, names, unread, flows, parties in each(reading):
             settled = {}, {}, [], {}
             try:
                 settle(legs, names, unread, compared[number], flows, parties, *settled)

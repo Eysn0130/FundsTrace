@@ -4,10 +4,11 @@ Without a proof that needs no such kinship they count once only where two files,
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import permutations
 
 import pytest
 
-from app import account_identity
+from app import account_identity, db
 from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
@@ -98,3 +99,49 @@ def test_a_short_book_needs_the_same_proof(client, make_case, batch, count):
     once = not batch and count == 12
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == count * (1 if once else 3 if batch else 2)
     assert undecided_count(case) == (0 if once else count)
+
+
+def _couple(turn, kind):
+    """Files of one couple, apart from every other in numbers and sums, with what counts and what is asked: ``kin`` one account
+    in two exports, ``plans`` two savings plans, ``issued`` one account under two unlike numbers, proved by the numbers of its
+    rows, ``batch`` two accounts whose equal numbers a third account bears on other sums, ``paid`` one account that pays many."""
+    def amount(n):
+        return 1000 * (turn + 1) + (0 if kind == "plans" else 11 * n)
+
+    if kind in ("kin", "plans"):
+        own = f"623000000{turn:02}001017"
+        book = _dealings(20, lambda n: kind == "plans" or n % 3 == 0, amount=amount)
+        return [(f"{turn}-{end}.csv", [(own + end, _rows(book))]) for end in ("", "01")], *((20, 0) if kind == "kin" else (40, 20))
+    # Rows at all hours, several a day.
+    book = [(datetime(2024, 1, 3, 9, 15, 33) + n * timedelta(hours=5), *rest) for n, (_, *rest) in enumerate(_dealings(
+        20, serial=lambda n: "" if kind == "paid" else f"PL{turn}{20301001 + 7919 * n}{n:03}",
+        party=lambda n: COUNTERS[1 + n % 5] if kind == "paid" else COUNTERS[n % 3], amount=amount))]
+    files = [(f"{turn}-{end}.csv", [(f"62300{end}000{turn:02}001017", _rows(book))]) for end in (1, 2)]
+    if kind != "batch":
+        return files, 20, 0
+    larger = [(at, party, way, 2 * sum_, 2 * left, serial) for at, party, way, sum_, left, serial in book]
+    return [*files, (f"{turn}-3.csv", [(f"623003000{turn:02}001017", _rows(larger))])], 60, 20
+
+
+@pytest.mark.parametrize("kinds", [("kin",) * 2, ("kin",) * 3, ("batch",) * 2, ("batch",) * 3, ("issued", "batch", "issued"),
+                                   *permutations(("kin", "batch", "paid")), ("plans", "kin", "issued", "batch", "paid", "plans")], ids="-".join)
+def test_each_couple_of_a_case_is_judged_as_if_it_stood_alone(client, make_case, kinds):
+    """The couples of a case are read in one stream: what one of them asks of the case must not end it for the rest."""
+    couples = [_couple(turn, kind) for turn, kind in enumerate(kinds)]
+    case = _case(client, make_case, [file for files, *_ in couples for file in files])
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == sum(counted for _, counted, _ in couples)
+    assert undecided_count(case) == sum(asked for *_, asked in couples)
+
+
+def test_a_statement_within_the_comparison_loses_no_couple(client, make_case, monkeypatch):
+    """Whatever ends the stream of the couples: those not yet read are read again, one by one."""
+    compare, seen = account_identity._copies_unpaired, []
+
+    def asking(*args, **options):
+        seen.append(db.q_raw("select 1 one"))
+        return compare(*args, **options)
+    monkeypatch.setattr(account_identity, "_copies_unpaired", asking)
+    couples = [_couple(turn, "kin") for turn in range(3)]
+    case = _case(client, make_case, [file for files, *_ in couples for file in files])
+    assert len(seen) >= 3 and client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 60
+    assert undecided_count(case) == 0

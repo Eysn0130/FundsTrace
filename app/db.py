@@ -2258,6 +2258,10 @@ def _stated(connection):
     return counts
 
 
+class ReadEnded(RuntimeError):
+    """An open ``raw_rows`` was read on after another statement on its connection had ended it."""
+
+
 @contextmanager
 def raw_rows(sql, params=None, *, frames=False):
     """Read raw rows in bounded batches on the current transaction/snapshot.
@@ -2286,7 +2290,7 @@ def raw_rows(sql, params=None, *, frames=False):
             nonlocal exhausted
             while True:
                 if counts[id(connection)] != turn:
-                    raise RuntimeError("another statement ended an open read of rows")
+                    raise ReadEnded("another statement ended an open read of rows")
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True
