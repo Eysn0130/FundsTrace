@@ -108,11 +108,18 @@
 
 ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/wiki-dark.svg"><img src="assets/figures/ja/wiki.svg" width="710" alt="Wiki の引用から場所を特定できれば元の行またはセルへ、できなければ参照元ファイルへ移ります。"></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="オフライン画面の 4 月分運賃の照合メモ。入金 2 件と差額、右側に関連項目が並んでいます。" width="1200"></a></p>
 
-<p align="center"><sub>ナレッジベースと Wiki で引用元を確認する流れ</sub></p>
+<p align="center"><sub>夜間運賃に荷役料は含まれるか。引用をたどって運賃表の原文を確認します。架空の資料 7 点を手作業で整理し、オフラインの閲覧専用画面で収録しました。<br><a href="assets/library.mp4?raw=1">引用元を確認する（35 秒）</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">ナレッジグラフを見る</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">運賃表を見る</a></sub></p>
 
 場所を一意に特定できる場合は、元の行またはセルが開きます。特定できない場合は参照元ファイルで確認します。共通ライブラリは参考資料です。Wiki の要約は、元の資料とは別の独立した証拠にはなりません。 <a href="../../docs/knowledge/background-lookup.md">引用元の確認</a>
+
+<details>
+<summary>ナレッジベースと Wiki で引用元を確認する流れ</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ja/wiki-dark.svg"><img src="assets/figures/ja/wiki.svg" width="710" alt="Wiki の引用から場所を特定できれば元の行またはセルへ、できなければ参照元ファイルへ移ります。"></picture></p>
+
+</details>
 
 ## 2+1 で再審査を行う条件
 

@@ -108,11 +108,18 @@
 
 Установите движок базы знаний и настройте необходимые модели, чтобы искать по материалам дела и проверять источники по ссылкам из Wiki.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ru/wiki-dark.svg"><img src="assets/figures/ru/wiki.svg" width="710" alt="Ссылка из Wiki открывает строку или ячейку, если их можно однозначно определить. В остальных случаях она ведёт к файлу."></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="В заметке о сверке перевозок за апрель приведены два платежа и разница в суммах. Справа видны связанные записи." width="1200"></a></p>
 
-<p align="center"><sub>Проверка источников в базе знаний и Wiki</sub></p>
+<p align="center"><sub>Входит ли погрузка в ночной тариф? Ссылка ведёт к исходному приложению с тарифами. В автономном режиме чтения показаны записи, составленные вручную по семи вымышленным документам.<br><a href="assets/library.mp4?raw=1">Перейти от ссылки к документу · 35 с</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Открыть граф знаний</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Открыть тарифы</a></sub></p>
 
 Если ссылка однозначно указывает на строку или ячейку, откройте её. Иначе сверьтесь с исходным файлом. Общая библиотека служит для справки. Пересказ в Wiki не является независимым подтверждением исходного документа. <a href="../../docs/knowledge/background-lookup.md">Проверка ссылок</a>
+
+<details>
+<summary>Проверка источников в базе знаний и Wiki</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ru/wiki-dark.svg"><img src="assets/figures/ru/wiki.svg" width="710" alt="Ссылка из Wiki открывает строку или ячейку, если их можно однозначно определить. В остальных случаях она ведёт к файлу."></picture></p>
+
+</details>
 
 ## Когда в схеме 2+1 нужна перепроверка?
 

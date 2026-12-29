@@ -108,11 +108,18 @@ Quando o débito e o crédito são confirmados como a mesma transferência, o Fu
 
 Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/wiki-dark.svg"><img src="assets/figures/pt-BR/wiki.svg" width="710" alt="Quando a posição é única, a citação da Wiki leva à linha ou à célula original. Nos demais casos, ela leva ao arquivo de origem."></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="A nota de conferência do frete de abril mostra os dois pagamentos, a diferença e os verbetes relacionados à direita." width="1200"></a></p>
 
-<p align="center"><sub>Como verificar as citações da Wiki e da base de conhecimento</sub></p>
+<p align="center"><sub>O frete noturno inclui carga e descarga? A referência leva à tabela de preços original. A gravação mostra o leitor offline em modo de leitura, com verbetes organizados manualmente a partir de sete arquivos fictícios.<br><a href="assets/library.mp4?raw=1">Conferir a fonte · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Abrir o grafo de conhecimento</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Abrir a tabela de preços</a></sub></p>
 
 Se a referência identificar uma única posição, abra a linha ou célula original. Caso contrário, confira o documento de origem. A biblioteca geral serve apenas de referência. O resumo da Wiki não é uma prova independente do documento que resume. <a href="../../docs/knowledge/background-lookup.md">Verificação de citações</a>
+
+<details>
+<summary>Como verificar as citações da Wiki e da base de conhecimento</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/pt-BR/wiki-dark.svg"><img src="assets/figures/pt-BR/wiki.svg" width="710" alt="Quando a posição é única, a citação da Wiki leva à linha ou à célula original. Nos demais casos, ela leva ao arquivo de origem."></picture></p>
+
+</details>
 
 ## Quando o processo 2+1 pede uma revisão?
 

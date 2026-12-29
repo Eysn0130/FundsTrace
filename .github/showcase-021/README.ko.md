@@ -108,11 +108,18 @@
 
 지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="오프라인 지식 베이스의 4월 운임 검토 메모에 입금 두 건과 차액이 나옵니다. 오른쪽에는 관련 항목이 보입니다." width="1200"></a></p>
 
-<p align="center"><sub>지식 베이스와 Wiki의 인용 확인 과정</sub></p>
+<p align="center"><sub>야간 운임에 상하차비가 포함될까요? 인용을 따라 운임표 원본을 확인합니다. 가상 문서 7개로 직접 작성한 항목을 오프라인 읽기 전용 화면에서 녹화했습니다.<br><a href="assets/library.mp4?raw=1">인용 원문 찾기 · 35초</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">지식 그래프 보기</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">운임표 원본 보기</a></sub></p>
 
 위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
+
+<details>
+<summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
+
+</details>
 
 ## 2+1에서 재검토가 필요한 경우
 

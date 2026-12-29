@@ -108,11 +108,18 @@
 
 安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
+<p align="center"><a href="showcase-021/assets/library.mp4?raw=1"><img src="showcase-021/assets/library.webp" alt="离线知识库打开北仓四月运费复核笔记。正文列出两笔入账与差额，右侧列出相关条目。" width="1200"></a></p>
 
-<p align="center"><sub>知识库与 Wiki 的引文路径示意</sub></p>
+<p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查，35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
 
 引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
+
+<details>
+<summary>知识库与 Wiki 的引文路径示意</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
+
+</details>
 
 ## 2+1 何时需要复审？
 

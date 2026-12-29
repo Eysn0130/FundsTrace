@@ -108,11 +108,18 @@
 
 安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="離線知識庫開啟北倉四月運費複核筆記。正文列出兩筆入帳與差額，右側列出相關條目。" width="1200"></a></p>
 
-<p align="center"><sub>知識庫與 Wiki 引文的查核路徑</sub></p>
+<p align="center"><sub>夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。<br><a href="assets/library.mp4?raw=1">查看原文查核過程，35 秒</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">查看知識圖譜</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">查看計價原頁</a></sub></p>
 
 若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
+
+<details>
+<summary>知識庫與 Wiki 引文的查核路徑</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/zh-TW/wiki-dark.svg"><img src="assets/figures/zh-TW/wiki.svg" width="710" alt="Wiki 引文可明確定位時開啟對應的原始列或儲存格，否則回到來源檔案。"></picture></p>
+
+</details>
 
 ## 2+1 何時需要複核？
 

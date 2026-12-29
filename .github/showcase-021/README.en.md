@@ -108,11 +108,18 @@ Once you confirm that a debit and a credit represent the same transfer, FundsTra
 
 With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="The offline viewer shows the April freight review with two payments, a discrepancy and a list of related entries." width="1200"></a></p>
 
-<p align="center"><sub>How citations in the knowledge base and Wiki work</sub></p>
+<p align="center"><sub>Does the night rate include loading? Follow the reference to the original rate sheet. The read-only offline viewer shows hand-curated entries from seven synthetic files.<br><a href="assets/library.mp4?raw=1">Follow the citation · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Open the knowledge graph</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Open the rate sheet</a></sub></p>
 
 A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
+
+<details>
+<summary>How citations in the knowledge base and Wiki work</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
+
+</details>
 
 ## When does 2+1 need another review?
 

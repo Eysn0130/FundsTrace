@@ -108,11 +108,18 @@ Après confirmation que le débit et le crédit correspondent au même virement,
 
 Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>
+<p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="La note de contrôle du fret d’avril présente deux règlements, l’écart et les fiches associées sur la droite." width="1200"></a></p>
 
-<p align="center"><sub>Comment retrouver une référence du Wiki dans les pièces du dossier</sub></p>
+<p align="center"><sub>Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’origine. La visionneuse hors ligne, en lecture seule, présente des fiches rédigées à partir de sept documents fictifs.<br><a href="assets/library.mp4?raw=1">Remonter à la source · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Voir le graphe de connaissances</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Voir le barème</a></sub></p>
 
 Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume. <a href="../../docs/knowledge/background-lookup.md">Vérification des références</a>
+
+<details>
+<summary>Comment retrouver une référence du Wiki dans les pièces du dossier</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/fr/wiki-dark.svg"><img src="assets/figures/fr/wiki.svg" width="710" alt="Une référence du Wiki ouvre la ligne ou la cellule lorsque son emplacement est unique. À défaut, elle mène au document source."></picture></p>
+
+</details>
 
 ## Quand faut-il un nouvel examen en mode 2+1 ?
 
