@@ -1,4 +1,5 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
+from collections import defaultdict
 from bisect import bisect_left, bisect_right
 from contextlib import contextmanager, suppress
 from datetime import datetime, time, timedelta
@@ -386,10 +387,19 @@ _NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?![
 def returns(case_id, account):
     """The receipts of the account whose own text says that money came back. They count as any receipt does: the text
     decides no amount, only where a trace goes on."""
-    return _once(("returns", case_id, account), lambda: [row for row in db.q_raw(
-        f"""select * from {_flows(case_id, account)} where case_id=? and payee_account=? and self_account=?
-            and payer_account is distinct from payee_account and trade_time is not null and regexp_matches(coalesce(summary,''),?)
-            order by trade_time,id""", [case_id, account, account, _RETURN_WORDS.pattern])])
+    return [dict(row) for row in _of_case("returns", case_id, lambda: _returns_of(case_id)).get(account, ())]
+
+
+def _returns_of(case_id):
+    """{account: its returns by time}. No projection changes a record's text, so the few that say it are found among the
+    records as stored, and only those are read as they count."""
+    ids = [row["id"] for row in db.q_raw("select id from flows where case_id=? and regexp_matches(coalesce(summary,''),?)",
+                                         [case_id, _RETURN_WORDS.pattern])]
+    found = defaultdict(list)
+    for row in db.q_raw("select * from effective_flows_among(?,?) order by trade_time,id", [case_id, ids]) if ids else ():
+        if row["trade_time"] is not None and row["payee_account"] and row["self_account"] == row["payee_account"] != row["payer_account"]:
+            found[row["payee_account"]].append(row)
+    return dict(found)
 
 
 def _returned(case_id, account, payments):
