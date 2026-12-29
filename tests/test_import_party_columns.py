@@ -180,7 +180,7 @@ def test_a_total_line_or_a_cell_that_states_nothing_moves_no_statement_to_the_ma
     lines = [f"2024-03-01 09:30:05,100.25,贷,{OWN},{main},{A}", f"2024-03-02 09:30:05,40.00,借,{OWN},{main},{B}", f",140.25,,合计,,{cell}"]
     plan = packed(lines, "交易时间,交易金额,借贷标志,账号,主账号,对方账号")
     assert [row["self_account"] for row in plan["rows"]] == [OWN, OWN]
-    for total in ("合计", "共2笔"):
+    for total in ("合计", "共2笔", "Page 1"):
         plan = packed([*lines[:2], f"2024-03-31,140.25,,{total},,{cell}"], "交易时间,交易金额,借贷标志,账号,主账号,对方账号")
         assert {row["self_account"] for row in plan["rows"]} == {OWN}
     plan = read(["账号", "主账号", "对方账号"], [[OWN, main, A], [cell, main, B], [OWN, main, A]])
@@ -212,7 +212,7 @@ def test_what_a_bare_party_column_says_beside_another_is_asked_where_the_row_say
     plan = read(["账号", "对方账号", "对方户名", "对方"], [[OWN, A, "虚构甲", A + ".0"], [OWN, B, "虚构乙", "虚*乙"]])
     assert questions(plan) == [None, None]
     plan = read(["账号", "对方账号", "对方户名", "对方"], [[OWN, A, "虚构甲", B], [OWN, B, "虚构乙", "虚构乙"]])
-    assert [bool(question) for question in questions(plan)] == [True, False]
+    assert [bool(question) for question in questions(plan)] == [True, False] and "不同" in questions(plan)[0]["reason"]
 
 
 def test_a_name_with_a_few_figures_stays_a_name():
@@ -267,7 +267,7 @@ def test_figures_under_a_transaction_date_never_take_the_posting_day(cell):
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] in ([], ["2024-01-04"])
 
 
-@pytest.mark.parametrize("cell, counted", [("240104", 0), ("45295", 0), ("5", 1), ("25:61", 1), ("不详", 1), ("233000", 1)])
+@pytest.mark.parametrize("cell, counted", [("240104", 0), ("45295", 0), ("45230.0", 0), ("5", 1), ("25:61", 1), ("不详", 1), ("233000", 1)])
 def test_only_what_can_be_no_day_takes_the_posting_day(cell, counted):
     plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], "记账日期,交易时间,交易金额,借贷标志,账号,对方账号")
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] == ["2024-01-05"] * counted
@@ -284,3 +284,22 @@ def test_a_later_posting_day_hides_no_month_and_day_in_front_of_a_clock():
 def test_a_packed_clock_behind_its_own_day_is_read():
     plan = packed([f"2024-01-05 09300500,10.25,贷,{OWN},{A}", f"2024-01-06 14024012,20.25,贷,{OWN},{A}"], "交易时间,交易金额,借贷标志,账号,对方账号")
     assert [str(row["trade_time"]) for row in plan["rows"]] == ["2024-01-05 09:30:05", "2024-01-06 14:02:40"]
+
+
+@pytest.mark.parametrize("short", ["001", "活期001", "子账户1", "人民币0001"])
+def test_a_short_number_with_a_word_in_front_joins_no_two_customers(short):
+    plan = read(["主账号", "账号", "对方账号"], [[OWN, short, A], ["6200990000000000002", short, B]])
+    assert [own for own, *_rest in ends(plan)] == [OWN, "6200990000000000002"]
+
+
+@pytest.mark.parametrize("heading", ["交易时间", "交易日期"])
+@pytest.mark.parametrize("cell", ["0104 23:30", "01.04 23:30", "240104 23:30", "04 23:30", "1.4 9:30", "2024:01:04"])
+def test_a_day_in_front_of_a_clock_never_takes_the_posting_day(heading, cell):
+    plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], f"记账日期,{heading},交易金额,借贷标志,账号,对方账号")
+    assert [str(row["trade_time"])[:10] for row in plan["rows"]] in ([], ["2024-01-04"])
+
+
+@pytest.mark.parametrize("cell", ["25:61", "23:30", "09 : 30", "99:99:99"])
+def test_a_clock_alone_takes_the_posting_day(cell):
+    plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], "记账日期,交易时间,交易金额,借贷标志,账号,对方账号")
+    assert [str(row["trade_time"])[:10] for row in plan["rows"]] == ["2024-01-05"]

@@ -272,6 +272,7 @@ def tells_balances_aside(readings_json):
 PARTY_FIELD = "party_account_question"
 PARTY_REASON = "对方的几列写了不同的号码，不能认定哪一个是该方自己的"
 OPEN_PARTY_REASON = "这一列有的行写号码，有的行写户名，表头没有写明是账号还是户名，本格没有认作对方"
+OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不能认定哪一个是对方"
 BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
@@ -748,21 +749,27 @@ def pinyin_facts(sheets, directs):
 
     letters_of = dict(zip("DJCdjcＤＪＣ", "djcdjcdjc"))
     for rows in sheets:
-        # The last other text above a letter, and the last of those that was a heading, for each column.
-        above, heads, found = {}, {}, defaultdict(set)
+        # The other texts above a letter, nearest last, and the last of those that was a heading, for each column.
+        above, heads, found = defaultdict(dict), {}, defaultdict(set)
         for row in rows:
             for index, cell in enumerate(row or ()):
                 if not isinstance(cell, str) or not cell:
                     continue
                 code = letters_of.get(cell) or len(cell) <= 3 and letters_of.get(cell.strip())
                 if not code:
-                    if not cell.isspace():
-                        above[index] = cell
+                    if len(cell) <= 60 and not cell.isspace():
+                        texts = above[index]
+                        texts.pop(cell, None)
+                        texts[cell] = None
+                        if len(texts) > 32:  # A direction column writes no more than a few words.
+                            del texts[next(iter(texts))]
                     continue
-                if (text := above.pop(index, None)) is not None and len(text) <= 24 and (
-                        (named := directs(text)) or _FLAG_HEADING.search(text)):
-                    closed(found.pop(index, ()))
-                    heads[index] = named
+                for text in reversed(above.pop(index, {})):
+                    # An opening row (-, 期初) or a note under the heading (D/J) is neither; 现转标志 begins another column.
+                    if (named := directs(text)) or len(text) > 2 and _FLAG_HEADING.search(text):
+                        closed(found.pop(index, ()))
+                        heads[index] = named
+                        break
                 if heads.get(index):
                     found[index].add(code)
         for letters in found.values():
@@ -5170,11 +5177,14 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                                  if status == CONFLICT_STATUS
                                  else "negative_amount" if fact["sign"] == "-" else "missing_direction")
     by_key = {(fact["path"], fact["row"]): fact for fact in as_written}
-    # A J or D the balances of the file do not bear out stays open on every row, never on half of them.
+    # A J or D the balances of the file do not bear out stays open on every row, never on half of them; a number
+    # in one column with them means nothing either: only the balances of its own row may read it.
+    lettered = {(fact["path"], fact["header"]) for fact in as_written if _pinyin(fact.get("code"))}
     for outcomes in (final, fallback):
         for key, outcome in outcomes.items():
             code = by_key[key].get("code") if key in by_key else None
-            if _pinyin(code) and not codes.get(code) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
+            if (_pinyin(code) and not codes.get(code) or outcome[2:3] == (CODE_BASIS,) and not _pinyin(code)
+                    and (by_key[key]["path"], by_key[key]["header"]) in lettered) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
                 outcomes[key] = "question", "negative_amount" if by_key[key]["sign"] == "-" else "missing_direction"
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):

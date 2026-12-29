@@ -3729,9 +3729,8 @@ def _main_account_place(names, own, times, region_rows):
         if not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times):
             continue
         whole = _full_number(_text(row[main])) if _states_someone(_text(row[main])) else ""
-        # Words (合计, 共2笔) are no number, a short one (001) is.
-        for number in {_full_number(text) for index in own if _states_someone(text := _text(row[index]))
-                       and re.search(r"\d", text) and not re.search("[\u4e00-\u9fff]", text)}:
+        # A total line, whatever it says, writes no main account; a payment that does tells whether 001 is a number of its own.
+        for number in {_full_number(text) for index in own if _text(row[main]) and _states_someone(text := _text(row[index]))}:
             if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
                 return None
             if whole:
@@ -3908,9 +3907,10 @@ _PROVED_OTHER = re.compile(
 # Sums and amounts that stand still, are owed or are a fee. They prove nothing where the heading also names a side, a
 # payment or the posting itself (支出费用, 交易额度, 支出数量), and 费用 alone says of no payment that it is something else.
 _PROVED_OTHER_SUM = re.compile(
-    r"(?:现额|(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|额度|数量|积分|份额|单价|净值|积数|累计(?:金额|数额?|额)?|"
+    r"(?:(?:冻结|可用|止付|保留)(?:金额|数额|资金)|限额|(?:授信|信用|可用|剩余|透支|临时|固定|审批|核定|合同)(?:总)?额度|(?:账户|账面|当前|日终|期末)现额|"
+    r"积分|份额|单价|净值|积数|累计(?:金额|数额?|额)?|"
     r"(?:手续|工本|邮电|电汇|汇划|年|管理|服务|账户管理|短信)费(?:用|金额)?|税[额金费款]?)$"
-    r"|(?<![a-z])(?:qty|quantity|fee|tax|limit)$")
+    r"|(?<![a-z])(?:fee|tax|limit)$")
 _NAMES_A_PAYMENT = re.compile(r"收入|支出|收支|[存汇转划打扣提取缴付还]|赎回|到款|收款|实收|应收|借方?|贷方?|交易|发生|[入出进到]账|消费|充值|本[笔次]|退|返还|减免|"
                               r"(?<![a-z])(?:in|out|paid|pay|payment|debit|credit|deposit|withdraw|transaction|txn|income|expense|refund|receive|return)")
 # A serial's heading says nothing else; 贷方流水 may be what a side received.
@@ -3923,6 +3923,7 @@ _SUM_WITHIN = re.compile(r"(?<![\da-zA-Z.])\d[\d,]*\.\d{2}(?![\d.])")
 _A_FIGURE = re.compile(
     r"[(]?[-+]?(?:[a-z]{0,3}[¥￥$€£]|[a-z]{3}|人民币|美元|港币|欧元)?:?[-+]?(\d[\d,]*)?(\.\d+)?[-+]?"
     r"([百千万亿]*(?:元|圆|整|块|美元|港币|欧元|rmb|cny|usd)*)[)]?(?:cr|dr|[dc借贷])?")
+_SAYS_MONEY = re.compile(r"[\d零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟](?:元(?![旦月])|圆|块|角)|金额|款|收入|支出|转[入出]|[入出到]账|存入|支取|人民币|rmb|cny|usd|hkd|eur")
 _WRITTEN_SUM = re.compile(r"(?:人民币)?[零〇一二两三四五六七八九十壹贰叁肆伍陆柒捌玖拾百佰千仟万亿]+[元圆][零〇一二两三四五六七八九壹贰叁肆伍陆柒捌玖角分整正]*")
 
 
@@ -3947,6 +3948,10 @@ def _writes_a_sum(text):
         return True
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).lower()
     if _WRITTEN_SUM.fullmatch(text):
+        return True
+    # A figure beside a sign of currency, a unit of money or a word for a payment is a sum, whether or not it can be read.
+    if len(text) <= 24 and any(char.isnumeric() and unicodedata.numeric(char) for char in text) and (
+            any(unicodedata.category(char) == "Sc" for char in text) or _SAYS_MONEY.search(text)):
         return True
     if not (found := _A_FIGURE.fullmatch(text)):
         # Longer texts are remarks.
@@ -4654,7 +4659,7 @@ def _watch_moves(watch, record, row, candidates, headers):
         return
     if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount":
         used = {item["index"] for found in candidates.values() for item in found if item.get("index") is not None}
-        zero = record, [(abs(figure), index) for index, cell in enumerate(row) if index not in used
+        zero = record, [(figure, index) for index, cell in enumerate(row) if index not in used
                         and (figure := _money(_text(cell), {"factor": Decimal(1)})[0])]
     times = {_time(_value(row, item)) for item in candidates.get("trade_time", ())} - {None}
     time, movement = times.pop() if len(times) == 1 else None, _movement(row, candidates)
@@ -4676,7 +4681,8 @@ def _figures_making(moved, figures):
     """The columns of one or more of these figures [(sum, column)] that together make up a move; empty where none do."""
     # Of a row that writes more figures than this, each alone and all together are tried, not every choice.
     sizes = range(1, len(figures) + 1) if len(figures) <= 8 else (1, len(figures))
-    return next(([at for _, at in chosen] for size in sizes for chosen in combinations(figures, size) if sum(one for one, _ in chosen) == moved), [])
+    return next(([at for _, at in chosen] for size in sizes for chosen in combinations(figures, size)
+                 if moved in (sum(abs(one) for one, _ in chosen), abs(sum(one for one, _ in chosen)))), [])
 
 
 def _settle_zero(watch, record, entry):
@@ -10520,7 +10526,7 @@ def _day_beside_clock(row, candidates):
                 plain = _plain_stamp(text)
                 # 240104 or 45295 may be a day, and so may any figures under a heading that names one (交易日期).
                 if re.fullmatch(r"\d{1,6}(?:\.0+)?", text) and (
-                        re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(plain) is None and _short_day(text)):
+                        re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(text.partition(".")[0]) is None and _short_day(text)):
                     return None, ""
                 if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
                         and (_time(plain) is not None or not _DAYLESS.fullmatch(text) or re.match(r"\d{4}\.|\d{7}|\d+\.\d\d$", text))):
@@ -10615,8 +10621,8 @@ def _without_twins(row, candidates):
 # Any other word (小计, 已冲正) says what the row is.
 _NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 # A day written whole, then a clock not read.
-# What cannot hold a day either: six figures at most, figures with colons, or a word for none.
-_DAYLESS = re.compile(r"\d{1,6}(?:\.0+)?|(?=.*[:：])[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
+# What cannot hold a day either: six figures at most, one clock with colons, or a word for none.
+_DAYLESS = re.compile(r"\d{1,6}(?:\.0+)?|\d{1,2}\s*[:：]\s*\d{1,2}(?:\s*[:：]\s*\d{1,2}(?:\.\d+)?)?|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 _DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:(?:[ T.]+|(?<=日))(?:[\d:：.]{1,8}|\d{1,2}[:：]\d{1,2}[:：]\d{1,2}\.\d+)"
                        r"|(?:[ T]+|(?<=日)|(?<=\d{8}))\d{1,2}[时時点點]\d{1,2}分(?:\d{1,2}秒?)?)")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
@@ -11526,7 +11532,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 not all(told) or sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text))) and (_spelling_key(text) or text) not in set().union(*told):
             notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
                 {f"column_{index + 1}"}, [{"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]}],
-                table_amount_sign.BLANK_PARTY_REASON if places else table_amount_sign.OPEN_PARTY_REASON, field="party")
+                table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places else table_amount_sign.OPEN_PARTY_REASON, field="party")
     if asked := asked[:8]:
         notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
             {f"column_{cell['column']}" for cell in asked}, asked, table_amount_sign.PARTY_REASON, field="party")

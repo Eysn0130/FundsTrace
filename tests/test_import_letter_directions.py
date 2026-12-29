@@ -78,6 +78,16 @@ def test_another_sign_in_the_column_leaves_d_beside_j_received(other):
     assert (into, out) in {("160.00", "120.00"), ("160.00", "200.00")}
 
 
+@pytest.mark.parametrize("other", ["0", "1", "9"])
+def test_a_number_beside_d_and_j_takes_no_meaning_from_another_row(other):
+    """Its second row is read by its own balances; the first, which has none before it, waits."""
+    lines = flagged([other, "D", "J", "D", "J", other, "D"])
+    lines[1] = lines[1].replace(",990.00", ",1010.00")
+    lines[2:] = [line.rsplit(",", 1)[0] + f",{int(line.rsplit(',', 1)[1][:-3]) + 20}.00" for line in lines[2:]]
+    assert sides(lines) == ("130.00", "140.00", 1)
+    assert sides(flagged(["D", "J", "D", "J", "D", "J", "D", other], balances=False)) == ("160.00", "120.00", 1)
+
+
 @pytest.mark.parametrize("flags, second", [(["贷", "借", "贷"], ("40.00", "20.00")), (["2", "1", "2"], ("40.00", "20.00"))])
 def test_a_second_table_in_other_signs_turns_no_letter(flags, second):
     into, out, waiting = sides(flagged(["D", "J"] * 3) + flagged(flags, serial=6, start=970))
@@ -196,3 +206,36 @@ def test_a_lone_d_follows_the_pair_under_every_heading_that_names_the_direction(
     sheets.save(book)
     plan = table_import.parse(io.BytesIO(book.getvalue()), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
     assert _sides(plan) == ("100.00", "60.00", 0)
+
+
+@pytest.mark.parametrize("beside", ["-", "无", "X", "期初", "(D/J)", "收付"])
+@pytest.mark.parametrize("heading", ["借贷标志", "借贷方向", "D/C"])
+def test_a_text_between_the_heading_and_its_letters_hides_no_pair(client, make_case, heading, beside):
+    from openpyxl import Workbook
+
+    from test_automatic_table_import import preview
+
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        lines = [line.replace("借贷标志", heading) for line in flagged(flags, balances=False)]
+        if len(flags) == 4:
+            lines.insert(1, f"6200990000000000001,2024-03-01,0.00,{beside},,")
+        for line in lines:
+            sheet.append(line.split(","))
+    book = io.BytesIO()
+    sheets.save(book)
+    view = preview(client, make_case(), book.getvalue(), "letters.xlsx")
+    assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "60.00"}}
+
+
+def test_a_batch_tells_the_others_its_pair_below_an_opening_row():
+    import zipfile
+
+    from app import table_archive
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        lines = flagged(["D", "J"] * 2, balances=False)
+        bundle.writestr("a.csv", "\n".join([lines[0], "6200990000000000001,2024-03-01,0.00,-,,", *lines[1:]]) + "\n")
+    told = table_archive.parse(io.BytesIO(raw.getvalue()), upload_notes=[], structure_reading=True, amount_sign=True)
+    assert told[table_archive.UPLOAD_NOTES_KEY]["notes"] == [table_archive.LETTER_NOTES["pair"]]
