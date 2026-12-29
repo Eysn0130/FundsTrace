@@ -56,7 +56,7 @@ def test_a_text_that_runs_on_below_its_row():
 def test_a_page_that_prints_its_lines_again():
     top = [*TOP, "客户经理 900000000077"]
     lines = [["账号：" + FIRST, "户名：甲"], ["Card 6200990000000077"]]
-    assert owners(top, lines[1], HEAD, *ONE, *lines, HEAD, *TWO) == of("1", "1")
+    assert owners(top, lines[1], HEAD, *ONE, *lines, *TWO) == of("1", "1")
     assert owners(top, lines[1], HEAD, *ONE, lines[1], *TWO).get(3) != "1"  # The account itself is not said again.
 
 

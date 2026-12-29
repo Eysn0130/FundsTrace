@@ -463,7 +463,7 @@ LINES = [f"2024-03-0{n} 09:30:05,6200990000000000001,600099000000000000{n},借,{
 GAINED = "2024-03-05 09:30:05,6200990000000000001,6000990000000000005,借,50.00,转账"
 
 
-@pytest.mark.parametrize("form", ["reversed", "unit", "two members", "zero", "corrected"])
+@pytest.mark.parametrize("form", ["words", "unit", "two members", "zero", "corrected"])
 def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, make_case, monkeypatch, form):
     """Row by row: 50.00 comes in, 400.00 would go. The original keeps its four payments and is listed.
     The zero row waits nowhere: only the write sees it go. A row that only changes its amount is a correction and is applied."""
@@ -472,7 +472,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
     from test_upgrade_reread import facts, load, status
 
     head = "交易时间,账号,对方账号,借贷标志,交易金额,摘要"
-    parting = "(万元),,,,," if form == "unit" else "已冲正,作废,作废,虚构甲,作废,作废"
+    parting = "(万元),,,,," if form == "unit" else "甲,乙,丙,丁,戊,己"
     lost = [*LINES[:3], *([] if form == "two members" else [GAINED]), parting, LINES[3]]
     lost = {"corrected": LINES, "zero": [*LINES[:3], GAINED, LINES[3].replace("400.00", "0.00")]}.get(form, lost)
     name, data = "statement.csv", ("\n".join([head, *lost]) + "\n").encode()

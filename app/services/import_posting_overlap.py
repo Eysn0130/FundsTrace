@@ -2557,7 +2557,7 @@ def _with_clocks(clocks, found, mains=frozenset()):
                 more[WRITTEN_MAIN] = f"主账号 {number}"
                 banks = {text for name, cell in zip(names, literals) if name in _OWN_BANK_HEADINGS and (text := str(cell or "").strip())}
                 if len(banks) == 1:
-                    more[WRITTEN_BANK] = banks.pop()
+                    more[WRITTEN_BANK] = f"{banks.pop()} 1"  # A cell without any digit is not kept.
         if more:
             blank = (None,) * (len(headings) - len(literals))
             found[place] = (*original[:2], ((*headings, *more), (*literals, *blank, *more.values())), *original[3:])

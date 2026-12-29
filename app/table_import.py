@@ -6361,6 +6361,8 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
     """
     lines, another, closed, digits, again = [], False, False, _account_digits(current), False
     for number, texts in block:
+        if again and printed.issuperset(filter(None, texts)):
+            continue  # The page prints the lines above the heading again, the account among them.
         numbers = _numbers_behind_labels(texts)
         looked, entry, total = _line_cells(["" if index in numbers else text for index, text in enumerate(texts)], candidates)
         titled = _title_cells(texts, candidates)
@@ -6406,7 +6408,7 @@ def _segment_account(block, current, known, candidates, profile, headers, strict
     if held or another or current and bare:
         return None, closed
     if current and any(_names_new_account(texts, set(_title_cells(texts, candidates)), digits) for number, texts in lines
-                       if number > heading and not (again and printed.issuperset(filter(None, texts)))):
+                       if number > heading):
         return None, closed
     if current:
         if known and any(not any(_same_holder(name, other) for other in known) for name in named) or any(
@@ -9574,7 +9576,7 @@ def _literal_identity(text):
 _WRITTEN_NAME = re.compile(r"[^\W\d_].*[^\W\d_]", re.S)
 
 
-_LETTER_CODE = re.compile(r"[A-Za-z]+(?:[-_][A-Za-z]+)+")
+_LETTER_CODE = re.compile(r"[A-Z]+(?:[-_][A-Z]+)+")
 
 
 def _names_under_accounts(row, candidates):
@@ -9583,7 +9585,7 @@ def _names_under_accounts(row, candidates):
     账户 heads the account's number in one statement and its holder in another,
     so 账户 with a name beside 卡号 with a number leaves the number the account,
     on either side of the payment. Alone, the value stays in its own field
-    whatever it is: the heading fixes that. A code in letters joined by a hyphen
+    whatever it is: the heading fixes that. A code in capitals joined by a hyphen
     (SYN-A) under a heading that says 账号 is the number the heading means.
     """
     if not table_structure_reading.clocks_and_parties():

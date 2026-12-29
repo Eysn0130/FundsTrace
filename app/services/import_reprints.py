@@ -1363,7 +1363,9 @@ def two_customers(mine, rows, told, others):
 def two_banks(one, other):
     """Whether two written banks are plainly two: each named up to 银行 or 信用社, and neither name within the other
     (工商银行, 中国工商银行甲支行). Two branches, or a short form (工行), are not."""
-    heads = [found[0] for text in (one, other) if (found := re.match(r".*?(?:银行|信用(?:合作)?社|信用联社)", re.sub(r"\s|股份|有限|公司", "", text or "")))]
+    # A cell's reading is kept in parts, each its kind and its text (_number_reading).
+    said = [" ".join(part for _kind, part in reading or ()) for reading in (one, other)]
+    heads = [found[0] for text in said if (found := re.match(r".*?(?:银行|信用(?:合作)?社|信用联社)", re.sub(r"\s|股份|有限|公司", "", text)))]
     return len(heads) == 2 and heads[0] not in heads[1] and heads[1] not in heads[0]
 
 
