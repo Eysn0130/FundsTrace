@@ -25,20 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M60 Lock independent offline placement and recovery expectations
-Verified parent 515432fdd8434d9394823714326ce5e7536c263f.
-Five reader tests pass. See WINDOWS.md for two separate schedules
-of 62 and 8 traces, distinct from the M56 internal 624-profile
-matrix. No compilation, hardware observation or inference claim yet.
-M43 spread BA window live after an observed issuer 721 event. Verify
-only after seal. Packed BA next, preserve original controls, all
-failures, cutoffs and timeouts. No competing build, probe or job.
-Peer 641f12c591f56315b5404f1fe36a01b84dc386a2 records separate
-currency work, no change of runtime scope. After V4 exit use V5,
-M57 clean pairs and M59 comparison before simulated replay or V6.
-Then Linux Lite, M22 mixed reverse, profiles, fault checks, public
-pilot and published fresh commitment before scoring. Preserve all
-prior binaries. Hardware and business verification remain separate.
+### M61 Reconcile the M21 pair before the reverse mixed run
+Verified parent bf37522e6d3f60a1a2388c49d3b6abe8881c17c7.
+Prior worker and job records exactly reproduced. Five public tests
+pass. Four raw chat hashes differ with no original answer, count,
+ranking, vector or first-judge drift. Keep the wrong pair and 1229
+reclaim events. See RUN.md for ft25/multi_queue.py. No new model run.
+Peer 0970199c726cd28ba527dc213ff29277414fbf4c has independent
+direction work only. M43 spread BA live, then packed BA. Next
+verify the sealed BA worker and reader evidence. Preserve all
+timeouts, bounded prefixes, rejections and initial failures.
+After V4 exit, V5 relay, M57 clean pairs with M59 artifact checks,
+M60 simulated replay, Linux Lite, M22 reverse mixed, profiles,
+faults, development pilot and fresh commitment before scoring.
+Keep V6 after earlier trials. Never rebuild measured targets.
 
 ## Permanent priority · ordinary Windows laptops
 

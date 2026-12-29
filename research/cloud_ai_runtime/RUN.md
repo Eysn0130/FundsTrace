@@ -407,3 +407,43 @@ Only commitments, summaries and public provenance are eligible to leave
 the isolated store. Do not publish the revealed JSON, seed, raw receipt
 files, labels or answer positions. The six synthetic publication tests
 have no bearing on model performance or formal adoption.
+
+## M22 reverse mixed order
+
+Use [multi_queue.py](ft25/multi_queue.py) for the private mixed series
+from the Linux setup above. This is separate from the registered FT25
+review and its foreground lease. The original [M21 pair](evidence/mixed20.json)
+has SHA-256 `f299ae50a145b07cfe014844da09f2ba819a5ccb426726522d500fee8a6923f9`.
+The ten mounted source digests and M22 supervised executable match.
+Keep both historical arms. The reader reopens the original pinned
+measurements and checks both complete records against the public object.
+Run only the two remaining workloads, in the given order, with empty
+destinations. Keep every failed directory. Never drop a failed job.
+
+```sh
+python3 -B "$P/ft25/test_multi_queue.py"
+python3 -B "$P/ft25/multi_queue.py" prior "$R/dev"
+python3 -B "$P/isolate.py" "$R" "$R/dev/mix21_resident" mixed resident
+python3 -B "$P/isolate.py" "$R" "$R/dev/mix21_serial" mixed serial
+python3 -B "$P/ft25/multi_queue.py" all "$R/dev"
+```
+
+The earlier two retained runs reproduced exactly under the original
+reader. The new prior-only projection, including the final newline,
+has SHA-256 `0b90418a0c8170f5d63519ff15aea3786e9cb12e235568adcf1be6d37d234511`.
+All four original raw chat replies differ across the two arms.
+Answer digests, rendered input digests, token counts, vectors, ranks,
+first-judge bytes and the one incorrect pair agree. Five checks cover
+altered work, timings, worker identities, queue fairness, process
+cleanup and the public projection.
+
+The four-arm comparison needs complete job and process receipts.
+Any missing response or worker, changed order, overlapping native
+calls or failed isolation invalidates that comparison. An incorrect
+answer remains charged. The primary rate is correct jobs divided by
+whole arm wall time, across both orders. Queue latency includes waits
+behind higher priorities. Separate the two equally backlogged index
+sessions from unrelated arrivals. Pooled tails mix four kinds of work.
+Per-class samples below 20 report nearest-rank P50 and maximum only.
+The two orders are dependent repeats of one scripted burst. The
+measured reference has no authority to change eligibility or post funds.
