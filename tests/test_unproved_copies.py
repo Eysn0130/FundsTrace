@@ -402,17 +402,18 @@ def test_a_payroll_split_in_halves_over_two_accounts_is_asked(client, make_case,
 PAYROLLS = [(pace, 15, 1, number, True) for pace in ("one second", "seconds", "minutes", "days alone") for number in (True, False)]
 PAYROLLS += [("all day", 40, 4, False, True), ("seconds", 15, 4, False, True), ("seconds", 20, 6, True, True), ("days alone", 20, 6, False, True), ("minutes", 20, 6, True, False)]
 # Three paydays at three hours, and six at six: the run takes its hour with it.
-PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True)]
+PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True), ("another hour, to the minute", 15, 6, False, True)]
 # A firm of two or three people: no run (review of 2026-12-29).
 PAYROLLS += [("another hour", 2, 6, False, True), ("another hour", 2, 12, True, True), ("another hour", 3, 12, False, True)]
-PACE = {"another hour": timedelta(seconds=1), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
+PACE = {"another hour": timedelta(seconds=1), "another hour, to the minute": timedelta(), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
 
 
 def payroll(index, pace, people, months, number, named):
     """One of two accounts a company funds alike and pays its people half from: the other is the same in every cell."""
     rows, held = [], 70_123 + index
     for month in range(months):
-        start = DAY + timedelta(days=30 * month, hours=2 + (month if pace == "another hour" else 0))
+        start = DAY + timedelta(days=30 * month, hours=2 + (month if pace.startswith("another hour") else 0))
+        start = start.replace(second=0) if pace.endswith("minute") else start
         paid = [3000 + 317 * person + 53 * month + index for person in range(people)]
         for amount, peer, way in [(sum(paid) + 211 * month, f"6000990000000{970 + month % 2}", "贷"), *(
                 (amount, f"6000990000000{400 + person}" if named else "", "借") for person, amount in enumerate(paid))]:
@@ -526,6 +527,22 @@ def test_a_payroll_in_halves_under_one_number_loses_no_half(client, make_case, c
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2 * whole[0] + (1 if once else 2) * whole[1]
 
 
+@pytest.mark.parametrize("column", ["凭证号", "订单号", "交易流水号"])
+def test_two_files_need_the_banks_own_number_where_few_are_paid(client, make_case, column):
+    """Three suppliers paid in halves from two accounts funded alike, at many hours: a voucher's or an order's number stands on both
+    halves and proves nothing. The bank's own number, where both files write it, shows one book."""
+    case, rows, held = make_case("suppliers"), [], 400_123
+    for turn in range(48):
+        out = turn % 4 != 0
+        amount = 9000 + 17 * turn if not out else 1500 + 13 * turn
+        held += -amount if out else amount
+        rows.append(payment(DAY + timedelta(hours=5 * turn, seconds=7 * turn), amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * turn),
+                            f"6000990000000{600 + turn % 4}", "借" if out else "贷"))
+    brought(client, case, *({own: (HEAD + lines(own, rows)).replace("交易流水号", column)} for own in (account(0), twin(0))))
+    once = column == "交易流水号"
+    assert (len(questions(case)), client.get(f"/api/v1/cases/{case}/stats").json()["flows"]) == ((0, 48) if once else (48, 96))
+
+
 def answer(client, case, verdict, own, other, row=0):
     """One answer about one of the questions between the rows of two numbers, and what the question says it decides."""
     pairs = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p join flows f on f.case_id=p.case_id and f.id=p.left_id
@@ -578,16 +595,41 @@ def test_one_answer_holds_for_the_rows_one_table_lists_alike_under_two_numbers(c
         assert told("open", index, 0)[0] == 200 and state() == before
 
 
-def test_a_row_that_stands_twice_keeps_its_own_question(client, make_case):
-    """Either of two equal rows may be the copy of either in the other list: the answer about the couple does not say which."""
+@pytest.mark.parametrize("second", [2, 1], ids=["twice in both", "twice in one"])
+def test_rows_that_stand_twice_go_with_the_couple_where_both_lists_have_them_twice(client, make_case, second):
+    """Whether the two equal rows of one list are one payment is a question of its own, and stays; the answer about the couple says
+    that the second list's rows are the first's. Where one list has the row once, it may be either: that stays asked whole."""
     case = make_case("twice")
     rows = [payment(DAY + timedelta(days=min(turn, 10), seconds=min(turn, 10)), 700 + 13 * min(turn, 10), 0, "", PEER, "借") for turn in range(12)]
-    brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), rows, "none")})
-    before = Counter(questions(case))[tuple(sorted((account(0), twin(0))))]
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 24 and before > 10
-    assert answer(client, case, "same", account(0), twin(0), 1) == (200, 10, True)
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 14
-    assert Counter(questions(case))[tuple(sorted((account(0), twin(0))))] == before - 10
+    brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), rows[:10 + second], "none")})
+
+    def state():
+        return client.get(f"/api/v1/cases/{case}/stats").json()["flows"], Counter(questions(case))[tuple(sorted((account(0), twin(0))))]
+    count, before = state()
+    assert count == 22 + second and before > 10
+    covered = 12 if second == 2 else 10
+    assert answer(client, case, "same", account(0), twin(0), 1) == (200, covered, True)
+    assert state()[0] == count - covered and (state()[1] == 0) == (second == 2)
+    assert answer(client, case, "open", account(0), twin(0), 4)[0] == 200 and state() == (count, before)
+    assert answer(client, case, "separate", account(0), twin(0), 3) == (200, covered, True)
+    assert state()[0] == count and (state()[1] == 0) == (second == 2)
+
+
+def test_one_answer_holds_for_rows_one_day_apart(client, make_case):
+    """One list gives the day of a payment late in the evening, the other the day it was booked (ruling of 2026-12-29)."""
+    case, text = make_case("booked together"), {}
+    for index in range(2):
+        rows = payroll(index, "seconds", 15, 1, True, True)
+        rows = [{**row, "at": row["at"] + timedelta(days=turn)} for turn, row in enumerate(rows)]
+        second = [{**row, "at": row["at"] + timedelta(days=1), "balance": row["balance"] + 7 * index} if turn % 3 == 1 else row for turn, row in enumerate(rows)]
+        text[account(index)] = listed([(account(index), rows), (twin(index), second)])
+    brought(client, case, text)
+    assert Counter(questions(case))[tuple(sorted((account(0), twin(0))))] == 16
+    count = client.get(f"/api/v1/cases/{case}/stats").json()["flows"]
+    assert answer(client, case, "same", account(0), twin(0), 4) == (200, 16, True)
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == count - 16
+    # Another balance: no such rows, and two thirds of the list are too few for one answer.
+    assert answer(client, case, "same", account(1), twin(1), 0) == (200, None, None)
 
 
 def test_two_answers_settle_three_numbers_one_table_lists_alike(client, make_case):
@@ -646,3 +688,30 @@ def test_a_payroll_run_from_two_accounts_funded_alike_loses_no_half(client, make
     assert len(questions(case)) == asked  # And none about the holder's own book, which counts once.
     [joined] = db.q_raw("select count(*) n from standing_ledger_identities where case_id=?", [case])
     assert joined["n"] > 0
+
+
+@pytest.mark.parametrize("numbers", [True, False], ids=["numbers", "no numbers"])
+def test_rows_one_day_apart_in_two_listings_of_one_book_are_asked(client, make_case, numbers):
+    """One listing gives the day a payment late in the evening was made, the other the day it was booked: alike in all else, the
+    balance included, they are asked as the other rows are (ruling of 2026-12-29). What is paid every day at one time
+    leaves another balance, or none is written: that is no such row."""
+    case, text, said = make_case("booked"), {}, {}
+    for index, form in enumerate(("booked a day later", "paid every day", "paid every day, no balance")):
+        rows = []
+        for turn in range(30):
+            late = turn % 3 == 2
+            at = DAY + timedelta(days=turn, hours=(23 if late else 9 + turn % 8) - DAY.hour, minutes=7 if late else turn)
+            rows.append(payment(at, 500 if index and late else 700 + 13 * turn, 400_123 - 811 * turn - index, str(815_000_000_000_000_000 + 7_919_000_033 * (100 * index + turn)) if numbers else "",
+                                f"6000990000000{700 + turn % 2}", "借"))
+        second = [{**row, "at": row["at"] + timedelta(days=1)} if row["at"].hour == 23 and not index else row for row in rows]
+        if index:  # The second book has a payment of the next day in place of the first one's.
+            second = [{**row, "at": row["at"] + timedelta(days=1), "balance": row["balance"] - 97, "number": row["number"][::-1]} if row["at"].hour == 23 else row for row in rows]
+        one, other, balance = account(index), twin(index), "none" if index == 2 else "moving"
+        text[one] = HEAD + lines(one, rows, balance) + lines(other, second, balance)
+        said[form] = one, other
+    brought(client, case, text)
+    found, asked = counted(case), Counter(questions(case))
+    waiting = [asked[tuple(sorted(pair))] for pair in said.values()]
+    assert all(found[own][0] == 30 for pair in said.values() for own in pair)
+    # Rows without a number or a balance are asked where a whole stretch of them runs alike, and every third row here does not.
+    assert waiting == [30, 20, 20 if numbers else 0]

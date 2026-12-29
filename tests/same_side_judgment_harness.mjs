@@ -203,4 +203,8 @@ test('a pair whose amounts differ says which amount counts once judged one payme
   const whole = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'possible',
     judged: null, kept: null, amount_difference: null, covers_rows: 253, covers_accounts: ['6000990000000001', '6000990000000002'] }]));
   assert.match(whole, /6000990000000001、6000990000000002 在同一张表里逐行相同，认定或撤回都用于这 253 行/, 'one answer says how much it decides');
+  assert.doesNotMatch(equal, /相差 1 天/);
+  const booked = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: { ...row('2', '100.00'), trade_time: '2026-03-05 09:10:11' },
+    relation: 'unproved', judged: null, kept: null, amount_difference: null }]));
+  assert.match(booked, /相差 1 天/, 'one file gives the day of the payment, the other the day it was booked');
 });
