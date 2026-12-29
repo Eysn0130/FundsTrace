@@ -559,3 +559,80 @@ def test_a_reversal_in_a_column_of_any_name_is_asked_about_but_no_place(upload):
     for heading in ("交易发生地", "交易网点名称", "商户名称", "交易地点"):
         counted, waits, records = upload(*reversed_book("转账", "合成撤销冲正", heading=heading))
         assert (sums(counted), waits, asked(records)) == (whole, {}, []), heading
+
+
+# Accounts, clocks and days written in fewer words --------------------------
+
+def bare_clocks(clocks, days=("记账日期",), heading="时间"):
+    money = [("10.00", "", "990.00"), ("", "25.00", "1015.00"), ("5.00", "", "1010.00"), ("", "1.00", "1011.00")]
+    return [[*days, heading, "支出金额", "收入金额", "余额", "对方户名", "对方账号"],
+            *([*[f"2025-03-0{at + ahead}" for ahead in range(len(days), 0, -1)], clock, *sums, "合成乙", PARTY]
+              for at, (clock, sums) in enumerate(zip(clocks, money)))]
+
+
+def test_a_clock_without_its_leading_nought(upload):
+    for days in (("记账日期",), ("清算日期", "记账日期"), ("交易日期",)):
+        for heading in ("时间", "时刻"):
+            counted, waits, _ = upload(*bare_clocks(("111928", "71452", "175932", "512"), days, heading))
+            assert (not waits, [str(row["trade_time"])[11:19] for row in counted.values()]) == (
+                True, ["11:19:28", "07:14:52", "17:59:32", "00:05:12"]), (days, heading)
+            assert [str(row["trade_time"])[:10] for row in counted.values()] == [f"2025-03-0{n}" for n in (1, 2, 3, 4)], (days, heading)
+    # No clock once filled up, none of six figures, a number that counts the rows, a heading that names no time.
+    for clocks, heading in ((("111928", "71462", "175932", "232037"), "时间"), (("11928", "71452", "75932", "32037"), "时间"),
+                            (("100001", "100002", "100003", "100004"), "时间"), (("111928", "71452", "175932", "232037"), "备用值"),
+                            (("100000", "50000", "200000", "30000"), "时点存款")):
+        counted, _waits, _ = upload(*bare_clocks(clocks, heading=heading))
+        assert {str(row["trade_time"])[11:19] or "00:00:00" for row in counted.values()} <= {"00:00:00"}, (clocks, heading)
+
+
+def test_a_fund_account_and_a_hong_kong_account_above_the_table(upload):
+    lines = book("付出金额", "收入金额", "结存")
+    for own in (["资金账号", OWN], [f"资金账号：{OWN}"], ["戶口號碼", OWN, "戶名", "合成甲"], [f"戶口號碼：{OWN}"], ["客户姓名", "合成甲", "资金账号", OWN]):
+        counted, waits, _ = upload(*lines, above=[["账户明细"], own])
+        assert (sums(counted), waits, {row["self_account"] for row in counted.values()}) == (BOOKED, {}, {OWN}), own
+    for own in ([f"对方戶口號碼：{PARTY}"], ["客户号", "620099000001"], ["联系电话", "13800000000"], ["营业执照号码", OWN],
+                ["资金账号", OWN, "资金账号", OWN[:-1] + "7"], ["资金账号", "6200********0001"]):
+        counted, waits, _ = upload(*lines, above=[["账户明细"], own])
+        assert (counted, {*waits}) == ({}, {1, 2, 3}), own
+    # The label that was read before still goes first.
+    counted, waits, _ = upload(*lines, above=[["账户明细"], [f"账号：{OWN}", "资金账号：6200990000000000077"]])
+    assert (waits, {row["self_account"] for row in counted.values()}) == ({}, {OWN})
+
+
+def test_a_heading_printed_again_under_its_title_keeps_the_account(upload):
+    head, *rows = book("付出金额", "收入金额", "结存")
+    title = ["账户交易明细"]
+    later = ["2025-03-05", "1.00", "", "1009.00", "合成乙", PARTY, "货款", "2025030500004"]
+    last = ["2025-03-06", "", "1.00", "1010.00", "合成乙", PARTY, "货款", "2025030600005"]
+    for own in ([f"账号：{OWN}"], ["合成甲", OWN], ["资金账号", OWN]):
+        for again in ([title], [own], [title, own]):
+            counted, waits, _ = upload(head, *rows, *again, head, later, *again, head, last, above=[title, own])
+            assert (waits, [signed(row) for row in counted.values()], {row["self_account"] for row in counted.values()}) == (
+                {}, ["-10.00", "25.00", "-5.00", "-1.00", "1.00"], {OWN}), (own, again)
+    # The balance starts anew, another title, another number: whose rows they are is not said.
+    for again, row in (([title], [*later[:3], "5009.00", *later[4:]]), ([["账户明细二"]], later), ([["合成甲", OWN[:-1] + "7"]], later)):
+        counted, waits, _ = upload(head, *rows, *again, head, row, above=[title, ["合成甲", OWN]])
+        assert ([*counted], 6 in waits) == ([1, 2, 3], True), again
+
+
+DAILY = [("2025-03-01", "10.00", "", ""), ("", "", "5.00", ""), ("", "2.00", "", "1007.00"), ("2025-03-02", "", "7.00", "1000.00"),
+         ("", "1.00", "", "1001.00"), ("2025-03-04", "3.00", "", "1004.00")]
+
+
+def test_a_day_written_once_goes_on_where_the_balances_run_on(upload):
+    def read(changed=None, opening=("承前结余", "", "", "", "1000.00")):
+        rows = [*DAILY]
+        for at, row in (changed or {}).items():
+            rows[at] = row
+        above = [["账户交易明细"], [f"账号：{OWN}"], *([list(opening)] if opening else [])]
+        return upload(["日期", "摘要", "存入", "支取", "余额", "对方账号"], *([day, "货款", into, out, after, PARTY] for day, into, out, after in rows), above=above)
+    counted, waits, records = read()
+    assert (sums(counted), waits) == ({1: "10.00", 2: "-5.00", 3: "2.00", 4: "-7.00", 5: "1.00", 6: "3.00"}, {})
+    assert [str(row["trade_time"])[:10] for row in counted.values()] == ["2025-03-01"] * 3 + ["2025-03-02"] * 2 + ["2025-03-04"]
+    assert "沿用第" in note(records, 2) and "沿用第" not in note(records, 1)
+    # The balances break off, no balance stands before, a day is written twice, one cell alone is blank.
+    for changed, opening, left in (({2: ("", "2.00", "", "1008.00")}, True, {2, 3}), ({}, False, {2, 3}),
+                                   ({4: ("2025-03-02", "1.00", "", "1001.00")}, True, {2, 3}),
+                                   ({1: ("2025-03-01", "", "5.00", ""), 2: ("2025-03-01", "2.00", "", "1007.00")}, True, {5})):
+        counted, waits, _ = read(changed, *(() if opening else (None,)))
+        assert {*waits} == left, (changed, opening)

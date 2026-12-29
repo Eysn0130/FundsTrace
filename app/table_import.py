@@ -5846,7 +5846,7 @@ def _open_payment(pieces, candidates):
             and any(_PLAIN_SUM.fullmatch(_text(cell)) for cell in pieces))
 
 
-def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None)):
+def _reprint_continues(since, candidates, profile, headers, own_account, foreign_above=(None, None), page=((), 0, 0)):
     """(continues, statements): whether the lines between two equal headers prove one statement (F75).
 
     Every line other than a counted transaction is checked, footer notes and
@@ -5865,8 +5865,13 @@ def _reprint_continues(since, candidates, profile, headers, own_account, foreign
     ``foreign_above``: _preamble_foreign_currency of the lines above the first
     header. A foreign currency written since, and none there, is another book
     of the account (账号：6222…, then 账号：6222…/USD).
+
+    ``page``: (the rows, the lines above the first header, the line of this one). A line printed above the first header
+    and again here is a page's title (v25): with the own number it states the account; alone, the balance must run on.
     """
-    statements, lines = [], []
+    statements, lines, titles = [], [], []
+    rows, above_first, heading = page
+    first_lines = [texts for row in rows[:above_first] if (texts := [text for cell in row or () if (text := _text(cell))])] if table_structure_reading.clocks_and_parties() else []
     quiet = {table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
              table_structure_reading.TOTAL_PENDING_REASON, table_structure_reading.UPPER_HEADER_REASON, "blank_record"}
     own_name = (own_account["candidates"].get("self_name") or [{}])[0].get("source_component")
@@ -5875,6 +5880,11 @@ def _reprint_continues(since, candidates, profile, headers, own_account, foreign
         entry = record["reason_code"] not in quiet and _writes_entry(texts, candidates)
         checked = _unmapped_texts(texts, candidates) if entry else texts
         lines.append(checked)
+        written = [text for text in texts if text]
+        printed = not entry and written in first_lines
+        if printed and not _account_shapes(texts) and not any(map(_OTHER_HOLDER.search, texts)):
+            titles += [record] if record["reason_code"] not in quiet else []
+            continue
         if any(_LEDGER_LABEL.search(unicodedata.normalize("NFKC", text)) for text in checked):
             stated, pending = _own_account_above([checked], _without_own(candidates), profile, headers)
             name = ((stated or {}).get("candidates", {}).get("self_name") or [{}])[0].get("source_component")
@@ -5891,14 +5901,35 @@ def _reprint_continues(since, candidates, profile, headers, own_account, foreign
             continue
         if _account_shapes(texts) - {own_digits}:
             return False, []
-        written = [text for text in texts if text]
         if record["reason_code"] not in quiet and not (written and all(map(_neutral_cell, written))):
-            return False, []
+            if not printed:
+                return False, []
+            statements.append(record)  # 合成甲 | 6200…: the own number, as above the first header.
+    if titles and not statements and not _balance_runs_on(rows, heading, candidates):
+        return False, []
+    statements += titles
     # Where each block's currency is read, a page in another currency is the same account's other book.
     if table_structure_reading.whole_own_number() and not _block_currency_read() and any(
             now is not None and above is None for now, above in zip(_preamble_foreign_currency(lines), foreign_above)):
         return False, []
     return True, statements
+
+
+def _balance_runs_on(rows, heading, candidates):
+    """Whether the first payment below a heading moves the last balance above it by its own amount."""
+    items = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
+    if len(candidates.get("balance", ())) != 1:
+        return False
+    [balance] = candidates["balance"]
+
+    def payment(row):
+        if not row or not any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())):
+            return None
+        moved = [value for item in items if (value := _money(_value(row, item), item)[0])]
+        return (moved[0], _money(_value(row, balance), balance)[0]) if len(moved) == 1 else None
+    before = next((found for row in reversed(rows[:heading - 1]) if (found := payment(row))), None)
+    after = next((found for row in rows[heading:] if (found := payment(row))), None)
+    return bool(before and after and None not in (before[1], after[1]) and abs(after[1] - before[1]) == abs(after[0]))
 
 
 def _dated_money_rows(rows, header_no, profile):
@@ -11038,7 +11069,7 @@ def _day_beside_clock(row, candidates):
                 if re.fullmatch(r"[2-7]\d{4}\.\d*[1-9]\d*", text) or re.fullmatch(r"\d{1,6}(?:\.\d+)?", text) and (
                         re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(text.partition(".")[0]) is None and _short_day(text)):
                     return None, ""
-                if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
+                if (table_financial.clock(plain) is None and not (_marked_clock(item, text))
                         and (_time(plain) is not None or not _DAYLESS.fullmatch(text) or re.match(r"\d{4}\.|\d{7}|\d+\.\d\d$", text))):
                     return None, ""
                 clocks.append(text)
@@ -11172,6 +11203,13 @@ def _packed_clock(text):
         if whole < 86400 and abs(seconds - whole) <= (Decimal(86400).scaleb(-places) if places >= 7 else 0):
             return dt.time(int(whole) // 3600, int(whole) // 60 % 60, int(whole) % 60)
     return None
+
+
+def _marked_clock(item, text):
+    """The clock of a cell whose column its cells show to write clocks packed, or without their leading noughts (71452)."""
+    if item.get("short_clock") and re.fullmatch(r"\d{1,6}", text):
+        return table_financial.clock(text.zfill(6))
+    return _packed_clock(text) if item.get("packed_clock") else None
 
 
 def _packed_column(rows, header_no, item, days):
@@ -11432,7 +11470,7 @@ def _certain_times(row, candidates):
         for field in fields:
             for item in kept[field]:
                 text = _text(_value(row, item))
-                if (item.get("time_format") or not text or item.get("packed_clock") and _packed_clock(text) or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
+                if (item.get("time_format") or not text or _marked_clock(item, text) or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
@@ -11466,7 +11504,7 @@ def _unread_clock(row, candidates):
     for field in ("time_part", "trade_time"):
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)).strip() if not item.get("time_format") else ""
-            if not re.search(r"\d", text) or item.get("packed_clock") and _packed_clock(text):
+            if not re.search(r"\d", text) or _marked_clock(item, text):
                 continue
             if any(map(item.get, _DAY_MARKS)) and _day_figures(row, item):
                 if not item.get("day_number") or not text.partition(".")[2].strip("0"):
@@ -11538,7 +11576,7 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             value = (table_time_formats.precise_clock(raw) if item.get("precise_time") and item.get("time_format") == "HHMMSSFFFFFF"
                      else table_financial.clock(raw))
             if value is None and dated and not item.get("time_format"):
-                value = item.get("packed_clock") and _packed_clock(raw) or _plain_clock(raw)
+                value = _marked_clock(item, raw) or _plain_clock(raw)
             if value is None:
                 issues.append("invalid_time")
             else:
@@ -11558,7 +11596,7 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
         clock = table_financial.clock(raw)
         if (clock is None and dated and not item.get("time_format") and (item.get("packed_clock") or not _date_only(value))
                 and _norm(item.get("source_name", "")) in _CLOCK_HEADERS):
-            clock = item.get("packed_clock") and _packed_clock(raw) or _plain_clock(raw)
+            clock = _marked_clock(item, raw) or _plain_clock(raw)
         if clock is not None:
             clocks.append(clock)
             if source_parts is not None:
@@ -17928,7 +17966,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
     outcome_codes = table_unseen_headings.legend(sys.modules[__name__], table_unseen_headings.legend_cells(
         sys.modules[__name__], sheets)) if exported_codes and table_structure_reading.clocks_and_parties() else {}
-    coded_columns = {}
+    coded_columns, carried_days = {}, {}
     unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.clocks_and_parties() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
         text for sheet in sheets for row in sheet["rows"] if row
@@ -18604,7 +18642,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # account stated above the first header (F75).
                 reference = own_account or statement_own
                 continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, reference,
-                                                                (preamble_foreign_row, preamble_blank_row)))
+                                                                (preamble_foreign_row, preamble_blank_row), (raw_rows, preamble_end or 0, index)))
                                          if reference and structure and region_header is not None
                                          and [_text(cell) for cell in row] == region_header else (False, []))
                 # After a page that did not continue, only a page reprinting
@@ -18797,6 +18835,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                          "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
+                if exported_codes and table_structure_reading.clocks_and_parties() and header_no is not None and (day := _carried(
+                        carried_days, (sheet["path"], header_line := document["header_rows"][-1] if document["header_rows"] else header_no + 1),
+                        lambda: table_unseen_headings.carried_days(sys.modules[__name__], raw_rows, header_line, candidates)).get(index)):
+                    row_money_candidates = {**row_money_candidates, "trade_time": [
+                        {**item, "source_component": day[0]} for item in row_money_candidates["trade_time"]]}
+                    structure_notes["time"] = f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上"
                 if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}

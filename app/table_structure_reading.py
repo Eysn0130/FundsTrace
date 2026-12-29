@@ -532,9 +532,14 @@ _ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号
 _NAME_LABELS = ("账户名称", "帐户名称", "客户名称", "客户姓名", "账户名", "帐户名", "户名", "姓名")
 # Query conditions (F48): never an own account by their label alone.
 _QUERY_LABELS = ("查询卡号", "查询账号", "查询帐号")
+# v25: read only above a table that states no number by the labels above.
+_LATER_ACCOUNT_LABELS = ("资金账号", "资金帐号", "资金账户", "资金帐户", "户口号码", "户口号", "戶口號碼", "戶口號", "賬戶號碼", "帳戶號碼", "賬戶號", "帳戶號", "賬號", "帳號")
+_LATER_NAME_LABELS = ("戶名", "賬戶名稱", "帳戶名稱", "客戶名稱", "客戶姓名", "户口名称", "戶口名稱")
+_LABELS = (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS),
+           ("later account", _LATER_ACCOUNT_LABELS), ("later name", _LATER_NAME_LABELS))
 _LABELLED = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:\s*([^\s,;|:]+)")
-             for kind, labels in (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS))}
-_BARE = {"account": frozenset(_ACCOUNT_LABELS), "name": frozenset(_NAME_LABELS), "query": frozenset(_QUERY_LABELS)}
+             for kind, labels in _LABELS}
+_BARE = {kind: frozenset(labels) for kind, labels in _LABELS}
 _ACCOUNT_VALUE = re.compile(r"[0-9A-Za-z*][0-9A-Za-z*\-]{3,63}")
 
 
@@ -552,7 +557,7 @@ _STATED_LENGTH = 200
 _DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
 _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff]")
 _LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s{0,20}:")
-                for kind, labels in (("account", _ACCOUNT_LABELS), ("query", _QUERY_LABELS))}
+                for kind, labels in _LABELS}
 # A label has no digit, bracket or separator, so it never takes the number's last group.
 _NEXT_LABEL = re.compile(r"[^\s,;；，、。|:/()\[\]{}<>【】*\-_0-9]{1,20}\s{0,20}:")
 _MONEY_SIGNS = {"US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD"}
@@ -810,7 +815,7 @@ def beside_own_numbers(rows, text):
 
 def states_own_number(row, text):
     """Whether a line states an own or query number by its label."""
-    return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
+    return any(_stated_numbers([row], text, kind) for kind in ("account", "query", *(("later account",) if clocks_and_parties() else ())))
 
 
 def _without_fragments(cells):
@@ -836,7 +841,7 @@ def _stated(rows, text, kind):
     and 查询账号 are not the own account. The value follows a colon in the same
     cell, or is the next written cell of a bare label.
     """
-    valid = _name_value if kind == "name" else _account_value
+    valid = _name_value if kind.endswith("name") else _account_value
     found = []
     for number, row in enumerate(rows, 1):
         cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
@@ -867,6 +872,8 @@ def own_account(rows, text):
     query = not cells
     if query:
         cells = stated(rows, text, "query")
+    if not cells and clocks_and_parties():
+        cells, query = stated(rows, text, "later account"), False
     if not cells:
         return None
     if whole_own_number():
@@ -888,14 +895,14 @@ def own_account(rows, text):
             numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
-    names = _stated(rows, text, "name")
+    names = _stated(rows, text, "name") or clocks_and_parties() and _stated(rows, text, "later name") or []
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 
 def stated_names(rows, text):
     """Each cell of ``rows`` that states a holder by its label."""
-    return _stated(rows, text, "name")
+    return _stated(rows, text, "name") or clocks_and_parties() and _stated(rows, text, "later name") or []
 
 
 def same_own_number(first, second):
@@ -916,7 +923,7 @@ def split_own_number(text):
 
 def stated_own_numbers(rows, text):
     """The own or query numbers some lines state whole, each by its key (number_key)."""
-    return frozenset(_number_key(cell["value"]) for kind in ("account", "query") for cell in _stated_numbers(rows, text, kind)
+    return frozenset(_number_key(cell["value"]) for kind in ("account", "query", *(("later account",) if clocks_and_parties() else ())) for cell in _stated_numbers(rows, text, kind)
                      if cell["whole"])
 
 

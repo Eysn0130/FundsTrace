@@ -5,6 +5,7 @@ that could mean something else are read only where their cells agree. ``region_r
 header line alone: the region decides again with its rows.
 """
 from collections import Counter
+import datetime as dt
 from decimal import Decimal
 from functools import lru_cache
 import re
@@ -32,6 +33,8 @@ _COLON_CLOCK = re.compile(r"(?:[01]?\d|2[0-4]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)
 # A clock of something else than the payment or its booking.
 _OTHER_CLOCK = re.compile(r"打印|查询|导出|下载|制表|更新|创建|申请|预约|营业|到期|截止|反馈|登[录陆]|提交|受理|处理|复核|授权|时长|耗时|时差|"
                           r"print|quer|export|updat|creat|expir|duration|elapsed", re.I)
+_VALUE_DAY = re.compile(r"清算|交收|起息|计息|value|settle", re.I)
+_PLAIN_CLOCK = frozenset(("时间", "時間", "时刻", "時刻", "时分秒", "time", "clock"))
 _CLOCK_OF_THE_PAYMENT = re.compile(r"交易|发生|业务|转账|支付|付款|transaction|trade|txn|trx", re.I)
 _CLOCK_OF_THE_BOOKING = re.compile(r"[入记过]?[账帐]|会计|清算|结算|起息|posting|booking|value|settle", re.I)
 _BOOKING_ROLES = {"posting", "receipt", "settlement"}
@@ -238,6 +241,54 @@ def carried_page(parser, row, candidates, previous):
     return here is not None and here == before
 
 
+def carried_days(parser, rows, header, candidates):
+    """{line: (day, the line that writes it)} of the payments of a book that writes each day once, on its first payment.
+
+    The balances must run on over every such row, from one written balance to the next. A table that writes one day on
+    two payments in a row writes every day, and its blank cell is a gap; so is a single blank cell, which proves no habit."""
+    times, balances = candidates.get("trade_time", ()), candidates.get("balance", ())
+    split = [candidates.get(field, ()) for field in ("income_amt", "expense_amt")]
+    if (len(times) != 1 or len(balances) != 1 or "index" not in times[0] or times[0].get("time_format") or candidates.get("time_part")
+            or [len(items) for items in split] != [1, 1] or candidates.get("amount")):
+        return {}
+    money = lambda row, item: parser._money(parser._value(row, item), item)[0] if parser._text(parser._value(row, item)).strip() else None
+    balance = None
+    for row in reversed(rows[max(header - 4, 0):header - 1]):  # 承上結餘 | 90000.00 stands above the heading.
+        written = [text for cell in row or () if (text := parser._text(cell).strip())]
+        if len(written) == 2 and re.search("承|上[期页頁日]|期初|[结結][余餘]|[余餘][额額]", written[0]) and len(row) > balances[0]["index"]:
+            balance = money(row, balances[0])
+        if written:
+            break
+    found, open_rows, moved, day, days, blanks = {}, [], Decimal(0), None, [], 0
+    for line, row in enumerate(rows[header:], header + 1):
+        if not row or not any(parser._text(cell).strip() for cell in row):
+            continue
+        into, out = (money(row, items[0]) for items in split)
+        after, text = money(row, balances[0]), parser._text(parser._value(row, times[0])).strip()
+        stamp = parser._time(parser._value(row, times[0])) if text else None
+        if not into and not out or text and stamp is None:
+            if after is not None and not text:
+                balance, moved, open_rows = after, Decimal(0), []  # 承上結餘 on the next page.
+                continue
+            if text or into is not None or out is not None:
+                balance, day, open_rows = None, None, []
+            continue
+        if stamp is not None:
+            if stamp.time() != dt.time.min or days and stamp.date() < days[-1]:
+                return {}
+            day = stamp.date().isoformat(), line
+            days.append(stamp.date())
+        else:
+            blanks += 1
+            open_rows.append((line, day))
+        moved += (into or 0) - (out or 0)
+        if after is not None:
+            if balance is not None and balance + moved == after:
+                found.update((at, told) for at, told in open_rows if told)
+            balance, moved, open_rows = after, Decimal(0), []
+    return found if blanks > 1 and len(set(days)) == len(days) else {}
+
+
 def english_total(parser, row):
     """Whether a line opens with Page total, Subtotal or Total, as 小计 and 合计 open theirs."""
     first = next((text for cell in row or () if (text := parser._text(cell).strip())), "")
@@ -273,6 +324,24 @@ _NAMES_CLOCK = re.compile(r"时间|時間|时刻|時刻|时分|钟|(?<![a-z])(?:
 _NAMES_A_SUM = re.compile(r"存|额|額|余|餘|数|數|费|費|积|deposit|amount|balance|limit|number", re.I)
 
 
+def _bare_clock(parser, text):
+    """The clock of up to six figures, their leading noughts filled up (71452 is 07:14:52), else None."""
+    return parser.table_financial.clock(text.zfill(6)) if re.fullmatch(r"\d{1,6}", text) else None
+
+
+def _figures_are_clocks(parser, rows, index, texts, found):
+    """Whether bare figures are clocks: every one is once filled up, one has all six, and they neither count the rows nor
+    write a day beside them. The caller asks for a heading that names a time or a clock with a colon in the column."""
+    figures = [text for text in texts if ":" not in text]
+    if not any(len(text) == 6 for text in figures) or any(_bare_clock(parser, text) is None for text in figures):
+        return False
+    items = [item for item in found.get("trade_time", ()) if item["index"] != index]
+    written = [(text, [day for item in items if (day := parser._time(parser._value(row, item))) is not None])
+               for row in rows if row and index < len(row) and re.fullmatch(r"\d{1,6}", text := parser._text(row[index]).strip())]
+    return not parser._counts_or_repeats([(text, min(days, default=None)) for text, days in written]) and not (
+        all(any(len(text) > 4 and parser._spells_this_day(text, day, 9) for day in days) for text, days in written))
+
+
 def _clock_columns(parser, rows, headers, found):
     """The columns whose every written cell in these rows is a clock.
 
@@ -285,7 +354,8 @@ def _clock_columns(parser, rows, headers, found):
         if index in placed:
             continue
         texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())]
-        if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) for text in texts):
+        if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text) for text in texts) or any(
+                text.isdigit() for text in texts) and not _figures_are_clocks(parser, rows, index, texts, found):
             continue
         name = parser._norm(parser._text(header))
         if any(re.search("[:：]", text) for text in texts) or _NAMES_CLOCK.search(name) and not _NAMES_A_SUM.search(name):
@@ -331,7 +401,7 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
         return
     # Any cell written as a clock: the rows of payments are not known yet, and a line between them may write another word.
     ahead = {index for row in region_rows[0][region_rows[1]:region_rows[1] + 40] for index, cell in enumerate(row or ())
-             if (text := parser._text(cell).strip()) and _COLON_CLOCK.fullmatch(parser._plain_stamp(text))
+             if (text := parser._text(cell).strip()) and (_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or len(text) == 6 and _bare_clock(parser, text))
              and (re.search("[:：]", text) or index < len(headers) and _NAMES_CLOCK.search(parser._norm(parser._text(headers[index]))))}
     if not ahead:
         return
@@ -344,15 +414,19 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     if len(clocks) != 1:
         return
     [clock] = clocks
+    own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})
+    if any(re.fullmatch(r"\d{1,5}", parser._text(row[clock]).strip()) for row in rows if row and clock < len(row)):
+        own["short_clock"] = True
     days = _day_columns(parser, rows)
     if len(days) > 1:
-        days = [index for index in days if _stem(names[index]) and _stem(names[index]) == _stem(names[clock])]
+        # A day of settlement or interest has no clock: 时间 beside 清算日期 and 记账日期 is the clock of the booking.
+        tied = [index for index in days if _stem(names[index]) and _stem(names[index]) == _stem(names[clock])]
+        days = tied or ([index for index in days if not _VALUE_DAY.search(names[index])] if names[clock] in _PLAIN_CLOCK else [])
     read = [item for item in items if item["index"] != clock]
     if len(days) != 1 or [item["index"] for item in read] != days:
         return
     [day] = read
     role = day.get("time_role", "unspecified")
-    own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})
     named = names[clock]
     if role in _BOOKING_ROLES:
         if _CLOCK_OF_THE_PAYMENT.search(named):
