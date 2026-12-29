@@ -310,11 +310,13 @@ def _ledgers(region, roles):
     return list(ledgers.values())
 
 
-def _written_steps(region, roles, combination):
-    """The (rows, balance entries) of each ledger under `roles`; None in place of the entries where a row has no movement."""
+def _written_steps(region, roles, combination, turned=False):
+    """The (rows, balance entries) of each ledger under `roles`; None in place of the entries where a row has no
+    movement. `turned`: the rows from the last to the first, as a file that lists the newest first was booked."""
     from . import import_queue
 
     for indexes in _ledgers(region, roles):
+        indexes = indexes[::-1] if turned else indexes
         rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
         entries, carried = [], Decimal(0)
         for row in rows:
@@ -331,17 +333,19 @@ def _written_steps(region, roles, combination):
 
 
 def broken_steps(region, field, column):
-    """(steps compared, steps that do not close) of the balance with `column` read as `field`. One payment left out of
-    a statement breaks a step of the right column as well; a column that is something else breaks nearly all."""
+    """(steps compared, steps that do not close) of the balance with `column` read as `field`, in the order of the rows
+    that breaks fewer: a blank balance carries its movement on, so a file with the newest row first reads differently."""
     roles = {**_roles(region), field: column}
     if (combination := _combination(region, roles)) is None:
         return 0, 0
-    compared = broken = 0
-    for _rows, entries in _written_steps(region, roles, combination):
-        if entries is None:
+    found = []
+    for turned in (False, True):
+        ledgers = [entries for _rows, entries in _written_steps(region, roles, combination, turned)]
+        if any(entries is None for entries in ledgers):
             return 0, 0
-        if len(entries) > 1:
-            compared, broken = compared + len(entries) - 1, broken + len(balance_chain.analyse(entries).breaks)
+        ledgers = [entries for entries in ledgers if len(entries) > 1]
+        found.append((sum(len(balance_chain.analyse(entries).breaks) for entries in ledgers), sum(len(entries) - 1 for entries in ledgers)))
+    broken, compared = min(found)
     return compared, broken
 
 

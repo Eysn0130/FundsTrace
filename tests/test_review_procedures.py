@@ -23,7 +23,7 @@ DOMAINS = {
         "rivals": set(),
         "answers": set(),
     },
-    "party-account": {"tools": set(), "rivals": set(), "answers": {"HEADING"}},
+    "party-account": {"tools": set(), "rivals": set(), "answers": {"HEADING", "COMPANION"}},
     "pair-correspondence": {
         "tools": set(evidence_pair.REVIEW_TOOLS),
         "rivals": set(),

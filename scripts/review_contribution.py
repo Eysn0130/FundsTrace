@@ -26,8 +26,8 @@ from pathlib import Path
 import sys
 
 RIGHT, WRONG, OPEN = "right", "wrong", "open"
-# The answer that allows the write, by the kind of question.
-YES = {"import-party": "PARTY", "number": "OWN"}
+# The answer that allows the write: the question whose numbers a heading names. The only kind this report can grade.
+YES = "PARTY"
 REFUSALS = ("review_evidence_against", "review_citation_invalid")
 LAYERS = ("d1-2b", "d3-nano", "judges", "review", "whole")
 
@@ -47,11 +47,21 @@ def judge(detail, tag, yes):
     return None if not meanings or None in meanings else all(meaning == yes for meaning in meanings)
 
 
+def party(detail):
+    """(the column the party question asked about, or None; why the program refused its review's answer, or None). The
+    table's other columns have attempts of their own: what stopped one of them is not this question's."""
+    found = [attempt for attempt in detail.get("attempts") or () if (attempt.get("counts") or {}).get("party_question")]
+    if len(found) != 1 or not str(found[0].get("position", ""))[1:].isdigit():
+        return None, None
+    return int(found[0]["position"][1:]), found[0]["reason"] if found[0].get("reason") in REFUSALS else None
+
+
 def review(detail, yes):
     """(the review's own yes, no or None, why the program let its yes not stand). Its own answer is a yes only where the
     look and both option orders say so; a yes of the look that the program refused counts as the yes it was."""
-    looks, reviews = detail.get("looks") or [], detail.get("reviews") or []
-    refused = next((reason for attempt in detail.get("attempts") or () for reason in REFUSALS if attempt.get("reason") == reason), None)
+    # Asked again after an exchange that did not end, the last one counts.
+    looks, reviews = (detail.get("looks") or [])[-1:], (detail.get("reviews") or [])[-1:]
+    refused = party(detail)[1]
     if not looks or any(look is None or look.get("answer") is None for look in looks):
         return None, refused
     if any(look["answer"] != yes for look in looks):
@@ -64,17 +74,22 @@ def review(detail, yes):
     return answers[0] == yes, None
 
 
-def case(truth, answer, detail, looked, yes):
-    """One case: {layer: grade}, what the review changed, and what the program's refusal hit."""
+def case(truth, answer, detail, looked, yes=YES):
+    """One case: {layer: grade}, what the review changed, and what the program's refusal hit. Where the question was
+    put about another column than the right one, a yes is wrong, and a no leaves the case open: the right column was
+    not decided."""
     detail = detail or {}
-    asked = truth is not None
+    column_asked = party(detail)[0]
+    elsewhere = truth is not None and column_asked is not None and column_asked != truth
+    asked = truth is not None and not elsewhere
+    grade = lambda said: OPEN if elsewhere and said is False else graded(said, asked)
     first, second = (judge(detail, tag, yes) for tag in LAYERS[:2])
     own, refused = review(detail, yes)
     if own is None and refused is None and looked is not None:
         own = looked.get("yes")
     column = (answer or {}).get("column")
-    grades = {"d1-2b": graded(first, asked), "d3-nano": graded(second, asked),
-              "judges": graded(first if first is second else None, asked), "review": graded(own, asked),
+    grades = {"d1-2b": grade(first), "d3-nano": grade(second),
+              "judges": grade(first if first is second else None), "review": grade(own),
               "whole": OPEN if column is None else RIGHT if column == truth else WRONG}
     if answer is not None and column is None and truth is None:
         grades["whole"] = RIGHT  # Nothing was to be taken, and nothing was.
@@ -91,7 +106,7 @@ def case(truth, answer, detail, looked, yes):
     return grades, change, stopped
 
 
-def report(truths, answers, details, looked, yes):
+def report(truths, answers, details, looked, yes=YES):
     """The counts over every case of the truth, and the ids behind each."""
     layers = {layer: Counter() for layer in LAYERS}
     changes, stops, ids = Counter(), Counter(), {}
@@ -124,7 +139,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
     parser.add_argument("--truth", type=Path, required=True)
-    parser.add_argument("--kind", choices=tuple(YES), default="import-party")
     parser.add_argument("--cases", action="store_true", help="also the ids behind the counts")
     args = parser.parse_args()
     truths = {entry["id"]: entry["column"] for entry in lines(args.truth)}
@@ -134,7 +148,7 @@ def main():
         raise SystemExit(f"{len(strange)} cases of the run are not in the truth; nothing was counted")
     if any((detail.get("run") or {}).get("held_out") for detail in details.values()):
         print("a held-out run: these figures are for practice material only", file=sys.stderr)
-    found, ids = report(truths, read("answers.jsonl"), details, read("looked.jsonl"), YES[args.kind])
+    found, ids = report(truths, read("answers.jsonl"), details, read("looked.jsonl"))
     print(json.dumps({**found, "review_seconds": seconds(details), **({"ids": ids} if args.cases else {})}, ensure_ascii=False, indent=1))
 
 

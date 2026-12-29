@@ -65,6 +65,11 @@ def spec(found, needs, *, abstain=(HEADING,)):
     return VerdictSpec((*codes, HEADING), (), {answer: needs(lines) for answer, lines in found.items()}, abstain=abstain)
 
 
+def cited_counts(cited):
+    """The codes an answer rests on, as counts of its attempt: who looks later sees which evidence carried it."""
+    return {f"review_cited_{code.lower()}": 1 for code in cited}
+
+
 def refusal(lines, cited, needed):
     """Why an answer cannot stand on this evidence, or None. ``lines``: the program's lines about the answer;
     ``cited``: the codes it rests on; ``needed``: those it has to rest on."""

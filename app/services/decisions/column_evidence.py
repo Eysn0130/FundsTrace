@@ -93,13 +93,18 @@ class _Read(NamedTuple):
 def _compared(region, n):
     names = party._texts(region, "counter_name")
     own = {str(text).strip() for text in party._texts(region, "self_name") or () if _named(text)}
-    same, apart, holder, blank, unsure = [], [], [], 0, 0
+    same, apart, holder, blank, unsure, filled = [], [], [], 0, 0, 0
     for index, text in enumerate(region.cells[n]):
         if not party._somebody(text):
             continue
+        filled += 1
+        beside = names[index]
         if any(party._name(text) == party._name(name) for name in own):
             holder.append(index)
-        beside = names[index]
+            if not party._somebody(beside) or party._name(text) == party._name(beside):
+                # A transfer between the holder's own accounts names the holder on both sides, in the right column too.
+                blank += not party._somebody(beside)
+                continue
         if not party._somebody(beside):
             blank += 1
         elif _named(text) and party._name(text) == party._name(beside):
@@ -109,16 +114,18 @@ def _compared(region, n):
         else:
             unsure += 1
     people = _different({str(region.cells[n][index]).strip() for index in same})
-    rows = tuple(region.rows[index] for index in (apart or holder or same)[:ROWS])
-    if apart or holder:
+    only_own = len(holder) == filled >= ROWS
+    rows = tuple(region.rows[index] for index in (apart or (holder if only_own else same))[:ROWS])
+    if len(apart) > 1 or only_own:
         return _Read(AGAINST, len(same), people, blank, unsure, rows, not apart)
+    unsure += len(apart)  # One row alone may be a short form or a slip.
     enough = len(same) >= party.LEAST_ROWS and people >= LEAST_NAMES and not unsure
     return _Read(FOR if enough else UNKNOWN, len(same), people, blank, unsure, rows)
 
 
 def companion(region, column):
     """The COMPANION line: whether a name column of the same word (兜底人名称 beside 兜底人账号) names, row by row, whom the
-    decided party-name column names. One clear other holder, or the book's own, speaks against; the same holder on
+    decided party-name column names. Clear other holders on two rows, or the book's own on every row, speak against; the same holder on
     enough rows and for enough different people speaks for. A mask, a cut or another spelling, few people, no such
     column, and several that do not all say one thing cannot be checked. Pure: the table alone."""
     found = companions(region, column)
@@ -138,7 +145,7 @@ def companion(region, column):
                "blank_rows": blank, "unsure_rows": max(item.unsure for item in read)}
     left = f"另有{blank}行没有写对方户名，核对不了。" if blank else ""
     said = {FOR: f"{listed}与这个表头同一称呼，逐行写的就是对方户名，涉及{numbers['people']}个不同的人或单位。",
-            AGAINST: (f"{listed}与这个表头同一称呼，写的却是本账户自己的户名。" if first.own else
+            AGAINST: (f"{listed}与这个表头同一称呼，每一行写的都是本账户自己的户名。" if first.own else
                       f"{listed}与这个表头同一称呼，写的人和同一行的对方户名明显不是同一个。"),
             UNKNOWN: f"{listed}与这个表头同一称呼，但能对上的行或人太少，或只是写法不同，说明不了。"}[first.stands]
     return Line("COMPANION", first.stands, said + left, columns, first.rows, numbers)
@@ -179,13 +186,16 @@ def party_lines(case_id, region, column):
             line("WAYS", UNKNOWN, "核对过的付款只有一个方向，或方向没有读出，另一个方向没有核对到。", money_in=ways["up"], money_out=ways["down"])
     names = party._texts(region, "counter_name") or (None,) * len(region.rows)
     other, known, unsure = [], 0, 0
+    done = set(proved)
     for index, text in enumerate(region.cells[column]):
         number = party._full(text)
         held = {name for name in (*holders.get(number, ()), *([partners[index].holder] if partners and index in partners
-                                                               and index in proved else ())) if party._somebody(name)} if number else ()
+                                                               and index in done else ())) if party._somebody(name)} if number else ()
         if not held or not party._somebody(names[index]):
             continue
-        if any(party.surely_apart(names[index], name) for name in held):
+        # As the proof in force does: on a row it rests on every holder has to be the one named, elsewhere one of
+        # them, because an account keeps its number when its holder is renamed.
+        if (any if index in done else all)(party.surely_apart(names[index], name) for name in held):
             other.append(region.rows[index])
         elif all(party._name(names[index]) == party._name(name) for name in held):
             known += 1
@@ -204,20 +214,37 @@ def party_lines(case_id, region, column):
         if number := party._full(text):
             again[number] += 1
     returning = sum(times > 1 and number in beside for number, times in again.items())
-    if split:
+    told = {party._full(region.cells[column][index]) for index in proved}
+    if split & told or len(split) * party.TWO_NAMES > len(beside):
         rows = [region.rows[index] for index, text in enumerate(region.cells[column]) if party._full(text) in split]
         line("PAIRS", AGAINST, "同一个号码旁边出现过明显不同的对方户名。", rows=rows, numbers_split=len(split))
+    elif split:
+        line("PAIRS", UNKNOWN, "个别号码旁边出现过不同的对方户名，正确的列也会这样。", numbers_split=len(split))
     elif returning:
         line("PAIRS", FOR, "同一个号码每次出现，旁边都是同一个对方户名。", numbers_again=returning)
     else:
         line("PAIRS", UNKNOWN, "没有号码重复出现，看不出它旁边的户名是否固定。")
     own = [region.cells[n] for n, use in region.decided.items() if use in ("self_account", "self_card") and n in region.cells]
-    mine = [region.rows[index] for index, text in enumerate(region.cells[column])
-            if (number := party._full(text)) and any(number == party._full(cells[index]) for cells in own)]
-    if not own:
-        line("OWN", UNKNOWN, "表里没有读出本账户自己的账号，不能比较。")
+    written = [str(cells[index] or "").strip() for cells in own for index in range(len(region.rows))]
+    every = {number for text in written if (number := party._full(text))}
+    # One whole number and nothing masked beside it: rows that leave the cell empty belong to it as well.
+    alone = every if len(every) == 1 and all(party._full(text) for text in written if text) else set()
+    mine, compared, untold = [], 0, 0
+    for index, text in enumerate(region.cells[column]):
+        if number := party._full(text):
+            here = {found for cells in own if (found := party._full(cells[index]))} or alone
+            if number in here:
+                mine.append(region.rows[index])
+            elif here and all(party._full(cells[index]) or not str(cells[index] or "").strip() for cells in own):
+                compared += 1
+            else:
+                untold += 1
+    if mine:
+        line("OWN", AGAINST, "有的行写的就是本账户自己的账号。", rows=mine)
+    elif compared and not untold:
+        line("OWN", FOR, "这一列从不写本账户自己的账号。", rows_compared=compared)
     else:
-        line("OWN", *((AGAINST, "有的行写的就是本账户自己的账号。") if mine else (FOR, "这一列从不写本账户自己的账号。")), rows=mine)
+        line("OWN", UNKNOWN, "本账户自己的账号没有读出，或有的行没有写全，不能逐行比较。", rows_compared=compared, rows_untold=untold)
     also = [n for n in sorted(region.cells) if n != column and n not in region.decided and any(map(party._full, region.cells[n]))
             and partners and (read := second_book.count(case_id, region, n, partners)).proved and not read.against]
     beside_it = [n for n in party.rivals(region, column) if n not in also]
@@ -226,7 +253,7 @@ def party_lines(case_id, region, column):
     else:
         line("ALONE", FOR, "表里没有别的未认定的列也可能是对方账号。")
     lines.append(companion(region, column))
-    rest = sum(1 for text in region.cells[column] if str(text or "").strip()) - len(partners or ())
+    rest = sum(1 for index, text in enumerate(region.cells[column]) if str(text or "").strip() and index not in (partners or ()))
     if rest > 0:
         line("REST", UNKNOWN, f"另有{rest}行的付款在本案没有第二本账。", rows_alone=rest)
     return tuple(lines)
@@ -248,14 +275,20 @@ _FITS = {"column_fits": ("FITS", "每一格都能按这种用途读。"), "chain
 
 
 def _broken(region, field, column):
-    """The line for a balance that does not close with the column read as this use. Payments left out of a statement
-    and a reversal under its old word break single steps of the right column; most steps broken is another column."""
+    """The line for a balance that does not close with the column read as this use. That alone says nothing against
+    it: a payment left out, a reversal under its old word, rows out of order or two accounts in one table break the
+    right column as well. Only where the same rows close with another open column in its place is the reading of the
+    rows settled and this column shown not to be the one. Never for a direction: the holder's own books write the two
+    words the other way round, and the column is the direction all the same."""
     from . import import_assessed
 
     compared, broken = import_assessed.broken_steps(region, field, column)
-    against = broken >= ROWS and broken * 2 > compared
+    closing = [n for n in sorted(region.cells) if n != column and n not in region.decided and field != "direction"
+               and (told := import_assessed.broken_steps(region, field, n))[0] >= ROWS and not told[1]]
+    against = bool(closing) and broken >= ROWS and broken * 2 > compared
     return Line("BALANCE", AGAINST if against else UNKNOWN, f"按这种用途读，余额核对了{compared}步，有{broken}步接不上" + (
-        "。" if against else "；个别交易没有列出或是冲正也会这样，说明不了。"), (column,), numbers={"steps": compared, "broken": broken})
+        f"；换成第{closing[0]}列则全部接得上。" if against else "；漏列、冲正、行的次序或记账口径都会这样，说明不了。"),
+        (column, *closing[:1]) if against else (column,), numbers={"steps": compared, "broken": broken})
 
 
 def _unfit(region, field, column, profile):
@@ -270,9 +303,9 @@ def _unfit(region, field, column, profile):
         return Line("FITS", AGAINST, "表头的字样写明是别的用途。", (column,))
     if field == "direction":
         if import_queue._direction_refusal(region, column, require_pair=False) == import_proofs.DIRECTION_CONFLICT:
-            return Line("BALANCE", UNKNOWN, "有的行写的收付与余额的增减相反；个别交易是冲正也会这样。", (column,))
+            return Line("BALANCE", UNKNOWN, "有的行写的收付与余额的增减相反；冲正或记账口径不同也会这样，说明不了。", (column,))
     elif import_queue._field_shape(field, column, region, profile) == "misfits":
-        return Line("FITS", AGAINST, "整列的内容与这种用途不合。", (column,))
+        return Line("FITS", AGAINST, "这一列的表头或内容与这种用途不合，或这种用途已有别的列。", (column,))
     return Line("FITS", UNKNOWN, "有的写法程序认不出，或有空格，或整列只有一种写法，核对不了。", (column,))
 
 

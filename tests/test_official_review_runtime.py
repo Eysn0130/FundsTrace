@@ -453,7 +453,7 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
     [attempt] = db.q_raw("select outcome, gate_passed, counts_json from model_attempts "
                          "where case_id=? and position like '%:c3'", [case])
     counts = json.loads(attempt["counts_json"])
-    assert counts["review_asked"] == 1 and counts["review_tool_calls"] == 2
+    assert counts["review_asked"] == 1 and (counts["review_tool_calls"], counts["review_tools_executed"]) == (3, 2)
     assert attempt["outcome"] == "undecided" and not attempt["gate_passed"]
     assert staged(client, case, view).raise_for_status().json()["decisions"] == []
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0

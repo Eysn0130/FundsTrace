@@ -923,7 +923,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                          ["threshold"], abstain=(import_columns.ABSTAIN,))
             if gate.passed:  # The two agree, but the form lets no agreement write without the review.
                 gate = gates.Gate(False, None, "review_not_yes")
-        return (import_columns.Decision(gate, first, asked.counts, asked.sha256,
+        # Marked in its counts: a table can ask about other columns as well, and a report has to tell them apart.
+        return (import_columns.Decision(gate, first, {**asked.counts, "party_question": 1}, asked.sha256,
                                         {"field": PARTY_FIELD, "column": asked.column} if gate.passed else None),
                 not plan.ask_review and not named_as["recovered"])
 
@@ -974,7 +975,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if looked is None or not active():
             return "stale"
         result = looked.result
-        counts = {**decision.counts, **result.counts,
+        counts = {**decision.counts, **result.counts, **evidence_lines.cited_counts(result.verdict.basis if result.verdict else ()),
                   **({"review_column_delivered": target_column} if result.witness_delivered else {})}
         if looked.reason:
             return path_ended(decision, looked.reason, counts)
@@ -1002,7 +1003,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         allowed, refusal = heading_meaning.may_write(kind, named_as["outcome"], review_yes=offer.passed, proved=check.supported)
         if named_as["recovered"]:
             # The judges are not for it: the review's yes stands on the books and is only offered.
-            counts["review_recovered"] = 1
             allowed, refusal = offer.passed and check.supported, None if offer.passed else refusal
         # The proof is read again: a second book can be gone since the question was put.
         reason = offer.reason or (None if allowed else check.reason or refusal)
@@ -1033,7 +1033,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if second_book:
             if not review.ready(provider):
                 return replace(decision, review_gate=gates.Gate(False, None, review.UNAVAILABLE))
-            decision = replace(decision, counts={**decision.counts, "review_asked": 1})
+            decision = replace(decision, counts={**decision.counts, "review_asked": 1,
+                                                 **({"review_recovered": 1} if named_as["recovered"] else {})})
         else:
             decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                           threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
@@ -1171,6 +1172,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
                                counts={**decision.counts, **result.counts,
+                                       **evidence_lines.cited_counts(result.verdict.basis if result.verdict else ()),
                                        **({"review_column_delivered": target_column}
                                           if result.witness_delivered else {})})
         if decision.review_gate is not None and decision.review_gate.passed:

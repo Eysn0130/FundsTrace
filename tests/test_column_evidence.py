@@ -32,9 +32,11 @@ def test_the_same_people_row_by_row_speak_for_the_column_and_are_counted():
     assert line.stands == FOR and line.numbers["people"] == 6 and "6个不同" in line.said
 
 
-def test_one_clear_other_person_speaks_against_and_its_row_is_named():
-    line = stands(changed(3, "吴另人"))
-    assert (line.stands, line.rows) == (AGAINST, (5,)) and "见第5行" in line.text
+def test_clear_other_people_on_two_rows_speak_against_and_the_rows_are_named():
+    # One row alone may be a short form of the name or a slip.
+    assert stands(changed(3, "吴另人")).stands == UNKNOWN
+    line = stands((*PEOPLE[:3], "吴另人", "郑另人", PEOPLE[5]))
+    assert (line.stands, line.rows) == (AGAINST, (5, 6)) and "见第5、6行" in line.text
 
 
 @pytest.mark.parametrize("name", [(1, "李*远"), (1, "李**"), (0, "合成甲贸易"), (0, "合成甲贸易有限责任公司"), (1, "李思遠"), (1, "李思迈")])
@@ -56,6 +58,12 @@ def test_one_name_on_every_row_proves_little():
 def test_the_books_own_holder_speaks_against_even_where_the_rows_name_it():
     line = stands(("陈本户",) * 6, names=("陈本户",) * 6)
     assert line.stands == AGAINST and "本账户自己" in line.said
+
+
+@pytest.mark.parametrize("party", ["陈本户", ""])
+def test_a_transfer_between_the_holders_own_accounts_says_nothing_against(party):
+    line = stands(changed(3, "陈本户"), names=(*PEOPLE[:3], party, *PEOPLE[4:]))
+    assert line.stands == FOR and line.numbers["same_rows"] == 5
 
 
 def test_only_the_whole_word_makes_a_companion():
@@ -130,12 +138,74 @@ def _marks(codes, balances=None):
     (("借", "贷", "", "贷"), None, UNKNOWN),
     # One step that does not close happens in the right column too: a payment left out, a reversal under its old word.
     (("贷", "借", "借", "借"), ("1100.00", "1080.00", "1077.00", "1081.00"), UNKNOWN),
-    # Four rows that close leave more than one reading; every step the wrong way is another matter.
-    (("借", "借", "贷", "贷"), ("1100.00", "1120.00", "1117.00", "1113.00"), AGAINST),
+    # Every step the wrong way: the holder's own books write the two words the other way round.
+    (("借", "借", "贷", "贷"), ("1100.00", "1120.00", "1117.00", "1113.00"), UNKNOWN),
     (("贷", "借", "借", "借"), ("1100.00", "1080.00", "1077.00", "1073.00"), UNKNOWN),
 ])
-def test_only_a_balance_that_fails_nearly_everywhere_speaks_against_a_direction(codes, balances, stands):
+def test_a_balance_never_speaks_against_a_direction(codes, balances, stands):
     lines = told.use_lines(0, _marks(codes, balances), "direction", 3, None)
     assert (AGAINST in {line.stands for line in lines}) == (stands == AGAINST)
     assert [line.stands for line in lines if line.code == "BALANCE"] == [stands] * bool(balances)
     assert (evidence_lines.refusal(lines, ("HEADING",), ("HEADING",)) == evidence_lines.CONTRADICTED) == (stands == AGAINST)
+
+
+def _balances(amounts, stated, *, newest=False):
+    """A book with an undecided balance column 3 and another undecided column 4. `stated`: (column 3, column 4) per row."""
+    rows = [(f"2026-01-{at + 1:02d}", amount, "贷" if amount > 0 else "借", one, two) for at, (amount, (one, two)) in enumerate(zip(amounts, stated))]
+    rows = [(at + 2, dict(enumerate((day, str(abs(amount)), one, two, way), 1))) for at, (day, amount, way, one, two) in enumerate(rows[::-1] if newest else rows)]
+    return evidence_import.region("t.csv", 1, {1: "交易日期", 2: "交易金额", 3: "当前余额", 4: "账面余额", 5: "借贷标志"}, rows,
+                                  decided={1: "txn_time", 2: "amount", 5: "direction"})
+
+
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("blanks", [False, True])
+def test_another_column_that_closes_speaks_against_a_balance_and_the_order_of_the_file_does_not(newest, blanks):
+    amounts, total, book = [500, -30, 70, -45, 25, -60, 15, -20], 1000, []
+    for amount in amounts:
+        total += amount
+        book.append(str(total))
+    shown = ["" if blanks and at % 2 else text for at, text in enumerate(book)]
+    region = _balances(amounts, [("7000", text) for text in shown], newest=newest)
+    assert import_assessed.broken_steps(region, "balance", 4)[1] == 0
+    line = told._broken(region, "balance", 3)
+    assert line.stands == AGAINST and "换成第4列" in line.said
+    # The right column under a file nobody can order: nothing else closes, so nothing speaks against it.
+    mixed = [book[at] for at in (3, 0, 6, 1, 7, 4, 2, 5)]
+    region = _balances(amounts, [(text, "7000") for text in mixed])
+    assert import_assessed.broken_steps(region, "balance", 3)[1] >= 4
+    assert told._broken(region, "balance", 3).stands == UNKNOWN
+
+
+OWN = "6222000000000018"
+
+
+@pytest.mark.parametrize("own,cells,stands", [
+    ((OWN,) * 6, {}, FOR), ((OWN, "", "", "", "", ""), {}, FOR), ((OWN,) * 6, {3: OWN}, AGAINST),
+    ((OWN, "", "", "", "", ""), {3: OWN}, AGAINST),  # written once for all rows
+    (("6222********0018",) * 6, {3: OWN}, UNKNOWN), (("",) * 6, {}, UNKNOWN),
+    # Two own accounts in one table: the other one is a party like any other.
+    ((OWN, OWN, OWN, "6222000000000026", "6222000000000026", "6222000000000026"), {3: OWN}, FOR),
+])
+def test_the_own_number_line_says_only_what_was_compared(monkeypatch, own, cells, stands):
+    monkeypatch.setattr(told.second_book, "partners", lambda *_: {})
+    monkeypatch.setattr(told.second_book, "count", lambda *_: None)
+    monkeypatch.setattr(told.party, "_holders", lambda *_: {})
+    rows = [(at + 2, {1: own[at], 2: cells.get(at, f"62290000000000{at:02d}"), 3: PEOPLE[at]}) for at in range(6)]
+    region = evidence_import.region("t.csv", 1, {1: "本方账号", 2: "兜底人账号", 3: "对方户名"}, rows, decided={1: "self_account", 3: "counter_name"})
+    [line] = [line for line in told.party_lines(0, region, 2) if line.code == "OWN"]
+    assert line.stands == stands
+
+
+@pytest.mark.parametrize("split,stands", [(1, UNKNOWN), (3, AGAINST)])
+def test_the_name_lines_follow_the_proof_in_force(monkeypatch, split, stands):
+    monkeypatch.setattr(told.second_book, "partners", lambda *_: {})
+    monkeypatch.setattr(told.second_book, "count", lambda *_: None)
+    number = lambda at: f"62290000000000{at:02d}"
+    # An account whose holder was renamed: the row names one of the two.
+    monkeypatch.setattr(told.party, "_holders", lambda *_: {number(5): {"周子衡", "合成旧名商行"}})
+    names = [*PEOPLE, *(f"第{word}合成商行" for word in "甲乙丙丁戊己")]
+    rows = [(at + 2, {1: number(at), 2: names[at]}) for at in range(12)] + [(at + 14, {1: number(at), 2: "吴另人"}) for at in range(split)]
+    region = evidence_import.region("t.csv", 1, {1: "交易伙伴账号", 2: "对方户名"}, rows, decided={2: "counter_name"})
+    lines = {line.code: line.stands for line in told.party_lines(0, region, 1)}
+    assert lines["PAIRS"] == stands and lines["NAMES"] == UNKNOWN
+    assert (stands == AGAINST) == told.party.names_against(region, 1, {})
