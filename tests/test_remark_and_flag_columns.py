@@ -185,3 +185,29 @@ def test_a_balance_still_proves_the_direction_of_such_kinds():
 
 def test_a_kind_without_a_direction_lends_none_to_the_rows_beside_it():
     assert _by_kind(["消费", "支出", "工资"]) == [None, "out", None]
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注1", "附加信息", "资金用途", "转账附言"])
+@pytest.mark.parametrize("words", ["红冲", "冲 正", "冲　正", "红 冲", "撤 销", "已冲正", "冲正交易", "冲正-货款", "手续费冲正", "当日冲正", "冲正退款"])
+def test_a_reversal_written_out_takes_its_payment_back(heading, words):
+    assert _pair(heading, words)[0] == [1]
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注1", "附加信息"])
+@pytest.mark.parametrize("words", ["反冲正", "可撤销存款", "不可撤销担保", "红冲发票", "发票红冲", "未红冲"])
+def test_a_word_that_holds_the_letters_of_a_reversal_is_none(heading, words):
+    counted, dots = _pair(heading, words)
+    assert counted == [1, 2, 3] and not dots
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注1", "附加信息"])
+@pytest.mark.parametrize("words", ["冲正手续费", "冲正查询费", "撤销手续费", "冲正账户管理费", "冲正短信费", "冲正业务收费", "退冲正手续费", "冲正交易手续费", "红冲手续费"])
+def test_the_charge_for_a_reversal_counts_and_is_asked_about(heading, words):
+    """The same sum went out before it: whether this is that sum back or a charge, nothing says."""
+    counted, dots = _pair(heading, words)
+    assert counted == [1, 2, 3] and list(dots) == [3]
+
+
+def _pair(heading, words):
+    plan = _read({heading: ["工资", "货款", words]}, back=True)
+    return _counted(plan), _dots(plan)

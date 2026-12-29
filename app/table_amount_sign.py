@@ -260,6 +260,7 @@ ORIGINAL_NAMED = "{}一列指向本表{}，没有写明是冲正还是退回"
 NAMED_AS_ORIGINAL = "本表{}的{}一列指向本行，没有写明是冲正还是退回"
 _ANSWERS = frozenset(("y", "n", "yes", "no", "ok"))
 _DENIED_EITHER = re.compile("[未非不无無没沒]")
+OF_THE_REVERSAL = "摘要写的是冲正的手续费或查询费，看不出本行是收费还是退回，照常计入，请核对"
 REMARKS_DISAGREE = "一列备注写冲正、另一列写不是冲正，不能认定本行是冲正"
 MINUS_REASON = "标志写“出”而金额带负号，没有余额可证，本账也有不带负号的付款，可能是退回的款项"
 FAILED_NOTE = "冲正行，原交易在原表中写明没有办成"
@@ -335,6 +336,9 @@ CHAIN = True
 # refund does (2026-12-24). A negated word (未冲正, 非冲正, 不冲正, 无冲正)
 # names no reversal.
 REVERSAL_WORDS = ("冲正", "撤销", "冲销", "抹账", "抹帐", "沖正", "撤銷", "沖銷", "抹帳")
+# 红冲 takes a posting back too (coordinator, 2026-12-29); 红冲发票 is an invoice.
+RED_WORDS = ("红冲", "紅沖")
+_TAKES_BACK = REVERSAL_WORDS + RED_WORDS
 # A bank also writes 冲账 on postings that take nothing back, so it says so only beside an original the balance or
 # the number proves (2026-12-24).
 OFFSET_WORDS = ("冲账", "冲帐", "沖账", "沖帐", "沖帳")
@@ -390,16 +394,16 @@ ADJACENT_DAYS = 7
 RUN_ROWS = 6
 # The rows of one second whose order the balances are asked for, and the states weighed for it (_Ledgers.course).
 COURSE_ROWS, COURSE_STATES = 48, 4096
-_REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
+_REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE) + "|(?<!发票)(?<!發票)(?:红冲|紅沖)(?!的?(?:电子)?(?:发票|發票))")
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
                                "申请", "登记", "协议", "合同", "额度", "限额", "授信")
-_NOT_REVOKED = re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
+_NOT_REVOKED = re.compile(r"(?:可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
                           + "|".join(NON_TRANSACTION_REVOCATIONS) + ")"
                           # A branch or an account that was closed (网点已撤销) says nothing of the payment.
                           + r"|(?:网点|網點|[支分]行|分理处|分理處|储蓄所|儲蓄所|营业[部所]|營業[部所]|营业厅|分社|信用社|机构|機構|账户|帳戶|帐户)\s*[（(]?\s*(?:现|現|目前)?(?:已经?|已經|被|已被)(?:撤销|撤銷)(?!交易)"
                           + r"|(?:预约|挂失|止付|圈存|冻结|签约|绑定|登记|协议|合同|额度|限额|授信)\s*已?(?:撤销|撤銷)")
 # A reversal that did not go through, or not yet, took nothing back.
-_FAILED = re.compile("(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS) + r")\s*(?:交易|操作)?\s*(?:失败|失敗|未成功|不成功|未完成|处理中|待定|待确认)")
+_FAILED = re.compile("(?:" + "|".join(_TAKES_BACK + OFFSET_WORDS) + r")\s*(?:交易|操作)?\s*(?:失败|失敗|未成功|不成功|未完成|处理中|待定|待确认)")
 # One label of two kinds of posting (平台发起冲正/联机批交易, 消费撤销/退货) stands on either and says of no row which;
 # 冲正/转账 and 冲正0001/转账, where the word stands by itself, say what the row is.
 _KIND_ELSE = re.compile(r"(?:交易|业务|退货|退貨|退款)$")
@@ -409,10 +413,14 @@ _REVOKED = re.compile(r"撤销|撤銷")
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
 _PAID_OUT = re.compile("付|支出|支取|[转轉划劃汇匯]出|扣|给|給")
-_NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無)(?:" + "|".join(REVERSAL_WORDS + OFFSET_WORDS + REFUND_WORDS) + ")")
+_NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無|反(?=冲|沖|撤|抹))(?:" + "|".join(_TAKES_BACK + OFFSET_WORDS + REFUND_WORDS) + ")")
 _DENIED_REVERSAL = re.compile(r"(?:未|非|不是|没有|沒有|没|沒|并未|尚未|未经|未被|无|無)\s*(?:被)?(?:" + "|".join(REVERSAL_WORDS) + ")")
 # What explains reversals or is charged by the rules on them, and is none itself (冲正手续费说明, 冲正规则).
 _OF_REVERSALS = re.compile("(?:" + "|".join(REVERSAL_WORDS) + r")[^；;，,。\s]{0,8}(?:说明|說明|须知|规则|規則|规定|通知|提示)")
+# What is charged for a reversal (冲正手续费) and is none itself, or gives that charge back: the row doesn't say which.
+_CHARGE_OF = re.compile("(?:" + "|".join(_TAKES_BACK) + r")(?:交易|业务)?的?(?:[\u4e00-\u9fff]{0,4}(?:手续费|手續費|查询费|查詢費|服务费|服務費|管理费|管理費|短信费|工本费)|收费|收費|费用|費用)")
+# 冲 正: a bank spreads the two letters over the cell.
+_SPREAD = re.compile(r"(?<![\u4e00-\u9fff])([冲沖撤抹红紅])\s+([正销銷账帐帳冲沖])(?![\u4e00-\u9fff])")
 _OFFSET = re.compile("(?:" + "|".join(OFFSET_WORDS) + ")(?![户戶])")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
 _ORIGINAL_NUMBER = re.compile(r"原(?:交易)?流水号?\s*(?:为|是)?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
@@ -429,12 +437,17 @@ def reversal(text):
     """Whether text names a reversal (F69: never a negated one, nor a row
     table_status reads as a hold or another limit action)."""
     from . import table_status
-    text = _FAILED.sub(" ", _NEGATED.sub(" ", text or ""))
-    text = _OF_REVERSALS.sub(" ", text)
+    text = _FAILED.sub(" ", _NEGATED.sub(" ", _SPREAD.sub(r"\1\2", text or "")))
+    text = _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", text))
     if table_status.action(text) in {"hold", "unclear"}:
         return False
     return any(_REVERSAL.search(cell) or _REVOKED.search(_NOT_REVOKED.sub(" ", cell))
                for cell in text.split("；") if not _either(cell))
+
+
+def charge_of_reversal(text):
+    """Whether a cell names the charge for a reversal (冲正手续费) and no reversal: it may be charged or given back."""
+    return bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
 
 
 def denies_reversal(text):

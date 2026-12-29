@@ -9,9 +9,8 @@ source column stays traceable and the preview shows the value the commit
 books. The revision locks the layout, not where fields go.
 
 Ruling (2026-12-04): the summary is also a duplicate and pairing input.
-Numbered headings 备注1 and 备注2 stay outside the summary
-(their text stays in the original row) until a display-only summary is
-stored apart from the identity one (F59). 交易说明 is read as a summary by the
+Ruling (2026-12-29): every column whose heading names a remark is one of
+them, 备注1 and 备注2 too, so that no written reversal stands unseen. 交易说明 is read as a summary by the
 table structure reading, and 摘要描述 from structure reading v5 onward.
 """
 import io
@@ -78,7 +77,7 @@ def _split(first, second):
 
 def test_literal_summary_description_is_traceable_without_taking_qualified_columns(client):
     rows = _split("摘要描述", "摘要描述编号")
-    rows[0].extend(["摘要描述（元）", "摘要描述1", "冲正摘要描述"])
+    rows[0].extend(["摘要描述（元）", "摘要描述代码", "冲正摘要描述"])
     for row in rows[1:]:
         row.extend(["1234", "合成排除项", "冲正"])
     cid = _case(client, "Synthetic statement description")
@@ -98,8 +97,7 @@ def test_literal_summary_description_is_traceable_without_taking_qualified_colum
     (DEBIT_CREDIT, {"2031-06-03 08:14:30": "虚构收入；演示", "2031-06-04 14:55:13": "虚构支出；演示"}),
     (_split("摘要", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
     (_split("用途", "附言"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-    # Not summary headings (F59 brings them back): no summary.
-    (_split("备注1", "备注2"), {"SYN-P1": "", "SYN-P2": ""}),
+    (_split("备注1", "备注2"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
     # 交易说明 is a summary heading of the table structure reading (main,
     # READING_SYNONYMS), so it joins 备注 like any summary column.
     (_split("交易说明", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
@@ -113,7 +111,7 @@ def test_summary_columns_are_joined_in_preview_and_either_commit(client, rows, e
     assert _summaries(client, cid) == expected
     # Each source column of a joined summary stays traceable on the record.
     columns = [index + 1 for index, heading in enumerate(rows[0])
-               if heading in {"摘要", "备注", "用途", "附言", "交易说明", "摘要描述"}]
+               if heading in {"摘要", "备注", "用途", "附言", "交易说明", "摘要描述", "备注1", "备注2"}]
     if with_revision and len(columns) > 1:
         [document] = job["result"]["table_summary"]["documents"]
         records = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/records",
@@ -189,14 +187,14 @@ def _commit_text(client, cid, name, text):
 
 
 @pytest.mark.parametrize("with_trade_no", [True, False])
-@pytest.mark.parametrize("extra", ["备注", "备注1"])
+@pytest.mark.parametrize("extra", ["备注", "备注1", "备用栏"])
 def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_reading(client, with_trade_no, extra):
     """The same two transactions, then again with an extra remark column: the
     outcome measured on the former reading (99d0198) is kept. Under 备注 the
     summary of the second file reads otherwise: with a transaction number its
     rows are held beside the first's; without one the two tables, alike in
     all but the text, state one payment by rule (ruling of 2026-12-24: a
-    summary tells no two payments apart), counted once and not asked. 备注1 is no
+    summary tells no two payments apart), counted once and not asked. 备用栏 is no
     summary heading, so they are duplicates."""
     cid = _case(client, f"Synthetic remark dedup {with_trade_no} {extra}")
     head = ("交易流水号," if with_trade_no else "") + "交易时间,付款账号,收款账号,交易金额,摘要"
@@ -206,18 +204,18 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
     first = _commit_text(client, cid, "first.csv", f"{head}\n{rows(False)}")
     second = _commit_text(client, cid, "second.csv", f"{head},{extra}\n{rows(True)}")
     assert (first["ok"], first["rows_dup"]) == (2, 0)
-    if extra == "备注" and not with_trade_no:
+    if extra != "备用栏" and not with_trade_no:
         from app import same_side_pairs
         assert (second["ok"], second["rows_dup"], same_side_pairs.undecided_count(cid)) == (2, 0, 0)
         assert client.get(f"/api/v1/cases/{cid}/stats").json()["flows"] == 2
-    elif extra == "备注":
+    elif extra != "备用栏":
         assert (second["ok"], second["rows_dup"]) == (0, 0)
         assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
     else:
         assert (second["ok"], second["rows_dup"]) == (0, 2)
         assert second["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 10}).json()
-    folded = extra == "备注" and not with_trade_no    # Both rows of each payment stay listed, one of them counts.
+    folded = extra != "备用栏" and not with_trade_no    # Both rows of each payment stay listed, one of them counts.
     assert flows["total"] == (4 if folded else 2)
     assert {item["summary"][:5] for item in flows["items"]} == {"合成摘要乙", "合成摘要甲"}
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "16.80"}]
@@ -225,7 +223,7 @@ def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_readin
 
 def test_text_outside_the_summary_stays_visible_in_the_original_row(client):
     cid = _case(client, "Synthetic numbered remarks")
-    view, job = _import(client, cid, _split("备注1", "备注2"), with_revision=True)
+    view, job = _import(client, cid, _split("备用栏一", "备用栏二"), with_revision=True)
     assert _summaries(client, cid) == {"SYN-P1": "", "SYN-P2": ""}
     [document] = job["result"]["table_summary"]["documents"]
     review = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/review",

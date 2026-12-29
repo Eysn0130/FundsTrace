@@ -12583,6 +12583,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
     if amount_sign is not None and not reversal_role and _remarks_disagree(row, candidates):
         reversal_role = {"role": None, "why": table_amount_sign.REMARKS_DISAGREE}
+    if amount_sign is not None and not reversal_role and any(
+            table_amount_sign.charge_of_reversal(_text(_value(row, item))) for field in ("summary", "channel") for item in candidates.get(field, ())):
+        reversal_role = {"role": None, "why": table_amount_sign.OF_THE_REVERSAL}
     if reversal_role and reversal_role.get("why"):
         # A row counted by its flag, which may be money back: it has a dot and no reversal role.
         notes[table_amount_sign.SUSPECT_FIELD] = ""
