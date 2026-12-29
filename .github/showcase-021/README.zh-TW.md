@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
-<p align="center"><sub>一條連線，兩筆運費。Agent 列出原始列號，再核對初稿多出的 320 元人民幣。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答，42 秒</a> &nbsp;·&nbsp; <a href="film.md#zh-tw">閱讀分鏡說明</a></sub></p>
+<p align="center"><sub><strong>初稿為什麼多了 320 元人民幣？</strong><br>圖上的這條連線代表兩筆運費。Agent 找到第 8 列與第 11 列，合計 14,291.65 元人民幣。初稿卻寫著 14,611.65 元。<br>簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。<br><a href="assets/north.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">觀看三輪問答 · 42 秒</a> &nbsp;·&nbsp; <a href="film.md#zh-tw">閱讀分鏡說明</a></sub></p>
 
 ## 關係圖旁的 Agent
 
@@ -37,7 +37,7 @@
 
 <p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="離線知識庫開啟北倉四月運費複核筆記。正文列出兩筆入帳與差額，右側列出相關條目。" width="1200"></a></p>
 
-<p align="center"><sub>夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。<br><a href="assets/library.mp4?raw=1">查看原文查核過程，35 秒</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">查看知識圖譜</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">查看計價原頁</a></sub></p>
+<p align="center"><sub>夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。<br><a href="assets/library.mp4?raw=1">查看原文查核過程 · 35 秒</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">查看知識圖譜</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">查看計價原頁</a></sub></p>
 
 若引文可定位到唯一一處，就能開啟對應的原始列或儲存格。若無法定位到唯一一處，請回到來源檔案核對。通用知識庫僅供參考。Wiki 摘要不能當作獨立於原文的另一份證據。 <a href="../../docs/knowledge/background-lookup.md">引文查核</a>
 
@@ -71,7 +71,7 @@
 
 <p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="資金流向圖上，食品公司與運輸公司之間的連線開啟圓形選單，選中「去向」。" width="1200"></a></p>
 
-<p align="center"><sub>在帳戶上按右鍵查交易，在連線上按右鍵選「去向」。這筆人民幣 12,430.86 元的去向仍未確定，點選黃點即可檢視待核對的紀錄。<br><a href="assets/follow.mp4?raw=1">觀看右鍵追蹤，42 秒</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">帳戶右鍵選單</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">檢視待核對項目</a></sub></p>
+<p align="center"><sub>在帳戶上按右鍵查交易，在連線上按右鍵選「去向」。這筆人民幣 12,430.86 元的去向仍未確定，點選黃點即可檢視待核對的紀錄。<br><a href="assets/follow.mp4?raw=1">觀看右鍵追蹤 · 42 秒</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">帳戶右鍵選單</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">檢視待核對項目</a></sub></p>
 
 從「追踪核对」開啟「明细」，即可核對原始檔名、列號和欄位值。
 
@@ -94,7 +94,7 @@
 
 <p align="center"><a href="assets/coast.mp4?raw=1"><img src="assets/coast.webp" alt="畫面有 8 個帳戶。4 支箭頭指向岸桥配送，3 支從它出發。青色箭頭指向翰园物流。" width="1200"></a></p>
 
-<p align="center"><sub>從 128 個模擬帳戶選出一個。左側 4 個帳戶匯款給它，右側 3 個帳戶收到它的匯款。<br><a href="assets/coast.mp4?raw=1">看畫布操作，27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">查看 128 個帳戶的全圖</a></sub></p>
+<p align="center"><sub>從 128 個模擬帳戶選出一個。左側 4 個帳戶匯款給它，右側 3 個帳戶收到它的匯款。<br><a href="assets/coast.mp4?raw=1">看畫布操作 · 27 秒</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">查看 128 個帳戶的全圖</a></sub></p>
 
 <details>
 <summary>從 1,024 個帳戶中找到同一筆轉帳</summary>
@@ -159,7 +159,7 @@
 
 <p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG 匯出視窗顯示篩選後的範圍，16 個帳戶中有 11 個，17 組關係中有 11 組。" width="1200"></a></p>
 
-<p align="center"><sub>期間設到 5 月 9 日為止，圖上有 15 筆。切換到 Excel，範圍仍是這張畫布追蹤的全部 22 筆。<br><a href="assets/scope.mp4?raw=1">比較匯出範圍，25 秒</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">檢視時間範圍</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">檢視 Excel 範圍</a></sub></p>
+<p align="center"><sub>期間設到 5 月 9 日為止，圖上有 15 筆。切換到 Excel，範圍仍是這張畫布追蹤的全部 22 筆。<br><a href="assets/scope.mp4?raw=1">比較匯出範圍 · 25 秒</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">檢視時間範圍</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">檢視 Excel 範圍</a></sub></p>
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 

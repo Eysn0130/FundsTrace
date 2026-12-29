@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
-<p align="center"><sub>One arrow covers two freight payments. The Agent lists the source rows, then checks a CNY 320 difference in the draft bill.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#en">Read the visual transcript</a></sub></p>
+<p align="center"><sub><strong>Why was the draft bill CNY 320 too high?</strong><br>One arrow covers two freight payments. The Agent points to rows 8 and 11. They add up to CNY 14,291.65. The draft shows CNY 14,611.65.<br>Recorded in the Chinese desktop app with synthetic records. The three exchanges are scripted and replayed in chunks. Timings do not measure model speed.<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.md#en">Read the visual transcript</a></sub></p>
 
 ## Ask the Agent
 

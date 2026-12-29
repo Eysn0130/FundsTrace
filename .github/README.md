@@ -8,7 +8,7 @@
 
 <p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
-<p align="center"><sub>一条连线，两笔运费。Agent 列出原始行号，再核对初稿多出的 320 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答，42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#zh-cn">分镜文字说明</a></sub></p>
+<p align="center"><sub><strong>初稿为什么多了 320 元？</strong><br>图上这条线代表两笔运费。Agent 找到第 8 行和第 11 行，合计 14,291.65 元。初稿却写着 14,611.65 元。<br>中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#zh-cn">分镜文字说明</a></sub></p>
 
 ## 图谱旁的 Agent
 
@@ -37,7 +37,7 @@
 
 <p align="center"><a href="showcase-021/assets/library.mp4?raw=1"><img src="showcase-021/assets/library.webp" alt="离线知识库打开北仓四月运费复核笔记。正文列出两笔入账与差额，右侧列出相关条目。" width="1200"></a></p>
 
-<p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查，35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
+<p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查 · 35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
 
 引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
 
@@ -71,7 +71,7 @@
 
 <p align="center"><a href="showcase-021/assets/follow.mp4?raw=1"><img src="showcase-021/assets/trace.webp" alt="资金流向图上，岚汀食品与汐桥冷运之间的连线打开圆环菜单，选中「去向」。" width="1200"></a></p>
 
-<p align="center"><sub>右键点账户查流水，点连线选「去向」。这笔 12,430.86 元的去向还不能确定，点黄点查看待核对的记录。<br><a href="showcase-021/assets/follow.mp4?raw=1">看右键追踪，42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/trace.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inquiry.webp?raw=1">账户右键菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/outbound.webp?raw=1">查看待核对项</a></sub></p>
+<p align="center"><sub>右键点账户查流水，点连线选「去向」。这笔 12,430.86 元的去向还不能确定，点黄点查看待核对的记录。<br><a href="showcase-021/assets/follow.mp4?raw=1">看右键追踪 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/trace.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inquiry.webp?raw=1">账户右键菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/outbound.webp?raw=1">查看待核对项</a></sub></p>
 
 沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
 
@@ -94,7 +94,7 @@
 
 <p align="center"><a href="showcase-021/assets/coast.mp4?raw=1"><img src="showcase-021/assets/coast.webp" alt="图上有 8 个账户。4 条箭头指向岸桥配送，3 条从它出发，青色箭头指向翰园物流。" width="1200"></a></p>
 
-<p align="center"><sub>从 128 个合成账户中选出一个。左边 4 个账户向它付款，右边 3 个账户收到它的转账。<br><a href="showcase-021/assets/coast.mp4?raw=1">看画布操作，27 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/coast.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/shore.webp?raw=1">查看 128 账户全图</a></sub></p>
+<p align="center"><sub>从 128 个合成账户中选出一个。左边 4 个账户向它付款，右边 3 个账户收到它的转账。<br><a href="showcase-021/assets/coast.mp4?raw=1">看画布操作 · 27 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/coast.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/shore.webp?raw=1">查看 128 账户全图</a></sub></p>
 
 <details>
 <summary>从 1,024 个账户中找出同一笔转账</summary>
@@ -159,7 +159,7 @@
 
 <p align="center"><a href="showcase-021/assets/scope.mp4?raw=1"><img src="showcase-021/assets/scope.webp" alt="PNG 导出窗口标明当前筛选范围，显示 16 个账户中的 11 个、17 组关系中的 11 组。" width="1200"></a></p>
 
-<p align="center"><sub>时间窗口截止到 5 月 9 日，图上有 15 笔。切到 Excel，范围仍是画布追踪的全部 22 笔。<br><a href="showcase-021/assets/scope.mp4?raw=1">看导出范围，25 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/scope.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/interval.webp?raw=1">查看时间窗口</a> &nbsp;·&nbsp; <a href="showcase-021/assets/workbook.webp?raw=1">查看 Excel 范围</a></sub></p>
+<p align="center"><sub>时间窗口截止到 5 月 9 日，图上有 15 笔。切到 Excel，范围仍是画布追踪的全部 22 笔。<br><a href="showcase-021/assets/scope.mp4?raw=1">看导出范围 · 25 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/scope.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/interval.webp?raw=1">查看时间窗口</a> &nbsp;·&nbsp; <a href="showcase-021/assets/workbook.webp?raw=1">查看 Excel 范围</a></sub></p>
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 

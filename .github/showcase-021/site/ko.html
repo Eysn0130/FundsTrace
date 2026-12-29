@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="robots" content="noindex,nofollow">
+<title>循迹 FundsTrace · 자금 추적과 사건 분석</title>
+<meta name="description" content="내 컴퓨터에서 자금 흐름을 분석하고 계좌 사이의 연결을 따라 원본 거래를 확인하세요.">
+<meta property="og:title" content="循迹 FundsTrace · 자금 추적과 사건 분석">
+<meta property="og:description" content="내 컴퓨터에서 자금 흐름을 분석하고 계좌 사이의 연결을 따라 원본 거래를 확인하세요.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ko_KR">
+<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="循迹 FundsTrace 아이콘과 반투명 유리 글자">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="pt-BR" href="pt-BR.html">
+<link rel="alternate" hreflang="ko" href="ko.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<link rel="stylesheet" href="campaign.css">
+<script src="campaign.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<header class="wrap mast"><nav aria-label="페이지 탐색"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">가이드</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/kr.svg" width="20" height="15" alt=""><span>한국어</span></summary><nav aria-label="언어 선택"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko" aria-current="page"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
+<main id="main">
+<section class="hero">
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</p>
+<div class="actions"><a class="primary" href="#agent" data-start="agent"><span class="play" aria-hidden="true"></span>대화 보기 · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 다운로드 안내</a></div>
+<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="3632" height="2168" fetchpriority="high"></a>
+<figcaption>가상 명세서 · 대화 재생 <span class="dot">·</span> <a href="../assets/north.webp">원본 크기로 보기</a></figcaption></figure>
+</div>
+<div class="point"><h2>청구서 초안에는 왜 320위안이 더 적혀 있었을까요?</h2><p>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 찾은 8행과 11행의 합계는 14,291.65위안인데 초안에는 14,611.65위안이 적혀 있습니다.</p><a class="onward" data-start="agent" href="#agent">세 번의 문답 보기 · 42초</a></div></section>
+
+<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">원본 명세서</div><h2>운임 지급 내역 두 건 대조하기</h2><p>야간 운행 두 건 모두 운임에 상하차비가 포함돼 있었습니다. 초안에서 건당 160위안씩 더해진 320위안을 빼면 최종 청구액과 지급액이 일치합니다.</p><a class="subtle" href="../assets/original.webp">원본 행 대조</a></div><figure class="sum"><figcaption>지급 총액 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8행</dt><dd>12,430.86</dd></div><div><dt>11행</dt><dd>1,860.79</dd></div></dl></figure>
+<div class="bundle"><div class="documents" role="group" aria-label="샘플 다운로드"><a download href="../samples/北仓运费.csv"><span>거래 22건(CSV)</span></a><a download href="../samples/review.docx"><span>검토 의견서(Word)</span></a><a download href="../samples/review.canvas"><span>대조 근거(Canvas)</span></a><a download href="../samples/briefing.pptx"><span>슬라이드 3장(PPT)</span></a></div><p>예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.</p></div></div></section>
+<section class="wrap demos" id="modules">
+<div class="intro"><h2>실제 작업 화면</h2><p>모든 영상은 소리가 없습니다. 기능 시연에는 가상 데이터를 사용했으며 일부 장면을 편집하거나 재생 속도를 조정했습니다.</p></div>
+<div class="chooser" aria-label="실제 작업 화면"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a><a id="tab-export" href="#export">내보내기</a></div>
+<section id="agent" class="module">
+<h3 id="title-agent">그래프 옆에서 Agent에 질문하기</h3>
+<div class="viewer" id="watch-agent">
+<video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
+  <track kind="captions" src="tracks/ko/conversation.vtt" srclang="ko" label="한국어">
+  <a href="../assets/conversation.mp4">세 번의 문답 보기 · 42초</a>
+</video>
+<div class="legend"><span id="basis-agent">중국어 앱에서 가상 거래 내역으로 녹화했습니다. 미리 작성한 세 차례의 문답을 순차적으로 재생하며, 화면의 시간은 모델 응답 속도와 무관합니다.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/north.webp">원본 크기의 정지 화면</a> <a href="../assets/conversation.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 4.65" data-cue="그래프 옆에서 미리&#10;작성한 대화가 재생됩니다."><time datetime="PT0S">00:00</time> <span>왼쪽에는 자금 흐름도가 보이고 오른쪽에는 미리 작성한 세 차례의 문답이 재생됩니다.</span></li>
+  <li data-range="4.65 9.42" data-cue="운임 두 건의 합계는 14,291.65위안입니다."><time datetime="PT4.65S">00:04</time> <span>첫 번째 답변에서 운임 두 건의 입금액 합계가 14,291.65위안임을 확인합니다.</span></li>
+  <li data-range="9.42 14" data-cue="8행은 12,430.86위안,&#10;11행은 1,860.79위안입니다."><time datetime="PT9.42S">00:09</time> <span>8행은 12,430.86위안, 11행은 1,860.79위안입니다.</span></li>
+  <li data-range="14 19.68" data-cue="초안은 14,611.65위안으로&#10;실지급액보다 320위안 많습니다."><time datetime="PT14S">00:14</time> <span>청구서 초안은 14,611.65위안으로 실제 지급액보다 320위안 많습니다.</span></li>
+  <li data-range="19.68 26" data-cue="차액이 상하차비 두 건과 같습니다.&#10;출발 시각과 최종본을 대조합니다."><time datetime="PT19.68S">00:19</time> <span>차액이 상하차비 두 건과 같습니다. 출발 시각과 최종 청구서를 확인해야 합니다.</span></li>
+  <li data-range="26 31.5" data-cue="두 운행 모두 밤 10시 이후에 출발했습니다."><time datetime="PT26S">00:26</time> <span>세 번째 질문에 배차 기록이 나옵니다. 4월 22일과 27일 모두 밤 10시 이후에 출발했습니다.</span></li>
+  <li data-range="31.5 36.4" data-cue="야간 운임에 상하차비가&#10;포함돼 320위안을 뺐습니다."><time datetime="PT31.5S">00:31</time> <span>두 운행 모두 상하차비가 포함된 야간 요금을 적용합니다. 최종 청구서에서 320위안을 뺐습니다.</span></li>
+  <li data-range="36.4 42" data-cue="두 건만 검토했습니다. 다른 달의&#10;거래와 환불은 제외했습니다."><time datetime="PT36.4S">00:36</time> <span>검토 의견에 첨부 자료를 명시합니다. 두 건만 대조했고 다른 달의 거래와 환불은 확인하지 않았습니다.</span></li>
+</ol>
+<a href="tracks/ko/conversation.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>그래프를 보면서 특정 날짜의 거래를 찾거나 이체 금액을 확인하고 원본에서 거래가 기록된 위치를 물어볼 수 있습니다.</p><p>모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.</p><p>Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">사건 조회 권한</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent 권한</a></div></div>
+</details>
+</div>
+</section>
+<section id="library" class="module">
+<h3 id="title-library">Wiki 인용에서 원문까지</h3>
+<div class="viewer" id="watch-library">
+<video width="1920" height="1080" src="../assets/library.mp4" poster="../assets/library.webp" controls playsinline preload="none" aria-labelledby="title-library" aria-describedby="basis-library">
+  <track kind="captions" src="tracks/ko/library.vtt" srclang="ko" label="한국어">
+  <a href="../assets/library.mp4">인용 원문 찾기 · 35초</a>
+</video>
+<div class="legend"><span id="basis-library">야간 운임에 상하차비가 포함될까요? 인용을 따라 운임표 원본을 확인합니다. 가상 문서 7개로 직접 작성한 항목을 오프라인 읽기 전용 화면에서 녹화했습니다.</span>
+<div class="resource"><time datetime="PT35S">0:35</time> <a href="../assets/library.webp">원본 크기의 정지 화면</a> <a href="../assets/library.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 7" data-cue="오프라인 메모에서 가상&#10;문서 7건을 인용합니다."><time datetime="PT0S">00:00</time> <span>오프라인 뷰어에서 4월 검토 메모를 엽니다. 가상 문서 7건을 인용한 메모입니다.</span></li>
+  <li data-range="7 11.5" data-cue="그래프에서 직접 연결된 항목을 확인합니다."><time datetime="PT7S">00:07</time> <span>지식 그래프에서 메모와 직접 연결된 항목을 살펴봅니다.</span></li>
+  <li data-range="11.5 16.5" data-cue="메모의 링크를 따라 운임 기준을 엽니다."><time datetime="PT11.5S">00:11</time> <span>메모로 돌아가 링크로 운임 산정 기준을 엽니다.</span></li>
+  <li data-range="16.5 23.8" data-cue="오른쪽에 야간 운임과&#10;상하차 조항이 나옵니다."><time datetime="PT16.5S">00:16</time> <span>야간 요금과 상하차 범위를 선택하면 오른쪽에 원문 발췌가 나타납니다.</span></li>
+  <li data-range="23.8 28.9" data-cue="원본 페이지에서 해당 조항을 확대합니다."><time datetime="PT23.8S">00:23</time> <span>발췌문에서 원본 페이지로 전환하고 야간 요금 조항을 확대합니다.</span></li>
+  <li data-range="28.9 35" data-cue="밤 10시부터 새벽 5시까지는 회당&#10;745위안에 상하차비가 포함됩니다."><time datetime="PT28.9S">00:28</time> <span>밤 10시부터 다음 날 새벽 5시까지는 회당 745위안에 상하차비가 포함됩니다.</span></li>
+</ol>
+<a href="tracks/ko/library.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.</p><p>위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다.</p><div class="links"><a href="../assets/library-links.webp">지식 그래프 보기</a> <a href="../assets/library-source.webp">운임표 원본 보기</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">인용 확인</a></div><h4>4월 22일 배차 기록에서 최종 청구서까지</h4><p>화물차는 밤에 출발했고 인수증에는 다음 날 서명했습니다. 어느 날짜를 기준으로 운임을 계산할까요?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="편집기에 자정 이후 서명한 인수증에 관한 기존 항목이 추천됩니다." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>검토 메모에 <code>[[跨日</code>을 입력하고 자정 이후에 서명한 인수증을 확인하는 방법을 선택합니다.</figcaption></figure><p>이 계약에서는 출발 시각이 기준입니다. 지식 그래프에서 ‘查关联’을 선택하면 추가 배차 기록에서 최종 청구서까지 세 단계로 연결됩니다.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="추가 배차 기록, 두 차례의 배차 요약, 운임 검토 메모, 최종 청구서 요약이 인용선 세 개로 이어집니다." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>화살표는 인용 방향을 나타냅니다. 메모 편집기와 그래프는 가상 자료로 촬영했습니다.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">저장한 메모 보기</a></div></div>
+</details>
+</div>
+</section>
+<section id="trace" class="module">
+<h3 id="title-trace">선 하나에 어떤 이체가 포함될까요?</h3>
+<div class="viewer" id="watch-trace">
+<video width="1920" height="1080" src="../assets/follow.mp4" poster="../assets/trace.webp" controls playsinline preload="none" aria-labelledby="title-trace" aria-describedby="basis-trace">
+  <track kind="captions" src="tracks/ko/follow.vtt" srclang="ko" label="한국어">
+  <a href="../assets/follow.mp4">우클릭으로 추적하기 · 42초</a>
+</video>
+<div class="legend"><span id="basis-trace">계좌를 우클릭하면 거래 내역을 볼 수 있고, 화살표를 우클릭하면 이후 출금을 확인할 수 있습니다. 12,430.86위안의 행선지는 아직 확정되지 않았습니다. 노란 점을 눌러 검토할 거래를 엽니다.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/trace.webp">원본 크기의 정지 화면</a> <a href="../assets/follow.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 5.7" data-cue="입금 계좌를 우클릭해 거래 내역을 엽니다."><time datetime="PT0S">00:00</time> <span>입금 계좌를 마우스 오른쪽 버튼으로 클릭해 거래 내역을 엽니다.</span></li>
+  <li data-range="5.7 11" data-cue="FT-8046의 입금 2건과 출금 3건입니다."><time datetime="PT5.7S">00:05</time> <span>FT-8046에는 입금 2건과 출금 3건이 있습니다.</span></li>
+  <li data-range="11 16.8" data-cue="연결선을 우클릭하고 ‘去向’을 선택합니다."><time datetime="PT11S">00:11</time> <span>왼쪽 창을 닫고 연결선을 마우스 오른쪽 버튼으로 클릭해 ‘去向’을 선택합니다.</span></li>
+  <li data-range="16.8 22.8" data-cue="5월 7일에 이체한&#10;12,430.86위안을 선택합니다."><time datetime="PT16.8S">00:16</time> <span>두 건 중 5월 7일에 이체한 12,430.86위안을 선택합니다.</span></li>
+  <li data-range="22.8 27.2" data-cue="이 거래를 추적 시작점으로 설정합니다."><time datetime="PT22.8S">00:22</time> <span>이 거래를 추적 시작점으로 설정하고 그래프로 돌아갑니다.</span></li>
+  <li data-range="27.2 32.6" data-cue="이후 경로는 미확정입니다. 노란&#10;점을 눌러 두 항목을 확인합니다."><time datetime="PT27.2S">00:27</time> <span>이후 경로는 아직 확정되지 않았습니다. 노란 점을 누르면 확인할 항목 두 개가 나옵니다.</span></li>
+  <li data-range="32.6 38.1" data-cue="추적 검토 창의 상세 내역에서 원본을 엽니다."><time datetime="PT32.6S">00:32</time> <span>‘追踪核对’를 열고 상세 내역에서 원본 기록으로 이동합니다.</span></li>
+  <li data-range="38.1 42" data-cue="8행의 금액이 일치합니다."><time datetime="PT38.1S">00:38</time> <span>‘北仓运费.csv’의 8행이 추적 시작 금액과 일치합니다.</span></li>
+</ol>
+<a href="tracks/ko/follow.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다. 「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.</p><figure class="photo"><a href="../assets/direction.webp"><img src="../assets/direction.webp" alt="전체 창에서 선택한 선에 해당하는 이체 두 건이 오른쪽에 표시됩니다." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>같은 방향의 이체를 그래프 옆에서 한 건씩 살펴봅니다.</figcaption></figure><figure class="photo"><a href="../assets/original.webp"><img src="../assets/original.webp" alt="원본 기록을 연 전체 창에 파일 이름과 시트, 원본 행 번호, 입출금 구분이 표시됩니다." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>北仓运费.csv 8행에 4월 정기 운송비 12,430.86위안과 정산 번호 DZ-2604-17이 기재돼 있습니다.</figcaption></figure><p>경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다.</p><div class="links"><a href="../assets/inquiry.webp">계좌 메뉴</a> <a href="../assets/outbound.webp">검토할 거래</a></div></div>
+</details>
+</div>
+</section>
+<section id="coast" class="module">
+<h3 id="title-coast">이 계좌와 직접 돈을 주고받은 계좌만 보기</h3>
+<div class="viewer" id="watch-coast">
+<video width="1920" height="1080" src="../assets/coast.mp4" poster="../assets/coast.webp" controls playsinline preload="none" aria-labelledby="title-coast" aria-describedby="basis-coast">
+  <track kind="captions" src="tracks/ko/coast.vtt" srclang="ko" label="한국어">
+  <a href="../assets/coast.mp4">캔버스 조작 보기 · 27초</a>
+</video>
+<div class="legend"><span id="basis-coast">가상 계좌 128개 중 하나를 선택했습니다. 왼쪽은 입금한 계좌 4개, 오른쪽은 송금받은 계좌 3개입니다.</span>
+<div class="resource"><time datetime="PT27S">0:27</time> <a href="../assets/coast.webp">원본 크기의 정지 화면</a> <a href="../assets/coast.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 5.4" data-cue="가상 계좌 128개와 연결선 134개입니다."><time datetime="PT0S">00:00</time> <span>캔버스에 가상 계좌 128개와 방향이 있는 연결선 134개가 표시됩니다.</span></li>
+  <li data-range="5.4 10.47" data-cue="화면을 확대하고 두 번&#10;클릭해 직접 거래만 봅니다."><time datetime="PT5.4S">00:05</time> <span>‘岸桥配送’을 확대하고 두 번 클릭해 직접 거래한 계좌만 남깁니다.</span></li>
+  <li data-range="10.47 14.6" data-cue="계좌 8개와 연결선 7개를 계층형으로 봅니다."><time datetime="PT10.47S">00:10</time> <span>계좌 8개와 연결선 7개가 남습니다. 자금 흐름을 계층형으로 배치합니다.</span></li>
+  <li data-range="14.6 19.32" data-cue="네 계좌에서 받고 다른 세 계좌로 보냅니다."><time datetime="PT14.6S">00:14</time> <span>이 계좌는 네 계좌에서 돈을 받고 다른 세 계좌로 보냅니다.</span></li>
+  <li data-range="19.32 23.28" data-cue="Ctrl로 여러 계좌를 선택해 함께 옮깁니다."><time datetime="PT19.32S">00:19</time> <span>Ctrl을 누른 채 계좌를 차례로 선택해 함께 끌어 옮깁니다.</span></li>
+  <li data-range="23.28 27" data-cue="하늘색 화살표가 ‘翰园物流’를 가리킵니다."><time datetime="PT23.28S">00:23</time> <span>하늘색 화살표는 ‘翰园物流’로 보낸 78,473.64위안을 가리킵니다.</span></li>
+</ol>
+<a href="tracks/ko/coast.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>계좌를 두 번 클릭하면 해당 계좌와 직접 거래한 계좌만 남습니다. 자금 흐름에 따라 계층별로 배치하고 계좌를 여러 개씩 끌어 금액과 계좌 번호 사이에 여백을 만듭니다.</p><div class="links"><a href="../assets/shore.webp">계좌 128개 모두 보기</a></div><h4>계좌 1,024개 사이에서 같은 이체 찾기</h4><figure class="photo"><a href="../assets/field.webp"><img src="../assets/field.webp" alt="가상의 물류망 계좌 1,024개가 순환형으로 배치된 FundsTrace 캔버스." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>별도의 가상 예시에서 거래 1,202건이 계좌 1,024개를 연결합니다. 亭岫联运을 두 번 클릭하면 직접 거래한 상대 계좌 10개만 남습니다.</figcaption></figure><figure class="photo"><a href="../assets/junction.webp"><img src="../assets/junction.webp" alt="가운데에는 亭岫联运, 왼쪽에는 보낸 계좌 5개, 오른쪽에는 받은 계좌 5개가 있습니다." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>오른쪽 위 화살표를 따라가 보세요. 亭岫联运이 霜亭仓储에 361,279.92위안을 보냈습니다. 霜亭仓储를 중심에 놓으면 같은 거래가 왼쪽에서 들어오는 입금으로 표시됩니다.</figcaption></figure><div class="links"><a href="../assets/relay.webp">받은 쪽에서 이체 보기</a></div></div>
+</details>
+</div>
+</section>
+<section id="export" class="module">
+<h3 id="title-export">형식에 따라 달라지는 내보내기 범위</h3>
+<div class="viewer" id="watch-export">
+<video width="1920" height="1080" src="../assets/scope.mp4" poster="../assets/scope.webp" controls playsinline preload="none" aria-labelledby="title-export" aria-describedby="basis-export">
+  <track kind="captions" src="tracks/ko/scope.vtt" srclang="ko" label="한국어">
+  <a href="../assets/scope.mp4">내보내기 범위 비교 · 25초</a>
+</video>
+<div class="legend"><span id="basis-export">5월 9일까지로 기간을 설정하면 그래프에 15건이 표시됩니다. Excel을 선택하면 이 캔버스에서 추적한 22건이 모두 포함됩니다.</span>
+<div class="resource"><time datetime="PT25S">0:25</time> <a href="../assets/scope.webp">원본 크기의 정지 화면</a> <a href="../assets/scope.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 5" data-cue="5월 9일 23시 59분 59초까지로 설정합니다."><time datetime="PT0S">00:00</time> <span>조회 기간의 종료 시점을 5월 9일 23시 59분 59초로 설정합니다.</span></li>
+  <li data-range="5 10.65" data-cue="계좌 11개와 연결선 11개,&#10;거래 15건이 남습니다."><time datetime="PT5S">00:05</time> <span>화면에 계좌 11개와 연결선 11개, 거래 15건이 남습니다.</span></li>
+  <li data-range="10.65 15.78" data-cue="PNG는 지금 보이는 범위만 담습니다."><time datetime="PT10.65S">00:10</time> <span>내보내기 창을 엽니다. PNG는 현재 보이는 범위만 담습니다.</span></li>
+  <li data-range="15.78 20.5" data-cue="대화형 HTML과 PDF도 같은 범위를 담습니다."><time datetime="PT15.78S">00:15</time> <span>대화형 HTML과 PDF 역시 지금 보이는 그래프를 내보냅니다.</span></li>
+  <li data-range="20.5 25" data-cue="Excel에는 캔버스에서 추적하는&#10;22건이 모두 포함됩니다."><time datetime="PT20.5S">00:20</time> <span>Excel을 선택하면 캔버스에서 추적하는 거래 22건이 모두 포함됩니다.</span></li>
+</ol>
+<a href="tracks/ko/scope.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><ul><li>PNG, PDF 및 대화형 HTML 그래프에는 현재 표시된 범위가 담깁니다.</li><li>Excel에는 숨긴 선에 해당하는 거래까지 이 캔버스에서 추적한 거래가 모두 포함됩니다.</li><li>사건 전체의 HTML 보고서는 마지막으로 성공한 분석 설정을 사용해 다시 계산합니다.</li></ul><p>내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요.</p><div class="links"><a href="../assets/interval.webp">기간 설정 보기</a> <a href="../assets/workbook.webp">Excel 범위 보기</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">작업 공간 안내</a></div></div>
+</details>
+</div>
+</section>
+<p>중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요.</p>
+</section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>거래 명세서로 시작하기</h2><p>공식 사이트에 가상 거래 12건이 담긴 연습용 명세서가 따로 있습니다. 여러 건이 묶인 화살표를 열어 각 이체를 원본 행과 대조해 보세요.</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">공식 사이트에서 실습하기</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">가상 거래 명세서 CSV 받기</a></div></div></section>
+<section class="wrap install" id="windows"><div><h2>Windows에서 사용하기</h2><p>공식 사이트에서 Windows x64 시스템 요구 사항을 확인한 뒤 GitHub Releases에서 설치 파일을 선택하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.</p><div class="links"><a href="https://fundstrace.cn/download.html">Windows 다운로드 안내</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">최신 배포 버전</a> <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a></div></div><div><p>업그레이드 전에는 프로그램을 종료하고 데이터 폴더와 원본을 백업하세요. 0.2.1에서는 별도의 <code>data-v2</code> 폴더를 사용합니다. 기존 <code>data</code> 폴더의 사건은 자동으로 옮겨지지 않습니다.</p><p>사건은 내 PC에 저장됩니다. <code>.fundcase</code> 파일에는 업로드한 원본이 들어 있지 않으므로 따로 백업하세요.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">설치 및 업그레이드</a> <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a></div></div></section>
+<section class="wrap handbook"><h2>시작 전 확인 사항</h2>
+<details class="">
+<summary>데이터와 권한</summary>
+<div class="detail-body"><p>Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.</p><p>모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.</p><p>가져오기와 추적에는 모델이 필요 없습니다. 로컬 추론용 모델은 별도로 내려받거나 오프라인으로 가져올 수 있습니다.</p><p>내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">사건 조회 권한</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent 권한</a> <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a></div></div>
+</details>
+<details class="">
+<summary>자금이 갈라지고 모이는 지점</summary>
+<div class="detail-body"><p>화살표를 따라가며 자금이 여러 곳으로 나뉘는 지점을 확인하고, 거꾸로 따라가며 한 계좌로 모인 이체의 출처를 찾습니다.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="계좌 A가 B와 C에 각각 이체하고, B와 C는 각각 D에 이체합니다. 화살표는 지급 방향만 나타냅니다." loading="lazy"></picture></figure><p>시간순으로 재생하면 이체가 일어난 순서를 알 수 있습니다. 순환 경로 검색으로 시작 계좌에 돌아오는 경로도 찾을 수 있습니다.</p><p>경로가 이어진다는 사실만으로 동일한 자금이 모든 계좌를 거쳤다거나 자금의 성격이 무엇인지 판단할 수는 없습니다. 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.</p><div class="links"><a href="../assets/chronology.webp">화면 녹화 보기</a> <a href="../assets/dates.webp">원본 크기의 정지 화면</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">작업 공간 안내</a></div></div>
+</details>
+<details class="">
+<summary>두 거래 명세서에 기록된 한 건의 이체</summary>
+<div class="detail-body"><p>은행이나 결제업체의 Excel, CSV 또는 지원되는 PDF 명세서를 모아 날짜와 시간, 계좌 번호, 금액, 입출금 방향을 열별로 대조합니다.</p><p>보낸 쪽의 출금과 받은 쪽의 입금이 같은 이체로 확인되면 한 건으로 집계하고 양쪽 기록을 모두 보존합니다. 확인하지 못한 기록은 따로 집계합니다. 금액은 통화별로 합산합니다.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">가져오기와 복구</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">금액과 통화</a></div></div>
+</details>
+<details class="">
+<summary>2+1에서 재검토가 필요한 경우</summary>
+<div class="detail-body"><p>열의 용도, 두 기록이 같은 거래인지 여부, 자금의 도착지는 규칙을 먼저 적용해 판정합니다.</p><p>2+1이 활성화되면 원본을 확인할 수 있는 미결 항목 중 조건에 맞는 건을 로컬 모델 두 개가 독립적으로 판단합니다. 의견이 다르거나 확신도가 낮으면 DeepSeek Harness가 재검토를 조율할 수 있습니다.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ko/review-dark.svg"><img src="../assets/figures/ko/review.svg" width="680" alt="로컬 모델 두 개가 따로 판단하고 필요할 때만 재검토합니다. 결과 반영 전 원본을 검증합니다." loading="lazy"></picture></figure><p>프로그램이 원본을 다시 읽어 검증해야 결과를 반영할 수 있습니다. 결론을 내리지 못한 항목은 사람이 확인합니다.</p><p>2+1은 Windows 빌드, 로컬 모델과 실행 환경 설정에 따라 달라집니다. 0.2.1 소스의 Windows 설정에서는 격리된 환경의 재검토가 기본으로 꺼져 있습니다.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">재검토 조건</a></div></div>
+</details>
+<details class="">
+<summary>내 PC에서 실행되는 구조</summary>
+<div class="detail-body"><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ko/layers-dark.svg"><img src="../assets/figures/ko/layers.svg" width="756" alt="Electron이 창과 로컬 서비스를 관리하고, 인터페이스는 FastAPI를 통해 Python 서비스에 연결됩니다. 사건 데이터는 DuckDB에, 원본 파일은 별도로 보관합니다." loading="lazy"></picture></figure><p><a href="https://www.electronjs.org/">Electron</a>이 창과 로컬 Python 서비스를 관리합니다. <a href="https://g6.antv.antgroup.com/">G6</a>로 계좌 관계를 그리고 <a href="https://react.dev/">React</a>로 사건과 가져오기 패널을 구성합니다.</p><p><a href="https://fastapi.tiangolo.com/">FastAPI</a>가 사건 API를 제공하고 <a href="https://duckdb.org/">DuckDB</a>가 사건 데이터를 저장합니다. <a href="https://rust-lang.org/">Rust</a> 모듈은 일부 XLSX 셀을 처리하고 가져오기 단계의 임시 데이터를 인코딩하거나 디코딩합니다.</p><p><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>가 로컬 추론을 실행합니다. 지식 베이스에는 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite를 사용합니다.</p><p>Agent는 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>(DSH)를 사용합니다. 캔버스 플러그인이 Skills로 검증 절차를, MCP로 읽기 전용 사건 조회 도구를 제공합니다.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/evolution.md">아키텍처와 변경 과정</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/api-contract.md">API 규격</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">제3자 고지</a></div></div>
+</details>
+<details class="">
+<summary>기여하기</summary>
+<div class="detail-body"><p>명세서 열을 잘못 인식하거나 이해하기 어려운 안내가 있다면 알려 주세요.</p><p>운영체제와 앱 버전, 재현 절차, 예상한 결과와 실제 결과를 적어 주세요. 재현에 꼭 필요한 최소한의 합성 데이터만 첨부하세요. 실제 거래 내역, 원본, 인증 정보, 로컬 데이터 폴더는 제출하지 마세요.</p><p>코드를 수정하기 전에는 기여 안내와 소스 및 데이터 규칙을 확인하세요. 한 번에 한 가지 문제만 다루고 관련 테스트와 검증 결과를 첨부해 주세요. 외부 기여에 대한 권리 허용 범위는 별도로 확인해야 합니다.</p><p>문제를 재현하고 명세서 형식을 확인하며 코드와 문서를 개선해 주시는 모든 분께 감사드립니다.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/issues">문제 제보</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">기여 안내</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/source-boundaries.md">소스와 데이터의 범위</a> <a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub 기여자</a></div></div>
+</details>
+<details class="">
+<summary>라이선스</summary>
+<div class="detail-body"><p>FundsTrace의 소스는 「循迹 FundsTrace 社区使用与源码许可协议 1.0」에 따라 공개됩니다. 중국어 원문이 우선합니다. 개인 학습, 연구, 비상업적인 개인 분석은 무료입니다. 일반 조건에 따라 기관의 시험 사용이나 이용, 상업적 이용 및 제3자를 위한 온라인 서비스에는 사전 서면 허가가 필요합니다.</p><p>수정본을 배포하려면 고지 사항을 유지하고 해당 버전의 전체 소스를 공개해야 합니다. 기존 MIT 허가, 제3자의 권리와 별도 허가는 계속 유효합니다.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">중국어 라이선스 원문과 영문 참고 번역</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.en.md">라이선스 안내 및 문의</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">제3자 고지</a></div></div>
+</details>
+</section>
+</main>
+<footer><div class="wrap foot"><a href="#top" class="back">맨 위로</a>
+<div class="links"><a href="https://fundstrace.cn/">공식 사이트</a> <a href="https://fundstrace.cn/docs.html">사용 안내서</a> <a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub 저장소</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/film.md#ko">모든 영상과 장면 설명</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/share.md#ko">FundsTrace 공유하기</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">중국어 라이선스 원문과 영문 참고 번역</a></div>
+<nav aria-label="언어 선택"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko" aria-current="page"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></div></footer>
+</body>
+</html>

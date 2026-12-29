@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="robots" content="noindex,nofollow">
+<title>循迹 FundsTrace · 資金の追跡と案件の分析</title>
+<meta name="description" content="手元のパソコンで取引を分析し、口座同士のつながりから元の明細までたどれます。">
+<meta property="og:title" content="循迹 FundsTrace · 資金の追跡と案件の分析">
+<meta property="og:description" content="手元のパソコンで取引を分析し、口座同士のつながりから元の明細までたどれます。">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ja_JP">
+<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="循迹 FundsTrace のアイコンと光を透かすガラスの文字">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="pt-BR" href="pt-BR.html">
+<link rel="alternate" hreflang="ko" href="ko.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<link rel="stylesheet" href="campaign.css">
+<script src="campaign.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">本文へ移動</a>
+<header class="wrap mast"><nav aria-label="ページ内の移動"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">ガイド</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/jp.svg" width="20" height="15" alt=""><span>日本語</span></summary><nav aria-label="言語を選択"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja" aria-current="page"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
+<main id="main">
+<section class="hero">
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</p>
+<div class="actions"><a class="primary" href="#agent" data-start="agent"><span class="play" aria-hidden="true"></span>会話を再生 · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 版の入手方法</a></div>
+<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="3632" height="2168" fetchpriority="high"></a>
+<figcaption>架空の明細・会話の再生 <span class="dot">·</span> <a href="../assets/north.webp">原寸で見る</a></figcaption></figure>
+</div>
+<div class="point"><h2>請求書の初稿で 320 元多かったのはなぜ？</h2><p>1 本の矢印が運賃の支払い 2 件を表しています。Agent が示す明細の 8 行目と 11 行目の合計は 14,291.65 元。初稿は 14,611.65 元でした。</p><a class="onward" data-start="agent" href="#agent">3 往復のやりとりを見る（42 秒）</a></div></section>
+
+<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">元の明細</div><h2>運賃の振込 2 件を照合する</h2><p>夜間の 2 便とも荷役料は運賃に含まれていました。初稿で 1 便につき 160 元ずつ加算された計 320 元を引くと、確定額と支払額が一致します。</p><a class="subtle" href="../assets/original.webp">元の行と照合</a></div><figure class="sum"><figcaption>支払総額 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8 行目</dt><dd>12,430.86</dd></div><div><dt>11 行目</dt><dd>1,860.79</dd></div></dl></figure>
+<div class="bundle"><div class="documents" role="group" aria-label="資料をダウンロード"><a download href="../samples/北仓运费.csv"><span>取引 22 件（CSV）</span></a><a download href="../samples/review.docx"><span>照合報告書（Word）</span></a><a download href="../samples/review.canvas"><span>照合の根拠（Canvas）</span></a><a download href="../samples/briefing.pptx"><span>スライド 3 枚（PPT）</span></a></div><p>サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。</p></div></div></section>
+<section class="wrap demos" id="modules">
+<div class="intro"><h2>操作画面</h2><p>映像はすべて無音です。操作の実演には架空のデータを使用し、一部を編集したり再生速度を調整したりしています。</p></div>
+<div class="chooser" aria-label="操作画面"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">ナレッジ</a><a id="tab-trace" href="#trace">追跡</a><a id="tab-coast" href="#coast">取引図</a><a id="tab-export" href="#export">書き出し</a></div>
+<section id="agent" class="module">
+<h3 id="title-agent">グラフの横で Agent に質問</h3>
+<div class="viewer" id="watch-agent">
+<video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
+  <track kind="captions" src="tracks/ja/conversation.vtt" srclang="ja" label="日本語">
+  <a href="../assets/conversation.mp4">3 往復のやりとりを見る（42 秒）</a>
+</video>
+<div class="legend"><span id="basis-agent">中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/north.webp">原寸の静止画</a> <a href="../assets/conversation.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 4.65" data-cue="左はグラフ、右は事前に&#10;書いた3往復の会話です。"><time datetime="PT0S">00:00</time> <span>左に資金の流れ、右にあらかじめ用意した3往復の会話が再生されます。</span></li>
+  <li data-range="4.65 9.42" data-cue="運賃の入金は2件、計14,291.65人民元です。"><time datetime="PT4.65S">00:04</time> <span>最初の質問は運賃についてです。入金は2件、計14,291.65人民元です。</span></li>
+  <li data-range="9.42 14" data-cue="8行目は12,430.86人民元、&#10;11行目は1,860.79人民元。"><time datetime="PT9.42S">00:09</time> <span>8行目は12,430.86人民元、11行目は1,860.79人民元です。</span></li>
+  <li data-range="14 19.68" data-cue="初稿の14,611.65人民元は実際の支&#10;払額より320人民元多い額です。"><time datetime="PT14S">00:14</time> <span>請求書の初稿は14,611.65人民元。実際の支払額より320人民元多くなっています。</span></li>
+  <li data-range="19.68 26" data-cue="差額は荷役料2回分です。&#10;出発時刻と最終版も確認します。"><time datetime="PT19.68S">00:19</time> <span>荷役料2回分と同額です。出発時刻と最終版を確認します。</span></li>
+  <li data-range="26 31.5" data-cue="配車記録によると、どちら&#10;の便も22時以降の出発です。"><time datetime="PT26S">00:26</time> <span>3回目の質問で配車記録が示されます。4月22日、27日ともに22時を過ぎて出発しています。</span></li>
+  <li data-range="31.5 36.4" data-cue="夜間運賃は荷役料込み。最終&#10;版で320人民元を引きました。"><time datetime="PT31.5S">00:31</time> <span>両便とも荷役料込みの夜間運賃です。最終版では320人民元が差し引かれました。</span></li>
+  <li data-range="36.4 42" data-cue="この2件のみを照合。ほかの&#10;月と返金は確認していません。"><time datetime="PT36.4S">00:36</time> <span>確認メモには添付書類と対象の2件を記載。ほかの月や返金は調べていません。</span></li>
+</ol>
+<a href="tracks/ja/conversation.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>グラフを見ながら、指定日の取引を探したり、金額を照合したり、明細のどこに記録があるかを尋ねたりできます。</p><p>照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。</p><p>Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件照会の権限</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent の権限</a></div></div>
+</details>
+</div>
+</section>
+<section id="library" class="module">
+<h3 id="title-library">Wiki の引用から原文へ</h3>
+<div class="viewer" id="watch-library">
+<video width="1920" height="1080" src="../assets/library.mp4" poster="../assets/library.webp" controls playsinline preload="none" aria-labelledby="title-library" aria-describedby="basis-library">
+  <track kind="captions" src="tracks/ja/library.vtt" srclang="ja" label="日本語">
+  <a href="../assets/library.mp4">引用元を確認する（35 秒）</a>
+</video>
+<div class="legend"><span id="basis-library">夜間運賃に荷役料は含まれるか。引用をたどって運賃表の原文を確認します。架空の資料 7 点を手作業で整理し、オフラインの閲覧専用画面で収録しました。</span>
+<div class="resource"><time datetime="PT35S">0:35</time> <a href="../assets/library.webp">原寸の静止画</a> <a href="../assets/library.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 7" data-cue="オフラインの確認メモが架空&#10;の資料7点を引用しています。"><time datetime="PT0S">00:00</time> <span>オフライン閲覧画面で4月の確認メモを開きます。引用元は架空の資料7点です。</span></li>
+  <li data-range="7 11.5" data-cue="グラフで直接つながる項目を確認します。"><time datetime="PT7S">00:07</time> <span>ナレッジグラフでメモに直接つながる項目を表示します。</span></li>
+  <li data-range="11.5 16.5" data-cue="メモから運賃の算定条件を開きます。"><time datetime="PT11.5S">00:11</time> <span>メモに戻り、リンクから運賃の算定条件を開きます。</span></li>
+  <li data-range="16.5 23.8" data-cue="夜間運賃と荷役の条&#10;項が右に表示されます。"><time datetime="PT16.5S">00:16</time> <span>夜間運賃と荷役の範囲を選ぶと、右に原文の抜粋が表示されます。</span></li>
+  <li data-range="23.8 28.9" data-cue="抜粋から元のページに戻って拡大します。"><time datetime="PT23.8S">00:23</time> <span>抜粋から料金表の元のページに切り替え、夜間料金の条項を拡大します。</span></li>
+  <li data-range="28.9 35" data-cue="22時から翌朝5時までは1便&#10;745人民元。荷役料込みです。"><time datetime="PT28.9S">00:28</time> <span>22時から翌朝5時までの運賃は1便745人民元で、荷役料を含みます。</span></li>
+</ol>
+<a href="tracks/ja/library.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。</p><p>場所を一意に特定できる場合は、元の行またはセルが開きます。特定できない場合は参照元ファイルで確認します。共通ライブラリは参考資料です。Wiki の要約は、元の資料とは別の独立した証拠にはなりません。</p><div class="links"><a href="../assets/library-links.webp">ナレッジグラフを見る</a> <a href="../assets/library-source.webp">運賃表を見る</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">引用元の確認</a></div><h4>4 月 22 日の配車記録から請求確定まで</h4><p>夜に出発した便の受領書には、翌日の日付が入っています。運賃はどちらの日付で決まるのでしょうか。</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="メモの編集画面で、日付をまたぐ受領についての既存の項目が候補に表示されています。" width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>照合メモで <code>[[跨日</code> と入力し、日付をまたいで受領した場合の確認方法を選びます。</figcaption></figure><p>この契約では出発時刻が基準です。知識グラフの「查关联」で、増便記録から確定版までの 3 つのつながりをたどれます。</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="増便記録、増便 2 件のまとめ、運賃の照合メモ、確定版の要約を 3 本の引用線が結んでいます。" width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>矢印は引用の向きです。メモの編集画面とグラフには架空の資料を使用しています。</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">保存したメモを見る</a></div></div>
+</details>
+</div>
+</section>
+<section id="trace" class="module">
+<h3 id="title-trace">一本の線には、どの取引が含まれるか</h3>
+<div class="viewer" id="watch-trace">
+<video width="1920" height="1080" src="../assets/follow.mp4" poster="../assets/trace.webp" controls playsinline preload="none" aria-labelledby="title-trace" aria-describedby="basis-trace">
+  <track kind="captions" src="tracks/ja/follow.vtt" srclang="ja" label="日本語">
+  <a href="../assets/follow.mp4">右クリックで追跡する（42 秒）</a>
+</video>
+<div class="legend"><span id="basis-trace">口座を右クリックすると取引一覧が、矢印を右クリックすると出金先を調べるメニューが開きます。12,430.86 元の行き先は未確定です。黄色い点から確認対象を開きます。</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/trace.webp">原寸の静止画</a> <a href="../assets/follow.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 5.7" data-cue="入金先の口座を右クリッ&#10;クして明細を開きます。"><time datetime="PT0S">00:00</time> <span>入金先の口座を右クリックし、取引明細を開きます。</span></li>
+  <li data-range="5.7 11" data-cue="FT-8046は入金2件、出金3件です。"><time datetime="PT5.7S">00:05</time> <span>FT-8046には入金が2件、出金が3件あります。</span></li>
+  <li data-range="11 16.8" data-cue="線を右クリックし「去向」を選びます。"><time datetime="PT11S">00:11</time> <span>左の欄を閉じ、送金の線を右クリック。円形メニューで「去向」を選びます。</span></li>
+  <li data-range="16.8 22.8" data-cue="5月7日の12,430.86人民元を選びます。"><time datetime="PT16.8S">00:16</time> <span>この線には送金が2件あります。5月7日の12,430.86人民元を選びます。</span></li>
+  <li data-range="22.8 27.2" data-cue="追跡の起点にしてグラフに戻ります。"><time datetime="PT22.8S">00:22</time> <span>この取引を追跡の起点に設定し、グラフに戻ります。</span></li>
+  <li data-range="27.2 32.6" data-cue="行き先は未確定。黄色い点を&#10;押して2項目を確認します。"><time datetime="PT27.2S">00:27</time> <span>送金後の行き先は未確定です。黄色い点を押すと確認項目が2件開きます。</span></li>
+  <li data-range="32.6 38.1" data-cue="「追踪核对」で明細か&#10;ら元の記録を開きます。"><time datetime="PT32.6S">00:32</time> <span>「追踪核对」を開き、明細から元の記録に進みます。</span></li>
+  <li data-range="38.1 42" data-cue="8行目の金額が起点と一致します。"><time datetime="PT38.1S">00:38</time> <span>「北仓运费.csv」の8行目が起点の金額と一致します。</span></li>
+</ol>
+<a href="tracks/ja/follow.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>矢印は支払元の口座から受取口座に向かいます。線を選んで Enter キーを押すと、グラフの横に件数、合計額、個別の取引が表示されます。「追踪核对」から「明细」を開くと、元のファイル名、行番号、取り込み時の値を確認できます。</p><figure class="photo"><a href="../assets/direction.webp"><img src="../assets/direction.webp" alt="ウィンドウ全体。選択中の線に対応する取引が右側に 2 件表示されています。" width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>同じ方向の振込をグラフの横で一件ずつ確認できます。</figcaption></figure><figure class="photo"><a href="../assets/original.webp"><img src="../assets/original.webp" alt="元の記録を開いた画面。ファイル名、シート名、元の行番号、入出金の区分が表示されています。" width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>「北仓运费.csv」の 8 行目に、4 月の定期便の運賃 12,430.86 元と照合番号 DZ-2604-17 が記載されています。</figcaption></figure><p>経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。</p><div class="links"><a href="../assets/inquiry.webp">口座のメニュー</a> <a href="../assets/outbound.webp">要確認の取引</a></div></div>
+</details>
+</div>
+</section>
+<section id="coast" class="module">
+<h3 id="title-coast">この口座の入金元と支払先を見る</h3>
+<div class="viewer" id="watch-coast">
+<video width="1920" height="1080" src="../assets/coast.mp4" poster="../assets/coast.webp" controls playsinline preload="none" aria-labelledby="title-coast" aria-describedby="basis-coast">
+  <track kind="captions" src="tracks/ja/coast.vtt" srclang="ja" label="日本語">
+  <a href="../assets/coast.mp4">キャンバスの操作を見る · 27 秒</a>
+</video>
+<div class="legend"><span id="basis-coast">架空の 128 口座から 1 つを選びました。左に入金元の 4 口座、右に支払先の 3 口座が並びます。</span>
+<div class="resource"><time datetime="PT27S">0:27</time> <a href="../assets/coast.webp">原寸の静止画</a> <a href="../assets/coast.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 5.4" data-cue="架空の128口座と134本の有向リンクです。"><time datetime="PT0S">00:00</time> <span>キャンバスに架空の128口座と134本の有向リンクが表示されます。</span></li>
+  <li data-range="5.4 10.47" data-cue="拡大してダブルクリック。&#10;直接の取引先に絞ります。"><time datetime="PT5.4S">00:05</time> <span>「岸桥配送」を拡大し、ダブルクリックで直接の取引先に絞ります。</span></li>
+  <li data-range="10.47 14.6" data-cue="8口座と7本の線。階層&#10;表示に切り替えます。"><time datetime="PT10.47S">00:10</time> <span>8口座と7本の線が残ります。「资金流向分层」に切り替えます。</span></li>
+  <li data-range="14.6 19.32" data-cue="4口座から入金、別の3口&#10;座へ送金しています。"><time datetime="PT14.6S">00:14</time> <span>この口座は4口座から入金を受け、別の3口座へ送金しています。</span></li>
+  <li data-range="19.32 23.28" data-cue="Ctrlを押して複数選択し、&#10;まとめてドラッグします。"><time datetime="PT19.32S">00:19</time> <span>Ctrlを押しながら順に選び、まとめてドラッグします。</span></li>
+  <li data-range="23.28 27" data-cue="水色の矢印が「翰园物流」を指します。"><time datetime="PT23.28S">00:23</time> <span>水色の矢印は「翰园物流」への78,473.64人民元の送金を示します。</span></li>
+</ol>
+<a href="tracks/ja/coast.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>口座をダブルクリックすると、直接取引のある口座だけが周りに残ります。資金の流れに沿って階層表示し、複数の口座をまとめてドラッグして、金額と口座番号の間に余白を取ります。</p><div class="links"><a href="../assets/shore.webp">128 口座の全体図</a></div><h4>1,024 口座の中から同じ送金をたどる</h4><figure class="photo"><a href="../assets/field.webp"><img src="../assets/field.webp" alt="架空の物流網の 1,024 口座が循迹のキャンバス上に同心円状に並ぶ。" width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>別の架空の例では、1,202 件の取引が 1,024 口座を結んでいます。「亭岫联运」をダブルクリックすると、直接取引した 10 口座に絞り込めます。</figcaption></figure><figure class="photo"><a href="../assets/junction.webp"><img src="../assets/junction.webp" alt="中央に亭岫联运、左に送金元の 5 口座、右に送金先の 5 口座。" width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>右上の矢印は亭岫联运から霜亭仓储への 361,279.92 元の送金です。霜亭仓储を中心にすると、同じ金額が左からの入金として表示されます。</figcaption></figure><div class="links"><a href="../assets/relay.webp">受取側からこの送金を見る</a></div></div>
+</details>
+</div>
+</section>
+<section id="export" class="module">
+<h3 id="title-export">書き出す範囲は形式によって変わります</h3>
+<div class="viewer" id="watch-export">
+<video width="1920" height="1080" src="../assets/scope.mp4" poster="../assets/scope.webp" controls playsinline preload="none" aria-labelledby="title-export" aria-describedby="basis-export">
+  <track kind="captions" src="tracks/ja/scope.vtt" srclang="ja" label="日本語">
+  <a href="../assets/scope.mp4">出力範囲を比較する（25 秒）</a>
+</video>
+<div class="legend"><span id="basis-export">期間を 5 月 9 日までに絞ると、図に残るのは 15 件です。Excel の出力対象は、このキャンバスで追跡した全 22 件のままです。</span>
+<div class="resource"><time datetime="PT25S">0:25</time> <a href="../assets/scope.webp">原寸の静止画</a> <a href="../assets/scope.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 5" data-cue="5月9日23時59分59秒までを選びます。"><time datetime="PT0S">00:00</time> <span>期間の終了時点を5月9日23時59分59秒に設定します。</span></li>
+  <li data-range="5 10.65" data-cue="11口座、11本の線、&#10;15件の取引が残ります。"><time datetime="PT5S">00:05</time> <span>グラフには11口座、11本の線、15件の取引が残ります。</span></li>
+  <li data-range="10.65 15.78" data-cue="PNGの対象は現在の表示範囲です。"><time datetime="PT10.65S">00:10</time> <span>エクスポートを開きます。PNGの対象は現在の表示範囲です。</span></li>
+  <li data-range="15.78 20.5" data-cue="対話型HTMLとPDFも同じ表示範囲です。"><time datetime="PT15.78S">00:15</time> <span>対話型HTMLとPDFも、この表示範囲を使います。</span></li>
+  <li data-range="20.5 25" data-cue="Excelは追跡中の全22件が対象です。"><time datetime="PT20.5S">00:20</time> <span>Excelを選ぶと、このキャンバスで追跡中の全22件が対象になります。</span></li>
+</ol>
+<a href="tracks/ja/scope.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><ul><li>PNG、PDF、操作可能な HTML グラフには、現在表示中の範囲が出力されます。</li><li>Excel には、非表示の線に対応する取引を含め、このキャンバスで追跡した全取引が入ります。</li><li>案件全体の HTML レポートは、前回分析に成功したときの条件で再計算します。</li></ul><p>書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。</p><div class="links"><a href="../assets/interval.webp">対象期間を見る</a> <a href="../assets/workbook.webp">Excel の出力範囲を見る</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">ワークスペースの使い方</a></div></div>
+</details>
+</div>
+</section>
+<p>中国語の画面は、循迹 FundsTrace 0.2.1 のソースから起動したアプリに架空のデータを読み込んで撮影しました。インストーラーのバージョンは GitHub のリリースページでご確認ください。</p>
+</section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>明細を使って試す</h2><p>公式サイトには、架空の取引 12 件を収録した別の練習用明細があります。複数の送金をまとめた矢印を開き、元の行と 1 件ずつ照合してみましょう。</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">公式サイトで手順を見る</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">架空の明細を CSV でダウンロード</a></div></div></section>
+<section class="wrap install" id="windows"><div><h2>Windows で使う</h2><p>公式サイトで Windows x64 の動作環境を確認し、GitHub のリリースページでインストーラーを選びます。署名のないインストーラーは、入手元とチェックサムを確認してから実行してください。</p><div class="links"><a href="https://fundstrace.cn/download.html">Windows 版の入手方法</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">公開済みの最新版</a> <a href="https://fundstrace.cn/download.html#hardware">システム要件</a></div></div><div><p>更新前にアプリを終了し、データディレクトリと元資料をバックアップしてください。0.2.1 は専用の <code>data-v2</code> ディレクトリを使います。旧 <code>data</code> の案件は自動では移行されません。</p><p>案件はパソコン内に保存します。<code>.fundcase</code> には取り込んだ元ファイルが含まれないので、別にバックアップしてください。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">インストールと更新</a> <a href="https://fundstrace.cn/docs.html#data">データとバックアップ</a></div></div></section>
+<section class="wrap handbook"><h2>利用前の注意点</h2>
+<details class="">
+<summary>データと権限</summary>
+<div class="detail-body"><p>Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。</p><p>照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。</p><p>取り込みと追跡にはモデルが不要です。ローカル推論用のモデルは別途ダウンロードするか、オフラインで取り込めます。</p><p>書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件照会の権限</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent の権限</a> <a href="https://fundstrace.cn/docs.html#data">データとバックアップ</a></div></div>
+</details>
+<details class="">
+<summary>資金の分岐と合流をたどる</summary>
+<div class="detail-body"><p>矢印をたどって振込先の分岐を、逆にたどって入金元を調べます。複数の経路から入金を受けた口座も探せます。</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="口座 A から B と C に、B と C からそれぞれ D に支払いがある例。矢印は支払いの向きだけを表します。" loading="lazy"></picture></figure><p>時系列で再生すると振込の前後関係がわかります。出発点に戻る経路は循環検出で探せます。</p><p>経路がつながっていても、同じ資金がすべての口座を経由したとは限りません。取引の性質も経路だけでは判断できません。経路と循環の探索には対象範囲、経由数、結果件数の上限があります。</p><div class="links"><a href="../assets/chronology.webp">操作を見る</a> <a href="../assets/dates.webp">原寸の静止画</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">ワークスペースの使い方</a></div></div>
+</details>
+<details class="">
+<summary>二つの明細に載った一つの振込</summary>
+<div class="detail-body"><p>銀行や決済事業者の Excel、CSV、読み取りに対応した PDF の明細をまとめて取り込み、日時、口座番号、金額、入出金の区分を列ごとに確認します。</p><p>支払側の出金と受取側の入金が同じ振込だと確認できたら、両方の記録を残したまま 1 件として集計します。未確認の記録は別々に数え、金額は通貨ごとに集計します。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">取り込みと復旧</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">金額と通貨</a></div></div>
+</details>
+<details class="">
+<summary>2+1 で再審査を行う条件</summary>
+<div class="detail-body"><p>列の用途、二つの記録が同じ振込を指すかどうか、資金の行き先は、まずルールで判定します。</p><p>2+1 を有効にすると、元資料があり条件を満たす未決項目を二つのローカルモデルがそれぞれ判定します。意見が分かれたり確信度が低かったりする場合、DeepSeek Harness が再審査を取りまとめます。</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ja/review-dark.svg"><img src="../assets/figures/ja/review.svg" width="680" alt="二つのモデルが独立して判定し、必要な場合だけ再審査します。採用には元資料の検証が必要です。" loading="lazy"></picture></figure><p>結果を採用する前に、プログラムが元資料を読み直して検証します。判断がつかない項目は人が確認します。</p><p>2+1 の動作は Windows 版のビルド、ローカルモデル、実行環境に依存します。0.2.1 のソースにある Windows 向け設定では、隔離環境での再審査は初期状態で無効です。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">再審査の条件</a></div></div>
+</details>
+<details class="">
+<summary>パソコン内での仕組み</summary>
+<div class="detail-body"><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ja/layers-dark.svg"><img src="../assets/figures/ja/layers.svg" width="756" alt="Electron がデスクトップとサービスを管理し、FastAPI を介して Python に接続します。案件データは DuckDB に、元資料は別に保存します。" loading="lazy"></picture></figure><p><a href="https://www.electronjs.org/">Electron</a> がウィンドウとローカルの Python サービスを管理します。口座間の関係は <a href="https://g6.antv.antgroup.com/">G6</a> で描画し、案件と取り込みのパネルには <a href="https://react.dev/">React</a> を使用しています。</p><p><a href="https://fastapi.tiangolo.com/">FastAPI</a> が案件 API を提供し、<a href="https://duckdb.org/">DuckDB</a> が案件データを保存します。<a href="https://rust-lang.org/">Rust</a> モジュールは XLSX の一部のセルと、取り込み時の一時データの符号化・復号を扱います。</p><p>ローカル推論には <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>、ナレッジベースには <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite を使用しています。</p><p>Agent は <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）を使用します。キャンバスのプラグインは Skills で照合手順を、MCP で読み取り専用の案件照会ツールを提供します。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/evolution.md">設計と変遷</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/api-contract.md">API 仕様</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">第三者に関する表示</a></div></div>
+</details>
+<details class="">
+<summary>開発に参加する</summary>
+<div class="detail-body"><p>列の認識が違っていたり、説明にわかりにくい箇所があったりしたら、ぜひお知らせください。</p><p>OS、アプリのバージョン、再現手順、期待した結果、実際の結果を記載してください。添付するのは再現に必要な最小限の架空データだけにしてください。実際の取引、元資料、秘密鍵や認証情報、ローカルのデータディレクトリは送らないでください。</p><p>コードを変更する前に、貢献ガイドとデータの取り扱い規則をご覧ください。変更は一つの課題に絞り、関連テストと検証結果を添えてください。外部からの貢献には、許諾する権利の範囲を別途確認する必要があります。</p><p>問題の再現、明細形式の確認、コードや文書の改善にご協力くださる皆さまに感謝します。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/issues">問題を報告</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">貢献ガイド</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/source-boundaries.md">ソースとデータの取り扱い</a> <a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">GitHub の貢献者</a></div></div>
+</details>
+<details class="">
+<summary>ライセンス</summary>
+<div class="detail-body"><p>循迹 FundsTrace は「循迹 FundsTrace 社区使用与源码许可协议 1.0」に基づきソースを公開しています。中国語原文が優先します。個人の学習、研究、非商用の個人分析は無償です。一般条項では、組織による試用や利用、商用利用、第三者向けのオンラインサービスには事前の書面による許可が必要です。</p><p>改変版を配布する場合は、通知を保持し、対応するソースをすべて公開する必要があります。過去の MIT 許諾、第三者の権利、特別許諾は引き続き有効です。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">中国語原文と英語の参考訳</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.en.md">ライセンスの説明と問い合わせ先</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">第三者に関する表示</a></div></div>
+</details>
+</section>
+</main>
+<footer><div class="wrap foot"><a href="#top" class="back">ページ上部へ</a>
+<div class="links"><a href="https://fundstrace.cn/">公式サイト</a> <a href="https://fundstrace.cn/docs.html">利用ガイド</a> <a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub リポジトリ</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/film.md#ja">すべての映像と説明</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/share.md#ja">FundsTrace を紹介する</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">中国語原文と英語の参考訳</a></div>
+<nav aria-label="言語を選択"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja" aria-current="page"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></div></footer>
+</body>
+</html>

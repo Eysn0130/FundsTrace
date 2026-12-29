@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="robots" content="noindex,nofollow">
+<title>循迹 FundsTrace · Suivi des flux et analyse des dossiers</title>
+<meta name="description" content="Analysez les flux en local et remontez des liens entre comptes aux écritures d’origine.">
+<meta property="og:title" content="循迹 FundsTrace · Suivi des flux et analyse des dossiers">
+<meta property="og:description" content="Analysez les flux en local et remontez des liens entre comptes aux écritures d’origine.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Icône de FundsTrace et nom en lettres de verre translucide">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="pt-BR" href="pt-BR.html">
+<link rel="alternate" hreflang="ko" href="ko.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<link rel="stylesheet" href="campaign.css">
+<script src="campaign.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="wrap mast"><nav aria-label="Navigation dans la page"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">Guide</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/fr.svg" width="20" height="15" alt=""><span>Français</span></summary><nav aria-label="Choisir la langue"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr" aria-current="page"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
+<main id="main">
+<section class="hero">
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</p>
+<div class="actions"><a class="primary" href="#agent" data-start="agent"><span class="play" aria-hidden="true"></span>Voir le dialogue · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Téléchargement pour Windows</a></div>
+<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="3632" height="2168" fetchpriority="high"></a>
+<figcaption>Relevé fictif · Dialogue écrit <span class="dot">·</span> <a href="../assets/north.webp">Voir en grand</a></figcaption></figure>
+</div>
+<div class="point"><h2>D’où viennent les 320 CNY en trop sur la facture provisoire ?</h2><p>Une seule flèche pour deux règlements de transport. L’Agent retrouve les lignes 8 et 11 du relevé. Leur total atteint 14 291,65 CNY. La facture provisoire en indique 14 611,65.</p><a class="onward" data-start="agent" href="#agent">Voir les trois échanges · 42 s</a></div></section>
+
+<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">Relevé d’origine</div><h2>Vérifier les deux règlements du transport</h2><p>Pour les deux trajets de nuit, la manutention était comprise. La facture provisoire ajoutait 160 CNY par trajet. Une fois les 320 CNY retirés, le total correspond aux deux paiements.</p><a class="subtle" href="../assets/original.webp">Vérifier les lignes d’origine</a></div><figure class="sum"><figcaption>Total payé · CNY</figcaption><strong>14 291,65</strong><dl><div><dt>Ligne 8</dt><dd>12 430,86</dd></div><div><dt>Ligne 11</dt><dd>1 860,79</dd></div></dl></figure>
+<div class="bundle"><div class="documents" role="group" aria-label="Télécharger les exemples"><a download href="../samples/北仓运费.csv"><span>22 opérations (CSV)</span></a><a download href="../samples/review.docx"><span>Note de contrôle (Word)</span></a><a download href="../samples/review.canvas"><span>Justificatifs (Canvas)</span></a><a download href="../samples/briefing.pptx"><span>Trois diapositives (PPT)</span></a></div><p>Ces exemples sont en chinois. La note, le tableau et les diapositives ont été préparés à partir du même relevé fictif.</p></div></div></section>
+<section class="wrap demos" id="modules">
+<div class="intro"><h2>L’application en images</h2><p>Toutes les vidéos sont sans son. Les démonstrations utilisent des données fictives. Certaines séquences ont été montées ou leur vitesse modifiée.</p></div>
+<div class="chooser" aria-label="L’application en images"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">Bibliothèque</a><a id="tab-trace" href="#trace">Suivi</a><a id="tab-coast" href="#coast">Graphe</a><a id="tab-export" href="#export">Export</a></div>
+<section id="agent" class="module">
+<h3 id="title-agent">L’Agent à côté du graphe</h3>
+<div class="viewer" id="watch-agent">
+<video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
+  <track kind="captions" src="tracks/fr/conversation.vtt" srclang="fr" label="Français">
+  <a href="../assets/conversation.mp4">Voir les trois échanges · 42 s</a>
+</video>
+<div class="legend"><span id="basis-agent">Séquence enregistrée dans l’application en chinois avec des données fictives. Les trois échanges écrits à l’avance s’affichent progressivement. Les durées ne mesurent pas la vitesse du modèle.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/north.webp">Image en taille réelle</a> <a href="../assets/conversation.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 4.65" data-cue="Un dialogue préparé&#10;défile à droite du graphe."><time datetime="PT0S">00:00</time> <span>À gauche, le graphe des virements. À droite, la relecture de trois échanges rédigés à l’avance.</span></li>
+  <li data-range="4.65 9.42" data-cue="Deux règlements de transport&#10;totalisent 14 291,65 CNY."><time datetime="PT4.65S">00:04</time> <span>La première réponse relève deux règlements de transport pour un total de 14 291,65 CNY.</span></li>
+  <li data-range="9.42 14" data-cue="Ligne 8, 12 430,86 CNY.&#10;Ligne 11, 1 860,79 CNY."><time datetime="PT9.42S">00:09</time> <span>La ligne 8 indique 12 430,86 CNY et la ligne 11, 1 860,79 CNY.</span></li>
+  <li data-range="14 19.68" data-cue="Le projet de facture de 14 611,65 CNY&#10;dépasse de 320 CNY le montant payé."><time datetime="PT14S">00:14</time> <span>Le projet de facture s’élève à 14 611,65 CNY, soit 320 CNY de plus que la somme payée.</span></li>
+  <li data-range="19.68 26" data-cue="L’écart correspond à deux frais de&#10;manutention. Vérifiez les justificatifs."><time datetime="PT19.68S">00:19</time> <span>L’écart correspond à deux frais de manutention. Il reste à vérifier les départs et la facture finale.</span></li>
+  <li data-range="26 31.5" data-cue="Les deux départs ont eu lieu après 22 h."><time datetime="PT26S">00:26</time> <span>Les bons de transport confirment deux départs après 22 h, les 22 et 27 avril.</span></li>
+  <li data-range="31.5 36.4" data-cue="Le tarif de nuit couvre la&#10;manutention. Déduction de 320 CNY."><time datetime="PT31.5S">00:31</time> <span>Le tarif de nuit inclut la manutention pour les deux trajets. La facture finale déduit 320 CNY.</span></li>
+  <li data-range="36.4 42" data-cue="La note porte sur deux paiements. Les&#10;remboursements restent hors périmètre."><time datetime="PT36.4S">00:36</time> <span>La note de contrôle énumère les justificatifs. Seuls ces deux paiements ont été vérifiés, sans les autres mois ni les remboursements.</span></li>
+</ol>
+<a href="tracks/fr/conversation.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><p>Gardez le graphe à l’écran et demandez à l’Agent de retrouver les opérations d’une journée, de vérifier un montant ou de localiser une écriture.</p><p>Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seuls les modèles locaux autorisés à lire l’ensemble du dossier peuvent interroger les données du canevas. La recherche peut inclure des opérations absentes du graphe.</p><p>Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">Accès aux données du dossier</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Autorisations de l’Agent</a></div></div>
+</details>
+</div>
+</section>
+<section id="library" class="module">
+<h3 id="title-library">Du Wiki au document d’origine</h3>
+<div class="viewer" id="watch-library">
+<video width="1920" height="1080" src="../assets/library.mp4" poster="../assets/library.webp" controls playsinline preload="none" aria-labelledby="title-library" aria-describedby="basis-library">
+  <track kind="captions" src="tracks/fr/library.vtt" srclang="fr" label="Français">
+  <a href="../assets/library.mp4">Remonter à la source · 35 s</a>
+</video>
+<div class="legend"><span id="basis-library">Le tarif de nuit inclut-il la manutention ? La référence mène au barème d’origine. La visionneuse hors ligne, en lecture seule, présente des fiches rédigées à partir de sept documents fictifs.</span>
+<div class="resource"><time datetime="PT35S">0:35</time> <a href="../assets/library.webp">Image en taille réelle</a> <a href="../assets/library.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 7" data-cue="La note hors ligne cite&#10;sept documents fictifs."><time datetime="PT0S">00:00</time> <span>Le lecteur hors ligne ouvre la note de contrôle d’avril. Elle cite sept documents fictifs.</span></li>
+  <li data-range="7 11.5" data-cue="Le graphe montre les&#10;liens directs de la note."><time datetime="PT7S">00:07</time> <span>Le graphe des connaissances montre les entrées directement liées à la note.</span></li>
+  <li data-range="11.5 16.5" data-cue="Suivez le lien vers les&#10;conditions tarifaires."><time datetime="PT11.5S">00:11</time> <span>De retour dans la note, un lien ouvre les conditions tarifaires du transport.</span></li>
+  <li data-range="16.5 23.8" data-cue="La clause sur le tarif de nuit et&#10;la manutention apparaît à droite."><time datetime="PT16.5S">00:16</time> <span>La sélection de la clause sur le tarif de nuit et la manutention affiche un extrait à droite.</span></li>
+  <li data-range="23.8 28.9" data-cue="Ouvrez la page d’origine&#10;et agrandissez la clause."><time datetime="PT23.8S">00:23</time> <span>On passe de l’extrait à la page d’origine, puis on agrandit la clause.</span></li>
+  <li data-range="28.9 35" data-cue="De 22 h à 5 h, les 745 CNY par&#10;trajet incluent la manutention."><time datetime="PT28.9S">00:28</time> <span>Entre 22 h et 5 h le lendemain, les 745 CNY par trajet comprennent la manutention.</span></li>
+</ol>
+<a href="tracks/fr/library.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><p>Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.</p><p>Si la référence désigne un seul emplacement, ouvrez directement la ligne ou la cellule. Sinon, vérifiez le fichier source. La bibliothèque générale apporte du contexte. Un résumé du Wiki ne constitue pas une preuve indépendante du document qu’il résume.</p><div class="links"><a href="../assets/library-links.webp">Voir le graphe de connaissances</a> <a href="../assets/library-source.webp">Voir le barème</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Vérification des références</a></div><h4>Du départ du 22 avril à la facture définitive</h4><p>Le camion est parti de nuit. Le bon de réception a été signé le lendemain. Quelle date détermine le tarif ?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="L’éditeur suggère la fiche existante sur les bons signés après minuit." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Dans la note de contrôle, tapez <code>[[跨日</code> et choisissez la fiche sur les réceptions après minuit.</figcaption></figure><p>Ici, le contrat retient l’heure de départ. Dans le graphe, la commande « 查关联 » relie la course supplémentaire à la facture définitive en trois étapes.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Trois citations relient le départ, le récapitulatif des deux courses, la note de contrôle et le résumé de la facture définitive." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Les flèches indiquent le sens des citations. Les captures de l’éditeur et du graphe utilisent des données fictives.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Lire la note enregistrée</a></div></div>
+</details>
+</div>
+</section>
+<section id="trace" class="module">
+<h3 id="title-trace">Quels virements se cachent derrière une liaison ?</h3>
+<div class="viewer" id="watch-trace">
+<video width="1920" height="1080" src="../assets/follow.mp4" poster="../assets/trace.webp" controls playsinline preload="none" aria-labelledby="title-trace" aria-describedby="basis-trace">
+  <track kind="captions" src="tracks/fr/follow.vtt" srclang="fr" label="Français">
+  <a href="../assets/follow.mp4">Suivre un paiement par clic droit · 42 s</a>
+</video>
+<div class="legend"><span id="basis-trace">Un clic droit sur un compte affiche ses opérations. Sur une flèche, il permet de suivre les sorties. Pour les 12 430,86 CNY, la destination reste incertaine. Le point jaune ouvre les écritures à vérifier.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/trace.webp">Image en taille réelle</a> <a href="../assets/follow.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 5.7" data-cue="Un clic droit sur le compte&#10;destinataire ouvre ses opérations."><time datetime="PT0S">00:00</time> <span>Un clic droit sur le compte destinataire permet d’ouvrir ses opérations.</span></li>
+  <li data-range="5.7 11" data-cue="FT-8046 affiche deux&#10;crédits et trois débits."><time datetime="PT5.7S">00:05</time> <span>Le compte FT-8046 affiche deux crédits et trois débits.</span></li>
+  <li data-range="11 16.8" data-cue="Clic droit sur la flèche,&#10;puis 去向 pour les sorties."><time datetime="PT11S">00:11</time> <span>Fermez le volet de gauche. Sur la flèche, faites un clic droit et choisissez 去向 pour suivre les sorties.</span></li>
+  <li data-range="16.8 22.8" data-cue="Cochez le paiement du&#10;7 mai de 12 430,86 CNY."><time datetime="PT16.8S">00:16</time> <span>La flèche regroupe deux paiements. Cochez celui de 12 430,86 CNY du 7 mai.</span></li>
+  <li data-range="22.8 27.2" data-cue="Prenez ce paiement comme point de départ."><time datetime="PT22.8S">00:22</time> <span>Prenez ce virement comme point de départ et revenez au graphe.</span></li>
+  <li data-range="27.2 32.6" data-cue="Le point jaune signale&#10;deux éléments à vérifier."><time datetime="PT27.2S">00:27</time> <span>La destination reste incertaine. Le point jaune révèle deux éléments à vérifier.</span></li>
+  <li data-range="32.6 38.1" data-cue="Ouvrez le détail du parcours pour&#10;retrouver l’écriture d’origine."><time datetime="PT32.6S">00:32</time> <span>Ouvrez le panneau de vérification du parcours, puis le détail de l’opération d’origine.</span></li>
+  <li data-range="38.1 42" data-cue="Le montant correspond à la ligne 8."><time datetime="PT38.1S">00:38</time> <span>Le montant de la ligne 8 de 北仓运费.csv correspond au montant de départ.</span></li>
+</ol>
+<a href="tracks/fr/follow.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><p>La flèche va du compte émetteur au compte bénéficiaire. Sélectionnez-la et appuyez sur Entrée. Le nombre de virements, leur total et leur détail s’affichent à côté du graphe. Dans « 追踪核对 », ouvrez « 明细 » pour vérifier le nom du fichier, le numéro de ligne et les valeurs d’origine.</p><figure class="photo"><a href="../assets/direction.webp"><img src="../assets/direction.webp" alt="La fenêtre complète montre le lien sélectionné et les deux virements correspondants dans le volet de droite." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>Les virements dans le même sens s’affichent un à un à côté du graphe.</figcaption></figure><figure class="photo"><a href="../assets/original.webp"><img src="../assets/original.webp" alt="La fiche d’origine indique le fichier, la feuille, le numéro de ligne et le sens de l’opération dans la fenêtre complète." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>La ligne 8 de 北仓运费.csv indique 12 430,86 CNY pour les trajets réguliers d’avril, référence DZ-2604-17.</figcaption></figure><p>Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements.</p><div class="links"><a href="../assets/inquiry.webp">Menu du compte</a> <a href="../assets/outbound.webp">Écritures à vérifier</a></div></div>
+</details>
+</div>
+</section>
+<section id="coast" class="module">
+<h3 id="title-coast">Qui verse de l’argent sur ce compte et qui en reçoit ?</h3>
+<div class="viewer" id="watch-coast">
+<video width="1920" height="1080" src="../assets/coast.mp4" poster="../assets/coast.webp" controls playsinline preload="none" aria-labelledby="title-coast" aria-describedby="basis-coast">
+  <track kind="captions" src="tracks/fr/coast.vtt" srclang="fr" label="Français">
+  <a href="../assets/coast.mp4">Voir la manipulation · 27 s</a>
+</video>
+<div class="legend"><span id="basis-coast">Un compte parmi 128 comptes fictifs. Les quatre payeurs sont à gauche, les trois bénéficiaires à droite.</span>
+<div class="resource"><time datetime="PT27S">0:27</time> <a href="../assets/coast.webp">Image en taille réelle</a> <a href="../assets/coast.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 5.4" data-cue="128 comptes fictifs et 134 liens orientés."><time datetime="PT0S">00:00</time> <span>Le graphe représente 128 comptes fictifs et 134 liens orientés.</span></li>
+  <li data-range="5.4 10.47" data-cue="Zoomez, puis double-cliquez&#10;pour isoler les liens directs."><time datetime="PT5.4S">00:05</time> <span>Zoomez sur 岸桥配送. Un double clic isole les comptes en relation directe avec lui.</span></li>
+  <li data-range="10.47 14.6" data-cue="Huit comptes et sept liens restent.&#10;Passez en vue par niveaux."><time datetime="PT10.47S">00:10</time> <span>Il reste huit comptes et sept liens. Passez à la disposition par niveaux de flux.</span></li>
+  <li data-range="14.6 19.32" data-cue="Ce compte reçoit de quatre&#10;comptes et paie trois autres."><time datetime="PT14.6S">00:14</time> <span>Ce compte reçoit des paiements de quatre comptes et en règle trois autres.</span></li>
+  <li data-range="19.32 23.28" data-cue="Sélectionnez avec Ctrl&#10;puis déplacez le groupe."><time datetime="PT19.32S">00:19</time> <span>Maintenez Ctrl pendant la sélection, puis déplacez les comptes ensemble.</span></li>
+  <li data-range="23.28 27" data-cue="La flèche cyan pointe vers 翰园物流."><time datetime="PT23.28S">00:23</time> <span>La flèche cyan indique un versement de 78 473,64 CNY à 翰园物流.</span></li>
+</ol>
+<a href="tracks/fr/coast.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><p>Double-cliquez sur un compte pour ne garder que ses liens directs. Choisissez la disposition en couches dans le sens des flux, puis déplacez les comptes par groupes pour espacer les montants et les numéros de compte.</p><div class="links"><a href="../assets/shore.webp">Voir les 128 comptes</a></div><h4>Retrouver un virement parmi 1 024 comptes</h4><figure class="photo"><a href="../assets/field.webp"><img src="../assets/field.webp" alt="Le canevas de FundsTrace répartit 1 024 comptes fictifs de transporteurs et de clients en cercles concentriques." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>Dans cet autre exemple fictif, 1 202 opérations relient 1 024 comptes. Double-cliquez sur 亭岫联运 pour ne garder que ses 10 contreparties directes.</figcaption></figure><figure class="photo"><a href="../assets/junction.webp"><img src="../assets/junction.webp" alt="Au centre, 亭岫联运 reçoit des paiements de cinq comptes à gauche et en verse à cinq comptes à droite." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>Suivez la flèche en haut à droite. 亭岫联运 a versé 361 279,92 CNY à 霜亭仓储. Centrez le graphe sur 霜亭仓储 et ce même virement arrive par la gauche.</figcaption></figure><div class="links"><a href="../assets/relay.webp">Voir le virement du côté du bénéficiaire</a></div></div>
+</details>
+</div>
+</section>
+<section id="export" class="module">
+<h3 id="title-export">Que contient chaque export ?</h3>
+<div class="viewer" id="watch-export">
+<video width="1920" height="1080" src="../assets/scope.mp4" poster="../assets/scope.webp" controls playsinline preload="none" aria-labelledby="title-export" aria-describedby="basis-export">
+  <track kind="captions" src="tracks/fr/scope.vtt" srclang="fr" label="Français">
+  <a href="../assets/scope.mp4">Comparer les périmètres d’export · 25 s</a>
+</video>
+<div class="legend"><span id="basis-export">En limitant la vue au 9 mai inclus, on voit 15 opérations. L’export Excel conserve les 22 opérations suivies sur ce canevas.</span>
+<div class="resource"><time datetime="PT25S">0:25</time> <a href="../assets/scope.webp">Image en taille réelle</a> <a href="../assets/scope.mp4" download>Enregistrer la vidéo</a></div></div>
+<details class="words">
+<summary>Lire la description des scènes</summary>
+<ol class="cues" data-action="Lire à partir d’ici">
+  <li data-range="0 5" data-cue="La période prend fin le 9 mai à 23:59:59."><time datetime="PT0S">00:00</time> <span>Fixez la fin de la période au 9 mai à 23:59:59.</span></li>
+  <li data-range="5 10.65" data-cue="Il reste 11 comptes,&#10;11 liens et 15 opérations."><time datetime="PT5S">00:05</time> <span>Il reste 11 comptes, 11 liens et 15 opérations à l’écran.</span></li>
+  <li data-range="10.65 15.78" data-cue="Le PNG reprend le graphe visible."><time datetime="PT10.65S">00:10</time> <span>Ouvrez l’export. Le PNG ne reprend que la partie visible du graphe.</span></li>
+  <li data-range="15.78 20.5" data-cue="Le HTML interactif et le&#10;PDF gardent la même vue."><time datetime="PT15.78S">00:15</time> <span>Le HTML interactif et le PDF reprennent eux aussi la vue actuelle.</span></li>
+  <li data-range="20.5 25" data-cue="Excel inclut les 22 opérations&#10;suivies sur ce canevas."><time datetime="PT20.5S">00:20</time> <span>Avec Excel, les 22 opérations suivies sur ce canevas sont incluses.</span></li>
+</ol>
+<a href="tracks/fr/scope.vtt" download>Description des images (VTT)</a>
+</details>
+<details class="steps">
+<summary>Étapes et sources</summary>
+<div class="detail-body"><ul><li>Les graphes PNG, PDF et HTML interactif reproduisent la vue affichée.</li><li>Le fichier Excel contient toutes les opérations suivies sur ce canevas, même celles qui correspondent à des liens masqués.</li><li>Le rapport HTML du dossier entier relance le calcul avec les paramètres de la dernière analyse réussie.</li></ul><p>Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées.</p><div class="links"><a href="../assets/interval.webp">Période choisie</a> <a href="../assets/workbook.webp">Périmètre Excel</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Guide de l’espace de travail</a></div></div>
+</details>
+</div>
+</section>
+<p>Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur.</p>
+</section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>Essayez avec un relevé</h2><p>Le site propose un autre relevé de 12 opérations fictives. Choisissez une flèche regroupant plusieurs virements et retrouvez la ligne d’origine de chacun.</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">Suivre l’exercice</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">Télécharger le relevé fictif en CSV</a></div></div></section>
+<section class="wrap install" id="windows"><div><h2>Utiliser FundsTrace sous Windows</h2><p>Vérifiez sur le site officiel la configuration requise pour Windows x64, puis choisissez le programme d’installation sur GitHub Releases. Si le programme d’installation n’est pas signé, vérifiez sa provenance et sa somme de contrôle avant de l’exécuter.</p><div class="links"><a href="https://fundstrace.cn/download.html">Téléchargement pour Windows</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Dernière version publiée</a> <a href="https://fundstrace.cn/download.html#hardware">Configuration requise</a></div></div><div><p>Avant toute mise à niveau, quittez l’application et sauvegardez le répertoire de données ainsi que les originaux. La version 0.2.1 utilise un répertoire distinct, <code>data-v2</code>. Les dossiers de l’ancien répertoire <code>data</code> ne migrent pas automatiquement.</p><p>Les dossiers restent sur votre ordinateur. Une archive <code>.fundcase</code> ne contient pas les fichiers d’origine importés. Sauvegardez-les séparément.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">Installation et mise à niveau</a> <a href="https://fundstrace.cn/docs.html#data">Données et sauvegardes</a></div></div></section>
+<section class="wrap handbook"><h2>Avant de commencer</h2>
+<details class="">
+<summary>Données et autorisations</summary>
+<div class="detail-body"><p>Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.</p><p>Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seuls les modèles locaux autorisés à lire l’ensemble du dossier peuvent interroger les données du canevas. La recherche peut inclure des opérations absentes du graphe.</p><p>L’importation et le suivi fonctionnent sans modèle. Pour l’inférence locale, téléchargez les modèles séparément ou importez-les hors ligne.</p><p>Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">Accès aux données du dossier</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Autorisations de l’Agent</a> <a href="https://fundstrace.cn/docs.html#data">Données et sauvegardes</a></div></div>
+</details>
+<details class="">
+<summary>Où les flux se séparent et se rejoignent</summary>
+<div class="detail-body"><p>Suivez les flèches pour repérer les sorties vers plusieurs comptes. Remontez le trajet pour voir d’où proviennent les versements reçus par un même compte.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="A verse des fonds à B et à C. B et C font chacun un versement à D. Les flèches indiquent uniquement le sens du paiement." loading="lazy"></picture></figure><p>Rejouez les opérations dans l’ordre chronologique. La recherche de cycles repère les trajets qui reviennent au compte de départ.</p><p>Un chemin continu ne suffit pas à établir que les mêmes fonds ont circulé d’un compte à l’autre, ni à déterminer la nature des paiements. La recherche de chemins et de cycles dépend du périmètre, du nombre de sauts et de la limite de résultats.</p><div class="links"><a href="../assets/chronology.webp">Voir l’enregistrement</a> <a href="../assets/dates.webp">Image en taille réelle</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Guide de l’espace de travail</a></div></div>
+</details>
+<details class="">
+<summary>Un virement présent sur deux relevés</summary>
+<div class="detail-body"><p>Réunissez les relevés de banques et de prestataires de paiement au format Excel, CSV ou PDF pris en charge. Vérifiez colonne par colonne la date et l’heure, le compte, le montant et le sens de l’opération.</p><p>Après confirmation que le débit et le crédit correspondent au même virement, FundsTrace le compte une seule fois et conserve les deux écritures d’origine. Les écritures non rapprochées restent distinctes. Les totaux sont calculés séparément pour chaque devise.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">Importation et reprise</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">Montants et devises</a></div></div>
+</details>
+<details class="">
+<summary>Quand faut-il un nouvel examen en mode 2+1 ?</summary>
+<div class="detail-body"><p>Des règles servent d’abord à identifier les colonnes, à rapprocher deux écritures et à déterminer la destination des fonds.</p><p>Quand le mode 2+1 est activé, deux modèles locaux examinent séparément les points admissibles qui restent à trancher sur pièces. En cas de désaccord ou de confiance insuffisante, DeepSeek Harness peut coordonner un nouvel examen.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/fr/review-dark.svg"><img src="../assets/figures/fr/review.svg" width="680" alt="Deux avis indépendants, suivis si nécessaire d’un nouvel examen. L’original doit être vérifié avant toute validation." loading="lazy"></picture></figure><p>Le logiciel doit relire et vérifier l’original avant de retenir un résultat. Les points non résolus restent à examiner par une personne.</p><p>Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configuration. Dans les sources de la version 0.2.1 pour Windows, le réexamen en environnement isolé est désactivé par défaut.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">Conditions de réexamen</a></div></div>
+</details>
+<details class="">
+<summary>Fonctionnement sur votre ordinateur</summary>
+<div class="detail-body"><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/fr/layers-dark.svg"><img src="../assets/figures/fr/layers.svg" width="756" alt="Electron gère le bureau et le service local. L’interface appelle le service Python via FastAPI. Les données sont conservées dans DuckDB, à part des originaux." loading="lazy"></picture></figure><p><a href="https://www.electronjs.org/">Electron</a> gère les fenêtres et le service Python local. <a href="https://g6.antv.antgroup.com/">G6</a> dessine les relations entre comptes. Les volets des dossiers et des imports utilisent <a href="https://react.dev/">React</a>.</p><p><a href="https://fastapi.tiangolo.com/">FastAPI</a> fournit l’API des dossiers. <a href="https://duckdb.org/">DuckDB</a> conserve leurs données. Des modules en <a href="https://rust-lang.org/">Rust</a> traitent certaines cellules XLSX et encodent ou décodent les données temporaires d’importation.</p><p><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> exécute les modèles en local. La base documentaire utilise <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite.</p><p>L’Agent utilise <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH). L’extension du canevas propose des procédures de vérification via les Skills et des outils de consultation du dossier en lecture seule via MCP.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/evolution.md">Architecture et évolution</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/api-contract.md">Contrat de l’API</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">Mentions relatives aux tiers</a></div></div>
+</details>
+<details class="">
+<summary>Contribuer</summary>
+<div class="detail-body"><p>Une colonne mal reconnue ? Un passage du guide difficile à comprendre ? Vos retours nous aident dans les deux cas.</p><p>Indiquez le système, la version de l’application, les étapes à suivre, le résultat attendu et le résultat obtenu. Joignez uniquement le minimum de données fictives nécessaire. Excluez toute transaction réelle, tout original, tout secret et tout répertoire local de données.</p><p>Lisez au préalable le guide de contribution et les règles relatives aux sources et aux données. Limitez chaque modification à un problème et joignez les tests ainsi que leurs résultats. Les droits accordés pour toute contribution externe doivent être confirmés séparément.</p><p>Merci à toutes les personnes qui reproduisent les anomalies, vérifient les formats de relevés, améliorent le code ou précisent la documentation.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/issues">Signaler un problème</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">Guide de contribution</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/source-boundaries.md">Périmètre des sources et des données</a> <a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">Contributeurs sur GitHub</a></div></div>
+</details>
+<details class="">
+<summary>Licence</summary>
+<div class="detail-body"><p>Le code source de FundsTrace est consultable selon la licence « 循迹 FundsTrace 社区使用与源码许可协议 1.0 ». Le texte chinois fait foi. L’étude personnelle, la recherche et l’analyse personnelle non commerciale sont gratuites. Selon les conditions générales, les essais et l’utilisation par une organisation, les usages commerciaux et les services en ligne destinés à des tiers exigent une autorisation écrite préalable.</p><p>La diffusion d’une version modifiée impose de conserver les mentions et de publier le code source complet correspondant. Les licences MIT antérieures, les droits des tiers et les autorisations spéciales restent en vigueur.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">Texte chinois et traduction anglaise indicative</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.en.md">Conditions et contact pour les licences</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">Mentions relatives aux tiers</a></div></div>
+</details>
+</section>
+</main>
+<footer><div class="wrap foot"><a href="#top" class="back">Haut de page</a>
+<div class="links"><a href="https://fundstrace.cn/">Site officiel</a> <a href="https://fundstrace.cn/docs.html">Guide d’utilisation</a> <a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">Dépôt GitHub</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/film.md#fr">Toutes les vidéos et leurs descriptions</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/share.md#fr">Partager FundsTrace</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">Texte chinois et traduction anglaise indicative</a></div>
+<nav aria-label="Choisir la langue"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr" aria-current="page"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></div></footer>
+</body>
+</html>

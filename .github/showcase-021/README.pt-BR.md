@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
-<p align="center"><sub>Uma seta reúne dois pagamentos de frete. O Agente aponta as linhas no extrato e verifica os 320 CNY a mais no rascunho da cobrança.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a> &nbsp;·&nbsp; <a href="film.md#pt-br">Ler a descrição das cenas</a></sub></p>
+<p align="center"><sub><strong>Por que o frete ficou 320 CNY mais caro no rascunho?</strong><br>Uma seta reúne dois pagamentos de frete. O Agente localiza as linhas 8 e 11 do extrato, que somam 14.291,65 CNY. O rascunho indica 14.611,65 CNY.<br>Gravação do aplicativo em chinês com dados fictícios. As três respostas seguem um roteiro e aparecem aos poucos. Os tempos exibidos não medem a velocidade do modelo.<br><a href="assets/north.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Ver as três perguntas e respostas · 42 s</a> &nbsp;·&nbsp; <a href="film.md#pt-br">Ler a descrição das cenas</a></sub></p>
 
 ## O Agent ao lado do grafo
 

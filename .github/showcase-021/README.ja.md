@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
-<p align="center"><sub>1 本の矢印に運賃の支払いが 2 件。Agent が明細の行番号を示し、請求書の初稿で 320 元多かった理由を確認します。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a> &nbsp;·&nbsp; <a href="film.md#ja">映像の内容を読む</a></sub></p>
+<p align="center"><sub><strong>請求書の初稿で 320 元多かったのはなぜ？</strong><br>1 本の矢印が運賃の支払い 2 件を表しています。Agent が示す明細の 8 行目と 11 行目の合計は 14,291.65 元。初稿は 14,611.65 元でした。<br>中国語版の実際の画面です。架空の明細と台本を使い、3 往復の会話を少しずつ再生しています。表示時間はモデルの応答速度を示すものではありません。<br><a href="assets/north.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">3 往復のやりとりを見る（42 秒）</a> &nbsp;·&nbsp; <a href="film.md#ja">映像の内容を読む</a></sub></p>
 
 ## グラフの横で Agent に質問
 

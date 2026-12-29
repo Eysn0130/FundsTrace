@@ -12,7 +12,7 @@
 
 #### 图谱旁的 Agent
 
-[看三轮问答，42 秒](assets/conversation.mp4?raw=1) · [静态原图](assets/north.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/conversation.vtt?raw=1)
+[看三轮问答 · 42 秒](assets/conversation.mp4?raw=1) · [静态原图](assets/north.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/conversation.vtt?raw=1)
 
 中文界面实拍。账单为合成数据，三轮对话按预写内容逐段回放，画面用时不代表模型速度。
 
@@ -27,7 +27,7 @@
 
 #### 读完 Wiki，回到原文
 
-[看原文回查，35 秒](assets/library.mp4?raw=1) · [静态原图](assets/library.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/library.vtt?raw=1)
+[看原文回查 · 35 秒](assets/library.mp4?raw=1) · [静态原图](assets/library.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/library.vtt?raw=1)
 
 夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。
 
@@ -40,7 +40,7 @@
 
 #### 一条连线里，有哪几笔转账？
 
-[看右键追踪，42 秒](assets/follow.mp4?raw=1) · [静态原图](assets/trace.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/follow.vtt?raw=1)
+[看右键追踪 · 42 秒](assets/follow.mp4?raw=1) · [静态原图](assets/trace.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/follow.vtt?raw=1)
 
 - `00:00` 右键点击收款账户，选择「查看流水」。
 - `00:05` FT-8046 有两笔收入和三笔支出。
@@ -53,7 +53,7 @@
 
 #### 只看一个账户的直接往来
 
-[看画布操作，27 秒](assets/coast.mp4?raw=1) · [静态原图](assets/coast.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/coast.vtt?raw=1)
+[看画布操作 · 27 秒](assets/coast.mp4?raw=1) · [静态原图](assets/coast.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/coast.vtt?raw=1)
 
 - `00:00` 画布显示 128 个合成账户和 134 组有向关系。
 - `00:05` 放大岸桥配送，双击只看与它直接往来的账户。
@@ -64,7 +64,7 @@
 
 #### 图谱和流水，导出范围有什么不同？
 
-[看导出范围，25 秒](assets/scope.mp4?raw=1) · [静态原图](assets/scope.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/scope.vtt?raw=1)
+[看导出范围 · 25 秒](assets/scope.mp4?raw=1) · [静态原图](assets/scope.webp?raw=1) · [画面说明 (VTT)](site/tracks/zh-CN/scope.vtt?raw=1)
 
 - `00:00` 把时间窗口的截止时间设为 5 月 9 日 23:59:59。
 - `00:05` 图上留下 11 个账户、11 组关系和 15 笔交易。
@@ -558,7 +558,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 
 #### 關係圖旁的 Agent
 
-[觀看三輪問答，42 秒](assets/conversation.mp4?raw=1) · [完整尺寸靜態圖](assets/north.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/conversation.vtt?raw=1)
+[觀看三輪問答 · 42 秒](assets/conversation.mp4?raw=1) · [完整尺寸靜態圖](assets/north.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/conversation.vtt?raw=1)
 
 簡體中文介面實錄。帳單為模擬資料，三輪對話依預寫內容逐段重播。畫面顯示的時間不代表模型速度。
 
@@ -573,7 +573,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 
 #### 沿 Wiki 引文查回原文
 
-[查看原文查核過程，35 秒](assets/library.mp4?raw=1) · [完整尺寸靜態圖](assets/library.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/library.vtt?raw=1)
+[查看原文查核過程 · 35 秒](assets/library.mp4?raw=1) · [完整尺寸靜態圖](assets/library.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/library.vtt?raw=1)
 
 夜間運費包含裝卸費嗎？沿著引用開啟計價附件，核對原文。離線唯讀版實錄，條目由人工依七份模擬資料編寫。
 
@@ -586,7 +586,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 
 #### 一條連線包含哪些轉帳？
 
-[觀看右鍵追蹤，42 秒](assets/follow.mp4?raw=1) · [完整尺寸靜態圖](assets/trace.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/follow.vtt?raw=1)
+[觀看右鍵追蹤 · 42 秒](assets/follow.mp4?raw=1) · [完整尺寸靜態圖](assets/trace.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/follow.vtt?raw=1)
 
 - `00:00` 在收款帳戶上按右鍵，查看交易明細。
 - `00:05` FT-8046 有兩筆入帳、三筆支出。
@@ -599,7 +599,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 
 #### 只看一個帳戶的直接往來
 
-[看畫布操作，27 秒](assets/coast.mp4?raw=1) · [完整尺寸靜態圖](assets/coast.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/coast.vtt?raw=1)
+[看畫布操作 · 27 秒](assets/coast.mp4?raw=1) · [完整尺寸靜態圖](assets/coast.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/coast.vtt?raw=1)
 
 - `00:00` 畫布上有 128 個模擬帳戶和 134 組有向關係。
 - `00:05` 放大「岸桥配送」，按兩下只保留與它直接往來的帳戶。
@@ -610,7 +610,7 @@ O frete noturno inclui carga e descarga? A referência leva à tabela de preços
 
 #### 匯出關係圖與交易明細，範圍有何不同？
 
-[比較匯出範圍，25 秒](assets/scope.mp4?raw=1) · [完整尺寸靜態圖](assets/scope.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/scope.vtt?raw=1)
+[比較匯出範圍 · 25 秒](assets/scope.mp4?raw=1) · [完整尺寸靜態圖](assets/scope.webp?raw=1) · [畫面說明 (VTT)](site/tracks/zh-TW/scope.vtt?raw=1)
 
 - `00:00` 將時間範圍的終點設為 5 月 9 日 23:59:59。
 - `00:05` 圖上留下 11 個帳戶、11 組關係和 15 筆交易。

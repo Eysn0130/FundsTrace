@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="robots" content="noindex,nofollow">
+<title>循迹 FundsTrace · Отслеживание платежей и анализ дел</title>
+<meta name="description" content="Анализируйте операции локально и переходите от связей между счетами к исходным записям.">
+<meta property="og:title" content="循迹 FundsTrace · Отслеживание платежей и анализ дел">
+<meta property="og:description" content="Анализируйте операции локально и переходите от связей между счетами к исходным записям.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Значок FundsTrace и надпись из полупрозрачного стекла">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="ja" href="ja.html">
+<link rel="alternate" hreflang="fr" href="fr.html">
+<link rel="alternate" hreflang="ru" href="ru.html">
+<link rel="alternate" hreflang="pt-BR" href="pt-BR.html">
+<link rel="alternate" hreflang="ko" href="ko.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<link rel="stylesheet" href="campaign.css">
+<script src="campaign.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Перейти к содержанию</a>
+<header class="wrap mast"><nav aria-label="Навигация по странице"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">Справка</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/ru.svg" width="20" height="15" alt=""><span>Русский</span></summary><nav aria-label="Выбрать язык"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru" aria-current="page"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
+<main id="main">
+<section class="hero">
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</p>
+<div class="actions"><a class="primary" href="#agent" data-start="agent"><span class="play" aria-hidden="true"></span>Диалог с Агентом · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Загрузка для Windows</a></div>
+<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="3632" height="2168" fetchpriority="high"></a>
+<figcaption>Учебная выписка · Диалог по сценарию <span class="dot">·</span> <a href="../assets/north.webp">Открыть оригинал</a></figcaption></figure>
+</div>
+<div class="point"><h2>Откуда в черновике счёта лишние 320 юаней?</h2><p>Одна стрелка объединяет два платежа за перевозку. Агент находит их в строках 8 и 11. Вместе это 14 291,65 юаня, а в черновике — 14 611,65.</p><a class="onward" data-start="agent" href="#agent">Посмотреть три вопроса и ответа · 42 с</a></div></section>
+
+<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">Исходная выписка</div><h2>Сверить два платежа за перевозку</h2><p>Ночной тариф уже включал погрузку и разгрузку. В черновике за каждый из двух рейсов добавили ещё по 160 юаней. После вычета 320 юаней сумма совпала с платежами.</p><a class="subtle" href="../assets/original.webp">Сверить строки выписки</a></div><figure class="sum"><figcaption>Всего уплачено · CNY</figcaption><strong>14 291,65</strong><dl><div><dt>Строка 8</dt><dd>12 430,86</dd></div><div><dt>Строка 11</dt><dd>1 860,79</dd></div></dl></figure>
+<div class="bundle"><div class="documents" role="group" aria-label="Скачать примеры"><a download href="../samples/北仓运费.csv"><span>22 операции (CSV)</span></a><a download href="../samples/review.docx"><span>Заключение (Word)</span></a><a download href="../samples/review.canvas"><span>Схема сверки (Canvas)</span></a><a download href="../samples/briefing.pptx"><span>Три слайда (PPT)</span></a></div><p>Образцы на китайском языке. Заключение, схему и слайды подготовили заранее по одной вымышленной выписке.</p></div></div></section>
+<section class="wrap demos" id="modules">
+<div class="intro"><h2>Окна приложения</h2><p>Все видео без звука. В демонстрациях использованы вымышленные данные. Отдельные эпизоды смонтированы или показаны с изменённой скоростью.</p></div>
+<div class="chooser" aria-label="Окна приложения"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">База знаний</a><a id="tab-trace" href="#trace">Путь денег</a><a id="tab-coast" href="#coast">Граф</a><a id="tab-export" href="#export">Экспорт</a></div>
+<section id="agent" class="module">
+<h3 id="title-agent">Панель Agent рядом с графом</h3>
+<div class="viewer" id="watch-agent">
+<video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
+  <track kind="captions" src="tracks/ru/conversation.vtt" srclang="ru" label="Русский">
+  <a href="../assets/conversation.mp4">Посмотреть три вопроса и ответа · 42 с</a>
+</video>
+<div class="legend"><span id="basis-agent">Запись китайского интерфейса с вымышленными данными. Три заранее написанных ответа появляются по частям. Время на экране не отражает скорость модели.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/north.webp">Снимок в полном размере</a> <a href="../assets/conversation.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 4.65" data-cue="Справа от графа идёт запись&#10;подготовленного диалога."><time datetime="PT0S">00:00</time> <span>Слева граф переводов. Справа воспроизводится заранее написанный диалог из трёх вопросов и ответов.</span></li>
+  <li data-range="4.65 9.42" data-cue="За перевозку поступило два&#10;платежа на 14 291,65 CNY."><time datetime="PT4.65S">00:04</time> <span>Первый ответ находит две оплаты за перевозку на общую сумму 14 291,65 CNY.</span></li>
+  <li data-range="9.42 14" data-cue="В строке 8 — 12 430,86 CNY,&#10;в строке 11 — 1 860,79 CNY."><time datetime="PT9.42S">00:09</time> <span>В строке 8 указано 12 430,86 CNY, в строке 11 — 1 860,79 CNY.</span></li>
+  <li data-range="14 19.68" data-cue="В черновике 14 611,65 CNY.&#10;Это на 320 CNY больше оплаты."><time datetime="PT14S">00:14</time> <span>В черновике счёта 14 611,65 CNY. Это на 320 CNY больше фактической оплаты.</span></li>
+  <li data-range="19.68 26" data-cue="Разница равна двум сборам за погрузку.&#10;Проверьте время и итоговый счёт."><time datetime="PT19.68S">00:19</time> <span>Разница равна двум сборам за погрузку и разгрузку. Нужно сверить время выезда и итоговый счёт.</span></li>
+  <li data-range="26 31.5" data-cue="По путевым листам оба&#10;рейса начались после 22:00."><time datetime="PT26S">00:26</time> <span>Пользователь приводит путевые листы. Оба рейса, 22 и 27 апреля, начались после 22:00.</span></li>
+  <li data-range="31.5 36.4" data-cue="Ночной тариф включает погрузку&#10;и разгрузку. Вычтено 320 CNY."><time datetime="PT31.5S">00:31</time> <span>Ночной тариф уже включает погрузку и разгрузку. Из итогового счёта вычли 320 CNY.</span></li>
+  <li data-range="36.4 42" data-cue="Проверены эти два платежа. Другие&#10;месяцы и возвраты не учитывались."><time datetime="PT36.4S">00:36</time> <span>В заключении перечислены приложения. Проверены только два платежа, без других месяцев и возвратов.</span></li>
+</ol>
+<a href="tracks/ru/conversation.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><p>Не закрывая граф, попросите помощника найти операции за день, сверить сумму или показать, где искать исходную запись.</p><p>Модель выбирает запрос, а суммы рассчитывает программа. Инструменты запросов на холсте доступны только локальной модели с разрешением на чтение всего дела. В выборку могут войти операции за пределами графа.</p><p>По умолчанию у помощника полный доступ, в том числе к локальным файлам и сети. Внешние модели, плагины и службы MCP могут передавать данные за пределы компьютера. До включения проверьте разрешения, получателя и состав данных.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">Доступ к данным дела</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Разрешения помощника</a></div></div>
+</details>
+</div>
+</section>
+<section id="library" class="module">
+<h3 id="title-library">От ссылки в Wiki к первоисточнику</h3>
+<div class="viewer" id="watch-library">
+<video width="1920" height="1080" src="../assets/library.mp4" poster="../assets/library.webp" controls playsinline preload="none" aria-labelledby="title-library" aria-describedby="basis-library">
+  <track kind="captions" src="tracks/ru/library.vtt" srclang="ru" label="Русский">
+  <a href="../assets/library.mp4">Перейти от ссылки к документу · 35 с</a>
+</video>
+<div class="legend"><span id="basis-library">Входит ли погрузка в ночной тариф? Ссылка ведёт к исходному приложению с тарифами. В автономном режиме чтения показаны записи, составленные вручную по семи вымышленным документам.</span>
+<div class="resource"><time datetime="PT35S">0:35</time> <a href="../assets/library.webp">Снимок в полном размере</a> <a href="../assets/library.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 7" data-cue="Заметка в автономном режиме ссылается&#10;на семь вымышленных документов."><time datetime="PT0S">00:00</time> <span>В автономном режиме открыта апрельская сверка со ссылками на семь вымышленных документов.</span></li>
+  <li data-range="7 11.5" data-cue="Граф показывает прямые связи заметки."><time datetime="PT7S">00:07</time> <span>На графе знаний видны записи, связанные с заметкой напрямую.</span></li>
+  <li data-range="11.5 16.5" data-cue="Ссылка в заметке ведёт к условиям оплаты."><time datetime="PT11.5S">00:11</time> <span>Из заметки по ссылке открываются условия оплаты перевозки.</span></li>
+  <li data-range="16.5 23.8" data-cue="Справа виден пункт о&#10;ночном тарифе и погрузке."><time datetime="PT16.5S">00:16</time> <span>При выборе пункта о ночном тарифе и погрузке справа появляется отрывок из документа.</span></li>
+  <li data-range="23.8 28.9" data-cue="Откройте и увеличьте исходную страницу."><time datetime="PT23.8S">00:23</time> <span>Вместо отрывка открывается исходная страница. Пункт о тарифе показан крупнее.</span></li>
+  <li data-range="28.9 35" data-cue="С 22:00 до 05:00 тариф 745 CNY за&#10;рейс включает погрузку и разгрузку."><time datetime="PT28.9S">00:28</time> <span>С 22:00 до 05:00 следующего дня ставка 745 CNY за рейс включает погрузку и разгрузку.</span></li>
+</ol>
+<a href="tracks/ru/library.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><p>Установите движок базы знаний и настройте необходимые модели, чтобы искать по материалам дела и проверять источники по ссылкам из Wiki.</p><p>Если ссылка однозначно указывает на строку или ячейку, откройте её. Иначе сверьтесь с исходным файлом. Общая библиотека служит для справки. Пересказ в Wiki не является независимым подтверждением исходного документа.</p><div class="links"><a href="../assets/library-links.webp">Открыть граф знаний</a> <a href="../assets/library-source.webp">Открыть тарифы</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Проверка ссылок</a></div><h4>От рейса 22 апреля до итогового счёта</h4><p>Машина выехала ночью, а получатель расписался на следующий день. По какой дате определяют тариф?</p><figure class="photo"><a href="../assets/note-link.webp"><img src="../assets/note-link.webp" alt="Редактор предлагает ссылку на статью о документах, подписанных после полуночи." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Введите <code>[[跨日</code> в заметке о сверке и выберите статью о приёмке после полуночи.</figcaption></figure><p>В этом договоре важно время выезда. Команда «查关联» в графе знаний показывает путь от записи о дополнительном рейсе до итогового счёта за три шага.</p><figure class="photo"><a href="../assets/note-path.webp"><img src="../assets/note-path.webp" alt="Три ссылки связывают запись о рейсе, сводку двух рейсов, заметку о сверке и резюме итогового счёта." width="2880" loading="lazy" decoding="async" height="1620"></a><figcaption>Стрелки показывают направление ссылок. На снимках редактора и графа использованы вымышленные документы.</figcaption></figure><div class="links"><a href="../assets/note-saved.webp">Прочитать сохранённую заметку</a></div></div>
+</details>
+</div>
+</section>
+<section id="trace" class="module">
+<h3 id="title-trace">Какие переводы объединяет линия?</h3>
+<div class="viewer" id="watch-trace">
+<video width="1920" height="1080" src="../assets/follow.mp4" poster="../assets/trace.webp" controls playsinline preload="none" aria-labelledby="title-trace" aria-describedby="basis-trace">
+  <track kind="captions" src="tracks/ru/follow.vtt" srclang="ru" label="Русский">
+  <a href="../assets/follow.mp4">Проследить платёж через контекстное меню · 42 с</a>
+</video>
+<div class="legend"><span id="basis-trace">Щёлкните правой кнопкой по счёту, чтобы увидеть операции, или по стрелке, чтобы проверить последующие списания. Куда пошли 12 430,86 юаня, пока неясно. Жёлтая точка открывает записи для проверки.</span>
+<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/trace.webp">Снимок в полном размере</a> <a href="../assets/follow.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 5.7" data-cue="Правый щелчок по счёту&#10;получателя открывает операции."><time datetime="PT0S">00:00</time> <span>Щёлкните правой кнопкой по счёту получателя и откройте операции.</span></li>
+  <li data-range="5.7 11" data-cue="На счёте FT-8046 два&#10;поступления и три списания."><time datetime="PT5.7S">00:05</time> <span>На счёте FT-8046 два поступления и три списания.</span></li>
+  <li data-range="11 16.8" data-cue="Щёлкните правой кнопкой по&#10;стрелке и выберите 去向."><time datetime="PT11S">00:11</time> <span>Закройте левую панель. Щёлкните правой кнопкой по стрелке и выберите 去向 для поиска исходящих переводов.</span></li>
+  <li data-range="16.8 22.8" data-cue="Выберите платёж 12 430,86 CNY от 7 мая."><time datetime="PT16.8S">00:16</time> <span>Стрелка объединяет два платежа. Отметьте перевод 12 430,86 CNY от 7 мая.</span></li>
+  <li data-range="22.8 27.2" data-cue="Задайте платёж как начало пути."><time datetime="PT22.8S">00:22</time> <span>Задайте этот перевод как начало пути и вернитесь к графу.</span></li>
+  <li data-range="27.2 32.6" data-cue="Путь не установлен. Жёлтая точка&#10;открывает два пункта для сверки."><time datetime="PT27.2S">00:27</time> <span>Дальнейший путь не установлен. Нажмите на жёлтую точку, чтобы увидеть два пункта для проверки.</span></li>
+  <li data-range="32.6 38.1" data-cue="Откройте подробности и&#10;найдите исходную запись."><time datetime="PT32.6S">00:32</time> <span>Откройте панель сверки пути и перейдите к исходной записи в деталях.</span></li>
+  <li data-range="38.1 42" data-cue="В строке 8 та же сумма."><time datetime="PT38.1S">00:38</time> <span>Сумма в строке 8 файла 北仓运费.csv совпадает с исходной.</span></li>
+</ol>
+<a href="tracks/ru/follow.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><p>Стрелка идёт от счёта плательщика к счёту получателя. Выберите линию и нажмите Enter. Рядом с графом появятся количество переводов, общая сумма и список операций. В разделе «追踪核对» откройте «明细», чтобы сверить имя файла, номер строки и исходные значения полей.</p><figure class="photo"><a href="../assets/direction.webp"><img src="../assets/direction.webp" alt="В полном окне выделена связь. Справа показаны два соответствующих ей перевода." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>Переводы в одном направлении можно проверить по отдельности, не закрывая граф.</figcaption></figure><figure class="photo"><a href="../assets/original.webp"><img src="../assets/original.webp" alt="В окне исходной записи видны имя файла, лист, номер строки и признак списания или зачисления." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>В строке 8 файла 北仓运费.csv указаны 12 430,86 юаня за регулярные рейсы в апреле и номер сверки DZ-2604-17.</figcaption></figure><p>Связность пути сама по себе не доказывает, что через все счета прошли одни и те же средства, и не определяет назначение платежей.</p><div class="links"><a href="../assets/inquiry.webp">Меню счёта</a> <a href="../assets/outbound.webp">Записи для проверки</a></div></div>
+</details>
+</div>
+</section>
+<section id="coast" class="module">
+<h3 id="title-coast">Кто платил на этот счёт и куда с него переводили деньги?</h3>
+<div class="viewer" id="watch-coast">
+<video width="1920" height="1080" src="../assets/coast.mp4" poster="../assets/coast.webp" controls playsinline preload="none" aria-labelledby="title-coast" aria-describedby="basis-coast">
+  <track kind="captions" src="tracks/ru/coast.vtt" srclang="ru" label="Русский">
+  <a href="../assets/coast.mp4">Посмотреть работу со схемой · 27 с</a>
+</video>
+<div class="legend"><span id="basis-coast">Выбран один из 128 вымышленных счетов. Слева — четыре плательщика, справа — три получателя.</span>
+<div class="resource"><time datetime="PT27S">0:27</time> <a href="../assets/coast.webp">Снимок в полном размере</a> <a href="../assets/coast.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 5.4" data-cue="128 вымышленных счетов и&#10;134 направленные связи."><time datetime="PT0S">00:00</time> <span>На холсте 128 вымышленных счетов и 134 направленные связи.</span></li>
+  <li data-range="5.4 10.47" data-cue="Приблизьте счёт. Двойной&#10;щелчок оставит прямые связи."><time datetime="PT5.4S">00:05</time> <span>Приблизьте 岸桥配送. Дважды щёлкните по счёту, чтобы оставить только прямых контрагентов.</span></li>
+  <li data-range="10.47 14.6" data-cue="Восемь счетов и семь&#10;связей. Включите уровни."><time datetime="PT10.47S">00:10</time> <span>Осталось восемь счетов и семь связей. Выберите расположение по уровням движения средств.</span></li>
+  <li data-range="14.6 19.32" data-cue="Четыре счёта платят этому счёту,&#10;он платит трём другим."><time datetime="PT14.6S">00:14</time> <span>Четыре счёта переводят деньги на этот счёт. С него деньги уходят на три других.</span></li>
+  <li data-range="19.32 23.28" data-cue="С клавишей Ctrl выберите&#10;счета и перетащите группу."><time datetime="PT19.32S">00:19</time> <span>Удерживая Ctrl, выберите несколько счетов и перетащите их вместе.</span></li>
+  <li data-range="23.28 27" data-cue="Голубая стрелка ведёт к 翰园物流."><time datetime="PT23.28S">00:23</time> <span>Голубая стрелка отмечает платёж 78 473,64 CNY в адрес 翰园物流.</span></li>
+</ol>
+<a href="tracks/ru/coast.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><p>Дважды щёлкните по счёту, чтобы оставить на схеме только его прямые связи. Включите размещение по уровням вдоль потока средств и раздвиньте группы счетов, чтобы суммы и номера было легче читать.</p><div class="links"><a href="../assets/shore.webp">Показать все 128 счетов</a></div><h4>Найти один и тот же перевод среди 1 024 счетов</h4><figure class="photo"><a href="../assets/field.webp"><img src="../assets/field.webp" alt="На холсте FundsTrace 1 024 счёта вымышленной логистической сети расположены концентрическими кругами." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>В другом учебном примере 1 202 операции связывают 1 024 счёта. Дважды нажмите на 亭岫联运, чтобы увидеть только 10 прямых контрагентов.</figcaption></figure><figure class="photo"><a href="../assets/junction.webp"><img src="../assets/junction.webp" alt="В центре находится 亭岫联运, слева пять плательщиков, справа пять получателей." width="3632" loading="lazy" decoding="async" height="2168"></a><figcaption>Стрелка справа вверху показывает перевод 361 279,92 юаня от 亭岫联运 в адрес 霜亭仓储. Если поместить в центр 霜亭仓储, этот же перевод будет входящим слева.</figcaption></figure><div class="links"><a href="../assets/relay.webp">Посмотреть перевод со стороны получателя</a></div></div>
+</details>
+</div>
+</section>
+<section id="export" class="module">
+<h3 id="title-export">Что попадёт в экспорт?</h3>
+<div class="viewer" id="watch-export">
+<video width="1920" height="1080" src="../assets/scope.mp4" poster="../assets/scope.webp" controls playsinline preload="none" aria-labelledby="title-export" aria-describedby="basis-export">
+  <track kind="captions" src="tracks/ru/scope.vtt" srclang="ru" label="Русский">
+  <a href="../assets/scope.mp4">Сравнить варианты экспорта · 25 с</a>
+</video>
+<div class="legend"><span id="basis-export">На графе с фильтром по 9 мая включительно видно 15 операций. В Excel попадут все 22 операции, отслеживаемые на этом холсте.</span>
+<div class="resource"><time datetime="PT25S">0:25</time> <a href="../assets/scope.webp">Снимок в полном размере</a> <a href="../assets/scope.mp4" download>Скачать видео</a></div></div>
+<details class="words">
+<summary>Прочитать описание сцен</summary>
+<ol class="cues" data-action="Смотреть отсюда">
+  <li data-range="0 5" data-cue="Конец периода — 9 мая, 23:59:59."><time datetime="PT0S">00:00</time> <span>Установите конец периода на 9 мая, 23:59:59.</span></li>
+  <li data-range="5 10.65" data-cue="Остались 11 счетов,&#10;11 связей и 15 операций."><time datetime="PT5S">00:05</time> <span>На графе остаются 11 счетов, 11 связей и 15 операций.</span></li>
+  <li data-range="10.65 15.78" data-cue="PNG сохраняет видимую часть графа."><time datetime="PT10.65S">00:10</time> <span>Откройте экспорт. В PNG попадёт только видимая часть графа.</span></li>
+  <li data-range="15.78 20.5" data-cue="У HTML и PDF та же область экспорта."><time datetime="PT15.78S">00:15</time> <span>Интерактивный HTML и PDF также сохраняют текущее представление.</span></li>
+  <li data-range="20.5 25" data-cue="Excel включает все 22 операции на холсте."><time datetime="PT20.5S">00:20</time> <span>В Excel попадут все 22 операции, отслеживаемые на этом холсте.</span></li>
+</ol>
+<a href="tracks/ru/scope.vtt" download>Описание видеоряда (VTT)</a>
+</details>
+<details class="steps">
+<summary>Действия и источники</summary>
+<div class="detail-body"><ul><li>Графы в PNG, PDF и интерактивном HTML отражают текущий вид.</li><li>В Excel попадают все операции, отслеженные на этом холсте, в том числе переводы по скрытым связям.</li><li>Для отчёта HTML по всему делу программа заново выполняет расчёт с параметрами последнего успешного анализа.</li></ul><p>Перед передачей файла проверьте конфиденциальные поля и операции по скрытым связям.</p><div class="links"><a href="../assets/interval.webp">Период</a> <a href="../assets/workbook.webp">Состав выгрузки Excel</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Рабочее пространство</a></div></div>
+</details>
+</div>
+</section>
+<p>Китайский интерфейс записан на вымышленных данных в приложении, запущенном из исходного кода FundsTrace 0.2.1. Версия установщика указана в разделе Releases на GitHub.</p>
+</section>
+<section class="try" id="practice"><div class="wrap"><div class="intro"><h2>Начните с выписки</h2><p>На сайте есть отдельная учебная выписка с 12 вымышленными операциями. Выберите стрелку с несколькими переводами и найдите исходную строку для каждого.</p></div><div class="actions"><a href="https://fundstrace.cn/docs.html#examples" class="primary">Пройти упражнение</a><a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv" class="onward">Скачать учебную выписку в CSV</a></div></div></section>
+<section class="wrap install" id="windows"><div><h2>Работа в Windows</h2><p>Сверьте требования для Windows x64 на официальном сайте, затем выберите установщик в разделе Releases на GitHub. Если установщик без подписи, до запуска проверьте его происхождение и контрольную сумму.</p><div class="links"><a href="https://fundstrace.cn/download.html">Загрузка для Windows</a> <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Последний выпуск</a> <a href="https://fundstrace.cn/download.html#hardware">Системные требования</a></div></div><div><p>Перед обновлением закройте программу и сделайте резервную копию каталога данных и оригиналов. Версия 0.2.1 использует отдельный каталог <code>data-v2</code>. Дела из старого каталога <code>data</code> автоматически не переносятся.</p><p>Дела хранятся на компьютере. Загруженные оригиналы не включаются в архив <code>.fundcase</code>. Сохраните их отдельно.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">Установка и обновление</a> <a href="https://fundstrace.cn/docs.html#data">Данные и резервные копии</a></div></div></section>
+<section class="wrap handbook"><h2>Перед началом работы</h2>
+<details class="">
+<summary>Данные и доступ</summary>
+<div class="detail-body"><p>По умолчанию у помощника полный доступ, в том числе к локальным файлам и сети. Внешние модели, плагины и службы MCP могут передавать данные за пределы компьютера. До включения проверьте разрешения, получателя и состав данных.</p><p>Модель выбирает запрос, а суммы рассчитывает программа. Инструменты запросов на холсте доступны только локальной модели с разрешением на чтение всего дела. В выборку могут войти операции за пределами графа.</p><p>Для импорта и отслеживания модели не нужны. Для локальных вычислений их можно скачать отдельно или импортировать без подключения к сети.</p><p>Перед передачей файла проверьте конфиденциальные поля и операции по скрытым связям.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">Доступ к данным дела</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Разрешения помощника</a> <a href="https://fundstrace.cn/docs.html#data">Данные и резервные копии</a></div></div>
+</details>
+<details class="">
+<summary>Где потоки расходятся и сходятся</summary>
+<div class="detail-body"><p>Следуйте по стрелкам, чтобы увидеть, куда разошлись платежи. Двигайтесь в обратном направлении, чтобы найти источники поступлений на один счёт.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/branches-dark.svg"><img src="../assets/branches.svg" width="650" alt="Со счёта A идут платежи на B и C. С обоих счетов идут переводы на D. Стрелки обозначают только направление платежа." loading="lazy"></picture></figure><p>Воспроизведите операции по времени. Поиск циклов покажет пути, которые возвращаются к исходному счёту.</p><p>Связность пути сама по себе не доказывает, что через все счета прошли одни и те же средства, и не определяет назначение платежей. Поиск путей и циклов ограничен областью поиска, числом переходов и максимальным количеством результатов.</p><div class="links"><a href="../assets/chronology.webp">Запись действий</a> <a href="../assets/dates.webp">Снимок в полном размере</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Рабочее пространство</a></div></div>
+</details>
+<details class="">
+<summary>Один перевод в двух выписках</summary>
+<div class="detail-body"><p>Соберите выписки банков и платёжных сервисов в Excel, CSV или поддерживаемых форматах PDF. Сверьте столбцы с датой и временем, номером счёта, суммой и направлением операции.</p><p>Когда подтверждено, что списание и зачисление относятся к одному переводу, FundsTrace учитывает его один раз и сохраняет обе исходные записи. Остальные записи учитываются раздельно. Суммы рассчитываются отдельно для каждой валюты.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">Импорт и восстановление</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">Суммы и валюты</a></div></div>
+</details>
+<details class="">
+<summary>Когда в схеме 2+1 нужна перепроверка?</summary>
+<div class="detail-body"><p>Сначала программа по правилам определяет назначение столбцов, проверяет, относятся ли две записи к одному переводу, и выясняет, куда направлены средства.</p><p>При включённой схеме 2+1 две локальные модели независимо оценивают нерешённые вопросы, для которых есть оригинал и выполнены условия проверки. При расхождении оценок или низкой уверенности DeepSeek Harness может организовать перепроверку.</p><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ru/review-dark.svg"><img src="../assets/figures/ru/review.svg" width="680" alt="Две модели независимо дают оценку. При необходимости проводится дополнительная проверка. Результат принимается только после сверки с оригиналом." loading="lazy"></picture></figure><p>Прежде чем принять результат, программа должна заново прочитать и проверить оригинал. Нерешённые вопросы передаются человеку.</p><p>Работа 2+1 зависит от сборки для Windows, локальных моделей и настроек среды. В исходной конфигурации версии 0.2.1 для Windows проверка в изолированной среде по умолчанию выключена.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">Условия перепроверки</a></div></div>
+</details>
+<details class="">
+<summary>Как FundsTrace работает локально</summary>
+<div class="detail-body"><figure class="graphic"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/figures/ru/layers-dark.svg"><img src="../assets/figures/ru/layers.svg" width="756" alt="Electron управляет окном и локальной службой. Интерфейс обращается к службе Python через FastAPI. Данные дела хранятся в DuckDB отдельно от исходных файлов." loading="lazy"></picture></figure><p><a href="https://www.electronjs.org/">Electron</a> управляет окнами и локальной службой Python. <a href="https://g6.antv.antgroup.com/">G6</a> рисует связи между счетами, а панели дел и импорта работают на <a href="https://react.dev/">React</a>.</p><p><a href="https://fastapi.tiangolo.com/">FastAPI</a> предоставляет API для работы с делами. <a href="https://duckdb.org/">DuckDB</a> хранит данные. Модули на <a href="https://rust-lang.org/">Rust</a> обрабатывают часть ячеек XLSX, кодируют и декодируют временные данные импорта.</p><p>За локальный запуск моделей отвечает <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>. База знаний использует <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite.</p><p>В основе помощника лежит <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH). Плагин холста предоставляет инструкции по проверке через Skills и инструменты чтения данных дела через MCP.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/evolution.md">Развитие архитектуры</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/api-contract.md">Контракт API</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">Уведомления третьих лиц</a></div></div>
+</details>
+<details class="">
+<summary>Как помочь проекту</summary>
+<div class="detail-body"><p>Программа неверно распознала столбец? В руководстве есть неясное место? Расскажите нам об этом.</p><p>Укажите операционную систему, версию программы, шаги для воспроизведения, ожидаемый и фактический результат. Приложите только минимальный набор вымышленных данных. Не присылайте реальные операции, оригиналы, ключи доступа и локальные каталоги данных.</p><p>Перед изменением кода изучите правила участия и ограничения на работу с исходниками и данными. Решайте одну задачу за раз, прикладывайте тесты и результаты проверок. Для внешних вкладов необходимо отдельно подтвердить объём предоставляемых прав.</p><p>Спасибо всем, кто воспроизводит ошибки, проверяет форматы выписок, улучшает код и делает документацию понятнее.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/issues">Сообщить о проблеме</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">Правила участия</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/source-boundaries.md">Исходный код и границы данных</a> <a href="https://github.com/Eysn0130/FundsTrace/graphs/contributors">Участники на GitHub</a></div></div>
+</details>
+<details class="">
+<summary>Лицензия</summary>
+<div class="detail-body"><p>Исходный код FundsTrace доступен на условиях «循迹 FundsTrace 社区使用与源码许可协议 1.0». Приоритет имеет китайский оригинал. Личное обучение, исследования и личный некоммерческий анализ бесплатны. По общим условиям испытание или использование в организации, коммерческое применение и онлайн-сервисы для третьих лиц требуют предварительного письменного разрешения.</p><p>При распространении изменённой версии необходимо сохранить уведомления и опубликовать весь соответствующий исходный код. Прежние разрешения MIT, права третьих лиц и особые разрешения остаются в силе.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">Оригинал на китайском и справочный перевод на английский</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.en.md">Условия и контакты по лицензии</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">Уведомления третьих лиц</a></div></div>
+</details>
+</section>
+</main>
+<footer><div class="wrap foot"><a href="#top" class="back">К началу</a>
+<div class="links"><a href="https://fundstrace.cn/">Официальный сайт</a> <a href="https://fundstrace.cn/docs.html">Руководство</a> <a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">Репозиторий GitHub</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/film.md#ru">Все видео и описания</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/.github/showcase-021/share.md#ru">Поделиться FundsTrace</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">Оригинал на китайском и справочный перевод на английский</a></div>
+<nav aria-label="Выбрать язык"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru" aria-current="page"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></div></footer>
+</body>
+</html>
