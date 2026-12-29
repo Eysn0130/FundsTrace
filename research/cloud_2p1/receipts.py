@@ -101,30 +101,31 @@ class Ledger:
             raise Stale("source_changed")
         return found[0]
 
+    def _checked_record(self, db, active, ticket, *, write):
+        body = self._read(db, active, ticket)
+        saved = db.execute("""SELECT digest, status, proof FROM audit WHERE case_id=? AND source=?
+                              AND domain=? AND revision=?""",
+                           (ticket.case, ticket.source, ticket.domain, ticket.revision)).fetchall()
+        if not saved and not write:
+            return None
+        status, proof = resolve(ticket.domain, body)
+        encoded = encode(proof)
+        # Reject duplicate decisions and byte changes before parsing any
+        # stored proof. The only decoded bytes are from a fresh calculation.
+        if saved and saved != [(ticket.digest, status, encoded)]:
+            raise Stale("proof_changed")
+        if not saved:
+            db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?,?)",
+                       (*asdict(ticket).values(), status, encoded))
+        return {"status": status, "proof": json.loads(encoded)}
+
     def apply(self, active, ticket):
         with self.transaction() as db:
-            body = self._read(db, active, ticket)
-            status, proof = resolve(ticket.domain, body)
-            prior = self._lookup(db, ticket)
-            record = {"status": status, "proof": json.loads(encode(proof))}
-            if prior and prior != record:
-                raise Stale("proof_changed")
-            if not prior:
-                db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?,?)",
-                           (*asdict(ticket).values(), status, encode(proof)))
-            return record
-
-    @staticmethod
-    def _lookup(db, ticket):
-        found = db.execute("""SELECT status, proof FROM audit WHERE case_id=? AND source=? AND domain=?
-                              AND revision=? AND digest=? AND status!='withdrawn'""",
-                           tuple(asdict(ticket).values())).fetchone()
-        return None if found is None else {"status": found[0], "proof": json.loads(found[1])}
+            return self._checked_record(db, active, ticket, write=True)
 
     def get(self, active, ticket):
         with self.transaction() as db:
-            self._read(db, active, ticket)
-            return self._lookup(db, ticket)
+            return self._checked_record(db, active, ticket, write=False)
 
     def withdraw(self, active, ticket):
         with self.transaction() as db:

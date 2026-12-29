@@ -3,9 +3,10 @@
 A reference is unique across the generated inventory by construction except
 in adversarial controls. Do not infer that contract for an arbitrary bank.
 """
-from datetime import datetime
+from dataclasses import astuple
 from decimal import Decimal
 from hashlib import sha256
+import json
 import re
 
 from app import mirror_pairs
@@ -16,15 +17,35 @@ def flatten(files):
     return [(f"book{i}.csv", n, row) for i, file in enumerate(files) for n, row in enumerate(file, 2)]
 
 
+def issued(row):
+    """Both keys must belong to the fabricated test issuer. Zero is reserved."""
+    return (re.fullmatch(r"SYN-REF-(?!000000)[0-9]{6}", row.ref) is not None and
+            re.fullmatch(r"SYN-TX-(?!000000)[0-9]{6}", row.serial) is not None and
+            mirror_pairs._evident_serial(row.serial))
+
+
+def amount_text(value):
+    return type(value) is str and re.fullmatch(r"[0-9]{1,16}\.[0-9]{2}", value) is not None
+
+
 def check(files):
     """Only the first debit is in question. Never drop a row during competition."""
     rows = flatten(files)
-    scope = [{"member": file, "row": n, "sha256": sha256(books.csv([p])).hexdigest()}
-             for file, n, p in rows]
+    # Hash physical positions even when a missing cell makes CSV emission
+    # impossible. This is a typed row digest, distinct from the whole source.
+    scope = [{"member": file, "row": n, "row_sha256": sha256(json.dumps(
+        astuple(p), ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()} for file, n, p in rows]
     def stop(reason):
         return dict(scope=scope, pairs=[], reason=reason)
     if len(rows) < 2:
         return stop("no_second_observation")
+    for _, _, row in rows:
+        if not all(type(value) is str for value in astuple(row)):
+            return stop("missing_field")
+        if row.balance and not amount_text(row.balance):
+            return stop("invalid_balance")
+        if identity.precise_clock(row.stamp) is None:
+            return stop("precision")
     # Admit another posting only under the independently stipulated
     # one-event-per-reference issuer contract. Unknown keys never exclude.
     payers = [i for i, (_, _, row) in enumerate(rows) if row.flag == "借"]
@@ -38,8 +59,7 @@ def check(files):
             continue
         if row.ref == a.ref:
             candidates.append(i)
-        elif (re.fullmatch(r"SYN-REF-[0-9]{6}", row.ref)
-              and mirror_pairs._evident_serial(row.serial) and row.serial != a.serial
+        elif (issued(row) and row.serial != a.serial
               and row.memo == "转账" and row.peer == a.owner and row.owner == a.peer
               and row.currency == a.currency and row.amount == a.amount):
             exclusions.append({"member": member, "row": n, "basis": "distinct_issuer_event", "column": 12})
@@ -55,17 +75,13 @@ def check(files):
             or (a.peer, b.peer) != (b.owner, a.owner)):
         return stop("endpoints")
     if (a.currency != b.currency or a.currency not in {"CNY", "USD"} or a.amount != b.amount
-            or not re.fullmatch(r"[0-9]{1,16}\.[0-9]{2}", a.amount) or Decimal(a.amount) <= 0):
+            or not amount_text(a.amount) or Decimal(a.amount) <= 0):
         return stop("currency_or_amount")
-    if (not re.fullmatch(r"SYN-REF-[0-9]{6}", a.ref) or a.ref != b.ref
-            or not mirror_pairs._evident_serial(a.serial) or a.serial != b.serial
+    if (not issued(a) or a.ref != b.ref or a.serial != b.serial
             or a.memo != "转账" or b.memo != "转账"):
         return stop("insufficient_reference")
-    try:
-        t, u = [datetime.strptime(row.stamp, "%Y-%m-%d %H:%M:%S") for row in (a, b)]
-    except ValueError:
-        return stop("precision")
-    if any(x.time() == datetime.min.time() for x in (t, u)) or not 0 <= (u-t).total_seconds() <= 120:
+    t, u = identity.precise_clock(a.stamp), identity.precise_clock(b.stamp)
+    if not 0 <= (u-t).total_seconds() <= 120:
         return stop("order")
     return dict(scope=scope, pairs=[tuple(sorted((index, other)))], exclusions=exclusions,
                 reason="shared_scoped_reference")
@@ -77,6 +93,8 @@ def project(files, pairs):
     folded = {right for left, right in pairs} | cancellations(files)
     totals = {}
     for n, (_, _, row) in enumerate(rows):
+        if (not amount_text(row.amount) or Decimal(row.amount) <= 0 or row.currency not in {"CNY", "USD"}):
+            raise ValueError("unknown currency or non-exact amount")
         if n not in folded:
             totals[row.currency] = totals.get(row.currency, Decimal(0)) + Decimal(row.amount)
     return {k: format(v, ".2f") for k, v in totals.items()}
@@ -102,7 +120,8 @@ def cancellations(files):
                         (back.owner, back.currency, back.amount, back.peer) and p.flag == "借"
                         and p.stamp <= back.stamp]
             if (matching != [original] or original.memo != "转账" or not original.balance or not back.balance
-                    or len(original.stamp) != 19 or len(back.stamp) != 19
+                    or identity.precise_clock(original.stamp) is None or identity.precise_clock(back.stamp) is None
+                    or not all(map(amount_text, (original.balance, back.balance, back.amount)))
                     or not original.stamp < back.stamp or original.stamp[:10] != back.stamp[:10]
                     or Decimal(original.balance) + Decimal(back.amount) != Decimal(back.balance)):
                 raise ValueError("unverified reversal")

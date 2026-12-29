@@ -1,6 +1,4 @@
 """Validate a closed synthetic deposit window before calling the exact allocator."""
-from datetime import datetime, time
-
 from app import principal
 from . import identity
 
@@ -29,11 +27,10 @@ def trace(window):
             return stop("amount")
         if type(line.post) is not int or line.post < 0:
             return stop("unknown_balance")
-        try:
-            clock = datetime.strptime(line.clock, "%Y-%m-%d %H:%M:%S")
-        except (ValueError, TypeError):
+        clock = identity.precise_clock(line.clock)
+        if clock is None:
             return stop("time_precision")
-        if clock.time() == time.min or last is not None and clock <= last:
+        if last is not None and clock <= last:
             return stop("order")
         last = clock
     allocation = allocate(window.opening, rows)
