@@ -73,7 +73,7 @@ from .services.import_posting_overlap import vector_relation
 # was made once in it (``interval_walk``); what the ledger comparison leaves as two is asked (``_held_apart``), and a
 # pair of one own number settles that of the other.
 # v21 (the same day): a third print of one payment, which another file writes by the day or the minute, is asked too (``_half_timed``).
-POLICY = "same-side-pending-v21"
+POLICY = "same-side-pending-v22"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1113,6 +1113,15 @@ def _two_numbers(case_id):
                 row["left"] = None
     slots = sorted(((flows, lines_of[slot]) for slot, flows in slots.items()), key=lambda entry: sorted(map(order.get, entry[0])))
     joined, parties = _Classes(), {}
+    beside = account_identity.batches(case_id, {number for lines in lines_of.values() for row in lines.values()
+                                                if (number := row["number"].strip()) in issued.get(row["own"], ())})
+
+    def posting_number(row, lines):
+        """Whether the row's number is one the bank issued, and names no batch in the case."""
+        number = row["number"].strip()
+        return number in issued.get(row["own"], ()) and not (number in beside and account_identity.names_batch(
+            beside[number], {line["own"] for line in lines.values() if line["number"].strip() == number and line["left"] == row["left"]},
+            {(not row["paid"], row["amount"], row["balance"])}))
 
     def party(one, other):
         key = one["other"], one["other_name"], other["other"], other["other_name"]
@@ -1124,7 +1133,7 @@ def _two_numbers(case_id):
         sure = defaultdict(lambda: defaultdict(list))
         for flow_id in sorted(flows, key=order.get):
             row = lines[flow_id]
-            if flows[flow_id] and row["clocked"] and row["reading"] and row["number"].strip() in issued.get(row["own"], ()) and row["left"] is not None:
+            if flows[flow_id] and row["clocked"] and row["reading"] and posting_number(row, lines) and row["left"] is not None:
                 sure[flows[flow_id], row["reading"], row["left"]][row["book"]].append(flow_id)
         of_one = []
         for books in sure.values():
