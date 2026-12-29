@@ -193,8 +193,11 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
-    # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn.
+    # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
+    # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
+    # The books are being compared: the figures may change by themselves, and are worth reading again soon.
+    ledgers_pending: bool = Field(default=False, exclude_if=lambda pending: not pending)
     import_coverage: ImportCoverage | None = None
 
 
@@ -1308,12 +1311,13 @@ class MirrorDecisionRequest(ContractModel):
     ``mirror_pair_scope_required``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
-    ``mirror_pair_already_judged``."""
+    ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing
+    answer back; without one it is refused with ``mirror_pair_not_judged``."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
     # A hard bound only: whether a group can be answered as a whole (at most
     # 64 members) is checked against the stored group, after validation.
     member_ids: list[Identifier] = Field(min_length=2, max_length=4096)
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
     scope: Literal["group", "pair"] = "group"
 
@@ -1358,7 +1362,7 @@ class MirrorPairPage(ContractModel):
 class MirrorDecisionResult(ContractModel):
     decision_id: str
     group_key: str
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str
 
 

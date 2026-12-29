@@ -9,7 +9,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, canvas_hours, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_claims, canvas_flows, canvas_hours, canvas_limits, canvas_named, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -31,7 +31,7 @@ class _Task:
         self.case_id, self.case_key = cid, case_key
         self.sources = set()
         self.described = self.retried = False
-        self.short = None  # What stands, and the searches that stopped short, when it was sent back for hours.
+        self.short = None  # What stands, and the searches that stopped short, when it was sent back.
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
         self.carried = []  # The parts of a file's records the host has still to fetch.
@@ -116,8 +116,8 @@ class _Task:
                         or type(late) is not bool or type(other) is not bool or type(file) is not bool):
                     raise HTTPException(400)
                 if self.short:
-                    (before, cut), self.short = self.short, None
-                    if not canvas_hours.replaced(self.facts, cut):
+                    (before, cut, wrong), self.short = self.short, None
+                    if not (canvas_limits.replaced(self.facts, [*cut, *wrong]) if canvas_limits.whole(self.facts) else canvas_hours.replaced(self.facts, cut)):
                         # Sent back, it still did not search them whole. What it had first stands, and the hours are named.
                         self.facts.back(before)
                         said = canvas_answer.uncited(said)
@@ -138,15 +138,19 @@ class _Task:
                     self._pair()
                 again = "" if late or other or self.retried else canvas_answer.again(self.facts, said, self.described) or ""
                 hours, cut = ([], []) if late or self.retried else canvas_hours.short(self.facts)
-                if hours:
-                    self.short = self.facts.kept(), cut
-                    self.facts.anew(cut)
-                    again += canvas_hours.ask(hours) + "已经做过的其他事不要再做。" * other
+                missing, wrong = ([], []) if late or self.retried else canvas_limits.short(self.facts)
+                missing = [one for one in missing if not (hours and one.kind == "hours")]
+                if hours or missing:
+                    self.short = self.facts.kept(), cut, wrong
+                    self.facts.anew([one for one in self.facts.searches if one in cut or one in wrong])
+                    again += canvas_hours.ask(hours, missing) + "已经做过的其他事不要再做。" * other
                 if again:
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
                     self.rounds = {}
                     return {"content": [{"type": "text", "text": ""}], "again": again}
+                if not late and (named := canvas_named.lacking(self.facts)):
+                    self._run("case_db_summary", named)  # Whatever it read, not whether this person was paid.
                 if not late and not other and (self.described or not said.strip()) and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):

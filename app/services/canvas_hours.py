@@ -171,19 +171,25 @@ def fuller(facts):
     return found
 
 
-def _named(ways):
+def named(ways):
     return "、".join(f"{a} 至{'次日' if a > b else ''} {b}" for a, b in ways)
 
 
-def ask(ways):
-    """What the model is told, to search once more."""
-    return (f"用户问的是每天 {_named(ways)}，刚才没有查全。钟点没有查全的那几项不再使用，请从头再查一次：用 case_db_summary，"
-            + "；".join(f"clock_from 填 {a}，clock_to 填 {b}" for a, b in ways)
-            + "，每段一次查完，不要分开。when 只填日期，没说日期就不填。用户说的其他条件都要填上，问到几个人就每个人都查。")
+def fill(ways):
+    return "；".join(f"clock_from 填 {a}，clock_to 填 {b}" for a, b in ways)
+
+
+def ask(ways, others=()):
+    """What the model is told, to search once more. `others`: conditions beside the hours (canvas_limits)."""
+    names = [*(["每天 " + named(ways)] if ways else []), *(one.words for one in others)]
+    fills = [*([fill(ways)] if ways else []), *(one.fill for one in others)]
+    return (f"用户问的是{'、'.join(names)}，刚才没有查全或没有照填。没有查对的那几项不再使用，请从头再查一次：用 case_db_summary，"
+            + "；".join(fills) + ("。每段一次查完，不要分开。when 只填日期，没说日期就不填。" if ways else "。")
+            + "用户说的其他条件都要填上，问到几个人就每个人都查。")
 
 
 def told(facts, alone=None):
     """What to say of the hours that are still missing. `alone`: a search that goes into a file, held to the stretches it
     looked into. Another part may have the rest."""
     ways, _ = short(facts, alone)
-    return f"问到的每天 {_named(ways)} 没有确认查全，以上结果可能不全。" if ways else ""
+    return f"问到的每天 {named(ways)} 没有确认查全，以上结果可能不全。" if ways else ""
