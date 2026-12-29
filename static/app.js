@@ -7951,7 +7951,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
         keptRow ? `认定同一笔时计“${item.kept === 'left' ? '一' : '二'}”的 ${moneyLabel(keptRow.amount, keptRow.currency)}（按原行稳定顺序保留），另一条不计`
           : '已认定同一笔，计组内另一条保留记录的金额，这两条均不计'}`)}</span>`;
       const covers = !item.covers_rows ? '' : `<span class="sg-pair-amounts">${esc(
-        `${item.covers_accounts.join('、')} 在同一张表里逐行相同，认定或撤回都用于这 ${fmtCount(item.covers_rows)} 行`)}</span>`;
+        `${item.covers_accounts ? `${item.covers_accounts.join('、')} 在同一张表里逐行相同` : '两份文件写的编号种类不同，其余逐行对应'}，认定或撤回都用于这 ${fmtCount(item.covers_rows)} 行`)}</span>`;
       return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
         <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${kept}${covers}${actions}</li>`;
     }).join('');
