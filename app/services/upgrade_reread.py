@@ -368,7 +368,7 @@ from .cases import ServiceError
 #      account, and 6200990000000000001.0 is that number without its decimal: formerly an account of its own, whose
 #      payments could count twice. The other party is read under more headings (对手账/卡号, 转出户名, bare 对方).
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
-#  89  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来客户卡号, 收入时付款人账号/
+#  89  A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
 #      支出时收款人账号) is read as that account; formerly the column was left open.
 REREAD_GENERATION = 89
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of

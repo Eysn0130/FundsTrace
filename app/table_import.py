@@ -3323,9 +3323,11 @@ def _said_party(headers, found, region_rows):
     account; or no cell that writes a number."""
     if any(found.get(field) for field in ("payer_account", "payee_account")) or not found.get("trade_time"):
         return
+    if (either := found.get("counter_account")) and all("index" in item and party_sides.names_either_side(_text(headers[item["index"]])) for item in either):
+        del found["counter_account"]  # An older alias read 收付方账号 as it stands; it takes the proofs below.
     placed = {item.get("index") for items in found.values() for item in items}
     named = [index for index, header in enumerate(headers) if index not in placed and (text := _text(header)) and (
-        party_sides.names_payer_and_payee(text) or party_sides.names_the_other_party(text))]
+        party_sides.names_payer_and_payee(text) or party_sides.names_the_other_party(text) or party_sides.names_either_side(text))]
     if not named:
         return
     open_already = {column[0] for item in found["trade_time"] for column in (*([item["open_party"]] if "open_party" in item else ()),
@@ -3333,17 +3335,41 @@ def _said_party(headers, found, region_rows):
     found["trade_time"][0]["sided_parties"] = tuple((index, _text(headers[index]), ("counter_account", "counter_card"))
                                                     for index in named if index not in open_already)
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
-    if (len(named) != 1 or not own or found.get("counter_account") or found.get("counter_card")
+    from . import counterparty
+    rows, first = region_rows[:2]
+    # Without a column of its own the account may stand above the table.
+    above = [] if own else [run for row in rows[:first - 1] for cell in row or () for run in re.findall(r"[0-9*][0-9* \-]{6,}[0-9]", unicodedata.normalize("NFKC", _text(cell)))]
+    if (len(named) != 1 or not (own or above) or found.get("counter_account") or found.get("counter_card")
             or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
         return
-    rows, first = region_rows[:2]
-    numbers = 0
+    column, numbers, beside, same = named[0], 0, defaultdict(set), None
+    names = [[item for item in found.get(field, ()) if "index" in item] for field in ("counter_name", "self_name")]
+    others = {index for index in range(len(headers)) if index != column and _text(headers[index])}
+    held = compared = words = 0
     for row in rows[first:]:
-        if not row or len(row) <= named[0] or not (text := _text(row[named[0]])):
+        if not row or len(row) <= column or not (text := _text(row[column])) or _no_entry(text) or text == _text(headers[column]):
             continue
-        if any(party_sides.may_be_one_number(text, _text(_value(row, item))) for item in own):
+        if not any(_time(_value(row, item)) is not None for item in found["trade_time"]):
+            continue  # A foot or a sum is no payment.
+        if sum(map(str.isdigit, text)) < 4 and not counterparty.is_placeholder(text):
+            words += 1
+            continue
+        if any(party_sides.may_be_one_number(text, _text(_value(row, item))) for item in own) or any(
+                party_sides.may_be_one_number(text, number) for number in above):
             return
-        numbers += _party_number(text)
+        numbers += _party_number(text) or party_sides.writes_number(text)
+        same = others if same is None else same
+        same = {index for index in same if index < len(row) and _text(row[index]) == text}
+        party, holder = (next((name for item in items if (name := _text(_value(row, item)))), "") for items in names)
+        if party:
+            beside[_spelling_key(text) or text].add(party)
+            if holder:
+                compared += 1
+                held += _norm(party) == _norm(holder)
+    if same or compared and held == compared or any(len(parties) > 1 for parties in beside.values()) or words > numbers:
+        # The holder's own card: another column that names no party repeats it, the holder's name stands beside it on
+        # every row, or one number stands beside several people. Nor is it a column of accounts where most cells write names.
+        return
     if numbers:
         found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
