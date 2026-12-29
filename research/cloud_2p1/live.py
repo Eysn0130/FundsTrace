@@ -51,12 +51,10 @@ def previews(client, case):
     return observed
 
 
-def tracked(client, name, opening):
-    from app import db
+def trace_batch(client, name, opening):
     from test_trace_proof_grades import ledger
-    from test_proven_destinations import A, B, C, D, graph, trace, rows_by
-    from test_cross_source_support import register, cold_reopen, withdraw
-    from test_trace_review import review
+    from test_proven_destinations import A, B, C, D, trace, rows_by
+    from test_cross_source_support import register
     blob = ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.03"),
                   ("2026-05-01 10:00:00", C, "出", "20.01"),
                   ("2026-05-01 11:00:00", D, "出", "30.02"))
@@ -67,23 +65,32 @@ def tracked(client, name, opening):
     anchor = ids[B, A, "100.03"]
     targets = [ids[A, C, "20.01"], ids[A, D, "30.02"]]
     detail = trace(client, case, anchor, x=1 if opening == -100 else 5)
+    return case, source, dict(original=blob.decode(), anchor=anchor, targets=targets,
+                              selected=detail["picked_ids"], candidate_ids=detail["candidate_ids"])
 
-    def inspect():
-        step, = review(client, case, anchor)["review"]["trace_steps"]
-        proof = step["proof"]
-        return dict(actor=step["route_actor"], kind=step["route_result"], lower=proof["lower"],
-                    upper=proof["upper"], positions=[r["source_row"] for r in proof["allocations"]])
 
-    before = inspect()
+def route_proof(client, case, anchor):
+    from test_trace_review import review
+    step, = review(client, case, anchor)["review"]["trace_steps"]
+    proof = step["proof"]
+    return dict(actor=step["route_actor"], kind=step["route_result"], lower=proof["lower"],
+                upper=proof["upper"], positions=[r["source_row"] for r in proof["allocations"]])
+
+
+def tracked(client, name, opening):
+    from app import db
+    from test_proven_destinations import graph
+    from test_cross_source_support import cold_reopen, withdraw
+    case, source, detail = trace_batch(client, name, opening)
+    before = route_proof(client, case, detail["anchor"])
     cold_reopen(db)
-    if inspect() != before:
+    if route_proof(client, case, detail["anchor"]) != before:
         raise AssertionError("reopened route changed")
     if withdraw(client, case, source) != 200 or graph(client, case)["tracked_ids"]:
         raise AssertionError("withdrawal failed")
     if db.q_raw("select 1 from trace_requests where case_id=?", [case]):
         raise AssertionError("route survived withdrawal")
-    return dict(original=blob.decode(), anchor=anchor, targets=targets, selected=detail["picked_ids"],
-                candidate_ids=detail["candidate_ids"], proof=before, reopened=True, withdrawn=True)
+    return dict(**detail, proof=before, reopened=True, withdrawn=True)
 
 
 def run():

@@ -37,6 +37,7 @@ def review(packet, votes, blind, steps, verdict, procedure, answer):
     # have a VerdictSpec and lend the terminal submission tool.
     replies.append(calls(protocol.SUBMIT, verdict, f"call_{len(steps)+1}")
                    if structured else gate.says(verdict))
+    singles = wire.single_controls(packet, votes)
     with wire.scripted(votes) as (native, captured), gate._model(replies) as (port, seen):
         provider = OfficialReviewProvider({**native.endpoints, gate.MODEL: ("127.0.0.1", port)},
                                           harness.FixtureHost(), protocol.CHAT)
@@ -57,9 +58,12 @@ def review(packet, votes, blind, steps, verdict, procedure, answer):
         status(not result.gate.passed and not result.review_gate.passed and result.payload is None,
                "unexpected admission")
         hidden, shown = [json.dumps(turn, ensure_ascii=False) for turn in seen[:2]]
-        for model, (_, confidence) in zip(captured, votes, strict=True):
+        shown_messages = tuple(strings(seen[1]["messages"]))
+        for model, (choice, confidence) in zip(captured, votes, strict=True):
+            raw = json.dumps({"model": model, "answers": {"choice": {"choice": choice, "confidence": confidence}},
+                              "usage": {"output_tokens": 0}})
             status(model not in hidden and str(confidence) not in hidden, "native answer leaked")
-            status(model in shown and str(confidence) in shown, "native answer missing")
+            status(model in shown and any(raw in text for text in shown_messages), "native response missing")
         procedure_text = procedures.block(procedure).strip()
         status(any(procedure_text in text for text in strings(seen[1]["messages"])), "procedure missing")
         status(procedure_text not in "\n".join(strings(seen[0]["messages"])), "procedure before blind")
@@ -72,7 +76,7 @@ def review(packet, votes, blind, steps, verdict, procedure, answer):
                and schema["required"] == ["choice"] and schema["additionalProperties"] is False, "blind schema")
         tools = {t["function"]["name"].split("__")[-1]: t["function"]["parameters"]
                  for t in seen[1]["tools"]}
-        public = dict(scripted=True, stage=provider.last_review_stage,
+        public = dict(scripted=True, stage=provider.last_review_stage, single_controls=singles,
                       native_sha256=sha256(expected).hexdigest(), native_bytes=len(expected), blind=blind,
                       blind_schema=schema, procedure=procedure, isolated=True, both_disclosed=True,
                       first_gate=result.gate._asdict(), review_gate=result.review_gate._asdict(),

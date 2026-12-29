@@ -70,3 +70,22 @@ def test_status_contract_separates_missing_and_contradicted_evidence():
                          "ALL": "refuted", "DEFER": "insufficient"}.items():
         assert claims.checked(harness.window_check(cases["t02"], code)).status == status
         assert claims.checked(harness.window_check(cases["t04"], code)).status == "insufficient"
+
+
+@pytest.mark.parametrize("domain", ["import", "pair", "trace"])
+def test_single_and_two_native_deliveries_and_threshold_boundary(domain):
+    from . import windows
+    packet, code = {
+        "import": (mapping.material(examples.MIX), "direction"),
+        "pair": (cards.pair(books.pairs()["p02"])[0], "R2"),
+        "trace": (cards.destination(windows.sample()["t02"])[0], "ALL"),
+    }[domain]
+    votes = [(code, .75), (code, .92)]
+    singles = wire.single_controls(packet, votes)
+    accepted = wire.probe(packet, votes)
+    below = wire.probe(packet, [(code, .7499), votes[1]])
+    assert accepted["gate"]["passed"] and below["gate"]["reason"] == "confidence_below_gate"
+    assert accepted["wire"] == below["wire"]
+    for tag in ("d1-2b", "d3-nano"):
+        assert singles[tag]["request_sha256"] == accepted["transport"][tag]["request_sha256"]
+        assert singles[tag]["other_requests"] == 0

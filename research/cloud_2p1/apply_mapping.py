@@ -10,11 +10,9 @@ from . import examples
 from .lifecycle import ROOT, check, snapshot
 
 
-def apply(client, case):
-    from app import db
+def confirmed_batch(client, case):
     from app.services.cases import ServiceError
     from app.services.decisions import import_proofs
-    from test_cross_source_support import cold_reopen
     from test_decisions_import_proofs import _proof_binding
     from . import mapping
 
@@ -51,7 +49,14 @@ def apply(client, case):
         time.sleep(.1)
     if job["stage"] != "done" or job["result"]["ok"] != 6:
         raise ValueError((job["stage"], job["error_code"]))
-    result = job["result"]
+    return job["result"], counts
+
+
+def apply(client, case):
+    from app import db
+    from test_cross_source_support import cold_reopen
+    original = examples.MIX
+    result, counts = confirmed_batch(client, case)
     snapshot1 = snapshot(client, case)
     cold_reopen(db)
     if snapshot(client, case) != snapshot1:

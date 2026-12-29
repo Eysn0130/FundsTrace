@@ -7,7 +7,7 @@ from threading import Thread
 from types import SimpleNamespace
 
 from app.services import desktop_model_trial as trial
-from app.services.decisions import gates, import_columns, review
+from app.services.decisions import card_queue, gates, import_columns, review
 
 
 @contextmanager
@@ -66,8 +66,8 @@ def probe(packet, choices, blind=None):
             provider.host = SimpleNamespace(available=lambda: None)
             provider.review_counterparty = answer
             decision = review.with_review(provider, decision, packet.text, packet.question, packet.options,
-                                          threshold=import_columns.THRESHOLD,
-                                          abstain=(import_columns.ABSTAIN if column else "DEFER",))
+                                          threshold=(import_columns.THRESHOLD if column else card_queue._THRESHOLD),
+                                          abstain=(import_columns.ABSTAIN if column else card_queue._ABSTAIN,))
             if "blind" in out:
                 out["review_gate"] = decision.review_gate._asdict()
                 out["blind_choice"] = decision.review
@@ -80,5 +80,22 @@ def probe(packet, choices, blind=None):
 def card_answer(provider, packet):
     from app.services.decisions.queue import Decision
     first = trial.first_answers(provider, packet.text, packet.question, packet.options, None)
-    gate = gates.first_agreement(first, threshold=.75, abstain=("DEFER",))
+    gate = gates.first_agreement(first, threshold=card_queue._THRESHOLD, abstain=(card_queue._ABSTAIN,))
     return Decision(gate, first, {}, sha256(packet.text.encode()).hexdigest())
+
+
+def single_controls(packet, votes):
+    """Run each fixed first reply alone. The other socket must receive zero requests."""
+    expected = trial._first_packet(packet.text, packet.question, packet.options)
+    singles = {}
+    for tag, (choice, confidence) in zip(gates.FIRST, votes, strict=True):
+        with scripted(votes) as (provider, transport):
+            answer = provider.single_choice(tag, packet.text, packet.question, packet.options)
+            if ((answer.choice, answer.confidence) != (choice, confidence) or
+                    transport[tag] != [("/v1/systemone", expected)] or
+                    any(items for key, items in transport.items() if key != tag)):
+                raise ValueError("single native control mismatch")
+            singles[tag] = {"requests": 1, "other_requests": 0,
+                            "request_sha256": sha256(expected).hexdigest(),
+                            "request_bytes": len(expected)}
+    return singles

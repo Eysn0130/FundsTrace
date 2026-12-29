@@ -135,6 +135,9 @@ def registered(imports, pair, trace, fault):
                 and run["both_disclosed"] and not run["adopted"] and not run["review_gate"]["passed"]
                 and run["first_gate"] == dict(passed=False, choice=None, reason="first_disagree"),
                 "unexpected admission "+key)
+        require(run["single_controls"] == {name: {"requests": 1, "other_requests": 0,
+                "request_sha256": run["native_sha256"], "request_bytes": run["native_bytes"]}
+                for name in ("d1-2b", "d3-nano")}, "single path changed")
         require(len(run["request_sha256"]) == run["review_turns"] and
                 all(len(item) == 64 for item in run["delivered"]), "missing delivery "+key)
     for run in imports.values():
@@ -182,6 +185,15 @@ def main():
                            for name in ("report", "live", "apply_mapping", "lifecycle", "harness")))
         result["registered"] = registered(*(run_stage(name, work) for name in (
             "domain_review", "pair_review", "trace_review", "harness status-regression")))
+        result["restart"] = run_stage("cold", work)
+        fresh = result["restart"]["cases"]
+        require(fresh["confirmed"]["amounts"] == result["manual"]["amounts"] and
+                fresh["i02"]["digest"] == result["registered"]["import"]["i02"]["source_sha256"] and
+                fresh["i03"]["digest"] == result["registered"]["import"]["i03"]["source_sha256"],
+                "changed import input or amount")
+        for key in ("mixed", "exact"):
+            require(fresh[key]["route"] == result["live_trace"][key]["proof"]
+                    and fresh[key]["digest"] == result["live_trace"][key]["original"], "route changed")
         require(result["registered"]["trace"]["source_sha256"] == result["live_trace"]["mixed"]["original"],
                 "trace fixture drift")
         require(result["registered"]["import"]["i02"]["native_sha256"] == result["import"]["i02"]["sample"],
