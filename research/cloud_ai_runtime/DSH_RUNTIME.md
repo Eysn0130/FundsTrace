@@ -516,3 +516,85 @@ It differs from Cloud 2's original 1.97.0 artifact. Compiler release
 and source paths each independently affected output here. This does
 not identify every input of the peer's original build. No replacement
 binary, inference run on a rebuilt binary or semantic credit is implied.
+
+## Reference dispatch results · frozen controller 0.2.0
+
+[Cloud 2](https://github.com/Eysn0130/FundsTrace/blob/e1ba41708706e72b93c6a702727a53771ed61187/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md)
+independently reproduced the exact M27 artifact twice with the v2
+procedure. The original peer executable remains separate. These replays
+used the initial M27 binary, with the default CPU set throughout.
+Collection ran [BA](evidence/ft25_reference_ba.json) at
+`c03aec8838c32b4bc706a906ea11d2dff41778a3`, then
+[AB](evidence/ft25_reference_ab.json) at
+`47d992bf436aeda19dbc4f5c5a070cbac521fce5`. Both ran the same controller,
+host checks and review procedure. Compare with the registered run of
+the same order. Units are seconds unless specified.
+
+| Order | Input | Registered paired | Reference paired | Full case | Chats / deliveries | Last text begins | Last prefill / decode | After serialization left | Result |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| BA | issuer | 522.19 | 503.85 | 528.00 | 7 / 5 | 20.96 | 20.93 / 49.68 | 1296.37 | Stream rejected |
+| BA | window | 623.87 | 625.23 | 640.04 | 10 / 8 | 218.08 | 218.06 / 4.89 | 1175.96 | Terminal, proof failed |
+| AB | window | 645.50 | 650.69 | 671.90 | 10 / 8 | 205.37 | 205.35 / 4.97 | 1150.34 | Terminal, vote unmeasured |
+| AB | issuer | 510.53 | 475.41 | 502.34 | 7 / 5 | 19.54 | 19.52 / 50.10 | 1324.65 | Stream rejected |
+
+Full case includes the separate single arm. Text time starts at the last
+chat POST. The first judges emitted zero tokens. Each paired d1 reused
+its case's single worker. Each pair had a distinct d3 and new Qwen worker.
+Six launches per order. Both final window requests had zero cache hits,
+4,805 and 4,818 new prompt tokens and 16 and 17 generated tokens. The
+last observed issuer calls reused 6,024 and 6,026 tokens, processed 443
+and 439 new tokens and generated 147 and 162. The issuer reply was
+rejected during investigation. No constrained final call followed it.
+
+| Order | Input | Lease wait ns | Pair loads | First HTTP | Tokenize | Tools excluding tokenize | Serialization | Unassigned |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BA | issuer | 4159 | 11.580 | 22.961 | 0.085 | 1.619 | 0.153 | 5.257 |
+| BA | window | 3771 | 14.174 | 16.944 | 0.115 | 2.171 | 0.108 | 6.467 |
+| AB | window | 3437 | 14.926 | 21.028 | 0.103 | 2.155 | 0.060 | 6.022 |
+| AB | issuer | 4490 | 19.121 | 24.800 | 0.090 | 1.615 | 0.074 | 5.056 |
+
+Each table row is one observation. Host setup and teardown have separate
+clock origins. The paired accounting includes the entire host arm, with
+chat HTTP in the linked receipts. Unassigned time is a residual.
+BA and AB namespace wall times were 1198.92 and 1209.66, CPU 4388.35
+and 4387.97, sampled peak tree RSS 10,863,272 and 10,742,812 KiB.
+The 78 controller actions per order cost 151.374 and 151.463 ms in all.
+No OOM, pressure increments, timeout, cancellation or surviving worker.
+No stable tail estimate from two trials per input.
+
+All 12 first replies matched the archive, as did the first seven sends
+of each paired arm. Seventh sends for window were at 148.097 and
+166.596 versus 663.775 archived. Issuer reached them at 275.760 and
+250.378 versus 1065.617. These intervals include the host. Subsequent
+request and tool bytes diverged. Offered names matched each registered
+control. Issuer's lent list is missing on both sides. The AB window
+investigation and review gate reason changed. The first, proof and
+program gates stayed unchanged. Two matched investigations in four
+opportunities, two invalid replies, no independently settled results,
+no adoptions. The registered comparison has the same completion count.
+No correctness, speed or adoption credit for a shorter rejected run.
+
+### Privacy and verification
+
+[Publication](ft25/publish_replay.py) reruns the original observer and
+checks the private record byte for byte. It replaces every local worker,
+CLI, parent, listener and birth identifier with an order-local synthetic
+alias after checking the actual processes. The legacy join fields keep
+their types and equality relations within the receipt. They cannot locate
+a process or be joined across trials. The two additional header fields
+are `identity_encoding` and `unprojected_sha256`. Recheck every placement,
+post, alias and metric after transformation. The first projection withheld
+AB on the new `review_vote_unmeasured` reason. The explicit vocabulary
+now preserves that producer reason. No replay or score was changed.
+
+```sh
+for f in reference_ba reference_ab
+do
+  python3 -B "$P/ft25/publish_replay.py" "$R" "$f" | cmp - "$P/evidence/ft25_$f.json"
+done
+python3 -B "$P/ft25/metrics.py" "$P/evidence/ft25_reference_"*.json
+python3 -B "$P/ft25/prefix_times.py" "$P/evidence/ft25_reference_"*.json
+```
+
+The first command requires the original local observations. Independent
+readers can use the latter two directly on these public artifacts.

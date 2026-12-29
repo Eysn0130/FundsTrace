@@ -25,6 +25,23 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M36 Reconcile both Rust reference orders and publish safe observations
+Verified parent 7cb6a6ea7bc412413a9358c2212ef1f25fdb7a47.
+M27 controller with default CPU affinity. Both orders independently
+checked against the registered controls. Twelve exact first replies.
+Window BA proof_failed and AB review_vote_unmeasured. Issuer rejected
+both streams. Two of four investigations matched. No decision credit.
+First projection rejected the unseen reason. Verified it before retry.
+53 Python checks. DSH_RUNTIME.md covers the full timing and alias joins.
+Cloud 2 e1ba41708706e72b93c6a702727a53771ed61187 independently matched
+both M27 builds. 37b7d0159271bc75d004e15be00cf6f5ffc36570 adds public
+withdrawal observations. Follow semantic ownership. Next strengthen the
+Rust public controls by withdrawing positive evidence after readback.
+Keep all prior tests and complete the side record join. Publish only after
+retesting. Pinned AB active, guarded BA follows in the same collector.
+Then vectors, mixed V3, V4 topology, V5 relay, kb staging and M22
+remaining measurements including pilot and frozen blind panel.
+
 ### M35 Reproduce M27 and separate compiler and path effects
 Verified parent 7df574cd21ac7af0c09dc2c1f55e9cd3bd833d09.
 Two independent canonical v2 builds match the mounted M27 executable.
