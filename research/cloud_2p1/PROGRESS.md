@@ -844,3 +844,11 @@ The legacy verifier reached the window reader. All six native business controls 
 Verified f47132b53b1057e78df5480b3c63a54c6c384eaf. currency_practice --control exited successfully. Exactly one real first-book acknowledgement, one retirement, zero second-book imports. Ten denials included proposal replacement, cross-case submission, altered or truncated sources, moved analysis revision, replay and revocation during use. Both application cases were empty on independent restart, with no active grants or retained financial relations. Receipt d76c7b5e4192af362ebb63499bff2023dae9f2d69713c6c36c7cf571be2adef3. This control earns no adoption credit.
 
 The native six-case study finished the retirement stage. The legacy verifier and blind comparison remain active. Next run currency_trial --prepare only after confirming this publication. Pin the six new bundles and independent expectations before any application sees them. Preserve each study separately.
+
+### Fresh payment intake registration · 20:09 UTC
+
+Verified 1584f801e7f1a51176e91edac1e5f77553847539. Ran currency_trial --prepare. Verified all 15 source and control constituents against the committed versions, all five tree identities and the unchanged independent Rust binary. Registration digest 5fc3a96e895e9ced0f8e3db11de2272271f32d42640767943aa13adedc217d36. Six synthetic positions, their independently fixed commitments, all four stages, no inference or activation. Original files and expectations remain private. No application has received the new inputs.
+
+The separate six native business controls completed six applications, six cold reopens, six retirements and six final empty reads, exit zero. No truth access or score yet. The original model experiment retains the live lease. Latest runtime report at a41629d72f1cb676c07cb4344e80d2dfec427aab is unchanged.
+
+Next run the registered payment trial after this exact remote publication, preserve each stage and require closure before aggregate scoring. Continue the original offline verifier, original blind diagnostics, both comparison application arms and then the new native measurements.
