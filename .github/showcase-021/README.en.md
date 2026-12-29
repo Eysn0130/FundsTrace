@@ -92,19 +92,6 @@ Bring together Excel, CSV and supported PDF statements from banks and payment pr
 
 Once you confirm that a debit and a credit represent the same transfer, FundsTrace counts it once and retains both records. Unconfirmed entries count separately. Totals stay separate by currency.
 
-<details>
-<summary>Compare each mapped field with the heading on the original statement.</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="The full import receipt shows original column headings, mapped fields and source values side by side." width="1200"></a></p>
-
-<p align="center"><sub>Compare each mapped field with the heading on the original statement.</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="The full window shows the case table with accounts, transaction times, directions and amounts." width="1200"></a></p>
-
-<p align="center"><sub>The table retains the debit or credit direction of each transfer.</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">Import and recovery</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Amounts and currencies</a></p>
 
 ## When does 2+1 need another review?

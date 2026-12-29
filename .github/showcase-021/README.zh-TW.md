@@ -92,19 +92,6 @@
 
 如果付款方與收款方都留有紀錄，確認是同一筆轉帳後只計一次，雙方原始紀錄都會保留。尚未確認的紀錄分別計算，金額依幣別分開加總。
 
-<details>
-<summary>在匯入結果中逐欄比對原始欄名。</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="完整視窗中的匯入結果並排列出原始欄名、辨識出的欄位和原始值。" width="1200"></a></p>
-
-<p align="center"><sub>在匯入結果中逐欄比對原始欄名。</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="案件與匯入頁面在完整視窗中列出帳戶、交易時間、收支方向與金額。" width="1200"></a></p>
-
-<p align="center"><sub>交易明細表保留每筆轉帳的收支方向。</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">匯入與復原</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額與幣別</a></p>
 
 ## 2+1 何時需要複核？

@@ -92,19 +92,6 @@ Réunissez les relevés de banques et de prestataires de paiement au format Exce
 
 Après confirmation que le débit et le crédit correspondent au même virement, FundsTrace le compte une seule fois et conserve les deux écritures d’origine. Les écritures non rapprochées restent distinctes. Les totaux sont calculés séparément pour chaque devise.
 
-<details>
-<summary>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="La fenêtre d’importation affiche côte à côte les en-têtes d’origine, les champs reconnus et les valeurs source." width="1200"></a></p>
-
-<p align="center"><sub>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="L’écran des dossiers et des imports aligne les comptes, les dates, les heures, le sens et les montants." width="1200"></a></p>
-
-<p align="center"><sub>Le tableau conserve le sens de chaque virement.</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">Importation et reprise</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Montants et devises</a></p>
 
 ## Quand faut-il un nouvel examen en mode 2+1 ?

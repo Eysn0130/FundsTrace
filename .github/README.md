@@ -92,19 +92,6 @@
 
 付款和收款两边都记了账，确认是同一笔后只计一次，两边的原始记录都保留。未确认的记录分开计数，金额按币种分别汇总。
 
-<details>
-<summary>导入回执里可以逐列对照原始表头。</summary>
-
-<p align="center"><a href="showcase-021/assets/reception.webp?raw=1"><img src="showcase-021/assets/reception.webp" alt="导入回执的完整窗口，原始表头、识别出的字段和原始值并排列出。" width="1200"></a></p>
-
-<p align="center"><sub>导入回执里可以逐列对照原始表头。</sub></p>
-
-<p align="center"><a href="showcase-021/assets/register.webp?raw=1"><img src="showcase-021/assets/register.webp" alt="案件与导入页面在完整桌面窗口中按行列出账户、交易时间、方向和金额。" width="1200"></a></p>
-
-<p align="center"><sub>案件流水表保留每笔转账的收付方向。</sub></p>
-
-</details>
-
 <p><a href="../docs/import-lifecycle.md">导入与恢复</a> &nbsp;·&nbsp; <a href="../docs/money-contract.md">金额与币种</a></p>
 
 ## 2+1 何时需要复审？

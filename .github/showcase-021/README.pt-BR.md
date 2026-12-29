@@ -92,19 +92,6 @@ Reúna extratos de bancos e instituições de pagamento em Excel, CSV ou PDF com
 
 Quando o débito e o crédito são confirmados como a mesma transferência, o FundsTrace conta a operação uma vez e mantém os dois registros originais. Registros sem confirmação contam separadamente. Os valores são totalizados por moeda.
 
-<details>
-<summary>Confira cada campo reconhecido com o cabeçalho do extrato original.</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="A tela de importação mostra os cabeçalhos originais ao lado dos campos reconhecidos e dos valores de origem." width="1200"></a></p>
-
-<p align="center"><sub>Confira cada campo reconhecido com o cabeçalho do extrato original.</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="A página de casos e importação mostra contas, horários das operações, direção e valores em linhas." width="1200"></a></p>
-
-<p align="center"><sub>A tabela mantém o sentido de entrada ou saída de cada transferência.</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">Importação e recuperação</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Valores e moedas</a></p>
 
 ## Quando o processo 2+1 pede uma revisão?

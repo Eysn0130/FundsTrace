@@ -77,3 +77,9 @@ ecc18b921c22bcc63f808faa1de7a480aef5cc48 远端已核实。将八语流水、时
 3d1646f1ca34eb84dd510dcf5f4c408fa68e5a0b 的 171 个范围内变动路径已核对。10 个 GitHub 真实 article 均返回对应提交。用户认可 42 秒 Agent 多轮片，再次明确商宣要达到所给透明玻璃短片的光影和完成度。停用转盘、霓虹波导与图解式六帧方案。以[分镜观察](editor/films.md)取代猜测制作软件。新建光学场景，字形 H 真实挤出和倒角，核准图标以原比例原色置入。首轮反射过碎，第二轮扩大投影并压低杂光，继续调整切边、面光和镜头衔接。只有完整可播放样片验收后才能上线到分支首页。
 
 另在隔离的合成环境中校验 1,024 账户画布。余下关口包括多规模定位、商宣、八语站点和文字替代、推广文案、证据矩阵与整页回归。
+
+### 取下非核心界面与搁置玻璃底座 · 12:41 UTC
+
+76545fdfbd216e05753225fe213d42a84ed8c41d 已核对远端。按用户要求从全部读者页面移除导入回执、流水表和字段映射图，批量选中、流水全览和空画布不展示。保留核对收付款的简短说明与指南。暂停拍摄 1,024 账户的准备流程，实拍重点为带回答的 Agent、引文原件、关系穿透与大小画布之间的交互。
+
+三层玻璃字标试光遭否决，全套台座方案退出。核查 [OpenAI 动画指引](https://developers.openai.com/api/docs/guides/latest-model#code-driven-animation)、[场景与镜头实录](https://developers.openai.com/blog/architectural-visualization-with-astra)、[Strata](https://developers.openai.com/showcase/strata) 与 [MCP 说明](https://learn.chatgpt.com/docs/extend/mcp)。使用云机已有三维工具与批准的内置图像工具，不接第三方生成服务，不改插件配置。改用光学细节带动连续动作，字标独立。下一关按动态样片而非分镜图验收。

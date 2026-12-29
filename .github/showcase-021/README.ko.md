@@ -92,19 +92,6 @@
 
 보낸 쪽의 출금과 받은 쪽의 입금이 같은 이체로 확인되면 한 건으로 집계하고 양쪽 기록을 모두 보존합니다. 확인하지 못한 기록은 따로 집계합니다. 금액은 통화별로 합산합니다.
 
-<details>
-<summary>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="가져오기 결과 창에 원래 열 이름, 인식된 필드와 원본 값이 나란히 보입니다." width="1200"></a></p>
-
-<p align="center"><sub>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="전체 사건 및 가져오기 화면에 계좌, 거래 시각, 입출금 방향, 금액이 행별로 보입니다." width="1200"></a></p>
-
-<p align="center"><sub>거래 목록에는 각 이체의 입출금 방향이 남습니다.</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">가져오기와 복구</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">금액과 통화</a></p>
 
 ## 2+1에서 재검토가 필요한 경우

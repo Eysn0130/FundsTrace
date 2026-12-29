@@ -92,19 +92,6 @@
 
 支払側の出金と受取側の入金が同じ振込だと確認できたら、両方の記録を残したまま 1 件として集計します。未確認の記録は別々に数え、金額は通貨ごとに集計します。
 
-<details>
-<summary>取り込み結果で、元の列名と項目の対応を確認できます。</summary>
-
-<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="取り込み結果の画面全体。元の列名、認識した項目、元の値が並んでいます。" width="1200"></a></p>
-
-<p align="center"><sub>取り込み結果で、元の列名と項目の対応を確認できます。</sub></p>
-
-<p align="center"><a href="assets/register.webp?raw=1"><img src="assets/register.webp" alt="案件と取り込みの画面に口座、取引時刻、入出金区分、金額が並んでいます。" width="1200"></a></p>
-
-<p align="center"><sub>取引一覧には、各振込の入出金区分が残ります。</sub></p>
-
-</details>
-
 <p><a href="../../docs/import-lifecycle.md">取り込みと復旧</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額と通貨</a></p>
 
 ## 2+1 で再審査を行う条件
