@@ -8765,71 +8765,65 @@ def _declared_account_currency(preamble):
     return found.pop() if len(found) == 1 else None
 
 
-def _booked_amount(row, headers, candidates, declared=None):
-    """F53: the (amount, currency) booked on the account when the region has
-    入账金额 with 入账币种 beside its transaction amount, or None.
+class _SignColumns:
+    """Only header facts, for the lifetime of this region in one reading.
 
-    入账金额 paired with 出账金额 or 支出 is an income column instead (not here).
+    No row values, mapping overrides, sign choices or currency decisions are
+    shared. A tier leaf or a repeated header can move any of the columns.
     """
-    names = [_norm(_text(value)) for value in headers]
-    if (not candidates.get("amount") or any(name in BOOKED_PAIRED_HEADINGS for name in names)):
+
+    def __init__(self, headers):
+        from .sheet_statements import Section, names_someone
+
+        self.headers = headers
+        names = tuple(_text(cell) for cell in headers)
+        normalized = tuple(map(_norm, names))
+        self.kinds = tuple(i for i, key in enumerate(normalized) if key in table_amount_sign.KIND_HEADINGS)
+        self.marks = tuple(i for i, key in enumerate(normalized) if key in table_amount_sign.REVERSAL_MARK_HEADINGS)
+        self.balances = any("余额" in name or "结余" in name or "结存" in name for name in names)
+        # Additional result headings (受理结果, 入账状态, 失败原因) and other
+        # columns the parties do not write in, beside the mapped statuses.
+        self.status = tuple((i, name) for i, name in enumerate(names)
+                            if normalized[i] not in _ALIASES["status"] and table_status.outcome_heading(name))
+        known = set().union(*(_ALIASES[role] for role in _ALIASES
+                              if role not in {"channel", "direction", "currency", "trade_no"}))
+        parties = Section(names).parties
+        self.report = tuple((i, name) for i, name in enumerate(names) if name and i not in parties
+                            and normalized[i] not in known and not names_someone(name) and (i, name) not in self.status)
+        self.booking = _booking_columns(normalized)
+
+
+def _booking_columns(names):
+    """入账金额 paired with 出账金额 or 支出 is an income column, not a second amount."""
+    if any(name in BOOKED_PAIRED_HEADINGS for name in names):
         return None
     amounts = [index for index, name in enumerate(names) if name in BOOKED_AMOUNT_HEADINGS]
     currencies = [index for index, name in enumerate(names) if name in BOOKED_CURRENCY_HEADINGS]
-    if len(amounts) != 1 or len(currencies) > 1 or amounts[0] >= len(row):
+    if len(amounts) != 1 or len(currencies) > 1:
         return None
-    amount, issue = _money(row[amounts[0]], {"factor": Decimal(1)})
+    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
+    column = currencies[0] if currencies else account[0] if len(account) == 1 else None
+    return amounts[0], column, bool(currencies)
+
+
+def _booked_amount(row, booking, candidates, declared=None):
+    """F53: the amount and currency booked beside the transaction amount, if any."""
+    if booking is None or not candidates.get("amount"):
+        return None
+    index, column, explicit_currency = booking
+    if index >= len(row):
+        return None
+    amount, issue = _money(row[index], {"factor": Decimal(1)})
     if issue or amount is None or amount == 0:
         return None
     # L9: without a booked-currency column the account's declared currency
     # (an account-currency cell or a pre-table label), else CNY; never the
     # transaction currency.
-    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
-    column = currencies[0] if currencies else account[0] if len(account) == 1 else None
     raw = _text(row[column]) if column is not None and column < len(row) else ""
-    currency = _source_currency(raw) if raw else (declared if not currencies and declared else "CNY")
+    currency = _source_currency(raw) if raw else (declared if not explicit_currency and declared else "CNY")
     if currency not in _ISO_CURRENCIES:
         return None
     return amount.copy_abs(), currency
-
-
-@functools.lru_cache(256)
-def _named_columns(names):
-    from .sheet_statements import Section, names_someone
-
-    stated = tuple((index, name) for index, name in enumerate(names)
-                   if _norm(name) not in _ALIASES["status"] and table_status.outcome_heading(name))
-    known = set().union(*(_ALIASES[role] for role in _ALIASES if role not in {"channel", "direction", "currency", "trade_no"}))
-    parties = Section(names).parties
-    return stated, tuple((index, name) for index, name in enumerate(names) if name and index not in parties
-                         and _norm(name) not in known and not names_someone(name) and (index, name) not in stated)
-
-
-def _status_columns(headers):
-    """(index, heading) of the columns that say whether a transaction went through, beside the mapped ones
-    (受理结果, 入账状态, 失败原因; table_status.outcome_heading), and of the others its parties do not write in."""
-    return _named_columns(tuple(_text(value) for value in headers))
-
-
-@functools.lru_cache(256)
-def _kind_columns(names):
-    return tuple(index for index, name in enumerate(names) if _norm(name) in table_amount_sign.KIND_HEADINGS)
-
-
-def _posting_kind_columns(headers):
-    """Columns of a bank's own classification of a posting (交易类型)."""
-    return _kind_columns(tuple(_text(value) for value in headers))
-
-
-def _reversal_mark_columns(headers, _cache={}):
-    """Columns whose heading marks a reversal (是否冲正), for the D6 pairs."""
-    key = tuple(_text(value) for value in headers)
-    if key not in _cache:
-        if len(_cache) > 256:
-            _cache.clear()
-        _cache[key] = tuple(index for index, name in enumerate(key)
-                            if _norm(name) in table_amount_sign.REVERSAL_MARK_HEADINGS)
-    return _cache[key]
 
 
 _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_direction", "negative_amount",
@@ -13129,6 +13123,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # What the balances are and which rows are one table (flagged_books): the
         # titles seen, and the texts since the last posting.
         sign_book, sign_titles, sign_notes = None, set(), sign_cells
+        sign_columns = None
         # A preamble stating a foreign currency contradicts a CNY cell; a
         # foreign list or numeric code contradicts only a blank one.
         preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:preamble_end])
@@ -13694,15 +13689,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 one_code = (sheet["path"], *sign_status) if isinstance(sign_status, tuple) else None
                 # A book whose balance may be money held or owed: no chain reads it.
                 unread_book = (sheet["path"], index) in (amount_sign_overrides or {}).get("unread", ())
-                posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
+                if sign_reading:
+                    if sign_columns is None or sign_columns.headers is not headers:
+                        sign_columns = _SignColumns(headers)
+                    posting_kinds = [_text(row[column]) for column in sign_columns.kinds if column < len(row)]
                 sign_options = ({"off": sign_off,
                                  "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
                                  "book": {**sign_book, "type": " ".join(posting_kinds), "kinds": posting_kinds},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
-                                 "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or any(
-                                     "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
-                                 **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
+                                 "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or sign_columns.balances,
+                                 "status_columns": sign_columns.status, "report_columns": sign_columns.report, "used": sign_used,
                                  "plus_written": _plus_written(
                                      raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                      candidates, plus_written, sheet["path"], row),
@@ -13711,7 +13708,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                  "mark": any(table_amount_sign.marked(_text(row[column]))
-                                             for column in _reversal_mark_columns(headers) if column < len(row))}
+                                             for column in sign_columns.marks if column < len(row))}
                                 if sign_reading else None)
 
                 wallet_issue = None
@@ -13891,7 +13888,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
                 if result is not None and sign_reading and (booked := _booked_amount(
-                        row, headers, row_candidates, declared_account_currency)):
+                        row, sign_columns.booking, row_candidates, declared_account_currency)):
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as
                     # source evidence of the same event, never a second payment.

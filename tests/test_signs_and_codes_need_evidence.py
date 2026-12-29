@@ -720,3 +720,36 @@ def test_each_account_of_a_table_has_a_first_row_of_its_own():
             rows.append([f"2024-01-{len(rows) + 1:02d} 10:00:00", own, "SYN-PEER", "", f"{written / 100:.2f}", f"{held[own] / 100:.2f}"])
     found = read([*PLAIN, "余额"], rows)
     assert [place for place, row in enumerate(found) if row[-1]] == [0, 7]
+
+
+def test_a_reordered_region_reads_its_own_booking_status_and_reversal_columns(monkeypatch):
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号",
+               "入账金额", "入账币种", "是否冲正", "交易类型", "受理结果"]
+
+    def posting(day, status="成功", mark="否"):
+        return [f"2042-02-{day:02d} 10:00:00", "SYN-ME", "SYN-OTHER", "出", f"{day}.00", "USD", f"SYN-{day}",
+                f"{7 * day}.25", "CNY", mark, "消费", status]
+
+    def reordered(row):
+        return row[:7] + row[9:] + row[7:9]
+
+    compiled = []
+    original = table_import._SignColumns.__init__
+
+    def observe(self, names):
+        compiled.append(tuple(names))
+        original(self, names)
+
+    monkeypatch.setattr(table_import._SignColumns, "__init__", observe)
+    data = lines(headers, posting(1), posting(2), reordered(headers), reordered(posting(3)),
+                 reordered(posting(4, status="失败")), reordered(posting(5, mark="是")))
+    plan = table_import.parse(data, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
+    # The unpaired reversal requires the override pass. Each of the two
+    # independent readings visits each region once, regardless of row count.
+    assert compiled == [tuple(headers), tuple(reordered(headers))] * 2
+    assert plan["documents"][0]["header_rows"] == [1, 4]
+    assert [(r["trade_no"], str(r["amount"]), r["currency"]) for r in plan["rows"]] == [
+        ("SYN-1", "7.25", "CNY"), ("SYN-2", "14.25", "CNY"), ("SYN-3", "21.25", "CNY"), ("SYN-5", "35.25", "CNY")]
+    assert [r["details"].get("source_transaction_amount") for r in plan["records"]] == [
+        "1.00", "2.00", None, "3.00", None, "5.00"]
+    assert [r["source_row"] for r in plan["records"] if r["details"].get("reversal_note")] == [7]
