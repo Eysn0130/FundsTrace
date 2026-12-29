@@ -218,6 +218,49 @@ def test_a_correction_of_the_books_asks_once_where_a_payment_before_it_fits(told
         assert told(workbook(*ABOVE, *statement(said, **options))) == ["counts"] * 4, options
 
 
+def purchase(said, *others, day="2025-03-03", name="", amount="10.00"):
+    """Purchases of one amount or another, and days later a row under the label, with nobody named."""
+    rows = [["2025-03-01", "09:00:00", "贷", "50.00", "1000.00", "", "", "转账"], ["2025-03-01", "09:30:00", "借", "10.00", "990.00", name, "", "消费"]]
+    balance = 990
+    for at, money in enumerate((*others, "7.00")):
+        balance -= float(money)
+        rows.append(["2025-03-02", f"10:0{at}:00", "借", money, f"{balance:.2f}", "", "", "消费"])
+    rows.append([day, "21:30:00", "贷", amount, f"{balance + float(amount):.2f}", "", "", said])
+    return [HEADS, *rows]
+
+
+@pytest.mark.parametrize("said", ["消费撤销/退货", "消费撤消/退货", "撤销/退款", "退货/撤单", "消费撤销、退款", "冲正或退货", "消費撤銷／退貨"])
+def test_a_label_of_reversals_and_refunds_counts_and_asks_once(told, said):
+    assert told(workbook(*ABOVE, *purchase(said))) == [*["counts"] * 3, "asks"]
+    # The balance returned exactly makes it no more certain which of the two it is.
+    assert told(workbook(*ABOVE, *statement(said))) == ["counts", "counts", "asks", "counts"]
+    assert told(workbook(*ABOVE, *purchase(said, amount="11.00"))) == ["counts"] * 4
+    assert told(workbook(*ABOVE, *purchase(said, day="2025-03-20"))) == ["counts"] * 4
+
+
+@pytest.mark.parametrize("said", ["退货", "消费/退货", "未撤销/退货", "转账/退款"])
+def test_a_label_without_a_reversal_asks_nothing(told, said):
+    assert told(workbook(*ABOVE, *purchase(said))) == ["counts"] * 4
+
+
+def test_a_reversal_beside_a_refund_word_without_a_choice_stays_one(told):
+    assert told(workbook(*ABOVE, *statement("消费撤销"))) == ["counts", "pair", "pair", "counts"]
+
+
+def test_the_question_names_every_purchase_it_may_mean(client, make_case):
+    case = make_case()
+    answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*ABOVE, *purchase("消费撤销/退货", "10.00", "3.00", "10.00")))})
+    assert answer.status_code == 200, answer.text
+    if answer.json().get("ready_evidence"):
+        commit(client, case, answer.json())
+    from app import db
+    reasons = [row["reason"] for row in db.q("""select json_extract_string(details_json, '$.possible_reversal_reason') as reason from import_records
+        where source_id in (select source_id from flows where case_id=?)""", [case]) if row["reason"]]
+    top = len(ABOVE) + 1
+    assert reasons == [sign.EITHER_BESIDE.format(f"原第 {top + 2}、{top + 3}、{top + 5} 行", "其中一笔")]
+    assert len(db.q("select amount from flows where case_id=?", [case])) == 7
+
+
 def test_the_correction_names_the_payment_and_its_row(client, make_case):
     case = make_case()
     answer = client.post(f"/api/v1/cases/{case}/imports/preview", files={"file": ("a.xlsx", workbook(*ABOVE, *statement("账务调整")))})

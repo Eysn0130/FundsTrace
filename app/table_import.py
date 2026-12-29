@@ -13477,7 +13477,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         # F69: the one reversal recognition and the original its text names.
         "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
-        "adjusts": table_amount_sign.adjusts(text), "original_number": table_amount_sign.original_number(text),
+        "adjusts": table_amount_sign.adjusts(text), "undoes_or_returns": table_amount_sign.undoes_or_returns(text),
+        "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "letter": sign.get("letter") if sign else None,
