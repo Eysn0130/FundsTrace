@@ -95,6 +95,11 @@ def test_two_balances_that_differ_are_two_postings(client, make_case):
     assert _case(client, make_case, *files) == (16, 0)
 
 
+@pytest.mark.parametrize("one,other", [("000" + NUMBER, MASKED), ("00" + NUMBER + ".0", MASKED), ("00" + MASKED, "6230****1017"), ("尾号1017", MASKED)])
+def test_a_mask_and_another_spelling_are_asked(client, make_case, one, other):
+    assert _case(client, make_case, [(one, _cells(_book(0, 6)))], [(other, _cells(_book(4, 6)))]) == (12, 2)
+
+
 @pytest.mark.parametrize("other", [
     f"{NUMBER}(CNY)", f"{NUMBER}人民币", f"{NUMBER}156", f"{NUMBER}-1", f"{NUMBER}0001", f"{NUMBER} 张三", f"卡号{NUMBER}", f"NO.{NUMBER}",
     f"102-{NUMBER}", f"[{NUMBER}]", f"{NUMBER};", "6230/0000/0000/1017", "623000######1017", NUMBER[:-1], "1017", "尾号1017"])
@@ -123,6 +128,10 @@ def test_which_spellings_may_write_one_number():
         assert near(NUMBER, other), other
     assert near(NUMBER + "-CNY", NUMBER + "-RMB") and near(MASKED, "6230****1017") and near(NUMBER + ".0", "00" + NUMBER + "-CNY1")
     assert near("6230000000000017", "尾号0017") and near("0" + NUMBER, NUMBER + "-1")
+    for zeros in ("000" + NUMBER, "00" + NUMBER + ".0", "00" + NUMBER + "-CNY", "00623000******1017", "0017" + "1017", "1017", "尾号1017", "623000", "****1017", "6230****", "623000******.00", "6230 0000 0000 1017 CNY1"):
+        assert near(zeros, MASKED), zeros
+    for other in ("0" * 3 + "6230019999991017", "00623001****1017", "1018", "尾号2017", "623001"):
+        assert not near(other, MASKED), other
     for other in ("623001******1017", "6230000001017****", "SYN-A1-23", "6.24E+15", "0" * 16, "0000", "017", "尾号017", "6230000001017", NUMBER[:-1] + "8"):
         assert not near(NUMBER, other), other
     assert not near(NUMBER + "-CNY", NUMBER + "-USD") and not near(NUMBER + "01", NUMBER + "02") and not near("(USD)" + NUMBER, NUMBER + "人民币 CNY")

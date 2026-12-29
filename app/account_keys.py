@@ -98,7 +98,7 @@ def currency_ledger(value):
 
 
 _HIDDEN = re.compile(r"[*×●•#?]+|…+|\.{2,}|[xX]{2,}|(?<=[0-9])[xXyY]+(?=[0-9]|$)")
-_FIGURE = re.compile(r"(?<=[0-9])([A-Za-z]{3})[0-9]$")
+_FIGURE = re.compile(r"(?<![A-Za-z])([A-Za-z]{3})[0-9]$")
 # What a cell shows of a number tells it from others by this many digits at least, and is no number beyond so many.
 SHOWN_DIGITS, LONGEST_CELL = 4, 40
 
@@ -111,23 +111,25 @@ def written_number(value):
     if (partial := partial_number(value)) and partial[0] == "damaged":
         return None
     # The zeros a number column puts behind the decimal sign, and the figure behind a currency's code, are none of the number.
-    text = re.sub(r"(?<=[0-9])[.,]0+$", "", _unwrapped(text)) if text else ""
-    text = _FIGURE.sub(lambda found: found[1] if found[1].upper() in CURRENCY_CODES else found[0], text)
-    shown = re.sub(r"[^0-9*]", "", _HIDDEN.sub("*", _DECORATION.sub("", text)))
-    shown = re.sub(r"\*+", "*", shown)
+    text = re.sub(r"(?<=[^\s.,])[.,]0+$", "", _unwrapped(text)) if text else ""
+    bare = _FIGURE.sub(lambda found: found[1] if found[1].upper() in CURRENCY_CODES else found[0], _DECORATION.sub("", text))
+    shown = re.sub(r"\*+", "*", re.sub(r"[^0-9*]", "", _HIDDEN.sub("*", bare)))
     if not SHOWN_DIGITS <= len(shown.replace("*", "")) <= LONGEST_CELL or not shown.strip("0*"):
         return None
-    units = {currency_code(code) for code in re.findall(r"(?<![A-Z])[A-Z]{3}(?![A-Z])", text.upper()) if code in CURRENCY_CODES}
+    units = {currency_code(code) for code in re.findall(r"(?<![A-Z])[A-Z]{3}(?![A-Z])", f"{text} {bare}".upper()) if code in CURRENCY_CODES}
     return shown, frozenset(units)
 
 
 def _shows(hidden, full):
     """Whether a number with hidden digits may be ``full``, or another with hidden digits: what each shows before the first
-    hidden digit and behind the last."""
-    (head, tail), (start, end) = (((parts := text.split("*"))[0], parts[-1]) for text in (hidden, full))
+    hidden digit, but for zeros before it, and behind the last. A number too short to be the whole one may be its first or
+    its last digits."""
+    (head, tail), (start, end) = (((parts := text.split("*"))[0].lstrip("0"), parts[-1]) for text in (hidden, full))
     if "*" in full:
         return (start.startswith(head) or head.startswith(start)) and (end.endswith(tail) or tail.endswith(end))
-    return len(full) >= len(head) + len(tail) + 2 and full.endswith(tail) and (full.startswith(head) or full.startswith(head.lstrip("0")))
+    if len(start) >= len(head) + len(tail) + 2:
+        return full.endswith(tail) and start.startswith(head)
+    return bool(tail) and (full.endswith(tail) or tail.endswith(full)) or bool(head and start) and (start.startswith(head) or head.startswith(start))
 
 
 def one_by_writing(values):
