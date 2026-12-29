@@ -8,9 +8,10 @@ nobody it knows may be a transfer to a third party, the true one lying in the su
   has no row for it. It does not list its transfers one by one, so no row of it is proved by being the only one.
 - ``sum``: from the day before to the day after, a larger row of the same way stands in this book that is joined with none
   and does not say whose it is: it writes no number of its other end, or one nothing in the case explains (a bank writes an
-  inner account of its own on such a row). A larger row under the very number the record writes is no sum of others.
+  inner account of its own on such a row). A larger row under the very number the record writes is no sum of others; one that
+  names the very book the other half stands in may hold it, that book showing the parts.
 
-It proves nothing and joins nothing: a row with a sign is no proof, and what stands on it waits.
+It proves nothing and joins nothing: a row with a sign is no evidence.
 """
 from __future__ import annotations
 
@@ -25,21 +26,21 @@ _FIXED_FEE, _MOST_FEE = 16, 200
 
 
 def signs(case_id, ids, classes, decided, known):
-    """{record: "not_singly" or "sum"} of the records ``ids`` whose own book shows a sign. ``decided``: the records already
-    joined with a counterpart; ``known``: the numbers something in the case says whose they are."""
-    ids = sorted(ids)
-    if not ids:
+    """{record: "not_singly" or "sum"} of the records ``ids`` ({record: the book its other half may stand in}) whose own book
+    shows a sign. ``decided``: the records already joined with a counterpart; ``known``: the numbers something in the case says whose they are."""
+    asked = sorted(ids)
+    if not asked:
         return {}
     first, days = classes.one_book, _REACH.days
     piece = f"cast(floor(epoch({{}})/{int(_REACH.total_seconds())}) as bigint)"
     found = db.q_raw(f"""with {mirror_cards._MOVES},
             head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
             copies as (select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept),
-            asked as (select unnest(?::bigint[]) id),
+            asked as (select unnest(?::bigint[]) id,unnest(?::varchar[]) toward),
             placed as materialized (select m.id,m.own,coalesce(h.book,m.own) book,coalesce(g.book,m.other,'') far,m.number,m.paying,
                     m.amount,m.currency,m.clock from moves m left join head h on h.number=m.own left join head g on g.number=m.other
                 where not m.inside and m.id not in (select copy from copies where copy<>kept)),
-            mine as materialized (select p.* from placed p join asked using (id)),
+            mine as materialized (select p.*,a.toward from placed p join asked a using (id)),
             books as (select distinct book from mine),
             said as materialized (select id,far book,not paying paying,amount,currency,clock from placed
                 where far<>book and far in (select book from books)),
@@ -55,16 +56,15 @@ def signs(case_id, ids, classes, decided, known):
         union all select distinct 'sum',m.id,m.book,m.paying,m.amount,m.currency,m.clock,null
             from (select *,unnest([-1,0,1])+date_diff('day',date '1970-01-01',cast(clock as date)) piece from mine) m
                 join (select *,date_diff('day',date '1970-01-01',cast(clock as date)) piece from kept
-                    where (not regexp_matches(coalesce(number,''),'[0-9]') or number not in (select unnest(?::varchar[])))
-                        and far not in (select book from placed)
-                        and id not in (select unnest(?::bigint[]))) k
+                    where id not in (select unnest(?::bigint[]))) k
                 on k.book=m.book and k.paying=m.paying and k.currency=m.currency and k.piece=m.piece and k.amount>m.amount
-                    and (k.number is distinct from m.number or not regexp_matches(coalesce(k.number,''),'[0-9]'))
+                    and (k.far=m.toward or k.far not in (select book from placed) and (not regexp_matches(coalesce(k.number,''),'[0-9]')
+                        or k.number is distinct from m.number and k.number not in (select unnest(?::varchar[]))))
         union all select distinct 'own',m.id,m.book,m.paying,m.amount,m.currency,m.clock,k.own from mine m join
             (select distinct book,currency,own from kept) k on k.book=m.book and k.currency=m.currency
         order by all""",
                      [*mirror_cards._moves_of(case_id), list(first), list(first.values()), list(classes.kept), list(classes.kept.values()),
-                      ids, sorted(known), sorted(decided)])
+                      asked, [ids[one] for one in asked], sorted(decided), sorted(known)])
     kinds = defaultdict(list)
     for row in found:
         kinds[row["kind"]].append(row)

@@ -45,6 +45,10 @@ def _joined(cid):
 @pytest.mark.parametrize("off,paid", [
     (-1200, (0, 1200)), (-1200, (0, 1195)), (-1200, (0, 1300)), (-10000, (0, 10000)), (-DAY - 3600, (0, DAY + 3603)), (-128, (0, 130)), (-128, (0, 190)),
     (1200, (0, 1200)), (DAY, (0, DAY)), (-1200, (0, 1200, 2400)), (1200, (0, 1200, 2400)), (-1200, (0, 1200, 2400, 3600)),
+    # Three in even steps: no lone payment and lone receipt are equally far from any one pair, only the whole chain is.
+    (-4000, (0, 4000, 8000)), (-5400, (0, 5400, 10800)), (-20000, (0, 20000, 40000)), (20000, (0, 20000, 40000)), (-20000, (0, 20000, 40060, 59990)),
+    # The two transfers take up to ten minutes more or less.
+    (-1200, (0, 1500)), (-1200, (0, 700)),
 ])
 def test_two_transfers_read_crosswise_wait(client, make_case, card, whole, off, paid):
     cid = _case(client, make_case, *_members(off, paid, whole=whole, card=card))
