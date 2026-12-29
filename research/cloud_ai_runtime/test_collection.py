@@ -27,6 +27,17 @@ class Collection(unittest.TestCase):
         with self.assertRaises(ValueError):
             result(self.path,'test')
 
+    def test_failed_pin_and_memory_events(self):
+        pin=dict(program='test',meter=self.stats,receipts=sha(self.data),returncode=0)
+        for oom,killed in ((1,0),(0,1),(0,0)):
+            pin['memory_events']=dict(oom=oom,oom_kill=killed)
+            (self.path/'pin').write_text(encode(pin))
+            if not (oom or killed):
+                self.assertEqual(result(self.path,'test')[0],self.data)
+                (self.path/'failed').write_text('failed')
+            with self.assertRaises(ValueError):
+                result(self.path,'test')
+
     def test_meter(self):
         self.assertEqual(tree(self.path),self.stats)
         for key,value in [('survivors',1),('exit',1),('samples',0),('sampled_servers_kib',3000001),

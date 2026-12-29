@@ -10,6 +10,8 @@ COMMON=('worker.py','stage.py','harness.py','driver.py','meter.py')
 PROGRAMS={
  'sessions':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py'),
  'dialogue':('dialogue.py',),
+ 'interaction':('interaction.py','faults.py','workloads.py','cli_box.py'),
+ 'flow':('flow.py','workloads.py','cli_box.py','score.py','readback.py','truth.py'),
  'duel':('duel.py','workloads.py','cli_box.py'),
  'ablate':('ablate.py','workloads.py','cli_box.py'),
  'products':('products.py','workloads.py','cli_box.py'),
@@ -58,30 +60,46 @@ def run(root,out,program,*params):
         expose(node)
         expose(stage)
         expose(PROFILE.absolute())
-    roles={'duel':[QWEN],'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
+    roles={'interaction':[QWEN],'flow':[*FIRST,QWEN],'duel':[QWEN],'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
            'circuit':[FIRST[0],EMBED],'lifetime':list(FIRST),'live':[QWEN,EMBED],'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
     for role in roles:
         expose(root/(role+'.gguf'))
     entry='check_box.py' if program=='probe' else program+'.py'
     argv=[root]
-    if program in ('ablate','faults','products','lifetime','circuit','duel'):
+    if program in ('interaction','flow','ablate','faults','products','lifetime','circuit','duel'):
         expose(root/'dev/input','/packets')
         argv.append('/packets')
     argv+=['/results/receipts',*params]
     out.mkdir(mode=0o700)
     args+=['--bind',out,'/results','--chdir',Path.cwd(),'/usr/bin/python3','-B',
            BASE/'meter.py',BASE/entry,*argv]
+    def pressure():
+        return {k:int(v) for k,v in (line.split() for line in
+            Path('/sys/fs/cgroup/memory.events').read_text().splitlines())}
+    before=pressure()
     def identity():
-        return {p.name:sha(p.read_bytes()) for p in [exe,*(BASE/f for f in files)]}
+        return {p.name:sha(p.read_bytes()) for p in [exe,Path(__file__),*(BASE/f for f in files)]}
     start=identity()
-    with (out.parent/(out.name+'.diagnostic')).open('xb') as log:
-        result=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,env={},timeout=7200)
-    check(result.returncode==0,'isolated workload failed')
-    check(identity()==start,'candidate changed')
-    measure=decode((out/'meter').read_bytes())
-    check(measure['exit']==measure['survivors']==0,'isolation')
-    stamp=dict(program=program,args=params,code=start,meter=measure,
-               receipts=sha((out/'receipts').read_bytes()))
+    stamp=dict(program=program,args=params,code=start)
+    try:
+        with (out.parent/(out.name+'.diagnostic')).open('xb') as log:
+            result=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,env={},timeout=7200)
+        stamp['returncode']=result.returncode
+        stamp['memory_events']={k:v-before[k] for k,v in pressure().items()}
+        if (out/'meter').exists():
+            stamp['meter']=decode((out/'meter').read_bytes())
+        if (out/'receipts').exists():
+            stamp['receipts']=sha((out/'receipts').read_bytes())
+        check(result.returncode==0,'isolated workload failed')
+        check(identity()==start and 'receipts' in stamp,'candidate or result changed')
+        measure=stamp['meter']
+        check(measure['exit']==measure['survivors']==0 and not stamp['memory_events']['oom']
+              and not stamp['memory_events']['oom_kill'],'isolation or memory')
+    except BaseException as exc:
+        stamp['failure']=type(exc).__name__
+        with (out/'failed').open('x') as f:
+            print(encode(stamp),file=f)
+        raise
     with (out/'pin').open('x') as f:
         print(encode(stamp),file=f)
     print(encode(measure),flush=True)
