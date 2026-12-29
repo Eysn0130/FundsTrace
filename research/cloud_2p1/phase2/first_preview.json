@@ -1,0 +1,41 @@
+{
+  "application": "read only",
+  "development_seed": 501821,
+  "earlier_wide_attempt": "ProviderError: model transport or response failed",
+  "native": {
+    "d1-2b": {
+      "choice": "direction",
+      "confidence": 0.9476637841181077,
+      "input_tokens": 553,
+      "output_tokens": 0,
+      "request_bytes": 1529,
+      "request_sha256": "692aaa58980a2dc3b1a3391d9ddbfaccdb337db209fd3185d990d159f2abd9ed",
+      "response_sha256": "a0a4409c0061158bfe431fe176231562a472b36908690d225273b570dc47f897"
+    },
+    "d3-nano": {
+      "choice": "direction",
+      "confidence": 0.9494034962008344,
+      "input_tokens": 619,
+      "output_tokens": 0,
+      "request_bytes": 1529,
+      "request_sha256": "692aaa58980a2dc3b1a3391d9ddbfaccdb337db209fd3185d990d159f2abd9ed",
+      "response_sha256": "13608813a4aa72c290068164b5e00b04d3a671bd6f77c40b9ab27088cb22be80"
+    }
+  },
+  "pins": "8f397eac7127c276eace9273141d8e9f7a17d14523b9d3387db20cc2d503de51",
+  "posts": [
+    {
+      "bytes": 1529,
+      "path": "/v1/systemone",
+      "sent_s": 0.009,
+      "sha256": "692aaa58980a2dc3b1a3391d9ddbfaccdb337db209fd3185d990d159f2abd9ed"
+    },
+    {
+      "bytes": 1529,
+      "path": "/v1/systemone",
+      "sent_s": 44.121,
+      "sha256": "692aaa58980a2dc3b1a3391d9ddbfaccdb337db209fd3185d990d159f2abd9ed"
+    }
+  ],
+  "seconds": 124.73
+}
