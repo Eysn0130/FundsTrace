@@ -3,7 +3,6 @@ import hashlib
 import json
 
 from . import db, table_import, table_archive, table_cancellation_links
-from .table_amount_sign import OTHER_TABLE_REASON
 
 
 def _table_cancellation_conflicts(case_id):
