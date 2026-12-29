@@ -156,7 +156,9 @@ def summary(answers):
         lines.append(f"{name} {heading}: truth {truth}, review {one}: {grade} [{each}]")
     if looks:
         held = sum(bool(entry.get("refused")) and entry["answer"] in _fits(entry["truth"]) for orders in looks.values() for entry in orders.values())
-        lines.append(f"right answers the program refused: {held}")
+        single = sum(not entry.get("refused") and entry["answer"] not in (None, "OPEN") and entry["answer"] not in _fits(entry["truth"])
+                     for orders in looks.values() for entry in orders.values())
+        lines += [f"right answers the program refused: {held}", f"single looks with a wrong answer the program let through: {single}"]
         lines.append(f"table: {len(looks)} questions, {dict(grades)}. The review is not shown the judges: right means that split judges are settled "
                      "and judges wrong together are contradicted; wrong means that right judges are contradicted.")
     runs = [entry for entry in answers if entry["part"] == "column"]
@@ -209,7 +211,8 @@ def main():
 
     config = json.loads(Path(args.runtime).read_text("utf-8"))
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    setting = {"commit": commit, "table_question": table_review.VERSION, "column_question": import_columns.MATERIAL_VERSION,
+    changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout
+    setting = {"commit": commit, "changed_files": len(changed.splitlines()), "table_question": table_review.VERSION, "column_question": import_columns.MATERIAL_VERSION,
                "review": review.REVIEW_VERSION, "models": {role: one["sha256"] for role, one in sorted(config["weights"].items())},
                "set": sha256((folder / "questions.jsonl").read_bytes()).hexdigest()}
     if (out / "run.json").exists() and json.loads((out / "run.json").read_text("utf-8"))["setting"] != setting:

@@ -276,6 +276,10 @@ def book(title, notes, *, names=("日期", "摘要", "金额", "余额"), side=N
 PLAIN = [("货款", "31.10"), ("货款", "-12.35"), ("转账", "77.25"), ("货款", "-41.05"), ("转账", "18.60"), ("货款", "-9.15"), ("转账", "55.45"), ("货款", "-23.70")]
 
 
+def ways(up, down):
+    return [(down if move[0] == "-" else up, move) for _, move in PLAIN]
+
+
 @pytest.mark.parametrize("title, notes, side, stand", [
     ("合成银行活期明细", PLAIN, None, {"HELD"}), ("明细", PLAIN, None, set()),
     # A printed account number says whose account, not that this book is the account's.
@@ -283,12 +287,26 @@ PLAIN = [("货款", "31.10"), ("货款", "-12.35"), ("转账", "77.25"), ("货�
     ("材料明细账 品名：水泥", PLAIN, None, {"OTHER"}), ("合成银行信用卡账户明细", PLAIN, None, {"OWED"}),
     # The same mark on rows that raise and lower the figure speaks of the balance. In a company's own ledger it means the
     # reverse, which the import doesn't take for a proof either (`table_question.doubt`).
-    ("合成银行账户明细", PLAIN, "借", {"OWED"}), ("银行存款日记账", PLAIN, "借", set()), ("银行存款日记账", PLAIN, "贷", {"OWED"}),
+    ("合成银行明细", PLAIN, "借", {"OWED"}), ("合成银行账户明细", PLAIN, "借", set()), ("银行存款日记账", PLAIN, "借", set()), ("银行存款日记账", PLAIN, "贷", set()),
     ("明细", [("消费", move) if move[0] == "-" else ("工资", move) for _, move in PLAIN], None, {"HELD"}),
     ("明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, {"OWED"}),
     # One title against the rows, and rows against each other, settle nothing.
-    ("合成银行活期明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, {"OWED"}),
+    ("合成银行活期明细", [("还款", move) if move[0] == "-" else ("消费", move) for _, move in PLAIN], None, set()),
     ("明细", [("消费", move) for _, move in PLAIN], None, set()),
+    # The reviewer's tables of 2026-12-29. A loan's 代发放款 is no wage, and an exception needs spending as well.
+    ("委托贷款明细", ways("代发放款", "归还"), None, {"OWED"}), ("合成银行信用卡明细", ways("代发", "货款"), None, {"OWED"}),
+    ("合成银行信用卡明细", ways("工资", "货款"), None, set()),
+    # A figure told beside the book, or the holder's name, says nothing of the balance.
+    *((f"合成银行活期账户明细 {beside}", PLAIN, None, {"HELD"}) for beside in ("可用余额：1000.00", "冻结金额：0.00", "累计收入：500.00")),
+    ("Savings account statement  Available balance 1000.00", PLAIN, None, {"HELD"}),
+    ("某某教育基金会 活期账户明细", PLAIN, None, {"HELD"}), ("合成商品贸易有限公司 活期账户明细", PLAIN, None, {"HELD"}),
+    ("合成银行信用卡明细 可用额度：5000.00", PLAIN, None, {"OWED"}), ("库存现金日记账", PLAIN, None, set()),
+    # No debt and no other book beside a sign of money held.
+    ("Current account statement  Arranged overdraft limit 0.00", PLAIN, None, set()),
+    ("合成银行活期储蓄账户明细 自动还款信用卡：尾号1234", PLAIN, None, set()),
+    ("明细分类账 科目：1002 银行存款", PLAIN, "借", set()), ("现金明细账", ways("提取现金", "存入银行"), None, set()),
+    # Units under an account's name, and wages a company books as owed.
+    ("资金账户 理财持仓变动", ways("申购", "赎回"), None, set()), ("张三 明细", ways("计提工资", "银行付款"), None, set()),
     # A refund of a purchase moves the other way and is no sign.
     ("明细", [("消费退款", move) for _, move in PLAIN], None, set()),
 ])
@@ -306,3 +324,29 @@ def test_the_review_calls_nothing_held_that_the_import_would_refuse():
         if "HELD" in standing(case["rows"], shape.reading.balance) and not table_question.money_held(shape, case["rows"], shape.moved):
             apart.add(case["id"])
     assert apart == {"X3", "X4"}
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_a_second_balance_column_is_not_answered_on_the_heading_alone(same):
+    sheet = book("合成银行信用卡明细", ways("消费", "还款"))
+    sheet = {row: {**cells, 5: "余额" if row == 2 else cells.get(4) if same or row % 3 else "77.00"} if row > 1 else cells for row, cells in sheet.items()}
+    said = review.lines(table_shape.read(sheet), sheet, 5)
+    for one in ("HELD", "OWED", "OTHER"):
+        assert "SIGN" in review.needs(said[one]) and evidence_lines.refusal(said[one], [review.HEADING], review.needs(said[one]))
+    assert standing(sheet, 5) == ({"OWED"} if same else set())
+
+
+@pytest.mark.parametrize("title, stand", [("明细", {"OUT": 3, "IN": 4}), ("合成银行活期明细", {})])
+def test_what_raises_a_debt_was_paid(title, stand):
+    """增加 and 减少 name no way by themselves: on a debt a purchase raises the figure and is money out."""
+    sheet = {row: {1: cells[1], 2: cells[2], 3: "增加", 4: "减少", 5: "余额"} if row == 2 else cells for row, cells in book(title, ways("消费", "还款")).items()}
+    notes = ways("消费", "还款")
+    for row, (_, move) in enumerate(notes, 3):
+        cells = sheet[row]
+        sheet[row] = {1: cells[1], 2: cells[2], (4 if move[0] == "-" else 3): cells[3], 5: cells[4]}
+    shape = table_shape.read(sheet)
+    for column in (3, 4):
+        said = review.lines(shape, sheet, column)
+        close = {one: said[one][0].stands for one in ("IN", "OUT")}
+        want = next((one for one, at in stand.items() if at == column), None)
+        assert close == ({one: "for" if one == want else "against" for one in close} if want else dict.fromkeys(close, "unknown"))
