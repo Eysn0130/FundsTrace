@@ -15,20 +15,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M28 Seal the mixed foreground lease protocol and verify release boundaries
-Parent 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Verify this candidate with git rev-parse HEAD and remote.
-M27 Rust executable and M26 registered drivers unchanged. Verified
-M22 foreground byte identity. 22 Python tests including six protocol
-checks, no live v3 credit. See ft25/MIXED.md after ft25/PLAN.md.
-Active 84677 registered_ab window complete 645.50 s, 8 tool results,
-4,829 final prompt tokens, 236.61 s prefill and 3.65 s decode.
-Unmatched later deliveries. Issuer entered investigation. Next verify
-registered_ab and registered_ba in /workspace/ft5/ft25, summarize
-with ft25/summary.py. Preserve v1 Skill failures. Last counterpart
-a6e3b7a9bc6f87d03870bf378046a9b2355a6fb1. Run reference BA then AB,
-pinned AB then BA, vectors then mixed foreground in fixed order. Keep
-kb_stage.py. Continue M22 reverse mixed and profiles, recovery, pilot,
-fresh commitment and paired runs. No business credit. CPU only.
+### M29 Publish registered AB timeout diagnosis and preserve rejected issuer stream
+Parent 914880643fb1dcfe8786678d87a712ca79fc9f50. Verify this candidate with git rev-parse HEAD and remote.
+Active session 84677 now registered_ba. Corrected AB collected with
+M26. Window terminal, gate proof_failed, 645.50 s. Issuer completed
+HTTP but native_stream_rejected after 510.53 s, no terminal, no retry.
+Original mismatched Skill failures retained. Two analysis failures
+legacy path and nested tokenizer corrected. 26 tests plus re-read AB
+and both legacy receipts. DSH_RUNTIME.md. Peer bba1df3bf5700eb56b19e161b3d168dc2fc402f2
+confirms legacy BA. Next collect BA then launch M27 ft25/box_v2.py
+with reference_ba reference issuer window, reference_ab reference
+window issuer, pinned_ab then pinned_ba. Use ft25/summary.py and
+crosscheck.py. Run vectors then mixed per M28. Do not change M22
+release, v1 or M26-M28 trials. Preserve kb_stage.py. Continue M22
+mixed reverse, profiles, faults, public panel, freeze and commit
+before fresh collection. No business credit or hardware claims.
 
 ## Permanent priority · ordinary Windows laptops
 

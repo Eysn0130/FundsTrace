@@ -226,3 +226,66 @@ cargo clippy --release --manifest-path "$manifest" --offline --locked --all-targ
 cargo build --release --manifest-path "$manifest" --offline --locked
 sha256sum "$CARGO_TARGET_DIR/release/ft25-runtime"
 ```
+
+## Registered v2 AB · first corrected observation
+
+Cloud 2 verified BA and the original plan in
+[its readback at bba1df3b](https://github.com/Eysn0130/FundsTrace/blob/bba1df3bf5700eb56b19e161b3d168dc2fc402f2/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md).
+The [registered AB receipt](evidence/ft25_registered_ab.json) was collected
+at `9e654f75a18b265c6dcdea3eb208ca6a8081d1bf`. SHA-256 is
+`58fd22e0ab7f5e08814235014280488bb4a2ba3479dc9c9e88bb153de1e80b2b`.
+This is the corrected **control**. The separate Rust v2 candidate is
+`1ca23a13bce20336ff3c7f56d62d7bd08aabb55b`. The [mixed protocol](ft25/MIXED.md)
+was fixed separately at `914880643fb1dcfe8786678d87a712ca79fc9f50`.
+
+| Case | Case wall s | Two-first elapsed s | Chats | Delivered | Product result | Model adoption |
+|---|---:|---:|---:|---:|---|---:|
+| window | 661.18 | 645.50 | 10 | 8 | Matched investigation, `proof_failed` gate | 0 |
+| issuer | 535.04 | 510.53 | 7 | 5 | `native_stream_rejected`, `investigation_reply_invalid` | 0 |
+
+Both registered inputs, first replies including probabilities and confidence,
+and both CLI payloads per case matched the archive. The first seven paired
+sends matched in each case. The first schema call differed in live ID only.
+The first summary in each case had identical arguments but a different
+result. Subsequent evidence paths differ. No raw archive stream is available
+to explain these differences. There is no identical-history replay of the
+two original timeouts, performance claim or financial proof here.
+
+- Window entered its last constrained call with 1,396.30 s remaining. Its
+  first chunk arrived in 30.06 s. The last empty progress sample was after
+  210 s. First text took 236.63 s. Server time was 236.61 s for 4,829
+  uncached prompt tokens and 3.65 s for 13 generated tokens. The product
+  withdrew tools and scope, so reuse was correctly zero. The final body
+  left 1,156.03 s. No shutdown.
+- Issuer's seventh chat had tools and 1,353.53 s left at send. It reused
+  6,026 tokens, processed 444 in 20.20 s and generated 140 in 43.28 s.
+  Text first appeared at 20.22 s and tool fragments at 54.18 s. The
+  25,515-byte response ended with `tool_calls` and DONE, 93 text deltas
+  and six tool deltas, with 1,290.03 s remaining. The gateway rejected
+  the stream. The second CLI exited 1 and serialization raised ValueError.
+  There was no sixth delivery or terminal match. This is compatible with
+  the [strict chat terminal reader](../../app/services/official_review_wire.py#L714).
+  The v1 observer records no response text or tool arguments. The counts
+  alone cannot establish a particular internal rejection branch. Do not
+  filter fragments, change investigation policy or retry to obtain a result.
+
+[Separate timing reconciliation](evidence/ft25_registered_first.json) binds
+both local application files by SHA-256, charges tokenization inside a tool
+only once, and leaves unassigned time visible. The first analysis invocation
+used a wrong legacy receipt name. The second caught overlap between tool
+and tokenizer timers. Both corrections are limited to the new analysis.
+The product now has one matched investigation in two attempts here, with
+zero formal writes. Overall process-tree wall was 1,229.03 s including
+startup and shutdown, CPU 4,522.69 s, sampled peak RSS 10,849,576 KiB,
+no cgroup limit events, OOM or survivors. Use individual times only.
+
+```sh
+python3 -B "$P/ft25/box_v2.py" "$R" registered_ab registered window issuer
+python3 -B "$P/ft25/summary.py" "$R" registered_ab > "$R/ft25/registered_ab.json"
+python3 -B "$P/ft25/crosscheck.py" "$R" registered_ab
+```
+
+The command names are for a clean scratch volume. The evidence files
+describe the original executions. On a repeat, new PIDs, times, call IDs,
+hashes and outcomes can differ. Reverse case order in an independent
+process for BA. Do not supply historical model replies or scorer output.
