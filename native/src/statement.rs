@@ -1,7 +1,7 @@
 //! Bounded fast paths for ordinary statement cells. Declining leaves the
 //! versioned spelling, unit, precision and error rules to the original reader.
 use pyo3::prelude::*;
-use pyo3::types::{PyFloat, PyList, PyString};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString};
 
 /// At most 16 integral places and two fractional places in base units.
 /// Preserve negative zero and the exponent of the Python cent quantizer.
@@ -209,6 +209,64 @@ fn statement_row(row: &Bound<'_, PyAny>) -> Option<(usize, usize, bool)> {
     Some((written, first, possible_total))
 }
 
+/// These are the only two ways _value obtains a cell: a source component
+/// or a physical column. Prove the referenced values are plain text or
+/// absent *after* layout and role changes. Never admit string subclasses
+/// (in particular typed worksheet errors), anchored names or typed formulas.
+#[pyfunction]
+fn statement_literals(row: &Bound<'_, PyAny>, candidates: &Bound<'_, PyAny>) -> bool {
+    let (Ok(row), Ok(fields)) = (
+        row.cast_exact::<PyList>(),
+        candidates.cast_exact::<PyDict>(),
+    ) else {
+        return false;
+    };
+    let py = row.py();
+    let component = pyo3::intern!(py, "source_component");
+    let anchor = pyo3::intern!(py, "owner_name_anchor_indices");
+    let column = pyo3::intern!(py, "index");
+    for (_, items) in fields.iter() {
+        let Ok(items) = items.cast_exact::<PyList>() else {
+            return false;
+        };
+        for item in items.iter() {
+            let Ok(item) = item.cast_exact::<PyDict>() else {
+                return false;
+            };
+            let cell = match item.get_item(component) {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    if !matches!(item.get_item(anchor), Ok(None)) {
+                        return false;
+                    }
+                    let Ok(Some(index)) = item.get_item(column) else {
+                        return false;
+                    };
+                    if !index.is_exact_instance_of::<PyInt>() {
+                        return false;
+                    }
+                    let Ok(at) = index.extract::<usize>() else {
+                        return false;
+                    };
+                    if at >= row.len() {
+                        // A missing trailing cell reads as the empty string.
+                        continue;
+                    }
+                    let Ok(value) = row.get_item(at) else {
+                        return false;
+                    };
+                    value
+                }
+                Err(_) => return false,
+            };
+            if !cell.is_none() && !cell.is_exact_instance_of::<PyString>() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The mapped importer's text columns, kept in bounded pages. Borrow
 /// already-clean cells instead of allocating another copy of each string.
 /// Mixed workbook objects keep _clean_str and its type-specific behavior.
@@ -291,6 +349,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mapped_text, m)?)?;
     m.add_function(wrap_pyfunction!(mapped_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(statement_language, m)?)?;
+    m.add_function(wrap_pyfunction!(statement_literals, m)?)?;
     m.add_function(wrap_pyfunction!(statement_row, m)?)?;
     m.add_function(wrap_pyfunction!(ascii_placeholder, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_identifier, m)?)?;

@@ -400,3 +400,63 @@ def test_limited_excerpts_keep_the_last_accepted_column_and_its_bytes(monkeypatc
     assert any(len(item["source_field_evidence"].encode()) == 2048 for item in original)
     assert all(len(item["source_field_evidence"].encode()) <= 2048 for item in original)
     assert [entry["raw"] for entry in json.loads(original[-1]["source_field_evidence"])] == ["SYN", '"尾\n']
+
+
+def test_literal_screen_checks_sources_and_declines_typed_cells():
+    literals = native.core.statement_literals
+    error = table_import._XlsxError("123")
+    typed = table_import._WorkbookValue
+    row = ["3.57", None, error]
+    assert literals(row, {"amount": [{"index": 0}], "summary": [{"index": 1}, {"index": 3}]})
+    # The component replaces the physical error here. The converse must
+    # still use the typed reader even though the physical column is clean.
+    assert literals(row, {"self_account": [{"index": 2, "source_component": "SYN"}]})
+    for value in (typed(None, formula=True), typed(None, formula=True, stored=typed("3.57")),
+                  typed("1", invalid_type=True), error, 3, Decimal("3.57"), False):
+        for field in ("summary", "trade_time", "amount", "self_account", "channel"):
+            assert not literals([None, value], {field: [{"index": 0}, {"index": 1}]})
+            assert not literals(row, {field: [{"index": 0, "source_component": value}]})
+    for item in ({}, {"index": -1}, {"index": "2"}, {"index": 0, "owner_name_anchor_indices": [1]}):
+        assert not literals(row, {"trade_no": [item]})
+    assert not literals(tuple(row), {"amount": [{"index": 0}]})
+    assert not literals(row, {"amount": ({"index": 0},)})
+
+
+def test_literal_screen_keeps_original_formula_and_error_order(monkeypatch):
+    typed = table_import._WorkbookValue
+    missing, invalid = typed("", formula=True), typed(None, invalid_type=True)
+    error = table_import._XlsxError("3.57")
+    for row, mapping, category in (
+            ([invalid, missing], {"amount": [{"index": 0}], "self_name": [{"index": 1}]}, "formula_value"),
+            (["ok"], {"amount": [{"index": 0, "source_component": missing}]}, "formula_value"),
+            (["ok"], {"trade_no": [{"source_component": invalid}]}, "invalid_cell_type"),
+            (["ok", error], {"amount": [{"index": 1, "region_parent_row": 2}]}, "invalid_cell_type")):
+        with monkeypatch.context() as ref:
+            ref.setattr(native, "core", None)
+            expected = table_import._interpret(row, mapping, "B")
+        assert expected[1:3] == ("unresolved", category)
+        assert table_import._interpret(row, mapping, "B") == expected
+
+
+def test_both_statement_readers_use_only_proven_literals_for_the_shortcut(monkeypatch):
+    checked = []
+    inspect = native.core.statement_literals
+
+    def observe(row, candidates):
+        answer = inspect(row, candidates)
+        checked.append(answer)
+        return answer
+
+    monkeypatch.setattr(native.core, "statement_literals", observe)
+    for header, payment in ((WX, WX_OUT), (ALI, ALI_OUT)):
+        damaged = payment.copy()
+        damaged[header.index("金额" if header == ALI else "金额(元)")] = "3.571"
+        with monkeypatch.context() as ref:
+            ref.setattr(native, "core", None)
+            expected = raw(header, payment, damaged)
+        checked.clear()
+        actual = raw(header, payment, damaged)
+        assert checked.count(True) >= 2
+        assert len(actual["rows"]) == 1 and actual["rows"][0]["amount"] == Decimal("108.03")
+        for section in ("rows", "records"):
+            assert actual[section] == expected[section]

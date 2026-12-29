@@ -7807,35 +7807,40 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.extend(financial_issues)
         if disproved := next((item["unit_disproved"] for items in candidates.values() for item in items if "unit_disproved" in item), None):
             notes["balance_chain_basis"] = f"单位格写「{disproved}」，金额原格写有人民币符号；余额列按元，前后余额证明本表这类金额按元，按元计入，单位格待核"
-    critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
-    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
-           for field in critical_fields for item in candidates[field]):
-        return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
-    # A formula in a transaction field is read by the result Excel stored (F24).
-    stored_columns = {item["index"] for field in critical_fields for item in candidates[field]
-                      if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.stored is not None}
-    if stored_columns and not _read_spelling(6):
-        # The historical reading held any formula in a transaction field.
-        return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
-    if stored_columns:
-        row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
-    formula_columns = sorted(index + 1 for index in stored_columns)
-    # Summary and channel cells read a formula by its stored result too
-    # (_text_field_cell); one without a stored result adds no text, said so
-    # on the record (review of fa3ce0e, medium).
-    # Only the cells whose text the row adopts (review of 9874ead, low 2): a
-    # summary heading the source names (摘要说明) is read alone, its remarks not.
-    text_items = _adopted_text_items(candidates)
-    text_formulas = {item["index"]: cell for item in text_items
-                     if "index" in item and isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula}
-    text_shown = any(cell.stored.formula_text not in ("", "=") for cell in text_formulas.values() if cell.stored is not None)
-    formula_columns = sorted({*formula_columns, *(index + 1 for index, cell in text_formulas.items() if cell.stored is not None)})
-    unread_text_columns = sorted(index + 1 for index, cell in text_formulas.items() if cell.stored is None)
-    if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
-           or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
-               for items in candidates.values() for claim in items))
-           for field in critical_fields for item in candidates[field]):
-        return None, "unresolved", "invalid_cell_type", {"financial_effect": "undetermined", "validation_issues": "invalid_cell_type"}
+    # Components supplied by a heading or a party split can replace a
+    # physical cell. Check the final mapping before skipping workbook reads.
+    if native.core is not None and native.core.statement_literals(row, candidates):
+        formula_columns, unread_text_columns = [], []
+    else:
+        critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
+        if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
+               for field in critical_fields for item in candidates[field]):
+            return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
+        # A formula in a transaction field is read by the result Excel stored (F24).
+        stored_columns = {item["index"] for field in critical_fields for item in candidates[field]
+                          if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.stored is not None}
+        if stored_columns and not _read_spelling(6):
+            # The historical reading held any formula in a transaction field.
+            return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
+        if stored_columns:
+            row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
+        formula_columns = sorted(index + 1 for index in stored_columns)
+        # Summary and channel cells read a formula by its stored result too
+        # (_text_field_cell); one without a stored result adds no text, said so
+        # on the record (review of fa3ce0e, medium).
+        # Only the cells whose text the row adopts (review of 9874ead, low 2): a
+        # summary heading the source names (摘要说明) is read alone, its remarks not.
+        text_items = _adopted_text_items(candidates)
+        text_formulas = {item["index"]: cell for item in text_items
+                         if "index" in item and isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula}
+        text_shown = any(cell.stored.formula_text not in ("", "=") for cell in text_formulas.values() if cell.stored is not None)
+        formula_columns = sorted({*formula_columns, *(index + 1 for index, cell in text_formulas.items() if cell.stored is not None)})
+        unread_text_columns = sorted(index + 1 for index, cell in text_formulas.items() if cell.stored is None)
+        if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
+               or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
+                   for items in candidates.values() for claim in items))
+               for field in critical_fields for item in candidates[field]):
+            return None, "unresolved", "invalid_cell_type", {"financial_effect": "undetermined", "validation_issues": "invalid_cell_type"}
     if (candidates.get("feedback_reason")
             and any(_text(_value(row, item)) for item in candidates["feedback_reason"])
             and not any(_text(_value(row, item)) for field in ("trade_time", "amount", "income_amt", "expense_amt", "direction") for item in candidates.get(field, []))):
