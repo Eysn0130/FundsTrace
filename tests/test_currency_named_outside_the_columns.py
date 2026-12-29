@@ -225,3 +225,12 @@ def test_the_name_of_a_folder_through_the_import(client, database, make_case, pa
     assert response.status_code == 200, response.text
     expected = "" if way == "named package" and path == "流水/一月.csv" else expected
     assert {row["currency"] for row in response.json()["preview"]} == {expected}
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("line, asks", [(["合计USD", "", "100.00"], True), (["本页小计", "", "100.00", "美元"], True), (["合计", "", "100.00", "", "", "", "", "HKD"], True),
+                                        (["合计USD", "", "0.00"], False), (["人民币合计：1200.00 美元合计：35.00"], False), (["合计", "", "100.00"], False)])
+def test_a_sum_in_a_foreign_currency_over_a_blank_column_asks(line, asks, again):
+    head = [*HEAD, "币种"]
+    lines = [head, *([*row, ""] for row in ROWS), line, *([head] if again else []), *([*row, ""] for row in LATER)]
+    assert ("CNY" in read(lines)[0]) != asks
