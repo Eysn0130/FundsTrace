@@ -7,6 +7,7 @@ import { ImportDialog } from '../features/ImportDialog';
 import { unreadText } from '../features/ImportDetails';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
 import { RowDirectionsDialog } from '../features/RowDirections';
+import { CurrencyQuestionsDialog } from '../features/CurrencyQuestions';
 import { FlowSources } from '../features/FlowSources';
 import { FUNDS_PANEL_VERSION, type FundsPanelHostV1, type FundsPanelSessionV1 } from './host';
 import { linkAbortSignal, runUnlessAborted, waitForNextPoll } from './cancellation';
@@ -23,7 +24,7 @@ const compact = ({ account, kw, page, ...rest }: Filters): Filters => ({ account
 /** The service's own name for records that state no currency. */
 const UNMARKED = '__none__';
 /** Totals a newer service reports with the case; an older one leaves them out and their cells stay away. */
-type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; undecided_rows?: ReadonlyArray<{ currency: string; count: number; amount: string | null }>; answered_rows?: number; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
+type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; undecided_rows?: ReadonlyArray<{ currency: string; count: number; amount: string | null }>; answered_rows?: number; currency_files?: { waiting: number; answered: number } | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
 export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string; range?: Range; currencies?: readonly string[] }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
@@ -73,12 +74,18 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [directionsOpen, setDirectionsOpen] = useState(false);
+  const [currenciesOpen, setCurrenciesOpen] = useState(false);
+  const currenciesLink = useRef<HTMLButtonElement>(null), currenciesLeft = useRef(false);
   const directionsLink = useRef<HTMLButtonElement>(null), directionsLeft = useRef(false);
   // An answer reads the case again, so the control the dialog was opened from is a new one when it closes.
   useEffect(() => {
     if (directionsOpen) directionsLeft.current = true;
     else if (directionsLeft.current && stats) { directionsLeft.current = false; directionsLink.current?.focus({ preventScroll: true }); }
   }, [directionsOpen, stats]);
+  useEffect(() => {
+    if (currenciesOpen) currenciesLeft.current = true;
+    else if (currenciesLeft.current && stats) { currenciesLeft.current = false; currenciesLink.current?.focus({ preventScroll: true }); }
+  }, [currenciesOpen, stats]);
   const [historyImportId, setHistoryImportId] = useState<string | undefined>();
   const [resumeSession, setResumeSession] = useState<ImportSession | undefined>();
   const [returnToHistory, setReturnToHistory] = useState(false);
@@ -139,7 +146,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   // While the service still compares the books, the figures and the files to be checked again change by themselves. Only the
   // summary is asked for; the page is read again once its figures are others or it has settled, and not under an open
   // dialog. A page refused meanwhile is read again in the same way.
-  const settling = active && (refused || waits(stats)) && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
+  const settling = active && (refused || waits(stats)) && !selectedFlow && !directionsOpen && !currenciesOpen && !importOpen && !historyOpen;
   useEffect(() => {
     if (!settling) return;
     const controller = new AbortController();
@@ -293,7 +300,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {(unread || coverage.length > 0) && <small>{unread && <span className="files-unread">{unread}</span>}{unread && coverage.length > 0 && ' · '}{coverage.join(' · ')}</small>}</div>
         {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
           {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
-            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}</div>}
+            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}
+          {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
+            币种待定 {count(stats.currency_files.waiting)} 份原件</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
@@ -357,6 +366,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     </section>
     {active && historyOpen && <ImportHistoryDialog key={JSON.stringify([historyImportId, revision])} target={context} client={client} scopeSignal={session.signal} importId={historyImportId} actions={actions} onShowAll={openHistory} onClose={() => { setHistoryOpen(false); setHistoryImportId(undefined); setReload(value => value + 1); }} onOpen={session => { setImportOpen(true); setResumeSession(session); setReturnToHistory(true); setHistoryOpen(false); }} />}
     {importOpen && <ImportDialog key={resumeSession?.import_id ?? 'new'} target={context} client={client} scopeSignal={session.signal} resume={resumeSession} settlementHint={workspace?.importSettlement} actions={actions} active={active} onClose={closeImport} onImported={() => setReload(value => value + 1)} onOpenImport={openOriginalImport} onOpenNewImport={openImport} />}
+    {active && currenciesOpen && <CurrencyQuestionsDialog client={client} scopeSignal={session.signal} onSettled={() => setReload(value => value + 1)} onClose={() => setCurrenciesOpen(false)} />}
     {active && directionsOpen && <RowDirectionsDialog client={client} scopeSignal={session.signal} onSettled={() => setReload(value => value + 1)} onClose={() => setDirectionsOpen(false)} />}
     {active && page && selectedFlow && <Modal title="流水核对" className="modal verification-dialog" onClose={() => setSelectedFlow(null)}>
       <FlowDetails row={selectedFlow} caseName={context.name} />

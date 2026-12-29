@@ -7,7 +7,7 @@ from functools import wraps
 
 import duckdb
 
-from app import analysis_snapshot, db, foreground, time_precision, transaction_time
+from app import analysis_snapshot, assumed_currency, db, foreground, time_precision, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -264,7 +264,7 @@ def stats(case_id):
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
-                "answered_rows": len(source_ledger.answered_rows(cid)),
+                "answered_rows": len(source_ledger.answered_rows(cid)), "currency_files": assumed_currency.file_counts(cid),
                 "unjudged_files": waiting,
                 # Payments that no file states have no second print to be compared with; their case waits all the same
                 # to be derived after an update, and the page reads it again then.

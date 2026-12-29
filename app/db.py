@@ -1431,9 +1431,10 @@ create table if not exists assumed_currencies (
     primary key (case_id, flow_id)
 );
 -- Such rows that another account's book states, or may state, as one payment in a foreign currency: they show that one,
--- ``joined`` where the two are counted once, else while the question between the two books is open.
+-- ``joined`` where the two are counted once, else while the question between the two books is open. ``told``: the user
+-- said the currency of the rows of their file.
 create table if not exists lent_currencies (
-    case_id integer not null, flow_id bigint not null, currency varchar not null, joined boolean not null,
+    case_id integer not null, flow_id bigint not null, currency varchar not null, joined boolean not null, told boolean not null,
     primary key (case_id, flow_id)
 );
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each

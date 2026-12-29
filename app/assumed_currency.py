@@ -11,7 +11,9 @@ The book of the other party may state the currency as well: the two-book rules (
 
 A row without a partner counts as it is booked. Once one row of its file is one payment with a row stated in a foreign
 currency, by proof or by an answer, the assumption is refuted for that file, which asks one question for all such rows
-(``doubt``, ``source_ledger.open_questions``).
+(``doubt``, ``source_ledger.open_questions``). One answer (``answers``) settles it for every row of that account the file
+lists without a currency: they count in the currency said, or stay in CNY ``as_counted``. It is kept with the import
+(``services.import_answers``), and what is counted follows from it anew each time the pairs are derived.
 
 ``assumed_currencies`` keeps what a rebuild of the same-side groups found, ``settled`` where the row is counted by one
 that states the currency: from then on it shows that currency (``source_ledger``)."""
@@ -28,6 +30,9 @@ BOOK_ROWS = 3
 SHOWN = "原件未写币种，按记作同一笔的另一份原件计为 {0}"
 ASSUMED = "有原件未写币种，按人民币计"
 OPEN = "原件未写币种，对方账本中可能的同一笔写明 {0}，待判定期间按 {0} 计"
+TOLD = "原件未写币种，按你的答复计为 {0}"
+AS_COUNTED = "as_counted"
+FIELD = "currency"
 DOUBTED = "原件未写币种，按人民币计入；同一原件的其他行已证明是 {0}，这一行可能也是，待判定"
 
 
@@ -243,8 +248,8 @@ def notes(case_id, flow_ids):
     found = {row["flow_id"]: (row["currency"], SHOWN.format(row["currency"])) if row["settled"] else
              ("CNY", DOUBTED.format(row["currency"]) if row["file"] else ASSUMED) for row in db.q_raw(
         "select flow_id,currency,settled,file from assumed_currencies where case_id=? and flow_id in (select unnest(?::bigint[]))", asked)}
-    return found | {row["flow_id"]: (row["currency"], (SHOWN if row["joined"] else OPEN).format(row["currency"])) for row in db.q_raw(
-        "select flow_id,currency,joined from lent_currencies where case_id=? and flow_id in (select unnest(?::bigint[]))", asked)}
+    return found | {row["flow_id"]: (row["currency"], (TOLD if row["told"] else SHOWN if row["joined"] else OPEN).format(row["currency"])) for row in db.q_raw(
+        "select flow_id,currency,joined,told from lent_currencies where case_id=? and flow_id in (select unnest(?::bigint[]))", asked)}
 
 
 def store(case_id, currencies):
@@ -267,7 +272,7 @@ def settle(case_id, assumed, folds):
 
 def state(case_id):
     return db.q_raw("""select flow_id,currency,settled,file,false lent from assumed_currencies where case_id=$1
-        union all select flow_id,currency,joined,null,true from lent_currencies where case_id=$1 order by flow_id,lent""", [case_id])
+        union all select flow_id,currency,joined,case when told then 'told' end,true from lent_currencies where case_id=$1 order by flow_id,lent""", [case_id])
 
 
 def take_back(case_id):
@@ -288,7 +293,9 @@ def lend(case_id):
     With them go the other rows of the same file and account, whose balances run through all, unless some stand by CNY."""
     from . import mirror_pairs
     from .source_ledger import BLANK_CURRENCY
-    if not _foreign(case_id):
+    told = _told(case_id)
+    _write_lent(case_id, {flow_id: (currency, False, True) for flow_id, currency in told.items()})
+    if not told and not _foreign(case_id):
         return {}
     blank, foreign = sorted(BLANK_CURRENCY), list(KNOWN_CURRENCIES)
     found = db.q_raw(f"""with rows as materialized (
@@ -311,7 +318,7 @@ def lend(case_id):
         order by u.id""", [case_id, blank, foreign, mirror_pairs.PENDING_DAYS.days])
     lent, near = {row["id"]: row["currency"] for row in found if row["currency"] != "CNY"}, {row["id"]: row["currency"] for row in found}
     if not lent:
-        return {}
+        return told
     books = _silent_books(case_id, lent)
     for flows in books.values():
         currencies = {near[flow_id] for flow_id in flows if flow_id in near}
@@ -319,7 +326,8 @@ def lend(case_id):
             lent = dict.fromkeys(flows, *currencies) | lent
     held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=?", [case_id])}
     lent = {flow_id: currency for flow_id, currency in lent.items() if flow_id not in held}
-    _write_lent(case_id, {flow_id: (currency, False) for flow_id, currency in lent.items()})
+    lent |= told
+    _write_lent(case_id, {flow_id: (currency, False, flow_id in told) for flow_id, currency in lent.items()})
     return lent
 
 
@@ -341,23 +349,25 @@ def _silent_books(case_id, flow_ids):
 def _write_lent(case_id, lent):
     take_back(case_id)
     if lent:
-        db.x("""insert into lent_currencies(case_id,flow_id,currency,joined) select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
+        db.x("""insert into lent_currencies(case_id,flow_id,currency,joined,told)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[])""",
              [case_id, list(lent), *map(list, zip(*lent.values()))])
 
 
 def keep(case_id, lent, joined, asked):
     """Of the rows ``lend`` gave a currency, leave it to those the two-book rules joined with a row that states it
-    (``joined``: pairs), or ask about beside one (``asked``: groups)."""
+    (``joined``: pairs), or ask about beside one (``asked``: groups), and to those the user said it of."""
     if not lent:
         return
+    told = {row["flow_id"] for row in db.q_raw("select flow_id from lent_currencies where case_id=? and told", [case_id])}
     prints = defaultdict(set)
     for row in db.q_raw("select flow_id,kept_id from same_side_folds where case_id=?", [case_id]):
         prints[row["kept_id"]].add(row["flow_id"])
-    kept = {}
+    kept = {flow_id: (lent[flow_id], False, True) for flow_id in told}
     for groups, one in ((asked, False), (joined, True)):
         for members in groups:
             if not all(flow_id in lent for flow_id in members):
-                kept |= {copy: (lent[flow_id], one) for flow_id in members if flow_id in lent
+                kept |= {copy: (lent[flow_id], one, copy in told) for flow_id in members if flow_id in lent
                          for copy in prints.get(flow_id, set()) | {flow_id} if copy in lent}
     _write_lent(case_id, kept)
 
@@ -368,6 +378,7 @@ def doubt(case_id):
     from .source_ledger import BLANK_CURRENCY
     db.x("delete from assumed_currencies where case_id=? and not compared and not settled", [case_id])
     db.x("update assumed_currencies set file=null where case_id=? and file is not null", [case_id])
+    said = answers(case_id)
     proven = {row["flow_id"]: row["currency"] for row in db.q_raw("""select flow_id,currency from assumed_currencies where case_id=$1 and settled
         union all select flow_id,currency from lent_currencies where case_id=$1 and joined""", [case_id])}
     if not proven:
@@ -382,7 +393,9 @@ def doubt(case_id):
         select flow_id from (select flow_id,case when flow_id=kept_id then peer_id else kept_id end other from mirror_pairs where case_id=$1)
         where other not in (select flow_id from unstated)""", [case_id, sorted(BLANK_CURRENCY)])}
     found = {}
-    for (file, _), flows in books.items():
+    for (file, own), flows in books.items():
+        if (file, own) in said:
+            continue
         currencies = "、".join(sorted({proven[flow_id] for flow_id in flows if flow_id in proven}))
         for flow_id in flows - held - proven.keys():
             found.setdefault(flow_id, (currencies, "/".join(file)))
@@ -391,6 +404,91 @@ def doubt(case_id):
                 select ?,unnest(?::bigint[]),unnest(?::varchar[]),false,false,unnest(?::varchar[])
                 on conflict(case_id,flow_id) do update set file=excluded.file""",
              [case_id, list(found), *map(list, zip(*found.values()))])
+
+
+def valid_answer(value):
+    return value == AS_COUNTED or value in KNOWN_CURRENCIES and value != "CNY"
+
+
+def answers(case_id):
+    """``{(file, own number): the answer}`` in force, each with ``value`` and the row it was given at."""
+    from .services import import_answers
+    told = import_answers.told(case_id, FIELD)
+    if not told:
+        return {}
+    own = {(row["source_id"], row["record_no"]): row["own"] for row in db.q_raw("""select s.source_id,s.source_row record_no,f.self_account own
+        from flow_sources s join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where s.case_id=? and s.source_id in (select unnest(?::varchar[])) and s.source_row in (select unnest(?::bigint[]))""",
+        [case_id, sorted({row["source_id"] for row in told}), sorted({row["record_no"] for row in told})])}
+    return {(_file(row["source_id"], row["member_path"]), own[row["source_id"], row["record_no"]]): row
+            for row in sorted(told, key=lambda row: row["at"]) if (row["source_id"], row["record_no"]) in own}
+
+
+def _told(case_id):
+    """``{flow: currency}`` of the rows whose file the user said the currency of, but for those another original states one of."""
+    said = {book: row for book, row in answers(case_id).items() if row["value"] != AS_COUNTED}
+    if not said:
+        return {}
+    held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=? and (compared or settled)", [case_id])}
+    return {flow_id: said[book]["value"] for book, flows in _silent_books(case_id, _all_of(case_id, said)).items() if book in said
+            for flow_id in flows - held}
+
+
+def may_answer(case_id, source_id, member_path, source_row):
+    """Whether this row asks for the currency of its file, or the file's question was answered: the answer may be changed."""
+    if any(row["source_id"] == source_id and row["member_path"] == member_path and row["source_row"] == source_row for row in questions(case_id)):
+        return True
+    return any(row["source_id"] == source_id and row["member_path"] == member_path and row["source_row"] == source_row
+               for row in answers(case_id).values())
+
+
+def answered(case_id):
+    """Count anew what an answer given or taken back changes."""
+    from . import mirror_pairs
+    mirror_pairs.rebuild(case_id)
+
+
+def listed(case_id):
+    """The case's files that ask for the currency of their rows, then those answered: each with the row that asks, how many
+    rows the answer is about, the currency other rows of the file are proven in, and the answer."""
+    waiting = {}
+    for row in questions(case_id):
+        waiting.setdefault(row["book"], []).append(row)
+    said = answers(case_id)
+    [names, currencies] = [{row["source_id"]: row["filename"] for row in db.q_raw("select source_id,filename from import_sources where case_id=?", [case_id])},
+                           [row["currency"] for row in db.q_raw(f"""select distinct currency from {db.case_flows(case_id)} where case_id=?
+                               and currency<>'CNY' and currency in (select unnest(?::varchar[])) order by 1""", [case_id, list(KNOWN_CURRENCIES)])]]
+    proven = {row["file"]: row["currency"] for row in db.q_raw(
+        "select file,min(currency) currency from assumed_currencies where case_id=? and file is not null group by 1", [case_id])}
+    items = [{"source_id": rows[0]["source_id"], "member_path": rows[0]["member_path"], "source_row": rows[0]["source_row"], "rows": len(rows),
+              "proven": proven[book], "value": None} for book, rows in sorted(waiting.items())]
+    counted = {book: len(flows) for book, flows in _silent_books(case_id, _all_of(case_id, said)).items()} if said else {}
+    items += [{**{key: row[key] for key in ("source_id", "member_path", "source_row", "value")}, "rows": counted.get(book, 0), "proven": ""}
+              for book, row in sorted(said.items())]
+    return {"case_id": str(case_id), "currencies": currencies,
+            "items": [{**item, "filename": names.get(item["source_id"], "")} for item in items]}
+
+
+_COUNTS = {}  # case: (revision, its file counts); the answers stand in the journal, which is long to read
+
+
+def file_counts(case_id):
+    """``{waiting, answered}`` files of ``listed``, None where there is neither."""
+    from . import analysis_snapshot
+    revision = analysis_snapshot.revision(case_id)
+    held = _COUNTS.get(int(case_id))
+    if held is None or held[0] != revision:
+        [waiting] = db.q_raw("select count(distinct file) n from assumed_currencies where case_id=?", [case_id])
+        counts = {"waiting": waiting["n"], "answered": len(answers(case_id))}
+        if len(_COUNTS) >= 32:
+            _COUNTS.clear()
+        held = _COUNTS[int(case_id)] = revision, counts if any(counts.values()) else None
+    return held[1]
+
+
+def _all_of(case_id, said):
+    return [row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=? and source_id in (select unnest(?::varchar[]))",
+                                              [case_id, sorted({file[0] for file, _ in said})])]
 
 
 def questions(case_id, flow_ids=None):
