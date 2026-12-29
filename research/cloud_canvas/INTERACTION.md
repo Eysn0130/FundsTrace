@@ -350,3 +350,25 @@ The 72-account binding control retired reordered and switched reads, handled a 4
 `python -B "$R/original_window_lab.py" --wasm "$W"` put a barrier immediately after the real reader had verified the cells and before the adapter's final check. No payload or source bytes were changed. For each of the two unknown-direction records, one test removed the selected posting and another removed a different one-sided payment while leaving the requested posting present. All four conditional membership changes succeeded. All four old reads returned 409, each with only a detail message. In both cases where the requested entry remained tracked, a fresh registration for the reduced membership returned all 28 cells. Removing the requested entry prevented re-registration under the old scope. After a conditional restoration the consumed reads were still refused and fresh registrations produced the declared headers, positions and values.
 
 A separate boundary control advanced only the isolated registration clock. A use at 89.999 seconds worked. A different registration at exactly 90 seconds was refused. With 65 pending registrations the first was evicted while the second and last still worked. After another 90 seconds a fresh registration succeeded and a prior pending one failed. These are synthetic consistency and lifecycle tests of the research adapter. The application's side-based context still has the recorded limitation.
+
+## Exact review capacity and changing an unknown payment
+
+```bash
+python -B "$R/source_lab.py" --wasm "$W" --events 512 --all-tools --history --align-menu
+python -B "$R/terminal_replay.py" --wasm "$W" --count 498 --authority --history unknown --articles
+```
+
+At 512 two-observation events the aggregate review admitted **exactly 1024** forward IDs. The 11 event pages and 21 observation pages agreed with the generated observation pairs and the totals of CNY 437.76 and EUR 875.52. The two visible original samples matched. Removing the pair on event page 11 and the subsequent undo, redo and final undo passed. The larger 513-event control still stops at the native review limit, without a partial request.
+
+The second command removed the 12.34 posting with no known side, independent of the earlier removal of the outgoing one-sided 4.98 EUR posting. The real registration check used two canvases with equal membership and another case. Both unknown originals passed all 28 ordered cells. Ten altered uses per original returned 409, including a different registered file in the same case, the other case's file and a different row in the correct file. Each fresh use recovered the declared source. The previously recorded browser A→B→A checks were separate.
+
+| State | Tracked | Mixed count | Unknown count | Edges | Incoming CNY / EUR | Outgoing CNY / EUR |
+|---|---:|---:|---:|---:|---:|---:|
+| Opening | 504 | 501 | 2 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+| Remove | 503 | 501 | 1 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+| Undo | 504 | 501 | 2 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+| Redo | 503 | 501 | 1 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+| Undo again | 504 | 501 | 2 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+| New process and browser | 504 | 501 | 2 | 3 | 620.01 / 0.02 | 10.09 / 622.50 |
+
+The last two columns are the mixed node's exact subtotals. Both views of the mixed node reached page 11 throughout. Across all five accounts and six states there were 180 pages and 6080 row appearances. Six nine-cell native articles and ten 28-cell registered articles matched the originals. The 0.00 entry remained visible at all six states with no movement. The 12.34 entry remained unknown whenever present. Neither created a link. The ten corresponding native context replies remained 422. The original service's unconsumed read failed in the new process and the new profile's undo count was zero.
