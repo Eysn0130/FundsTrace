@@ -304,6 +304,8 @@ SUMS = {
     "after-midnight": [_a(BLANK, _at(SUM, "2041-03-16 00:20:00")), _book(B, "", GOT)],
     "inner-account": [_a(BLANK, (*SUM[:2], INNER, SUM[3])), _book(B, "", GOT)],
     "beside-a-number": [_a(PAY, (*SUM[:2], INNER, SUM[3])), _book(B, "", GOT)],
+    # B's book shows the parts of a sum paid to B.
+    "to-the-receiver": [_a(BLANK, (*SUM[:2], B, SUM[3])), _book(B, "", GOT)],
     "named-wages": [_a(BLANK, _name(SUM, "合成代发工资")), _book(B, "", GOT)],
     # A merchant: B paid it, its book holds the day's settlement and an equal receipt of somebody else.
     "settlement": [_book(A, "", ("10:00:00", "出", B, "300.00")),

@@ -259,7 +259,7 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
         census[why] += 1
     # The unnamed row's book must list its transfers one by one: else the true one may lie in a sum of it.
     decided = {one for one, other in peers.items() if other is not None}
-    signs = mirror_sums.signs(case_id, {pair["silent"] for pair in kept}, classes, decided, case.known)
+    signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided, case.known)
     for pair in kept:
         if sign := signs.get(pair["silent"]):
             census["a sum beside it" if sign == "sum" else "book not singly listed"] += 1
