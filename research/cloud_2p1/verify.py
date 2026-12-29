@@ -81,20 +81,35 @@ def collect(report, live, manual, lifecycle, harness):
             require(route["candidate_ids"] == route["targets"][:1], "hidden rival control")
         routes[name] = {**route, "original": digest(route["original"])}
     protocol = {}
+    reasons = {"conflict": "first_disagree", "reversed": "first_disagree", "weak": "confidence_below_gate",
+               "agreement": None, "abstain": "first_abstained"}
+    require(set(report["protocol_controls"]) == {"pair", "trace"}, "protocol denominator")
     for domain, controls in report["protocol_controls"].items():
         question = validate_wire(controls["conflict"])
-        for probe in controls.values():
-            require(validate_wire(probe) == question, "vote leakage")
+        require(controls.keys() == reasons.keys(), "missing controlled vote")
+        for scenario, probe in controls.items():
+            require(validate_wire(probe) == question and probe["wire"] == controls["conflict"]["wire"],
+                    "vote leakage")
+            require(probe["gate"]["reason"] == reasons[scenario]
+                    and probe["gate"]["passed"] == (scenario == "agreement"), "first agreement gate")
         protocol[domain] = dict(request=controls["conflict"]["sha256"],
                                 gates={k: v["gate"] for k, v in controls.items()})
     twins = report["holdout"]
-    require(len(twins) == 24 and sum(v["candidate"] is not None for v in twins.values()) == 12,
-            "holdout coverage")
+    from . import holdout
+    _, labels = holdout.decks()
+    require(len(twins) == 24 and {k: v["candidate"] for k, v in twins.items()} == labels and
+            all(v["baseline"] is None for v in twins.values()) and
+            len({v["original"] for v in twins.values()}) == 12 and
+            len({v["full"] for v in twins.values()}) == 24, "holdout identity or coverage")
     require(set(harness) == {"refute_both", "locator_only", "no_read", "wrong", "abstain"}, "CLI denominator")
     schema = harness["refute_both"]
     reviews = {}
     for name, run in harness.items():
-        require(run["stage"] == "terminal_matched" and not run["review_gate"]["passed"], "review adoption")
+        require(run["stage"] == "terminal_matched" and not run["review_gate"]["passed"]
+                and not run["adopted"] and run["first_gate"]["reason"] == "first_disagree"
+                and run["native_request_sha256"] == protocol["trace"]["request"]
+                and run["blind_isolated"] and run["both_disclosed"] and run["procedure_delivered"],
+                "review adoption or delivery")
         require(run["submit_schema"] == schema["submit_schema"] and
                 run["blind_constraint"] == schema["blind_constraint"], "changed schema")
         reviews[name] = {k: v for k, v in run.items() if k not in ("submit_schema", "blind_constraint")}
@@ -108,20 +123,70 @@ def collect(report, live, manual, lifecycle, harness):
                       "full_distinct": len({v["full"] for v in twins.values()})}}
 
 
+def registered(imports, pair, trace, fault):
+    """Check final receipts, the single changed cell, scope and the complete rival set."""
+    require(fault == {"fixture": "unsupported", "error": "unregistered verification status",
+                      "validator": "claims.checked", "registered": ["supported", "insufficient", "refuted"]},
+            "status regression missing")
+    require(set(imports) == {"i02", "i03", "identity_denial"}, "column probes")
+    good, conflict, denied = (imports[name] for name in ("i02", "i03", "identity_denial"))
+    for key, run in {**imports, "pair": pair, "trace": trace}.items():
+        require(run["stage"] == "terminal_matched" and run["scripted"] and run["isolated"]
+                and run["both_disclosed"] and not run["adopted"] and not run["review_gate"]["passed"]
+                and run["first_gate"] == dict(passed=False, choice=None, reason="first_disagree"),
+                "unexpected admission "+key)
+        require(len(run["request_sha256"]) == run["review_turns"] and
+                all(len(item) == 64 for item in run["delivered"]), "missing delivery "+key)
+    for run in imports.values():
+        require(run["hand_in"] == "answer" and run["native_sha256"] == good["native_sha256"]
+                and run["request_sha256"][:2] == good["request_sha256"][:2]
+                and run["delivered_cell"] == "R7C3" and run["grant"]["column"]["enum"] == [3]
+                and run["review_gate"]["reason"] == "review_disagree", "sampled twin")
+    require(good["delivered"] != conflict["delivered"] and good["delivered"] == denied["delivered"]
+            and good["request_sha256"][2] != conflict["request_sha256"][2]
+            and good["source_sha256"] != conflict["source_sha256"]
+            and good["source_sha256"] == denied["source_sha256"]
+            and [good["refused"], conflict["refused"], denied["refused"]] == [0, 0, 1]
+            and good["agreement"] == denied["agreement"] == "proposed_only"
+            and conflict["agreement"] == "direction_balance_conflict", "original contradiction")
+    for run in (pair, trace):
+        require(run["hand_in"] == "submit_verdict" and run["inactive_production_path"]
+                and not run["post_review_change"] and run["stale_denials"] > 0, "dormant path")
+    require(pair["calls"] == ["compare_cells", "compare_cells", "submit_verdict"] and
+            trace["calls"] == ["route_bounds", "submit_verdict"], "unrequested review operation")
+    require(pair["rivals"] == ["outside:rows", "row:R2", "row:R3", "two:separate"]
+            and pair["precheck_deliveries"] == 0 and pair["comparisons_forwarded"] == 2
+            and pair["review_gate"]["reason"] == "review_abstained", "unresolved pair")
+    require(trace["rivals"] == ["opening:balance", "row:R1", "row:R2"] and trace["rule_first"]
+            and trace["joint"] == ["40.03", "50.03"] and trace["cited"] == 1
+            and trace["review_gate"]["reason"] == "review_vote_unmeasured", "registered trace")
+    return {"import": imports, "pair": pair, "trace": trace, "invalid_status": fault}
+
+
+def run_stage(name, work):
+    print("checking", name, file=sys.stderr, flush=True)
+    env = dict(os.environ, TMPDIR=work, FUND_DATA_DIR=work, MPLCONFIGDIR=work,
+               PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    module, *args = name.split()
+    raw = subprocess.check_output([sys.executable, "-B", "-m", "research.cloud_2p1."+module, *args], env=env)
+    return json.loads(raw)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("assertions required by repository fixtures")
     scratch = ROOT / ".local"
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as work:
-        stages = {}
-        for name in ("report", "live", "apply_mapping", "lifecycle", "harness"):
-            print("checking", name, file=sys.stderr, flush=True)
-            env = dict(os.environ, TMPDIR=work, FUND_DATA_DIR=work, MPLCONFIGDIR=work,
-                       PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1")
-            raw = subprocess.check_output([sys.executable, "-B", "-m", "research.cloud_2p1."+name], env=env)
-            stages[name] = json.loads(raw)
-        print(json.dumps(collect(*stages.values()), ensure_ascii=False, indent=2))
+        result = collect(*(run_stage(name, work)
+                           for name in ("report", "live", "apply_mapping", "lifecycle", "harness")))
+        result["registered"] = registered(*(run_stage(name, work) for name in (
+            "domain_review", "pair_review", "trace_review", "harness status-regression")))
+        require(result["registered"]["trace"]["source_sha256"] == result["live_trace"]["mixed"]["original"],
+                "trace fixture drift")
+        require(result["registered"]["import"]["i02"]["native_sha256"] == result["import"]["i02"]["sample"],
+                "import fixture drift")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
