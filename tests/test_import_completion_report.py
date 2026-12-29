@@ -173,3 +173,67 @@ def test_a_read_only_request_never_waits_for_the_write_lock_to_publish_the_repor
         busy.join(10)
     assert imports.progress(str(cid), iid)["stage"] == "done"
     assert [row["amount"] for row in money(database, cid)] == ["1.25", "4.50"]
+
+
+def test_import_has_one_reader_before_reporting_and_no_worker_behind_it(database, make_case, monkeypatch):
+    """A second reader queued behind the import could take the write lock
+    just as a lost completion report became eligible for recovery.
+    """
+    from app import account_identity as ledger
+
+    cid = make_case("SYN writer compares once")
+    item = upload_small(cid)
+    attempts, comparisons = [], []
+    read, compare = ledger._read, ledger._compared
+
+    def entered(case):
+        if int(case) == int(cid):
+            attempts.append(threading.current_thread().name.startswith("import-"))
+        return read(case)
+
+    def compared(case, *a, **kw):
+        if int(case) == int(cid):
+            comparisons.append(threading.current_thread().name.startswith("import-"))
+        return compare(case, *a, **kw)
+
+    monkeypatch.setattr(ledger, "_read", entered)
+    monkeypatch.setattr(ledger, "_compared", compared)
+    assert imports.commit(str(cid), item["import_id"], body(item))["started"]
+    wait_for_worker(item["import_id"])
+    assert ledger.wait_idle(60)
+    job = imports.progress(str(cid), item["import_id"])
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    assert ledger.unread(int(cid)) is None
+    assert comparisons == [True]
+    assert attempts == [True]
+
+
+def test_import_interrupted_before_sync_read_is_still_queued(database, make_case, monkeypatch):
+    from app import account_identity as ledger
+
+    cid = make_case("SYN writer left after commit")
+    preview = upload_small(cid)
+    iid = preview["import_id"]
+    calls = []
+    compare = ledger._compared
+
+    def interrupted(*args):
+        raise RuntimeError("Synthetic failure before identity")
+
+    def checked(case, *a, **kw):
+        if int(case) == int(cid):
+            calls.append(threading.current_thread().name == "ledger-identity")
+        return compare(case, *a, **kw)
+
+    monkeypatch.setattr(ledger, "read_now", interrupted)
+    monkeypatch.setattr(ledger, "_compared", checked)
+    assert imports.commit(str(cid), iid, body(preview))["started"]
+    wait_for_worker(iid)
+    assert ledger.wait_idle(60)
+    assert ledger.unread(int(cid)) is None
+    assert calls == [True]
+    for _ in range(2):
+        job = imports.progress(str(cid), iid)
+        assert job["stage"] == "done" and job["result"]["ok"] == 2
+        assert [row["amount"] for row in money(database, cid)] == ["1.25", "4.50"]
+        assert len(database.q_raw("select id from batches where case_id=?", [cid])) == 1

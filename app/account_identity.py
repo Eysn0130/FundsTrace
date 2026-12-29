@@ -2761,6 +2761,31 @@ def _queue(case_ids):
             _worker.start()
 
 
+_reporting = threading.local()
+
+
+@contextmanager
+def reporting_import(case_id):
+    """An ordinary import keeps the writers' lock through read_now.
+
+    Do not start another reader behind that lock for this same write.
+    Mark the case unread in the transaction as usual. If the writer
+    leaves before doing the read, restore the background request.
+    Other writes, including a P5 transaction, keep their own scheduling.
+    """
+    from . import db
+    if not db._lock._is_owned() or getattr(db._transaction_state, "depth", 0):
+        raise RuntimeError("An import report must own its write scope")
+    previous = getattr(_reporting, "due", None)
+    due = _reporting.due = {case_id: False}
+    try:
+        yield
+    finally:
+        _reporting.due = previous
+        if due[case_id]:
+            _queue([case_id])
+
+
 def read_later(case_id):
     """Mark the case unread in the caller's transaction and read it once that has committed, in the background.
 
@@ -2785,7 +2810,11 @@ def read_later(case_id):
     with _guard:
         _tried.discard(case_id)
     if enabled():
-        _queue([case_id])
+        due = getattr(_reporting, "due", None)
+        if due is not None and case_id in due:
+            due[case_id] = True
+        else:
+            _queue([case_id])
 
 
 @contextmanager
@@ -2955,6 +2984,9 @@ def read_now(case_id):
         _read(case_id)
     except Exception as error:  # noqa: BLE001 - the write stands
         _failed(case_id, error)
+    due = getattr(_reporting, "due", None)
+    if due is not None and case_id in due:
+        due[case_id] = False
 
 
 def _outside_transaction():

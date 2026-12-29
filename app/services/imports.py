@@ -3723,6 +3723,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         limit = completing.enter_context(budget)
         completing.enter_context(db._lock)
+        from .. import account_identity
+        if not getattr(db._transaction_state, "depth", 0):
+            completing.enter_context(account_identity.reporting_import(session["case_id"]))
         # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
         canvases = (nullcontext() if getattr(db._transaction_state, "depth", 0) or request.get(REREAD_REPLACES_KEY)
                     or request.get(UPGRADE_REREAD_KEY) else db.canvases_beside())
@@ -4025,7 +4028,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 _unreported[import_id] = threading.current_thread()
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
-            from .. import account_identity
+            if account_identity.enabled():
+                phase("核对同一本账")
             account_identity.read_now(session["case_id"])
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:

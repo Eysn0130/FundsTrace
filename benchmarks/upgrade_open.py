@@ -40,12 +40,26 @@ def _delta(a, b):
     return [round(y-x, 6) for x, y in zip(a, b)]
 
 
+def _role():
+    # Never include a worker name, which may contain a source ID.
+    name = threading.current_thread().name
+    if name in {"MainThread", "trace-refresh", "ledger-identity"}:
+        return name
+    if name.startswith("import-"):
+        return "import"
+    if "reread" in name:
+        return "reread"
+    return "other"
+
+
 class Recorder:
     def __init__(self, path, interrupt):
         self.file = path.open("x", encoding="utf-8")
         self.start = _values()
         self.lock = threading.RLock()
         self.active = Counter()
+        self.waiting = Counter()
+        self.polls = {}
         self.visits = Counter()
         self.waits = {}
         self.stop = threading.Event()
@@ -66,7 +80,8 @@ class Recorder:
         while not self.stop.wait(5):
             with self.lock:
                 self.write("progress", active=+self.active, steps=self.steps,
-                           waiting=len(self.next), retries=self.retries, locks=self.waits)
+                           waiting=len(self.next), retries=self.retries, locks=self.waits,
+                           acquiring=+self.waiting, polls=self.polls)
 
     def cut(self, where, visit):
         if self.interrupt in (where, f"{where}@{visit}"):
@@ -123,18 +138,40 @@ class Recorder:
         def acquire(*a, **kw):
             if lock._is_owned():
                 return take(*a, **kw)
+            role = _role()
+            with self.lock:
+                self.waiting[role+"."+label] += 1
             start = time.perf_counter()
-            result = take(*a, **kw)
-            elapsed = time.perf_counter()-start
+            try:
+                result = take(*a, **kw)
+            finally:
+                elapsed = time.perf_counter()-start
+                with self.lock:
+                    self.waiting[role+"."+label] -= 1
             with self.lock:
                 summary[0] += 1
                 summary[1] += elapsed
                 summary[2] = max(summary[2], elapsed)
                 if elapsed >= .05:
-                    self.write("lock", stage=label, elapsed=round(elapsed, 6), acquired=bool(result))
+                    self.write("lock", stage=label, role=role, elapsed=round(elapsed, 6), acquired=bool(result))
             return result
 
         lock.acquire = acquire
+
+    def poll(self, job, elapsed):
+        phases = {"等待写入":"wait", "核对历史流水":"history", "写入流水":"write", "核对原件":"source",
+                  "核对账户":"keys", "核对同笔":"events", "保存回执":"receipt", "核对同一本账":"ledger",
+                  "更新追踪":"trace"}
+        if job["stage"] == "importing":
+            require(job["result"] is None and not job.get("member_results"), "Premature completion")
+        label = phases.get(job["message"], "other")
+        with self.lock:
+            if label not in self.polls:
+                self.write("poll_phase", phase=label)
+            current = self.polls.setdefault(label,[0,0.0,0.0])
+            current[0] += 1
+            current[1] += elapsed
+            current[2] = max(current[2],elapsed)
 
     def attach(self):
         from app import account_identity as ledger, db, event_resolution, evidence_resolution
@@ -166,6 +203,7 @@ class Recorder:
             (source_ledger, "refresh_index", "index_refresh"),
             (source_ledger, "_refresh_stale", "stale_index"),
             (source_ledger, "refresh_cards", "card_index"),
+            (ledger, "read_now", "postcommit_identity"),
             (ledger, "_take_up", "identity_publish"),
             (ledger, "refresh", "identity_store"),
             (tracing, "refresh_all", "trace_refresh"),
@@ -249,7 +287,7 @@ def _fixtures(variant, width=0):
     return fixture._exports(rows)[:1]
 
 
-def _register(client, case, pair):
+def _register(client, case, pair, log):
     url = f"/api/v1/cases/{case}/imports"
     view = client.post(url+"/preview", files={"file": pair}).raise_for_status().json()
     command = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
@@ -259,7 +297,9 @@ def _register(client, case, pair):
     client.post(path+"/commit", json=command).raise_for_status()
     deadline = time.monotonic()+30
     while time.monotonic() < deadline:
+        start = time.perf_counter()
         job = client.get(path).raise_for_status().json()
+        log.poll(job, time.perf_counter()-start)
         if job["stage"] in ("done", "error"):
             require(job["stage"] == "done", "Synthetic registration failed")
             return
@@ -310,7 +350,7 @@ def _make(client, spec, log):
         con = db.con()
         case = con.execute("insert into cases(name) values ('SYN upgrade 021') returning id").fetchone()[0]
         for pair in _fixtures(spec["variant"], spec.get("width", 0)):
-            if _register(client, case, pair) == "late":
+            if _register(client, case, pair, log) == "late":
                 spec["late"] = True
                 log.write("missed", seconds=30)
             account_identity.ensure_all()
@@ -498,7 +538,7 @@ def _open(client, spec, log, *, edit=None, mark=None):
                 log.write("new_write", operation=operation)
             with log.stage(operation+"_statement"):
                 if operation == "append":
-                    if _register(client, case, _fixtures(variant)[0]) == "late":
+                    if _register(client, case, _fixtures(variant)[0], log) == "late":
                         spec["late"] = True
                         log.write("missed", seconds=30)
                     spec["variant"] = variant
@@ -611,7 +651,7 @@ def main():
         if opts.make or edit or recovering:
             mark(spec)
         require(not opts.interrupt, "Requested interruption point was never reached")
-        log.write("closed", calls=log.visits, locks=log.waits)
+        log.write("closed", calls=log.visits, locks=log.waits, polls=log.polls)
         if opts.make or edit:
             require(not spec.get("late"), "Synthetic registration still pending after 30s")
         if not opts.make and spec["variant"] not in upgrade_dense.MODES:

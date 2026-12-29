@@ -122,3 +122,48 @@ def test_decision_poll_reads_one_committed_revision_while_rebuilding(
         assert later.status_code == 409
     else:
         assert later.raise_for_status().json()["analysis_revision"] != revision
+
+
+def test_postcommit_ledger_check_is_visible_and_readable_before_receipt(client, make_case, monkeypatch):
+    from app import account_identity
+    from benchmarks import upgrade_books
+
+    case, other = make_case('SYN checking'), make_case('SYN separate')
+    here, release = threading.Event(), threading.Event()
+    read = account_identity.read_now
+
+    def paused(cid):
+        if int(cid) == int(case):
+            here.set()
+            assert release.wait(5)
+        return read(cid)
+
+    monkeypatch.setattr(account_identity, "read_now", paused)
+    url = f"/api/v1/cases/{case}/imports"
+    [sample, *_] = upgrade_books._exports(upgrade_books._statement())
+    view = client.post(url+"/preview", files={"file": sample}).raise_for_status().json()
+    body = dict(mode=view["mode"], mapping=view["mapping"], mark_accounts=[])
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    link = url + "/" + view["import_id"]
+    client.post(link+"/commit", json=body).raise_for_status()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert here.wait(30)
+            visible = pool.submit(client.get, link).result(timeout=1).raise_for_status().json()
+            assert visible["stage"] == "importing" and visible["message"] == "核对同一本账"
+            assert visible["done"] == visible["total"] == 88 and visible["result"] is None
+            assert not visible.get("member_results")
+            path = f"/api/v1/cases/{other}/imports/{view['import_id']}"
+            assert pool.submit(client.get, path).result(timeout=1).status_code == 404
+        finally:
+            release.set()
+    until = time.monotonic()+30
+    while time.monotonic() < until:
+        job = client.get(link).raise_for_status().json()
+        if job["stage"] in ("done", "error"):
+            break
+        time.sleep(.01)
+    assert job["stage"] == "done"
+    assert job["result"]["source_id"] == view["import_id"]
+    assert client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["flows"] == 44
