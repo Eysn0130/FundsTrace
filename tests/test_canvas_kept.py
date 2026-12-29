@@ -177,7 +177,7 @@ def test_a_sorting_and_how_many_go_together(told):
 @pytest.mark.parametrize("question, way", [
     ("我们付过P什么钱", "payer"), ("P付给他多少", "payee"), ("他付给P多少", "payer"), ("P收了多少", "payer"), ("P付款多少", "payee"),
     ("他有没有退钱给P", "payer"), ("P一共打进来多少", "payee"), ("付款方是P的", "payee"), ("收款方为P", "payer"),
-    ("我方收到P汇款", "payee"), ("P向我方支付", "payee"), ("钱是P打过来的", "payee"), ("我们收过P多少钱", "payee"),
+    ("我方收到P汇款", "payee"), ("P向我方支付", "payee"), ("钱是P打过来的", "payee"), ("P那边进来的钱", "payee"), ("我们收过P多少钱", "payee"),
     ("付给P的和P付来的", "both"), ("P付过我们什么钱，我们又付过它什么钱", "both")])
 def test_which_way_the_money_went(question, way):
     assert (canvas_kept._ways(question.replace("P", P)) or "") == way
@@ -190,11 +190,28 @@ def test_the_calendar_counts_from_today(words, days):
     assert found == canvas_dates.ranges(days, date(2026, 4, 2), date(2026, 6, 30))
 
 
+@pytest.mark.parametrize("question, parts", [
+    ("超过三万的收款和付给周二的钱", [["收款方：本方", "金额超过 30,000"], ["付款方：本方", "收款方：测试周二"]]),
+    ("付给吴三的钱和不到1000的付款", [["付款方：本方", "收款方：测试吴三"], ["付款方：本方", "金额不到 1,000"]]),
+    ("5月付给周二的钱和付给吴三的钱各多少", [["付款方：本方", "收款方：测试周二", "2026-05-01"], ["付款方：本方", "收款方：测试吴三", "2026-05-01"]])])
+@pytest.mark.parametrize("wrong", WRONG)
+def test_two_things_asked_for_together_are_two_answers(told, question, parts, wrong):
+    head = told(question, *wrong)[0]
+    titles = [line for line in head.splitlines() if line.startswith("**") and "（本案本方账户" in line]
+    # Neither takes over the person or the amount of the other.
+    assert all(any(all(word in line for word in part) and line.count("；") == len(part) - 1 for line in titles) for part in parts), head
+
+
+def test_conditions_that_nothing_keeps_to_together_are_said_to_have_been_joined(told):
+    shown = told("付给吴三超过三万的运费", {})[2]
+    assert shown.startswith("注意：程序把“") and "没有一笔同时符合" in shown.split("\n")[0], shown
+
+
 def test_days_off_that_are_set_anew_each_year_are_not_guessed():
     assert "元旦假期" in canvas_dates.years("2026年元旦假期付了多少", "2026-01-01", "2026-06-30")
 
 
-@pytest.mark.parametrize("question", ["请列示5月的全部付款", "把5月的付款逐笔调出来瞅瞅", "嗯，顺便报一下5月付了多少", "烦请查明5月有无任何付款"])
+@pytest.mark.parametrize("question", ["请列示5月的全部付款", "把5月的付款逐笔调出来瞅瞅", "嗯，顺便报一下5月付了多少", "烦请查明5月有无任何付款", "5月的付款，逐笔列给我。", "5月付款的明细都给我"])
 def test_words_that_only_make_the_request_are_not_named(told, question):
     shown = told(question, {"when": "5月", "payer": "本方"})[2]
     assert shown.startswith("**付款方：本方；时间：2026-05-01 至 2026-05-31**"), shown

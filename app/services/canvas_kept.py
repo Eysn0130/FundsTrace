@@ -275,6 +275,7 @@ def _ways(text):
     text = re.sub(rf"从{_OWN}的?(?:这里|这儿|这边|这|那里|那儿|那边|账上|手里|手上)?", "", text)
     text = re.sub(f"({N})(?:[、,，和及与跟]{N})+", r"\1", text)
     text = re.sub(r"(谁|哪[个家位]人?|哪些人|什么人)(?:[给打转汇])过?(?:的|来的?|过来的?)(?=[?？,，]|$)", r"\1付过来", text)
+    text = re.sub(rf"({N})(?:那边|那里|那儿)?(?:进来|还回来)(?=的)", r"\1付过来", text)
     if role := _ROLE.search(text):
         paying, them = (role["side"] or role["side2"]) == "付", bool(re.fullmatch(N, role["who"] or role["who2"]))
         return "payee" if paying == them else "payer"
@@ -288,9 +289,14 @@ def _ways(text):
     return whole if whole in ("both", None, "") or some <= {whole, ""} and whole in some or len(some) != 1 else ""
 
 
+# 逐笔列给我 asks for a list. 退过钱给我 is money.
+_TELL_ME = re.compile(r"(?:(?:列|报|念|指|调|找|查|整理|拉|标|挑|说|讲|算|汇总|统计|导|打印|排)(?:示|出来?|一下|下)?|逐笔|(?<=记录|明细|流水|清单|往来)(?:全都?|都|全部)?)给(?:我们?|咱们?)$")
+
+
 def _clause(facts, clause, first):
     ask = Ask()
     text = clause = canvas_dates.clocked(clause)
+    text = _TELL_ME.sub("", text)
     people, remarks = [], []
 
     def take(match, mark=GAP):
@@ -622,6 +628,7 @@ class Vague(str):
 class Alone(str):
     """The conditions that only the program read in the question. A model that searched wider neither confirms nor denies them."""
 
+    none = False  # Whether nothing kept to all of several conditions, which may have been meant one by one.
     free = False  # Whether the model wrote a query of its own, whose conditions nobody compared.
 
 
@@ -706,7 +713,7 @@ def read(facts):
         for one in found[-1:]:
             # 5月付了多少？收了多少？ goes on about May. 一共付了多少 does not.
             if not _ALL.search(clause):
-                for kind in ({"time", "people"} if "people" in ask.held or re.search("^(?:另外|此外|还有|再有|同时)|什么[钱款]", clause) else {"time", "hours", "people", "currency", "amount", "summary", "without"}) & one.held.keys() - ask.held.keys():
+                for kind in ({"time"} if isinstance(clause, Apart) else {"time", "people"} if "people" in ask.held or re.search("^(?:另外|此外|还有|再有|同时)|什么[钱款]", clause) else {"time", "hours", "people", "currency", "amount", "summary", "without"}) & one.held.keys() - ask.held.keys():
                     if ask.held or ask.unread or ask.either:
                         ask.held[kind] = one.held[kind]
                 if "way" not in ask.held and not ask.either and (ask.held or ask.unread) and not re.search("流水|往来|来往|交易|记录|进出", clause):
@@ -729,8 +736,29 @@ _ALL = re.compile("一共|总共|合计|总计|全案|本案|全部|所有")
 _ASKS = re.compile("多少|哪|几|谁|什么|啥|吗|何|是否|有没有|有无|没有$|没$|呢$|查|列|统计|汇总|找|看|告诉|对比|比较")
 
 
-# 超过三万的收款和付给周二的钱 are two things. A time before them may be meant for both, and does not come apart.
-_TWO = re.compile("(.*(?:[收付]款|收入|支出|进账|出账|转账|流水|的[钱款]))(?:以及|还有|和|跟|与|及)(?!.*(?:一共|总共|合计))(.*[付收转打汇给还].*)")
+class Apart(str):
+    """The second of two things asked for together: only the time of the first may be meant for it too."""
+
+
+_BOTH = re.compile("以及|还有|(?<![总平])和|跟|与|及|加上")
+_ENDS = re.compile("(?:[收付汇打转还借退]款|收入|支出|进账|出账|入账|转账|流水|的[钱款])$")
+_MOVED = re.compile("[付收转打汇给还借退]|支出|进账|出账|入账")
+_FIGURE = re.compile(rf"超过|不到|以[上下]|[大小高低多少]于|不超|不足|至少|周[一二三四五六日末]|星期|礼拜|\d点|{_PART_OF_DAY.pattern}|{_COIN.pattern}", re.I)
+
+
+def _things(facts, clause):
+    """超过三万的收款和付给周二的钱 are two things: each says of what it is and which way the money went. 付给周二和吴三的钱 and
+    超过三万的收款和付款 are one."""
+    marks = [*facts.known, *facts.weekdays, *map(_even, facts.remarks)]
+
+    def own(one):
+        return _MOVED.search(one) and (any(word in one for word in marks) or _FIGURE.search(one) or canvas_limits._PERIOD.search(_spread(canvas_dates.years(one, *facts.books))))
+    if not re.search(rf"{_NOT}|以外|之外", clause):
+        for match in _BOTH.finditer(clause):
+            one, other = clause[:match.start()], clause[match.end():]
+            if (_ENDS.search(one) or any(one.endswith(_even(word)) for word in facts.remarks)) and own(one) and own(other):
+                return [one, *map(Apart, _things(facts, other))]
+    return [clause]
 
 
 def _clauses(facts):
@@ -750,9 +778,8 @@ def _clauses(facts):
                     lambda one: any(word in one for word in facts.known), lambda one: any(_even(word) in one for word in facts.remarks), lambda one: any(shape.search(one) for _, shape in _ORDER)))
                 or all(re.match("另外|此外|还有|再有|同时", one) for one in parts[1:])):
             yield from parts
-        elif len(parts) == 1 and (two := _TWO.match(clause)) and not any(canvas_limits._PERIOD.search(_spread(one)) for one in dated) and all(
-                any(word in one for word in facts.known) or re.search(r"超过|不到|以[上下]|[大小高低]于|不超|不足", one) for one in two.groups()):
-            yield from two.groups()
+        elif len(parts) == 1:
+            yield from _things(facts, clause)
         elif clause:
             yield clause
 
@@ -963,6 +990,7 @@ def told(facts):
         elif not ask.unread and _alone(facts, ask, kept):
             words.append(Alone("、".join(dict.fromkeys(_heading(one.block) for one in kept))))
             words[-1].free = bool(facts.flows or facts.nothing or facts.lost)
+            words[-1].none = len({"people", "amount", "currency", "summary", "file"} & ask.held.keys()) > 1 and all(one.block.startswith("**没有查到") for one in kept)
     if exact and whole:
         off = {one.block for one in searches if "trade_no" not in one.given} - exact - second
     if any("time" in ask.held for ask in asks) and not facts.weekdays:
@@ -998,6 +1026,7 @@ def said(words, shown):
     others = [block for word in words if isinstance(word, Twice) for block in word.blocks]
     away = [] if {*others} & {*shown} else [_heading(block) for block in others]
     free = any(isinstance(word, Alone) and word.free for word in words)
+    joint = "”“".join(word for word in words if isinstance(word, Alone) and word.none)
     alone = "”“".join(word for word in words if isinstance(word, Alone))
     edges = "、".join(f"“{word}”" for word in words if isinstance(word, Edge))
     words = [f"“{word}”" for word in words if not isinstance(word, (Vague, Twice, Weekday, Alone, Edge))]
@@ -1008,4 +1037,5 @@ def said(words, shown):
         f"注意：问话里的{'、'.join(f'“{word}”' for word in vague)}没有说明是多少，以下按标题写的金额查，其他金额的没有列出。" if vague else "",
         f"注意：对问话里的{twice}，程序和模型的读法不同。" + (
             f"以下是程序按问话原话查到的。模型另按“{'”“'.join(away[:2])}”查过，没有列出。" if away else "排在最前的是程序按问话原话查到的，各项标题写明了各自的条件。") if twice else "",
+        f"注意：程序把“{joint}”当作要同时符合的条件查，没有一笔同时符合。只符合其中一部分的流水，这里没有算进去。" if joint else "",
         f"以下是程序按“{alone}”查的，{'模型自己写的查询没有和它核对过' if free else '模型没有按同样的条件查过'}。问话里如果还有别的条件，这里没有用上。" if alone and not words and not twice else ""]))
