@@ -5558,9 +5558,13 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
     moneys, balances, times = items("amount", "income_amt", "expense_amt"), items("balance"), items("trade_time")
     owns, others = items("self_account", "self_card"), items("counter_account", "counter_card")
     parties = [*owns, *others, *items("self_name", "counter_name")]
+    payers, payees = items("payer_account"), items("payee_account")
     if not moneys or not times:
         return {}, set(), {}
     mapped = {item["index"] for columns in candidates.values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
+    carrying = {item["index"] for item in (*moneys, *balances, *times, *parties, *items("direction", "currency"))}
+    # Of 原币金额 the reading of the currency itself asks whether the balance moves by it.
+    originals = {place for place, name in enumerate(headers) if _norm(name) in _ORIGINAL_AMOUNTS}
 
     def money(row, item):
         text = _value(row, item)
@@ -5611,14 +5615,17 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
                    for place, text in enumerate(texts) if text)
 
     def may_head(texts):
-        """Text over most columns, no time and no amount; or figures that number the columns. A page foot says what it is."""
+        """Text over most columns, or over the time and naming a sum over the amount (账号, 日期, 余额), no time and no
+        amount; or figures that number the columns. A page foot says what it is."""
         written = [text for text in texts if text and not _no_entry(text)]
-        if len(written) < 3 or len(written) * 2 <= sum(1 for name in headers if _text(name)):
+        named = any(re.search("日期|时间|[年月日]$", _text(_value(texts, item))) for item in times) and any(
+            re.search("[额額]|积分|份$", _text(_value(texts, item))) for item in moneys)
+        if len(written) < 3 or not named and len(written) * 2 <= sum(1 for name in headers if _text(name)):
             return False
         if not any(_text(_value(texts, item)) for item in (*times, *moneys)):
             return False  # A long name or remark that runs on in the next line.
         if any(_time(text := _text(_value(texts, item))) is not None or re.fullmatch(r"[\d年月日时分秒:：/.\-\s]{6,}", text) for item in times) or any(
-                re.fullmatch(r"[\d*xX\-\s]{4,}", _text(_value(texts, item))) for item in owns):
+                re.fullmatch(r"[\d*xX\-\s]{4,}", _text(_value(texts, item))) for item in (*owns, *payers, *payees)):
             return False
         if all(re.fullmatch(r"\d{1,3}", text) for text in written):
             return table_second_part.WEAK
@@ -5626,7 +5633,8 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
 
     def printed_again(texts, line):
         """Whether a line prints the heading again: "same" with some of its cells left out, "altered" where a cell it
-        read is now in words no rule reads, else None: another heading, or none."""
+        read is now in words no rule reads, else None: another heading, or none. Where only a status, a remark or the
+        like lost its words, a heading the rules read is one of its own: its column stays unread below it."""
         written = [(at, text) for at, text in enumerate(texts) if text]
         unit = lambda text: _HEADING_UNIT.findall(text.lower())
         alike = [at for at, text in written if at < len(headers) and _norm(text) == _norm(_text(headers[at])) and unit(text) == unit(_text(headers[at]))]
@@ -5639,7 +5647,9 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         if table_structure_reading.holder_names():
             _holder_name_column(texts, read, profile, (rows, line))  # As ``_region`` reads the names of the holder.
         found = {item["index"] for columns in read.values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
-        return "altered" if mapped.intersection(changed) and not found.intersection(changed) else None
+        if not mapped.intersection(changed) or found.intersection(changed):
+            return None
+        return None if not carrying.intersection(changed) and known(rows[line - 1]) else "altered"
 
     split = [items("income_amt"), items("expense_amt")]
     sums = {item["index"] for item in (*moneys, *balances)}
@@ -5662,12 +5672,17 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         label = [bool(name) and (name in _BLOCK_LABELS or _currency_heading(name) or bool(_BLOCK_WORDS.fullmatch(name))) for name in names]
         if last == index and sum(label) > 1:
             # 账号 | … | 户名 | … | 币种: a value right behind its label is no word of a heading, unless it is a currency.
-            if any(name and not label[place] and (not place or not label[place - 1] or _currency_codes(_simplified(_text(rows[index - 1][place])))) for place, name in enumerate(names)):
+            # or a unit.
+            if any(name and not label[place] and (not place or not label[place - 1] or _NAMED_UNIT.search(name) or _currency_codes(
+                    _simplified(_text(rows[index - 1][place])))) for place, name in enumerate(names)):
                 return None
             names = [name if label[place] else "" for place, name in enumerate(names)]
         if not all(name in _BLOCK_LABELS or _currency_heading(name) or _BLOCK_WORDS.fullmatch(name) for name in names if name) or last == index and not (
                 len(set(filter(None, names))) > 2 and any(name in _BLOCK_LABELS and re.search("[账帐卡]号|[账帐]户$", name) for name in names)):
             return None
+        if last == index and any(re.search(word, names[item["index"]]) for word, columns in (("余额|金额", moneys), ("日期|时间", times))
+                                 for item in columns if item["index"] < len(names)):
+            return None  # An overview of accounts: an opening day and a balance are no payment.
         written = [place for place, name in enumerate(names) if _currency_heading(name)]
         below = []
         for row in rows[last:]:
@@ -5699,7 +5714,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
                 tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None,
-                tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text))))
+                tuple(abs(Decimal(text)) for place, cell in enumerate(row) if place not in sums | originals and len(text := _text(cell)) < 16 and _PLAIN_MONEY.fullmatch(text))))
             continue
         texts = [_text(cell) for cell in row]
         if (reprint := printed_again(texts, index)) and index not in stated:
@@ -5715,8 +5730,15 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         # 六百 or USD as the amount of a payment with its own time is that row's matter and no unit of the rows below; so is
         # the remark of a line that lost its time and its amount and still names both accounts.
-        paid = len([text for text in texts if text]) > 2 and (any(_time(_value(row, item)) is not None for item in times) or all(
-            sum(map(str.isdigit, number(row, columns))) >= 8 for columns in (owns, others)))
+        # A page head is neither: 2024-03-31 | 单位 | 万元.
+        whole = lambda columns: any(whole_party_number(_text(_value(row, item))) for item in columns)
+        if any(_time(_value(row, item)) is not None for item in times):
+            own = number(row, owns)
+            paid = (whole(payers) or whole(payees) or whole(owns) or own and any(entry.own == own for entry in entries if isinstance(entry, table_second_part.Row)) if owns
+                    else any(_text(_value(row, item)) for item in moneys)) and not any(re.search("单位|币[种别]|页", _simplified(text)) for text in texts)
+        else:
+            paid = whole(owns) and whole(others) or whole(payers) and whole(payees)
+        paid = paid and len([text for text in texts if text]) > 2
         if not paid and other_unit(texts) and not (foot(texts) and any(map(str.isdigit, "".join(texts)))):
             # A unit always counts, in however few cells and right below the heading.
             entries += [(table_second_part.GAP, index), (table_second_part.HEADING, index, False)]
