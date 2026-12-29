@@ -232,11 +232,17 @@ class Recorder:
             self.observe(account_keys, "refresh", "account_keys")
             self.observe(account_keys, "_refresh_spellings", "account_spellings")
             self.observe(account_keys, "_refresh_partials", "account_partials")
+            if find_spec("app.financial_membership"):
+                from app import financial_membership
+                self.observe(financial_membership, "unmapped", "unmapped_keys", shape=bool)
+            self.observe(account_keys, "_possible_partials", "account_wildcard", shape=bool)
+            self.observe(ledger, "_marked_print", "ledger_marks")
             if find_spec("app.own_transfers"):
                 from app import own_transfers
                 self.observe(own_transfers, "refresh", "internal_transfers")
                 self.observe(own_transfers, "_find", "internal_read")
                 self.observe(own_transfers, "_facts", "internal_stamps")
+                self.observe(own_transfers, "_reported", "internal_reports")
             if find_spec("app.listed_books"):
                 from app import listed_books
                 self.observe(listed_books, "_disputed", "reference_competition")
@@ -313,14 +319,18 @@ def _register(client, case, pair, log):
         command["ready_revision"] = ready["revision"]
     path = url + "/" + view["import_id"]
     client.post(path+"/commit", json=command).raise_for_status()
-    deadline = time.monotonic()+30
+    committed = time.monotonic()
+    deadline = committed + 30
     while time.monotonic() < deadline:
         start = time.perf_counter()
         job = client.get(path).raise_for_status().json()
         log.poll(job, time.perf_counter()-start)
         if job["stage"] in ("done", "error"):
             require(job["stage"] == "done", "Synthetic registration failed")
-            return
+            # A status read begun in time can itself block past the deadline.
+            finished = time.monotonic()
+            log.write("receipt", observed=round(finished-committed, 6), late=finished > deadline)
+            return "late" if finished > deadline else None
         time.sleep(.01)
     # The test still fails. Observe a late durable receipt separately, so
     # the subsequent upgrade experiment has its own starting condition.
@@ -329,6 +339,7 @@ def _register(client, case, pair, log):
             thread.join(120)
     job = client.get(path).raise_for_status().json()
     require(job["stage"] == "done", "Synthetic registration missed 30s and did not drain")
+    log.write("receipt", observed=round(time.monotonic()-committed, 6), late=True)
     return "late"
 
 
@@ -514,8 +525,8 @@ def _open(client, spec, log, *, edit=None, mark=None):
             answer = client.get("/api/stats", params={"case_id": case})
             if answer.status_code == 200:
                 summary = answer.json()
-                log.write("initial", unread=summary.get("ledgers_unread"),
-                          pending=summary.get("ledgers_pending"), count=summary.get("flows"))
+                log.write("initial", state_supplied="ledgers_unread" in summary,
+                          unread=summary.get("ledgers_unread"), count=summary.get("flows"))
             else:
                 log.write("deferred", status=answer.status_code)
                 require(answer.status_code==409, "Error reading case totals")
@@ -676,7 +687,7 @@ def main():
         if opts.make or edit or recovering:
             mark(spec)
         require(not opts.interrupt, "Requested interruption point was never reached")
-        log.write("closed", calls=log.visits, locks=log.waits, polls=log.polls)
+        log.write("closed", calls=log.visits, locks=log.waits, polls=log.polls, retries=log.retries)
         if opts.make or edit:
             require(not spec.get("late"), "Synthetic registration still pending after 30s")
         if not opts.make and spec["variant"] not in upgrade_dense.MODES:
