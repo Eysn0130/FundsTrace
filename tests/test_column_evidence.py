@@ -106,6 +106,9 @@ LINES = (Line("BALANCE", FOR, "一"), Line("ONLY", UNKNOWN, "二"))
     (LINES, ("BALANCE",), ("BALANCE",), None), (LINES, ("BALANCE", "HEADING"), ("BALANCE",), None),
     (LINES, (), (), evidence_lines.UNCITED), (LINES, ("HEADING",), ("BALANCE",), evidence_lines.UNCITED),
     (LINES, ("BALANCE", "ONLY"), ("BALANCE",), evidence_lines.UNCITED), (LINES, ("BALANCE", "DAYS"), ("BALANCE",), evidence_lines.UNCITED),
+    # Where the domain asks for the heading only, the heading alone is still not enough; one line that speaks for it is.
+    (LINES[1:], ("HEADING",), ("HEADING",), evidence_lines.UNCITED), (LINES, ("HEADING",), ("HEADING",), evidence_lines.UNCITED),
+    (LINES, ("HEADING", "BALANCE"), ("HEADING",), None),
     # One line against ends it, whatever is cited.
     ((*LINES, Line("DAYS", AGAINST, "三")), ("BALANCE",), ("BALANCE",), evidence_lines.CONTRADICTED),
 ])

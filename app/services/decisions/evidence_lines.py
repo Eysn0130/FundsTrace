@@ -8,6 +8,8 @@ how it is shown and what it allows is the same everywhere:
 
 - a line against an answer ends it, cited or not: no model argues a comparison away;
 - an answer names the codes it rests on, each has to speak for it, and what the domain needs has to be among them;
+- the heading alone carries no answer: at least one comparison has to speak for it, else the question stays open. On 90
+  practice looks at money headings (2026-12-29) every wrong answer that passed, 14 of 14, rested on the heading alone;
 - a comparison that could not be made is said, and counts for neither side.
 
 No line holds a name, a number of an account or an amount: columns, rows and counts only.
@@ -16,7 +18,7 @@ from typing import Mapping, NamedTuple
 
 from . import registry
 
-VERSION = "lines-v1"
+VERSION = "lines-v2"
 FOR, AGAINST, UNKNOWN = "for", "against", "unknown"
 WORDS = {FOR: "支持", AGAINST: "反对", UNKNOWN: "无从核对"}
 # The heading or text itself, read by the model: the one thing an answer may rest on that no line says.
@@ -48,7 +50,8 @@ def card(lines):
 
 
 CARD = (f"程序做的核对，每行开头是代码（{HEADING} 指表头本身的意思，由你判断）。反对的行推翻这个答案；"
-        "支持的行只说明对得上，不说明表头是什么意思；无从核对的行两边都不算。\n")
+        "支持的行只说明对得上，不说明表头是什么意思；无从核对的行两边都不算。"
+        f"只凭 {HEADING} 不能作答，还要有一行支持；哪个答案都没有支持的行时，选表示判不出的那一项。\n")
 
 
 def cards(found, labels):
@@ -77,6 +80,6 @@ def refusal(lines, cited, needed):
     if any(line.stands == AGAINST for line in lines):
         return CONTRADICTED
     stands = {line.code: line.stands for line in lines}
-    if not cited or not set(needed) <= set(cited) or any(code != HEADING and stands.get(code) != FOR for code in cited):
+    if set(cited) <= {HEADING} or not set(needed) <= set(cited) or any(code != HEADING and stands.get(code) != FOR for code in cited):
         return UNCITED
     return None

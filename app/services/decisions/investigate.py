@@ -1034,7 +1034,8 @@ REFUSALS = {
 HANDED_BACK = {
     "read_first": "终答没有收下：还没有读到本题的原格。先用能写出原格的工具读你所依据的行，再单独一轮交终答，不夹带文字。",
     "basis_unsupported": "终答没有收下：依据撑不起这个答案。basis 只能写核对里在这个答案名下标“支持”的代码和 HEADING，"
-                         "必须写的要写全；“无从核对”和“反对”的行都不能写。请对照核对行重新检查答案和依据，再交一次。",
+                         "必须写的要写全；“无从核对”和“反对”的行都不能写。只写 HEADING 也不够，还要有一行支持；"
+                         "哪个答案都没有支持的行时，选表示判不出的那一项。请对照核对行重新检查答案和依据，再交一次。",
 }
 # A submission in the same turn as another call is never read and never handed back: the gate serves one call a
 # turn and ends a review on a turn with two under its own stage (native_parallel_calls), read here as
@@ -1076,12 +1077,15 @@ def submission_shape(arguments, submission):
 
 
 def unsupported(answer, submission):
-    """Whether an accepted hand-in names a code that does not speak for its answer, or leaves out one it needs."""
+    """Whether an accepted hand-in names a code that does not speak for its answer, leaves out one it needs, or names
+    no comparison at all, only the heading (`evidence_lines.refusal` refuses the same)."""
+    from .evidence_lines import HEADING
+
     spec, chosen = submission.spec, answer["answer"]
     if spec.citable is None or chosen not in spec.citable:
         return False
     basis = set(answer["basis"])
-    return not basis <= set(spec.citable[chosen]) or not set(spec.requires.get(chosen, ())) <= basis
+    return basis <= {HEADING} or not basis <= set(spec.citable[chosen]) or not set(spec.requires.get(chosen, ())) <= basis
 
 
 def read_submission(arguments, submission):
