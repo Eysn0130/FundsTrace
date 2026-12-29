@@ -648,8 +648,7 @@ BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相�
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
 UNREACHED = "unreached_direction"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
-EDGE_REASON = ("本表没有写明收付方向；余额印在本行之后或印在本行之前都对得上，两种读法只差本行，本行的收付没有余额能证明，"
-               "已按余额印在本行之后计入")
+EDGE_REASON = "本表没有写明收付方向，本行是收是付余额不能证明（余额也可能印在本行之前），已按本表其余各行的读法计入"
 EITHER_WAY_REASON = "本表没有写明收付方向，也看不出各行的先后；余额印在本行之后或印在本行之前都对得上，两种读法的收付相反"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
@@ -3444,20 +3443,36 @@ def _reads_as_before(rows, proven, card):
     return len(before) >= len(after) and any(before.get(row, way) != way for row, way in after.items())
 
 
+def _book_orders(rows):
+    """The orders in which the rows of a book may have been booked: by their times where the table shows an order, those of
+    one moment in either order of the table, else all of them in either order."""
+    rows = sorted(rows, key=lambda fact: fact["row"])
+    orders = [rows, rows[::-1]]
+    return [sorted(listed, key=lambda fact: fact["time"]) for listed in orders] if _order_shown([fact["time"] for fact in rows]) else orders
+
+
+def _reached(rows, ways):
+    """The rows whose balance follows from that of the row before them in the direction ``ways`` gives them."""
+    found = set()
+    for listed in _book_orders(rows):
+        listed = [fact for fact in listed if fact.get("balance") is not None and fact.get("amount")]
+        for earlier, fact in zip(listed, listed[1:]):
+            moved = Decimal(str(fact["balance"])) - Decimal(str(earlier["balance"]))
+            if moved.copy_abs() == Decimal(str(fact["amount"])).copy_abs() and ways.get(fact["row"]) == (
+                    "in" if (moved > 0) != fact["card"] else "out"):
+                found.add(fact["row"])
+    return found
+
+
 def _either_way(rows, ways, coded=False):
     """``({row: direction}, whether it differs)`` of the other reading of a book in which only the balances tell how its
     rows moved, where they fit it as well: each balance printed before its payment. None where only the reading in
     ``ways`` {row: direction} fits. Where no direction differs, the rows of ``ways`` it does not reach stand at the edge:
     100, 100, 100 beside 5000, 4900, 4800 on three days say nothing of the last (ruling of 2026-12-29).
 
-    The rows stand in the order of their times where the table shows one, those of one moment in either order of the
-    table; else all of them in either order. A row that moves nothing may stand among them. ``coded``: each code of the
+    The rows stand in one of ``_book_orders``; a row that moves nothing may stand among them. ``coded``: each code of the
     book means one direction, so it tells the row no balance reaches."""
-    rows = sorted(rows, key=lambda fact: fact["row"])
-    orders = [rows, rows[::-1]]
-    if _order_shown([fact["time"] for fact in rows]):
-        orders = [sorted(listed, key=lambda fact: fact["time"]) for listed in orders]
-    edge = None
+    orders, edge = _book_orders(rows), None
     for listed in (*orders, *([fact for fact in listed if fact["status"] != "other"] for listed in orders)):
         before, codes = {}, defaultdict(set)
         for fact, later in zip(listed, listed[1:]):
@@ -5513,19 +5528,26 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                  for fact in rows if fact["row"] in ends or fact["status"] == DECIDED}
         if any(fact.get("flag") in {"in", "out"} for fact in rows) or named and bases - {None, RUNNING_BASIS, CODE_BASIS}:
             continue  # The original says it on some row.
-        coded = any(outcome[0] == "direction" and outcome[2] == CODE_BASIS for outcome in ends.values())
+        by_code = any(outcome[0] == "direction" and outcome[2] == CODE_BASIS for outcome in ends.values())
+        coded = by_code and len({fact.get("code") for fact in rows if fact["status"] != "other"}) > 1
         signs = {(fact["sign"], told.get(fact["row"])) for fact in rows} if told else set()
         if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")}:
             other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
         else:
             card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
-            other = _either_way([{**fact, "card": card} for fact in rows], told, coded)
+            # One code on every row says nothing: what only it tells, no balance does.
+            facts_of = [{**fact, "card": card} for fact in rows]
+            reached = _reached(facts_of, told) if by_code and not coded else told.keys()
+            seen = {row: way for row, way in told.items() if row in reached}
+            other = _either_way(facts_of, seen, coded)
+            if by_code and not coded and seen.keys() != told.keys() and not (other and other[1]):
+                other = {row: way for row, way in told.items() if row in seen and (not other or row in other[0])}, False
         if other:
-            both.append((rows, told, other, coded))
-        elif coded:
+            both.append((rows, told, other, by_code))
+        elif by_code:
             shown_codes.update(fact["code"] for fact in rows if fact["row"] in told and fact.get("code"))
-    for rows, told, (other, differs), coded in both:
-        if coded and shown_codes.intersection(fact.get("code") for fact in rows):
+    for rows, told, (other, differs), by_code in both:
+        if by_code and shown_codes.intersection(fact.get("code") for fact in rows):
             continue
         free = [fact for fact in rows if fact["row"] in told and at(fact) not in paired and not any(
             any(outcomes[at(fact)][3:]) for outcomes in (final, fallback) if at(fact) in outcomes)

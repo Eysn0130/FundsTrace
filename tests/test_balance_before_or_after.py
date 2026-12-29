@@ -136,9 +136,25 @@ def test_the_answer_for_the_row_at_the_edge_turns_it_alone(client, make_case):
     assert _ways(case) == before
 
 
-def test_the_answer_for_a_code_turns_every_row(client, make_case):
+def test_the_answer_for_a_code_turns_the_rows_the_balances_tell(client, make_case):
     from test_row_direction_answer import settle
     case = _booked(client, make_case("SYN code"), table(ONE_CODE, head=HEAD + ",收付标志", more=("2",)))["case_id"]
     before = _ways(case)
     settle(client, db, case, "out", row=2)
-    assert (before, _ways(case)) == ({2: "in", 3: "in", 4: "in"}, {2: "out", 3: "out", 4: "out"})
+    # Read so, no balance reaches the last row, and one code on every row tells nothing of it: it waits in sight.
+    assert (before, _ways(case)) == ({2: "in", 3: "in", 4: "in"}, {2: "out", 3: "out"})
+    settle(client, db, case, None, row=2)
+    assert _ways(case) == before
+
+
+@pytest.mark.parametrize("lines, asked", [
+    # Truly out, out, in, each balance before its payment: the last row is told by no balance.
+    (days(("03-04", "100", "5000"), ("03-05", "100", "4900"), ("03-06", "100", "4800")), [4]),
+    # Unequal sums, each balance after its payment: the first row is told by its code alone.
+    (days(("03-04", "100", "4900"), ("03-05", "140", "4760"), ("03-06", "175", "4585")), [2])], ids=["equal sums", "the first row"])
+def test_one_code_on_every_row_tells_no_row_the_balances_do_not_reach(lines, asked):
+    plan = table_import.parse(io.BytesIO(table(lines, head=HEAD + ",收付标志", more=("2",))), suffix=".csv",
+                              _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    found = {number: json.loads(question)["reason"] for number, record in enumerate(plan["records"], 2)
+             if (question := record["details"].get("amount_sign_question"))}
+    assert len(plan["rows"]) == 3 and set(asked) <= set(found) and all(why.startswith(table_amount_sign.EDGE_REASON) for why in found.values())
