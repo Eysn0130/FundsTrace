@@ -93,12 +93,15 @@ def test_the_account_is_the_last_word_of_such_a_heading(heading):
     assert not party_sides.names_payer_and_payee(heading)
 
 
-READ = ["交易对手本次完整账号", "该笔对方账号", "往来单位卡号", "彼端卡号", "对面账户号码", "对家账号", "交易对象账号", "转给或转自的账号", "账号(对方)", "對方完整賬號號碼",
+READ = ["对方记账账号", "交易对方账卡号（对手方账号）", "交易对手本次完整账号", "该笔对方账号", "往来单位卡号", "彼端卡号", "对面账户号码", "对家账号", "交易对象账号", "转给或转自的账号", "账号(对方)", "對方完整賬號號碼",
         "对方开户账号", "counterpart_account", "Counterparty Bank Account No", "counterpartyAccountNo", "OTHER_PARTY_ACCT", "opposite card no.",
-        "对方账(卡)号", "交易对手支付账号", "对方结算账号", "對方戶口號碼", "对方账号（完整）", "被查询账户的对方账号", "客户交易对手账号", "流水中对方账号", "对方储蓄卡卡号", "对方账号/卡号",
-        "Counterparty A/C No.", "cpty_acct_no", "Other Party's Account Number", "Counterparty IBAN", "Opposing account number", "Counterparty (account number)",
+        "对方账号（完整）", "对方账号/卡号",
+        "Counterparty A/C No.", "cpty_acct_no", "Other Party's Account Number", "Counterparty IBAN", "Counterparty (account number)",
         "Account of the other party", "Full account number of the counterparty"]
-LEFT = ["实际对方账号", "对方实际账号", "对方资金账号", "对方客户账号", "付款对方账号", "收款对方账号", "对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "客户对方账号", "付款账号或对方账号", "非对方账号", "对方行号/账号",
+# Words no real table and no template of the administrator's writes there are left open, however likely they sound.
+LEFT = ["对方账(卡)号", "交易对手支付账号", "对方结算账号", "對方戶口號碼", "被查询账户的对方账号", "客户交易对手账号", "流水中对方账号", "对方储蓄卡卡号", "Opposing account number",
+        "对方收款卡号", "对方付款账号", "对方号码", "对端号码", "往来单位代码", "对方标识", "对方账户号码段", "往来账号",
+        "实际对方账号", "对方实际账号", "对方资金账号", "对方客户账号", "付款对方账号", "收款对方账号", "对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "客户对方账号", "付款账号或对方账号", "非对方账号", "对方行号/账号",
         "对方账号开户行", "对方客户号/账号", "对方账号后四位", "对方银行及账号", "本方对方账号", "对应账号", "相关账号", "对方证券账号", "对方担保人账号", "收款人账号", "付款方账号", "对方编号",
         "Account and counterparty account", "counterparty account transaction no", "Counterparty bank no / account", "counterparty id account", "non counterparty account",
         "contra_account", "partner_account", "往来客户账号", "往来户账号", "账户对方", "交易账户对手", "账户的交易对手", "账号对方", "卡号 对手", "Account Counterparty", "account other party",
@@ -176,3 +179,9 @@ def test_a_heading_that_names_payer_or_payee_takes_the_same_proofs(heading):
 @pytest.mark.parametrize("heading", ["收付款账号", "收款人/收款方账号", "收款人账号", "收付方", "收付方名称", "收付方开户行账号", "收付方式"])
 def test_one_side_or_none_is_no_such_heading(heading):
     assert not party_sides.names_either_side(heading)
+
+
+def test_a_heading_that_names_either_side_above_one_number_alone_is_left_to_the_user():
+    plan = read("收付方账号", [CELLS[0]] * 3)
+    assert "counter_account" not in plan["documents"][0]["mapping"] and plan["documents"][0]["party_columns"][0]["heading"] == "收付方账号"
+    assert len(plan["rows"]) == 3

@@ -3453,7 +3453,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and not query_owner:
         _said_party(headers, found, region_rows)
-    if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
+    # From clocks_and_parties on, a heading that names no account (往来单位代码, 对方号码: a telephone in some exports) stays
+    # open whatever its values look like; a table read by an earlier version reads as it did.
+    if reading and region_rows is not None and table_structure_reading.party_accounts() and not table_structure_reading.clocks_and_parties() and not query_owner:
         _party_account(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _currency_without_heading(headers, found, region_rows)
@@ -3709,7 +3711,7 @@ def _said_party(headers, found, region_rows):
     question is asked; a row whose direction is not proved waits for that. The column is left to the user, who is told
     and may choose (``_open_parties``), where something speaks against it: the row's own account may stand in it,
     however spelled, or no own account is known to tell; two such headings, or another column of the other party's
-    account; or no cell that writes a number."""
+    account; a heading that names either side above one number alone; or no cell that writes a number."""
     if any(found.get(field) for field in ("payer_account", "payee_account")) or not found.get("trade_time"):
         return
     if (either := found.get("counter_account")) and all("index" in item and party_sides.names_either_side(_text(headers[item["index"]])) for item in either):
@@ -3731,7 +3733,7 @@ def _said_party(headers, found, region_rows):
     if (len(named) != 1 or not (own or above) or found.get("counter_account") or found.get("counter_card")
             or not any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))):
         return
-    column, numbers, beside, same = named[0], 0, defaultdict(set), None
+    column, numbers, beside, same, told = named[0], 0, defaultdict(set), None, set()
     names = [[item for item in found.get(field, ()) if "index" in item] for field in ("counter_name", "self_name")]
     others = {index for index in range(len(headers)) if index != column and _text(headers[index])}
     held = compared = words = 0
@@ -3747,6 +3749,7 @@ def _said_party(headers, found, region_rows):
                 party_sides.may_be_one_number(text, number) for number in above):
             return
         numbers += _party_number(text) or party_sides.writes_number(text)
+        told.add(_spelling_key(text) or text)
         same = others if same is None else same
         same = {index for index in same if index < len(row) and _text(row[index]) == text}
         party, holder = (next((name for item in items if (name := _text(_value(row, item)))), "") for items in names)
@@ -3759,6 +3762,8 @@ def _said_party(headers, found, region_rows):
         # The holder's own card: another column that names no party repeats it, the holder's name stands beside it on
         # every row, or one number stands beside several people. Nor is it a column of accounts where most cells write names.
         return
+    if party_sides.names_either_side(_text(headers[column])) and len(told) < 2:
+        return  # 收付方账号 does not say which side it means: only numbers that change beside a known own account tell.
     if numbers or either and same is not None and not words:  # Under the older alias a short code (SYN-0002) was read before.
         found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
