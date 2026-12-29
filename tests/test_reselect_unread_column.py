@@ -120,6 +120,9 @@ BASE = ["账号", "交易时间", "交易金额", "借贷标志"]
      lambda n: (OWN, f"虚构甲 {OTHERS[n]}" if n else "6000****0011虚构", "")),
     ([*BASE, UNREAD], {UNREAD: lambda n: f"虚构甲 {OTHERS[n]}"}, {"counter_account": UNREAD}, lambda n: (OWN, OTHERS[n], "")),
     ([*BASE, UNREAD], {UNREAD: "虚构甲"}, {"counter_name": UNREAD}, lambda n: (OWN, "", "虚构甲")),
+    # Named only as the name, the cell stays whole: its number is read nowhere else.
+    ([*BASE, UNREAD], {UNREAD: lambda n: "虚构加油站" if n else f"虚构加油站 {OTHERS[n]}"}, {"counter_name": UNREAD},
+     lambda n: (OWN, "", "虚构加油站" if n else f"虚构加油站 {OTHERS[n]}")),
     ([*BASE, UNREAD], {}, {"counter_card": UNREAD}, lambda n: (OWN, OTHERS[n], "")),
     ([*BASE, "对方单位卡号", UNREAD], {"对方单位卡号": CARD}, {"counter_account": UNREAD, "counter_card": "对方单位卡号"},
      lambda n: (OWN, OTHERS[n], "")),

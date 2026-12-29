@@ -3413,13 +3413,17 @@ def _party_cells(headers, profile, found, region_rows, index):
     return numbers, words, both, unclear
 
 
-def _named_party_part(headers, profile, candidates, region_rows, index, field):
+def _named_party_part(headers, profile, candidates, region_rows, index, field, accounts=()):
     """{"party_part": …} where the user names a column whose cells write the other party's number and name together: the
-    account reads the number and the name the name, also when a later preview repeats that choice (v25)."""
+    account reads the number and the name the name, also when a later preview repeats that choice (v25). A name keeps the
+    whole cell where the number would be read nowhere. ``accounts``: the columns the user names as the account."""
     if (field not in {"counter_account", "counter_name"} or region_rows is None or not candidates.get("trade_time")
             or not table_structure_reading.clocks_and_parties()):
         return {}
     read = [item for items in candidates.values() for item in items if item.get("index") == index]
+    if field == "counter_name" and index not in accounts and not any(
+            item.get("index") == index for item in candidates.get("counter_account", ())):
+        return {}
     if read:
         together = any("party_part" in item for item in read)
     else:
@@ -13635,6 +13639,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         opening_bank_columns = {item["index"] for item in candidates.get("counter_bank", ())}
     pinned_mapping = {}
     read_by_rule = {item.get("index") for items in candidates.values() for item in items}
+    named_accounts = {index for index, label in enumerate(labels) if label == (mapping or {}).get("counter_account")}
     # The column the preview shows for each own field of a class read by tier
     # (identity_complement); an explicit remap of either field reads only the
     # columns mapped (reviews of 48caec55, high 1 and medium 2).
@@ -13793,7 +13798,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             # Naming the column the preview shows keeps the choice each row makes (F86).
             candidates[field] = paired
         else:
-            candidates[field] = [{**explicit, **_named_party_part(headers, profile, candidates, region_rows, index, field)}]
+            candidates[field] = [{**explicit, **_named_party_part(headers, profile, candidates, region_rows, index, field, named_accounts)}]
     _follow_counter_account(candidates)
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
