@@ -10316,6 +10316,67 @@ _NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未�
 _DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:(?:[ T.]+|(?<=日))(?:[\d:：.]{1,8}|\d{1,2}[:：]\d{1,2}[:：]\d{1,2}\.\d+)"
                        r"|(?:[ T]+|(?<=日)|(?<=\d{8}))\d{1,2}[时時点點]\d{1,2}分(?:\d{1,2}秒?)?)")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
+# A day, then a clock in one of the forms ``_packed_clock`` reads or in more figures than any.
+_DAY_PACKED = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:[ T]+|(?<=日))(\d{8,12}|0?\.\d+)")
+
+
+def _plain_stamp(text):
+    """A clock, or a day and its clock, in the spelling the readers know: full-width marks, several spaces, spaces about
+    a colon, a clock that a workbook wrote as a number (93005.0, 093005.123), and one of five or six figures behind its
+    day. Anything else comes back as it is."""
+    plain = re.sub(r"\s*:\s*", ":", re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text))).strip()
+    day, clock = match.groups() if (match := re.fullmatch(
+        r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) ?((?<= )\d{5,6}|(?:(?<= )\d{5}|\d{6})\.\d+|(?<= )[\d:.]*:[\d:.]*)", plain)) else ("", plain)
+    if match := re.fullmatch(r"(\d{5,6})(?:\.(\d+))?", clock):
+        figures, rest = match[1].zfill(6), (match[2] or "").rstrip("0")
+        # A sum to the cent is no clock (12345.67); a point and noughts, or thousandths, are a clock's.
+        if table_financial.clock(figures) is None or rest and len(match[2]) not in (3, 6) or not (day or match[2]):
+            return plain if day or ":" in plain else text
+        clock = f"{figures[:2]}:{figures[2:4]}:{figures[4:]}" + (f".{rest}" if rest else "")
+    return f"{day} {clock}" if day else clock if ":" in clock else text
+
+
+def _packed_clock(text):
+    """The clock of HHMMSScc, of HHMMSSmmm or of a workbook's fraction of a day (0.3958912037 is 09:30:05), else None."""
+    if match := re.fullmatch(r"(\d{6})\d{2,3}", text):
+        return table_financial.clock(match[1])
+    if re.fullmatch(r"0(?:\.\d+)?", text):
+        seconds = Decimal(text) * 86400
+        whole = seconds.to_integral_value()
+        places = len(text.partition(".")[2])
+        # Seven places tell a second from its neighbours; fewer write a whole one exactly (0.34375) or none.
+        if whole < 86400 and abs(seconds - whole) <= (Decimal(86400).scaleb(-places) if places >= 7 else 0):
+            return dt.time(int(whole) // 3600, int(whole) // 60 % 60, int(whole) % 60)
+    return None
+
+
+def _packed_column(rows, header_no, item, days):
+    """Whether a clock column beside a column of days writes every one of its clocks in one packed form. Eight figures
+    may be days: then one starts with no year. A fraction is written to the fifth place somewhere, as no other figure is."""
+    texts = [text for row in rows[header_no:] if row and (text := _text(_value(row, item)).strip())
+             and re.fullmatch(r"\d{8,9}|0(?:\.\d+)?", text)]
+    written = sum(1 for row in rows[header_no:] if row and _NO_CLOCK.fullmatch(_text(_value(row, item)).strip() or " x"))
+    if not texts or len(texts) != written or any(_packed_clock(text) is None for text in texts):
+        return False
+    fractions = [text for text in texts if text.startswith("0.") or text == "0"]
+    if fractions:
+        return len(fractions) == len(texts) and any(len(text) >= 7 for text in texts)
+    return len({len(text) for text in texts}) == 1 and (len(texts[0]) == 9 or any(not re.match("19|20", text) for text in texts) and not any(
+        _time(_value(row, day)) == _time(text) is not None for row in rows[header_no:] if row
+        and (text := _text(_value(row, item)).strip()) for day in days))
+
+
+def _packed_tails(rows, header_no, item):
+    """Whether every cell of a column writes its day and then its clock in one packed form (2026-05-01 093005000)."""
+    texts = [text for row in rows[header_no:] if row and (text := _text(_value(row, item)).strip())]
+    found = [_DAY_PACKED.fullmatch(text) for text in texts if _time(text) is not None or _DAY_PACKED.fullmatch(text)]
+    tails = [match[2] for match in found if match]
+    if not tails or len(tails) != len(found) or any(_packed_clock(tail) is None for tail in tails):
+        return False
+    fractions = [tail for tail in tails if "." in tail]
+    if fractions:
+        return len(fractions) == len(tails) and any(len(tail) >= 7 for tail in tails)
+    return len({len(tail) for tail in tails}) == 1 and (len(tails[0]) == 9 or any(not re.match("19|20", tail) for tail in tails))
 
 
 def _hundredth_clocks(candidates, rows, header_no):
@@ -10327,15 +10388,20 @@ def _hundredth_clocks(candidates, rows, header_no):
     days = [item for item in candidates.get("trade_time", ()) if _norm(item.get("source_name", "")) not in _CLOCK_HEADERS]
     for field in ("trade_time", "time_part"):
         for item in candidates.get(field, ()):
+            if table_structure_reading.both_sides() and not item.get("time_format") and "index" in item and _packed_tails(rows, header_no, item):
+                marked[id(item)] = "packed_tail"
+                continue
             if item in days or item.get("time_format") or "index" not in item:
                 continue
+            if days and table_structure_reading.both_sides() and _packed_column(rows, header_no, item, days):
+                marked[id(item)] = "packed_clock"
             cells = [(text, row) for row in rows[header_no:] if row and re.fullmatch(r"\d{8}", text := _text(_value(row, item)))]
             if (days and cells and all(table_financial.clock(text[:6]) for text, _row in cells)
                     and any(not re.match("19|20", text) for text, _row in cells)
                     and not any(_time(_value(row, day)) == _time(text) is not None for text, row in cells for day in days)):
-                marked[id(item)] = True
+                marked.setdefault(id(item), "hundredths")
     return candidates if not marked else {**candidates, **{
-        field: [{**item, "hundredths": True} if id(item) in marked else item for item in candidates[field]]
+        field: [{**item, marked[id(item)]: True} if id(item) in marked else item for item in candidates[field]]
         for field in ("trade_time", "time_part") if field in candidates}}
 
 
@@ -10355,7 +10421,14 @@ def _certain_times(row, candidates):
     for field in fields:
         for item in candidates.get(field, ()):
             text = _text(_value(row, item)) if not item.get("time_format") else ""
-            if (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None and not (
+            if (table_structure_reading.both_sides() and text and (plain := _plain_stamp(text)) != text and _text_field_cell(_value(row, item))
+                    and (table_financial.clock(plain) is not None or _time(plain) is not None and _time(text) is None)):
+                item, text = {**item, "source_component": plain}, plain
+            if packed := _DAY_PACKED.fullmatch(text) if table_structure_reading.both_sides() and _time(text) is None else None:
+                clock = _packed_clock(packed[2]) if item.get("packed_tail") else None
+                if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
+                    item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
+            elif (day := _DAY_THEN.fullmatch(text)) and _time(text) is None and _time(day[1]) is not None and not (
                     table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
@@ -10370,7 +10443,7 @@ def _certain_times(row, candidates):
         for field in fields:
             for item in kept[field]:
                 text = _text(_value(row, item))
-                if (item.get("time_format") or not text or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
+                if (item.get("time_format") or not text or item.get("packed_clock") and _packed_clock(text) or not _NO_CLOCK.fullmatch(text) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
@@ -10397,6 +10470,34 @@ def _certain_times(row, candidates):
                     kept[field] = [{**entry, "source_component": day.date().isoformat()} if entry is item else entry for entry in kept[field]]
     return {**candidates, **{field: [item for item in kept[field] if (field, item.get("index")) not in gone] for field in fields
                              if field in candidates}}
+
+
+def _unread_clock(row, candidates):
+    """The figures a row writes as its clock that nobody can read, where it counts by its day alone, else ""."""
+    for field in ("time_part", "trade_time"):
+        for item in candidates.get(field, ()):
+            text = _text(_value(row, item)).strip() if not item.get("time_format") else ""
+            if not re.search(r"\d", text) or item.get("packed_clock") and _packed_clock(text):
+                continue
+            tail = match[2] if (match := _DAY_PACKED.fullmatch(text)) else text[len(day[1]):].strip(" T.") if (
+                day := _DAY_THEN.fullmatch(text)) else text if (
+                field == "time_part" or _norm(item.get("source_name", "")) in _CLOCK_HEADERS) else ""
+            if tail and _time(text) is None and table_financial.clock(tail) is None and _plain_clock(tail) is None and not (
+                    item.get("packed_tail") and _packed_clock(tail)):
+                return tail
+    return ""
+
+
+def _booked_clock(row, candidates):
+    """The clock a row writes under its posting-role times alone (P1), which is no time of its transaction, else ""."""
+    for field in ("time_part", "trade_time"):
+        for item in candidates.get(field, ()):
+            text = _plain_stamp(_text(_value(row, item)))
+            stamp = _time(text)
+            clock = stamp.time() if stamp is not None else table_financial.clock(text)
+            if item.get("posting_date_only") and clock not in (None, dt.time.min):
+                return text
+    return ""
 
 
 def _twin_time_question(row, candidates, stamp):
@@ -10439,7 +10540,7 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             value = (table_time_formats.precise_clock(raw) if item.get("precise_time") and item.get("time_format") == "HHMMSSFFFFFF"
                      else table_financial.clock(raw))
             if value is None and dated and not item.get("time_format"):
-                value = _plain_clock(raw)
+                value = item.get("packed_clock") and _packed_clock(raw) or _plain_clock(raw)
             if value is None:
                 issues.append("invalid_time")
             else:
@@ -10457,9 +10558,9 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             issues.append("invalid_time")
             continue
         clock = table_financial.clock(raw)
-        if (clock is None and dated and not item.get("time_format") and not _date_only(value)
+        if (clock is None and dated and not item.get("time_format") and (item.get("packed_clock") or not _date_only(value))
                 and _norm(item.get("source_name", "")) in _CLOCK_HEADERS):
-            clock = _plain_clock(raw)
+            clock = item.get("packed_clock") and _packed_clock(raw) or _plain_clock(raw)
         if clock is not None:
             clocks.append(clock)
             if source_parts is not None:
@@ -17585,6 +17686,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if (item.get("posting_date_only") or _names_its_day(row, item)) and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
+                if (structure and table_structure_reading.both_sides() and result is not None and not result.get("trade_time_utc")
+                        and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, candidates))):
+                    structure_notes["clock"] = f"原表的时刻「{unread}」认不出，本行按日期计入，时刻不明"
+                elif (structure and table_structure_reading.both_sides() and result is not None and posted is not None
+                        and result["trade_time"].time() == dt.time.min and (booked := _booked_clock(row, candidates))):
+                    structure_notes["clock"] = f"原表的「{booked}」是入账类时刻，不是交易时刻，本行按日期计入，时刻不明"
                 if structure and result is not None and any(
                         "yields" in item and _reads_booked(row, item["yields"]) for item in candidates.get("counter_account", ())):
                     structure_notes["counterparty"] = "本行对方交易账号为空，对方取自对方记账账号"
