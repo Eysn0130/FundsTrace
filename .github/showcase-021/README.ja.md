@@ -37,18 +37,22 @@
 
 矢印は支払元の口座から受取口座に向かいます。線を選んで Enter キーを押すと、グラフの横に件数、合計額、個別の取引が表示されます。
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="ウィンドウ全体。選択中の線に対応する取引が右側に 2 件表示されています。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="食品会社から運送会社への矢印を右クリックし、円形メニューで資金の行き先を調べる項目を選んだ画面。" width="1200"></a></p>
 
-<p align="center"><sub>同じ方向の振込をグラフの横で一件ずつ確認できます。<br><a href="assets/canvas.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">操作を見る</a></sub></p>
+<p align="center"><sub>口座を右クリックすると取引一覧が、矢印を右クリックすると出金先を調べるメニューが開きます。12,430.86 元の行き先は未確定です。黄色い点から確認対象を開きます。<br><a href="assets/follow.mp4?raw=1">右クリックで追跡する（42 秒）</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">口座のメニュー</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">要確認の取引</a></sub></p>
 
 「追踪核对」から「明细」を開くと、元のファイル名、行番号、取り込み時の値を確認できます。
 
 <details>
 <summary>元の行を見る</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="元の記録を開いた画面。ファイル名、シート名、元の行番号、入出金の区分が表示されています。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="ウィンドウ全体。選択中の線に対応する取引が右側に 2 件表示されています。" width="1200"></a></p>
 
-<p align="center"><sub>取り込んだ時点の項目の値が残ります。<br><a href="assets/source-row.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">操作を見る</a></sub></p>
+<p align="center"><sub>同じ方向の振込をグラフの横で一件ずつ確認できます。</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="元の記録を開いた画面。ファイル名、シート名、元の行番号、入出金の区分が表示されています。" width="1200"></a></p>
+
+<p align="center"><sub>「北仓运费.csv」の 8 行目に、4 月の定期便の運賃 12,430.86 元と照合番号 DZ-2604-17 が記載されています。</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@
 <details>
 <summary>取り込み結果で、元の列名と項目の対応を確認できます。</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="取り込み結果の画面全体。元の列名、認識した項目、元の値が並んでいます。" width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="取り込み結果の画面全体。元の列名、認識した項目、元の値が並んでいます。" width="1200"></a></p>
 
 <p align="center"><sub>取り込み結果で、元の列名と項目の対応を確認できます。</sub></p>
 
@@ -139,9 +143,9 @@
 - Excel には、非表示の線に対応する取引を含め、このキャンバスで追跡した全取引が入ります。
 - 案件全体の HTML レポートは、前回分析に成功したときの条件で再計算します。
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="書き出し形式の選択画面。グラフと明細の選択肢が並び、Excel が選ばれています。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG の出力画面に、絞り込み後の口座が 16 件中 11 件、関係が 17 件中 11 件と表示されています。" width="1200"></a></p>
 
-<p align="center"><sub>書き出す前に対象範囲を確認してください。特に非表示の線に注意が必要です。<br><a href="assets/range.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">操作を見る</a></sub></p>
+<p align="center"><sub>期間を 5 月 9 日までに絞ると、図に残るのは 15 件です。Excel の出力対象は、このキャンバスで追跡した全 22 件のままです。<br><a href="assets/scope.mp4?raw=1">出力範囲を比較する（25 秒）</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">原寸で見る</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">対象期間を見る</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel の出力範囲を見る</a></sub></p>
 
 書き出したファイルを共有する前に、機密情報と非表示の線に対応する取引を確認してください。 <a href="../../docs/workspace-guide.md">ワークスペースの使い方</a>
 

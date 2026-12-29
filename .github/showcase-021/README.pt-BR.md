@@ -37,18 +37,22 @@ O modelo escolhe a consulta. O programa calcula os valores. Só modelos locais a
 
 A seta sai da conta de origem e aponta para a conta de destino. Selecione a seta e pressione Enter para ver a quantidade, o total e cada transferência ao lado do grafo.
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="A janela inteira mostra a ligação selecionada e as duas transferências correspondentes no painel direito." width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="O menu circular na seta entre a empresa de alimentos e a transportadora destaca a opção de rastrear saídas." width="1200"></a></p>
 
-<p align="center"><sub>Veja as transferências no mesmo sentido ao lado do grafo.<br><a href="assets/canvas.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Ver gravação</a></sub></p>
+<p align="center"><sub>Clique com o botão direito na conta para ver as transações ou na seta para conferir as saídas seguintes. O destino dos 12.430,86 CNY ainda é incerto. O ponto amarelo abre os registros a conferir.<br><a href="assets/follow.mp4?raw=1">Rastrear pelo menu de contexto · 42 s</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">Menu da conta</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">Registros a conferir</a></sub></p>
 
 Em “追踪核对”, abra “明细” para conferir o nome do arquivo, o número da linha e os valores originais.
 
 <details>
 <summary>Ver a linha de origem</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="O registro original mostra o arquivo, a planilha, o número da linha e a indicação de entrada ou saída." width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="A janela inteira mostra a ligação selecionada e as duas transferências correspondentes no painel direito." width="1200"></a></p>
 
-<p align="center"><sub>O registro preserva os valores dos campos no momento da importação.<br><a href="assets/source-row.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Ver gravação</a></sub></p>
+<p align="center"><sub>Veja as transferências no mesmo sentido ao lado do grafo.</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="O registro original mostra o arquivo, a planilha, o número da linha e a indicação de entrada ou saída." width="1200"></a></p>
+
+<p align="center"><sub>A linha 8 de 北仓运费.csv registra 12.430,86 CNY pelas viagens regulares de abril, referência DZ-2604-17.</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@ Quando o débito e o crédito são confirmados como a mesma transferência, o Fu
 <details>
 <summary>Confira cada campo reconhecido com o cabeçalho do extrato original.</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="A tela de importação mostra os cabeçalhos originais ao lado dos campos reconhecidos e dos valores de origem." width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="A tela de importação mostra os cabeçalhos originais ao lado dos campos reconhecidos e dos valores de origem." width="1200"></a></p>
 
 <p align="center"><sub>Confira cada campo reconhecido com o cabeçalho do extrato original.</sub></p>
 
@@ -139,9 +143,9 @@ O 2+1 depende da compilação para Windows, dos modelos locais e das configuraç
 - O Excel inclui todas as transações rastreadas neste espaço de análise, até as que correspondem a ligações ocultas.
 - O relatório HTML do caso inteiro refaz a análise com os parâmetros da última execução bem-sucedida.
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="A janela completa mostra os formatos de exportação de grafos e transações. Excel está selecionado." width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="A opção PNG mostra a seleção filtrada com 11 de 16 contas e 11 de 17 relações." width="1200"></a></p>
 
-<p align="center"><sub>Confira o escopo antes de exportar, principalmente se houver ligações ocultas.<br><a href="assets/range.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Ver gravação</a></sub></p>
+<p align="center"><sub>O grafo mostra 15 transações até 9 de maio. Ao selecionar Excel, a exportação inclui as 22 transações rastreadas nesta tela.<br><a href="assets/scope.mp4?raw=1">Comparar o conteúdo das exportações · 25 s</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Ver em tamanho real</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Período selecionado</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Conteúdo do Excel</a></sub></p>
 
 Antes de compartilhar uma exportação, confira os campos sensíveis e as transações ligadas às conexões ocultas. <a href="../../docs/workspace-guide.md">Guia do espaço de análise</a>
 

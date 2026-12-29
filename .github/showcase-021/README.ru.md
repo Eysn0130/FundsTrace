@@ -37,18 +37,22 @@
 
 Стрелка идёт от счёта плательщика к счёту получателя. Выберите линию и нажмите Enter. Рядом с графом появятся количество переводов, общая сумма и список операций.
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="В полном окне выделена связь. Справа показаны два соответствующих ей перевода." width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="На стрелке от заказчика к перевозчику открыто круговое меню. Выделена команда проверки последующих списаний." width="1200"></a></p>
 
-<p align="center"><sub>Переводы в одном направлении можно проверить по отдельности, не закрывая граф.<br><a href="assets/canvas.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Запись действий</a></sub></p>
+<p align="center"><sub>Щёлкните правой кнопкой по счёту, чтобы увидеть операции, или по стрелке, чтобы проверить последующие списания. Куда пошли 12 430,86 юаня, пока неясно. Жёлтая точка открывает записи для проверки.<br><a href="assets/follow.mp4?raw=1">Проследить платёж через контекстное меню · 42 с</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">Меню счёта</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">Записи для проверки</a></sub></p>
 
 В разделе «追踪核对» откройте «明细», чтобы сверить имя файла, номер строки и исходные значения полей.
 
 <details>
 <summary>Посмотреть исходную строку</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="В окне исходной записи видны имя файла, лист, номер строки и признак списания или зачисления." width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="В полном окне выделена связь. Справа показаны два соответствующих ей перевода." width="1200"></a></p>
 
-<p align="center"><sub>Запись сохраняет значения полей на момент импорта.<br><a href="assets/source-row.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Запись действий</a></sub></p>
+<p align="center"><sub>Переводы в одном направлении можно проверить по отдельности, не закрывая граф.</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="В окне исходной записи видны имя файла, лист, номер строки и признак списания или зачисления." width="1200"></a></p>
+
+<p align="center"><sub>В строке 8 файла 北仓运费.csv указаны 12 430,86 юаня за регулярные рейсы в апреле и номер сверки DZ-2604-17.</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@
 <details>
 <summary>Сверьте каждое распознанное поле с заголовком в выписке.</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="В окне результатов импорта рядом видны заголовки исходных столбцов, распознанные поля и исходные значения." width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="В окне результатов импорта рядом видны заголовки исходных столбцов, распознанные поля и исходные значения." width="1200"></a></p>
 
 <p align="center"><sub>Сверьте каждое распознанное поле с заголовком в выписке.</sub></p>
 
@@ -139,9 +143,9 @@
 - В Excel попадают все операции, отслеженные на этом холсте, в том числе переводы по скрытым связям.
 - Для отчёта HTML по всему делу программа заново выполняет расчёт с параметрами последнего успешного анализа.
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="В окне экспорта показаны форматы графов и операций. Выбран Excel." width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="В окне экспорта PNG показаны 11 из 16 счетов и 11 из 17 связей после фильтрации." width="1200"></a></p>
 
-<p align="center"><sub>Проверьте состав экспорта, в том числе переводы по скрытым связям.<br><a href="assets/range.webp?raw=1">Снимок в полном размере</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Запись действий</a></sub></p>
+<p align="center"><sub>На графе с фильтром по 9 мая включительно видно 15 операций. В Excel попадут все 22 операции, отслеживаемые на этом холсте.<br><a href="assets/scope.mp4?raw=1">Сравнить варианты экспорта · 25 с</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Открыть оригинал</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Период</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Состав выгрузки Excel</a></sub></p>
 
 Перед передачей файла проверьте конфиденциальные поля и операции по скрытым связям. <a href="../../docs/workspace-guide.md">Рабочее пространство</a>
 

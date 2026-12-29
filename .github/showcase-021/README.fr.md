@@ -37,18 +37,22 @@ Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seu
 
 La flèche va du compte émetteur au compte bénéficiaire. Sélectionnez-la et appuyez sur Entrée. Le nombre de virements, leur total et leur détail s’affichent à côté du graphe.
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="La fenêtre complète montre le lien sélectionné et les deux virements correspondants dans le volet de droite." width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="Le menu circulaire de la flèche vers le transporteur met en évidence le suivi des sorties." width="1200"></a></p>
 
-<p align="center"><sub>Les virements dans le même sens s’affichent un à un à côté du graphe.<br><a href="assets/canvas.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Voir l’enregistrement</a></sub></p>
+<p align="center"><sub>Un clic droit sur un compte affiche ses opérations. Sur une flèche, il permet de suivre les sorties. Pour les 12 430,86 CNY, la destination reste incertaine. Le point jaune ouvre les écritures à vérifier.<br><a href="assets/follow.mp4?raw=1">Suivre un paiement par clic droit · 42 s</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">Menu du compte</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">Écritures à vérifier</a></sub></p>
 
 Dans « 追踪核对 », ouvrez « 明细 » pour vérifier le nom du fichier, le numéro de ligne et les valeurs d’origine.
 
 <details>
 <summary>Retrouver la ligne d’origine</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="La fiche d’origine indique le fichier, la feuille, le numéro de ligne et le sens de l’opération dans la fenêtre complète." width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="La fenêtre complète montre le lien sélectionné et les deux virements correspondants dans le volet de droite." width="1200"></a></p>
 
-<p align="center"><sub>La fiche conserve les valeurs telles qu’elles figuraient à l’importation.<br><a href="assets/source-row.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Voir l’enregistrement</a></sub></p>
+<p align="center"><sub>Les virements dans le même sens s’affichent un à un à côté du graphe.</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="La fiche d’origine indique le fichier, la feuille, le numéro de ligne et le sens de l’opération dans la fenêtre complète." width="1200"></a></p>
+
+<p align="center"><sub>La ligne 8 de 北仓运费.csv indique 12 430,86 CNY pour les trajets réguliers d’avril, référence DZ-2604-17.</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@ Après confirmation que le débit et le crédit correspondent au même virement,
 <details>
 <summary>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="La fenêtre d’importation affiche côte à côte les en-têtes d’origine, les champs reconnus et les valeurs source." width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="La fenêtre d’importation affiche côte à côte les en-têtes d’origine, les champs reconnus et les valeurs source." width="1200"></a></p>
 
 <p align="center"><sub>Vérifiez chaque champ reconnu face à l’en-tête d’origine.</sub></p>
 
@@ -139,9 +143,9 @@ Le mode 2+1 dépend de la version Windows, des modèles locaux et de la configur
 - Le fichier Excel contient toutes les opérations suivies sur ce canevas, même celles qui correspondent à des liens masqués.
 - Le rapport HTML du dossier entier relance le calcul avec les paramètres de la dernière analyse réussie.
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="La fenêtre complète présente les formats d’export du graphe et des opérations. Excel est sélectionné." width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="L’export PNG reprend la vue filtrée avec 11 comptes sur 16 et 11 relations sur 17." width="1200"></a></p>
 
-<p align="center"><sub>Vérifiez le périmètre avant d’exporter, notamment les liens masqués.<br><a href="assets/range.webp?raw=1">Image en taille réelle</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Voir l’enregistrement</a></sub></p>
+<p align="center"><sub>En limitant la vue au 9 mai inclus, on voit 15 opérations. L’export Excel conserve les 22 opérations suivies sur ce canevas.<br><a href="assets/scope.mp4?raw=1">Comparer les périmètres d’export · 25 s</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Voir en grand</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Période choisie</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Périmètre Excel</a></sub></p>
 
 Avant de partager un export, vérifiez les champs sensibles et les opérations liées aux connexions masquées. <a href="../../docs/workspace-guide.md">Guide de l’espace de travail</a>
 

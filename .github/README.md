@@ -37,18 +37,22 @@
 
 箭头从付款账户指向收款账户。选中连线按 Enter，笔数、总额和明细就在图旁。
 
-<p align="center"><a href="showcase-021/assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/inspect.webp"><img src="showcase-021/assets/canvas.webp" alt="完整画布中，一条高亮连线对应右侧的两笔流水。" width="1200"></picture></a></p>
+<p align="center"><a href="showcase-021/assets/follow.mp4?raw=1"><img src="showcase-021/assets/trace.webp" alt="资金流向图上，岚汀食品与汐桥冷运之间的连线打开圆环菜单，选中「去向」。" width="1200"></a></p>
 
-<p align="center"><sub>同一方向的转账，在图旁逐笔展开。<br><a href="showcase-021/assets/canvas.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inspect.webp?raw=1">操作录像</a></sub></p>
+<p align="center"><sub>右键点账户查流水，点连线选「去向」。这笔 12,430.86 元的去向还不能确定，点黄点查看待核对的记录。<br><a href="showcase-021/assets/follow.mp4?raw=1">看右键追踪，42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/trace.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inquiry.webp?raw=1">账户右键菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/outbound.webp?raw=1">查看待核对项</a></sub></p>
 
 沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
 
 <details>
 <summary>查看原始行</summary>
 
-<p align="center"><a href="showcase-021/assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/verify.webp"><img src="showcase-021/assets/source-row.webp" alt="完整窗口内的原始记录列出文件名、工作表、原始行号和收支字段。" width="1200"></picture></a></p>
+<p align="center"><a href="showcase-021/assets/direction.webp?raw=1"><img src="showcase-021/assets/direction.webp" alt="完整画布中，一条高亮连线对应右侧的两笔流水。" width="1200"></a></p>
 
-<p align="center"><sub>原始记录保留了导入时的字段值。<br><a href="showcase-021/assets/source-row.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/verify.webp?raw=1">操作录像</a></sub></p>
+<p align="center"><sub>同一方向的转账，在图旁逐笔展开。</sub></p>
+
+<p align="center"><a href="showcase-021/assets/original.webp?raw=1"><img src="showcase-021/assets/original.webp" alt="完整窗口内的原始记录列出文件名、工作表、原始行号和收支字段。" width="1200"></a></p>
+
+<p align="center"><sub>《北仓运费.csv》第 8 行记着 12,430.86 元，摘要是「北仓四月固定班次 DZ-2604-17」。</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@
 <details>
 <summary>导入回执里可以逐列对照原始表头。</summary>
 
-<p align="center"><a href="showcase-021/assets/intake.webp?raw=1"><img src="showcase-021/assets/intake.webp" alt="导入回执的完整窗口，原始表头、识别出的字段和原始值并排列出。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/reception.webp?raw=1"><img src="showcase-021/assets/reception.webp" alt="导入回执的完整窗口，原始表头、识别出的字段和原始值并排列出。" width="1200"></a></p>
 
 <p align="center"><sub>导入回执里可以逐列对照原始表头。</sub></p>
 
@@ -139,9 +143,9 @@
 - Excel 包含这张画布追踪的全部流水，隐藏连线下的记录也在其中。
 - 全案 HTML 报告按上次分析成功时的参数重新计算。
 
-<p align="center"><a href="showcase-021/assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/exportchoice.webp"><img src="showcase-021/assets/range.webp" alt="完整窗口里的导出菜单列出图谱和流水格式，当前选中 Excel。" width="1200"></picture></a></p>
+<p align="center"><a href="showcase-021/assets/scope.mp4?raw=1"><img src="showcase-021/assets/scope.webp" alt="PNG 导出窗口标明当前筛选范围，显示 16 个账户中的 11 个、17 组关系中的 11 组。" width="1200"></a></p>
 
-<p align="center"><sub>导出前先核对范围，尤其是已隐藏的连线。<br><a href="showcase-021/assets/range.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/exportchoice.webp?raw=1">操作录像</a></sub></p>
+<p align="center"><sub>时间窗口截止到 5 月 9 日，图上有 15 笔。切到 Excel，范围仍是画布追踪的全部 22 笔。<br><a href="showcase-021/assets/scope.mp4?raw=1">看导出范围，25 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/scope.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/interval.webp?raw=1">查看时间窗口</a> &nbsp;·&nbsp; <a href="showcase-021/assets/workbook.webp?raw=1">查看 Excel 范围</a></sub></p>
 
 分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
 

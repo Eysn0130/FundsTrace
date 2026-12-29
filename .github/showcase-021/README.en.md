@@ -37,18 +37,22 @@ The model selects a query. The software calculates the amounts. The canvas query
 
 An arrow points from the paying account to the receiving account. Select it and press Enter to see the count, total and individual transfers beside the graph.
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="A highlighted line in the full window corresponds to two transfers in the right panel." width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="The radial menu on the arrow from the food company to the carrier highlights the option for tracing subsequent payments." width="1200"></a></p>
 
-<p align="center"><sub>Transfers in the same direction, itemized beside the graph.<br><a href="assets/canvas.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">Watch the recording</a></sub></p>
+<p align="center"><sub>Right-click an account to see its transactions or an arrow to check subsequent payments. The destination of this CNY 12,430.86 payment is still uncertain. The yellow dot opens the records to review.<br><a href="assets/follow.mp4?raw=1">Watch the right-click workflow · 42 s</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">Account menu</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">Records to review</a></sub></p>
 
 In 追踪核对, choose 明细 to check the source file, row number and original field values.
 
 <details>
 <summary>See the source row</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="The original record shows the source file, sheet, row number and debit or credit entry within the full window." width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="A highlighted line in the full window corresponds to two transfers in the right panel." width="1200"></a></p>
 
-<p align="center"><sub>The record preserves the field values as they appeared at import.<br><a href="assets/source-row.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">Watch the recording</a></sub></p>
+<p align="center"><sub>Transfers in the same direction, itemized beside the graph.</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="The original record shows the source file, sheet, row number and debit or credit entry within the full window." width="1200"></a></p>
+
+<p align="center"><sub>Row 8 of 北仓运费.csv shows CNY 12,430.86 for scheduled April runs, reference DZ-2604-17.</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@ Once you confirm that a debit and a credit represent the same transfer, FundsTra
 <details>
 <summary>Compare each mapped field with the heading on the original statement.</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="The full import receipt shows original column headings, mapped fields and source values side by side." width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="The full import receipt shows original column headings, mapped fields and source values side by side." width="1200"></a></p>
 
 <p align="center"><sub>Compare each mapped field with the heading on the original statement.</sub></p>
 
@@ -139,9 +143,9 @@ FundsTrace must reread and verify the source before accepting a result. Anything
 - Excel includes all transactions traced on this canvas, even those behind hidden lines.
 - The case-wide HTML report reruns the analysis with the settings from the last successful run.
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="The full window shows graph and transaction export formats with Excel selected." width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="The PNG dialog shows the filtered view with 11 of 16 accounts and 11 of 17 relationships." width="1200"></a></p>
 
-<p align="center"><sub>Check the scope before you export, especially for hidden connections.<br><a href="assets/range.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">Watch the recording</a></sub></p>
+<p align="center"><sub>The graph shows 15 transactions through May 9. Switch to Excel and the scope still includes all 22 transactions tracked on this canvas.<br><a href="assets/scope.mp4?raw=1">Compare export scopes · 25 s</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Time window</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel scope</a></sub></p>
 
 Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
 

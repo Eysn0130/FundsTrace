@@ -37,18 +37,22 @@
 
 箭頭從付款帳戶指向收款帳戶。選取連線並按 Enter，就能在圖旁查看筆數、總額與各筆明細。
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="完整畫布中，反白的連線對應右側的兩筆轉帳。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="資金流向圖上，食品公司與運輸公司之間的連線開啟圓形選單，選中「去向」。" width="1200"></a></p>
 
-<p align="center"><sub>同方向的轉帳，在圖旁逐筆展開。<br><a href="assets/canvas.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">操作錄影</a></sub></p>
+<p align="center"><sub>在帳戶上按右鍵查交易，在連線上按右鍵選「去向」。這筆人民幣 12,430.86 元的去向仍未確定，點選黃點即可檢視待核對的紀錄。<br><a href="assets/follow.mp4?raw=1">觀看右鍵追蹤，42 秒</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">帳戶右鍵選單</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">檢視待核對項目</a></sub></p>
 
 從「追踪核对」開啟「明细」，即可核對原始檔名、列號和欄位值。
 
 <details>
 <summary>查看原始列</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="完整視窗中的原始紀錄列出檔名、工作表、原始列號與收支欄位。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="完整畫布中，反白的連線對應右側的兩筆轉帳。" width="1200"></a></p>
 
-<p align="center"><sub>原始紀錄保留匯入當時的欄位值。<br><a href="assets/source-row.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">操作錄影</a></sub></p>
+<p align="center"><sub>同方向的轉帳，在圖旁逐筆展開。</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="完整視窗中的原始紀錄列出檔名、工作表、原始列號與收支欄位。" width="1200"></a></p>
+
+<p align="center"><sub>《北仓运费.csv》第 8 列列出四月固定班次運費人民幣 12,430.86 元，對帳編號為 DZ-2604-17。</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@
 <details>
 <summary>在匯入結果中逐欄比對原始欄名。</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="完整視窗中的匯入結果並排列出原始欄名、辨識出的欄位和原始值。" width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="完整視窗中的匯入結果並排列出原始欄名、辨識出的欄位和原始值。" width="1200"></a></p>
 
 <p align="center"><sub>在匯入結果中逐欄比對原始欄名。</sub></p>
 
@@ -139,9 +143,9 @@
 - Excel 包含這張畫布追蹤的所有交易，也包含隱藏連線對應的明細。
 - 全案 HTML 報告會依上次成功分析的參數重新計算。
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="完整視窗中的匯出選單列出關係圖和交易明細的格式，目前選取 Excel。" width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG 匯出視窗顯示篩選後的範圍，16 個帳戶中有 11 個，17 組關係中有 11 組。" width="1200"></a></p>
 
-<p align="center"><sub>匯出前請核對範圍，特別是已隱藏的連線。<br><a href="assets/range.webp?raw=1">完整尺寸靜態圖</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">操作錄影</a></sub></p>
+<p align="center"><sub>期間設到 5 月 9 日為止，圖上有 15 筆。切換到 Excel，範圍仍是這張畫布追蹤的全部 22 筆。<br><a href="assets/scope.mp4?raw=1">比較匯出範圍，25 秒</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">查看原圖</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">檢視時間範圍</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">檢視 Excel 範圍</a></sub></p>
 
 分享匯出檔前，請檢查敏感欄位及隱藏連線涉及的交易。 <a href="../../docs/workspace-guide.md">工作區指南</a>
 

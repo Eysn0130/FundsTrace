@@ -37,18 +37,22 @@
 
 화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다.
 
-<p align="center"><a href="assets/inspect.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/inspect.webp"><img src="assets/canvas.webp" alt="전체 창에서 선택한 선에 해당하는 이체 두 건이 오른쪽에 표시됩니다." width="1200"></picture></a></p>
+<p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="식품 회사에서 운송사로 향하는 화살표 위의 원형 메뉴에서 이후 출금 추적 항목이 강조됩니다." width="1200"></a></p>
 
-<p align="center"><sub>같은 방향의 이체를 그래프 옆에서 한 건씩 살펴봅니다.<br><a href="assets/canvas.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/inspect.webp?raw=1">화면 녹화 보기</a></sub></p>
+<p align="center"><sub>계좌를 우클릭하면 거래 내역을 볼 수 있고, 화살표를 우클릭하면 이후 출금을 확인할 수 있습니다. 12,430.86위안의 행선지는 아직 확정되지 않았습니다. 노란 점을 눌러 검토할 거래를 엽니다.<br><a href="assets/follow.mp4?raw=1">우클릭으로 추적하기 · 42초</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">계좌 메뉴</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">검토할 거래</a></sub></p>
 
 「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.
 
 <details>
 <summary>원본 행 보기</summary>
 
-<p align="center"><a href="assets/verify.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/verify.webp"><img src="assets/source-row.webp" alt="원본 기록을 연 전체 창에 파일 이름과 시트, 원본 행 번호, 입출금 구분이 표시됩니다." width="1200"></picture></a></p>
+<p align="center"><a href="assets/direction.webp?raw=1"><img src="assets/direction.webp" alt="전체 창에서 선택한 선에 해당하는 이체 두 건이 오른쪽에 표시됩니다." width="1200"></a></p>
 
-<p align="center"><sub>데이터를 가져올 때의 필드 값이 원본 기록에 남습니다.<br><a href="assets/source-row.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/verify.webp?raw=1">화면 녹화 보기</a></sub></p>
+<p align="center"><sub>같은 방향의 이체를 그래프 옆에서 한 건씩 살펴봅니다.</sub></p>
+
+<p align="center"><a href="assets/original.webp?raw=1"><img src="assets/original.webp" alt="원본 기록을 연 전체 창에 파일 이름과 시트, 원본 행 번호, 입출금 구분이 표시됩니다." width="1200"></a></p>
+
+<p align="center"><sub>北仓运费.csv 8행에 4월 정기 운송비 12,430.86위안과 정산 번호 DZ-2604-17이 기재돼 있습니다.</sub></p>
 
 </details>
 
@@ -92,7 +96,7 @@
 <details>
 <summary>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</summary>
 
-<p align="center"><a href="assets/intake.webp?raw=1"><img src="assets/intake.webp" alt="가져오기 결과 창에 원래 열 이름, 인식된 필드와 원본 값이 나란히 보입니다." width="1200"></a></p>
+<p align="center"><a href="assets/reception.webp?raw=1"><img src="assets/reception.webp" alt="가져오기 결과 창에 원래 열 이름, 인식된 필드와 원본 값이 나란히 보입니다." width="1200"></a></p>
 
 <p align="center"><sub>가져오기 결과에서 원래 열 이름과 인식된 필드를 대조할 수 있습니다.</sub></p>
 
@@ -139,9 +143,9 @@
 - Excel에는 숨긴 선에 해당하는 거래까지 이 캔버스에서 추적한 거래가 모두 포함됩니다.
 - 사건 전체의 HTML 보고서는 마지막으로 성공한 분석 설정을 사용해 다시 계산합니다.
 
-<p align="center"><a href="assets/exportchoice.webp?raw=1"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/exportchoice.webp"><img src="assets/range.webp" alt="전체 창의 내보내기 메뉴에 그래프와 거래 내역 형식이 보이고 Excel이 선택되어 있습니다." width="1200"></picture></a></p>
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG 내보내기 창에 필터를 통과한 계좌 16개 중 11개와 관계 17개 중 11개가 표시됩니다." width="1200"></a></p>
 
-<p align="center"><sub>내보내기 전에 숨긴 선을 포함해 범위를 확인하세요.<br><a href="assets/range.webp?raw=1">원본 크기의 정지 화면</a> &nbsp;·&nbsp; <a href="assets/exportchoice.webp?raw=1">화면 녹화 보기</a></sub></p>
+<p align="center"><sub>5월 9일까지로 기간을 설정하면 그래프에 15건이 표시됩니다. Excel을 선택하면 이 캔버스에서 추적한 22건이 모두 포함됩니다.<br><a href="assets/scope.mp4?raw=1">내보내기 범위 비교 · 25초</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">기간 설정 보기</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel 범위 보기</a></sub></p>
 
 내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
 
