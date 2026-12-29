@@ -407,15 +407,62 @@ def test_other_text_beside_the_word_is_a_payment(book):
         assert sorted(counted) == [2, 3, 4, 5] and not waits, remark
 
 
-def test_a_row_that_repeats_the_balance_and_names_nobody_is_no_payment(book):
+def asked(records):
+    """{line: field} of the rows with a question."""
+    return {at: json.loads(said)["field"] for at, record in records.items() if (said := record["details"].get("amount_sign_question"))}
+
+
+def test_a_row_that_repeats_the_balance_and_names_nobody_counts_and_asks(book):
+    """Figures alone leave no row out (ruling of 2026-12-29)."""
     for remark in ("月结", "", "账户核对"):
-        counted, waits, _ = book([*ROWS, line(9, "5310.00", "5310.00", remark)])
-        assert sorted(counted) == [2, 3, 4] and waits[5][0] == "balance_line_pending", remark
+        counted, waits, records = book([*ROWS, line(9, "5310.00", "5310.00", remark)])
+        assert amounts(counted)[5] == "5310.00" and not waits and asked(records) == {5: "status"}, remark
+        assert "可能是结余行" in json.loads(records[5]["details"]["amount_sign_question"])["reason"]
+    # Its own words decide: a balance waits, a kind of posting counts and asks nothing.
+    counted, waits, _ = book([*ROWS, line(9, "5310.00", "5310.00", "余额")])
+    assert sorted(counted) == [2, 3, 4] and waits[5][0] == "balance_line_pending"
+    for remark in ("消费", "退货", "消费撤销/退货", "转账", "工资", "利息", "POS"):
+        counted, waits, records = book([*ROWS, line(9, "5310.00", "5310.00", remark)])
+        assert sorted(counted) == [2, 3, 4, 5] and not waits and not asked(records), remark
     # Named, or with a balance that moved or was printed otherwise, it stays.
     counted, waits, _ = book([*ROWS, paid(9, "5310.00", "进", "5310.00", "月结")])
     assert sorted(counted) == [2, 3, 4, 5] and not waits
     counted, waits, _ = book([*ROWS, paid(8, "5310.00", "出", "0.00"), line(9, "5310.00", "5310.00", "月结")])
     assert sorted(counted) == [2, 3, 4, 5, 6] and not waits
+
+
+@pytest.mark.parametrize("word,typed", [("", ""), ("", "消费撤销/退货"), ("消费撤销/退货", ""), ("某某", "")])
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("out_first", [False, True])
+def test_payments_of_a_day_printed_in_another_order_all_count(book, word, typed, before, out_first):
+    """A real table: in, in, out on one day without a clock, made as in, out, in. The second row repeats the first one's
+    balance, and that is its amount."""
+    came = [[OWN, "2024-03-08", "77.00", "进", "", "", "77.00", word, typed]] * 2
+    paid_out = [OWN, "2024-03-08", "77.00", "出", PARTY, "虚构公司", "0.00", "", "消费"]
+    above = [[OWN, "2024-03-05", "100.00", "进", PARTY, "虚构公司", "100.00", "转账", "转账"],
+             [OWN, "2024-03-06", "100.00", "出", PARTY, "虚构公司", "0.00", "转账", "转账"]] if before else []
+    rows = [*above, *([paid_out, *came] if out_first else [*came, paid_out])]
+    counted, waits, records = book(rows, head=TYPED)
+    assert not waits and len(counted) == len(rows) and not asked(records)
+
+
+def test_only_a_payment_of_the_same_book_day_and_amount_explains_such_a_balance(book):
+    """Near misses: the row still counts, and asks."""
+    again = [OWN, "2024-03-08", "77.00", "进", "", "", "77.00", ""]
+    first = [OWN, "2024-03-08", "77.00", "进", PARTY, "虚构公司", "77.00", ""]
+    out = [OWN, "2024-03-08", "77.00", "出", PARTY, "虚构公司", "0.00", ""]
+    for other in ([OTHER, *out[1:]], [OWN, "2024-03-09", *out[2:]], [*out[:2], "76.00", *out[3:6], "1.00", ""], [*out[:6], "12.00", ""], [*out[:3], "进", *out[4:]]):
+        counted, waits, records = book([first, again, other])
+        assert 3 in counted and not waits and asked(records).get(3) == "status", other
+
+
+def test_a_purchase_paid_from_the_balance_is_no_balance_line(book):
+    counted, waits, _ = book([[*line(1, "50.00", "50.00", "余额", "出"), "消费"], *FEW], head=TYPED)
+    assert sorted(counted) == [2, 3, 4, 5] and not waits
+    # Nothing but 余额, or 存入 as the side it stands on, names no kind of posting.
+    for way in ("进", "存入"):
+        counted, waits, _ = book([[*line(1, "50.00", "50.00", "余额", way), ""], *FEW], head=TYPED)
+        assert sorted(counted) == [3, 4, 5] and sorted(waits) == [2], way
 
 
 def test_a_payment_from_a_printed_zero_counts_under_any_word(book):
@@ -425,9 +472,10 @@ def test_a_payment_from_a_printed_zero_counts_under_any_word(book):
 
 
 def test_a_day_without_its_clock_is_not_older_than_the_payments_of_the_day(book):
-    last = line(7, "5310.00", "5310.00", "月结")
-    counted, waits, _ = book([*ROWS, [last[0], "2024-03-07", *last[2:]]])
-    assert sorted(counted) == [2, 3, 4] and sorted(waits) == [5]
+    for word, held in (("余额", True), ("月结", False)):
+        last = line(7, "5310.00", "5310.00", word)
+        counted, waits, records = book([*ROWS, [last[0], "2024-03-07", *last[2:]]])
+        assert sorted(waits) == [5] * held and asked(records) == ({} if held else {5: "status"}), word
 
 
 def test_a_balance_word_or_total_is_never_an_account(book):
