@@ -312,3 +312,115 @@ peaked at 10,685,820 KiB. Total trial wall time was 1,274.936 s.
 Both meters observed 1,700 overlapping cgroup memory maximum events.
 No OOM or survivor. Preserve order and case differences when comparing
 against the last serial position.
+
+### Serial BA and both registered orders
+
+The [last receipt](../evidence/ft25_mix_serial_ba.json) has SHA-256
+`4896ad5a8e4bb8df4936e256a183707aabe9073c6f6b5a2571875fccab0aa165`.
+The capture checkout was `6181cea5f2e6462d7fb9567a2d4099518210cb78`.
+All four positions used the same registered M28 code at
+`914880643fb1dcfe8786678d87a712ca79fc9f50`, the same M22 executable
+above and the same complete public inputs. Only foreground worker
+residency varied within a direction. The registered review stayed
+independent. Both process meters closed with zero survivors and no OOM.
+
+| Case | Case s | Paired s | Chats | Deliveries | Last observed s | Remaining s | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Issuer | 806.989 | 592.75 | 7 | 5 | 71.702 | 1207.704 | Complete mixed stream rejected |
+| Window | 646.530 | 628.37 | 10 | 8 | 204.099 | 1172.837 | Terminal matched, vote unmeasured |
+
+All 13 serial BA reads were delivered and forwarded. Issuer processed
+440 new tokens in 25.090 s with 6,029 reused and generated 102 in
+46.568 s on the last request. Its 16,565 bytes include 56 text and six
+tool deltas and a terminator. The reader rejected the mixed stream.
+Window's final request had 4,802 uncached prompt tokens in 199.066 s,
+first text at 199.083 s and 17 generated tokens in 5.018 s. All 4,970
+response bytes and the terminal record reconcile. The last paired tails
+after the respective bodies were 0.488 and 1.233 s. The serial BA
+registered tree used 4,688.738 CPU s, seven launches, 45.520 s of
+loading and a sampled 10,524,380 KiB peak. Full launch to exit took
+1,485.598 s including the foreground handoff.
+
+### What changed with foreground residency
+
+| Measurement, two orders per mode | Serial | Resident |
+| --- | ---: | ---: |
+| Correct grounded turns | 4/4 | 4/4 |
+| Top ranks matched | 12/12 | 12/12 |
+| Worker starts in foreground | 8 | 4 |
+| First upstream delta per turn, P50 / max s | 40.073 / 59.828 | 22.617 / 45.206 |
+| Full turn, P50 / max s | 65.812 / 91.927 | 51.783 / 73.715 |
+| Both arrivals through foreground exit, total s | 347.368 | 272.354 |
+| Correct turns per charged foreground minute | 0.69091 | 0.88121 |
+| CPU s per correct foreground turn | 231.716 | 200.135 |
+| Foreground sampled peak KiB | 9,836,028 | 11,406,612 |
+| Shared cgroup maximum events counted once | 0 | 4,827 |
+| Registered first responses identical | 12/12 | 12/12 |
+| HTTP tool results / forwarded / refused | 27 / 26 / 1 | 25 / 25 / 0 |
+| Complete investigations per offer | 2/4 | 1/4 |
+| Paired investigations including failures, P50 / max s | 592.750 / 631.510 | 475.790 / 644.640 |
+| Full experiment wall s including foreground | 2,854.826 | 2,548.697 |
+| Full experiment CPU s | 10,058.701 | 9,208.708 |
+| Complete investigations per experiment minute | 0.04203 | 0.02354 |
+
+Nearest rank with four turns per mode. P95 is withheld for fewer than
+20 observations. First delta is upstream, before a verified citation.
+For the paired judges, serial versus resident D1 P50 was 5.767 versus
+5.226 s, D3 14.384 versus 11.692 s. All judges emitted zero output tokens.
+Across the two foreground pairs each mode processed 2,956 chat prompt
+tokens, reused zero, generated 180 and embedded 576. The matched
+embedding requests, responses, rankings and cited answers agree in
+both directions. First chat requests agree but their response bytes
+differ. Second chat requests and history digests differ.
+
+| Charged foreground time, seconds across both orders | Serial | Resident |
+| --- | ---: | ---: |
+| External queue | 20.267 | 19.729 |
+| Rust queue | 0.00165 | 0.00222 |
+| Verification | 28.385 | 14.962 |
+| Loading | 74.299 | 26.307 |
+| Preflight | 0.208 | 0.181 |
+| Native calls | 204.020 | 191.606 |
+| Other time inside turns | 1.815 | 1.107 |
+| Setup, verification and exit outside turns | 18.373 | 18.460 |
+
+The foreground sum fell 21.6% here. Avoided verification and loading
+account for 61.414 s of the 75.015 s difference. The result is
+order-sensitive. Arrival to settlement changed from 147.912 to
+144.024 s in AB, with higher CPU time and slower first turn, and
+from 199.456 to 128.330 s in BA. First deltas in BA were 59.828 and
+53.171 s for serial versus 41.701 and 19.750 s for resident. The
+foreground peak increased 16.0%. Both meters see the same pressure
+counter. Their peaks occurred in separate trees and cannot establish
+a simultaneous maximum.
+
+All matched registered comparisons shared seven initial POSTs, including
+two chat inputs. Chat response bytes and tool call identities differed
+from their first exchange. Ignoring call IDs, only the first ordered
+name, arguments and result agreed. None of the four final review inputs
+matched across modes. Even the common two issuer inputs (4,764 new
+tokens in total) varied from 268.781 s serial to 181.717 s resident
+prefill in BA despite unchanged review code. The resident AB cut
+stays in the denominator. No new 1,800 s timeout occurred. No measured
+financial write, verified decision or cost per settlement is available.
+Keep serial as the fallback. These foreground observations do not
+qualify residency as a general improvement.
+
+### Public comparison
+
+With the pinned public transport in `$R/ft25/v1/transport.json`, run
+from the checkout root. The reader checks all four pinned archives
+and both order assignments, including the rejected prefix. It preserves
+the difference between an unknown reply and a complete unequal reply.
+
+```sh
+python3 -B "$P/ft25/test_paired_trials.py"
+python3 -B "$P/ft25/paired_trials.py" "$R/ft25/v1/transport.json" "$P/evidence" mixed | sha256sum
+```
+
+The printed report hashes to
+`9328642aeefa25ff9232f801c10a7b97b9594d305babea6a69ba30917fdf8b39`.
+See [paired_trials.py](paired_trials.py) for exact per-offer timings,
+ordered deliveries, request and response comparisons, launch, worker
+continuity and failure accounting. The two existing observers remain
+unchanged.

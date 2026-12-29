@@ -837,3 +837,23 @@ reply that failed proof. The final window request took 232.870 s,
 including 227.372 s of native prefill without reuse. No time from
 this attempt can be assigned retroactively to the two 1,800 s
 development failures.
+
+### Complete mixed series, including the rejected prefix
+
+The [serial BA receipt](evidence/ft25_mix_serial_ba.json) closes
+the four M28 positions. See [mixed results and readback](ft25/MIXED.md#serial-ba-and-both-registered-orders).
+All 24 first responses matched. The two serial window terminals had
+unmeasured votes. Resident AB window was cut at the native response cap.
+Resident BA window failed proof. The four issuer streams were rejected.
+All eight offers remain in the comparison. No review crossed its gate.
+
+The resident foreground pair required two worker starts per position
+versus four. Four of four citations matched per mode. Charged foreground
+time fell 75.015 s across both pairs, but first-turn latency and CPU
+rose in AB and 4,827 cgroup maximum events occurred in the resident
+positions. The ordered investigation inputs diverged at POST eight.
+There was one fewer complete investigation in the resident positions.
+This is insufficient to recommend residency on this host. No write or
+financial score is inferred. Public counterpart review at
+`276ae28c834e99c9b66176ec9eb16ddd03d13718` left the earlier handoff
+unchanged. Preserve the original 1,800 s failures and alias receipt.

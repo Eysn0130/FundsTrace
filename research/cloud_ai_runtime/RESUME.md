@@ -25,22 +25,26 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M51 Freeze fresh lookup inputs and the independent source check
-Verified parent 785428be87bc74ff0aa0c651249c5ddcbba36dd7.
-M22, M28, M31 and M43 unchanged. Serial BA active, preceding three
-public receipts intact. First seven paired issuer POSTs match resident
-BA. Continue to the original stop, preserve first failures, verify
-both meters, then compare the M44 probe before each V4 position.
-Complete paired_trials.py and its tests after the last mixed stamp.
-Then V5, Lite, M22 reverse mixed, profiles, faults, pilot and fresh
-published commitment before scoring. No concurrent heavy work.
-Peer 65a142c6f65a6d7f8af8912fc9bec6eef46b1c29 acknowledges M49 as a
-distinct observation. Historical deadlines and rejection unchanged.
-See ft25/KNOWLEDGE.md for V6, separately after registered campaigns.
-75 distinct queries per arm frozen with four passing generator tests.
-Next implement a standalone Rust lookup packer under ft25/batch, test
-in a separate target only while idle, then measure fresh inputs. No
-matrix or verdict caching, no cross-grant packing or eligibility claim.
+### M52 Close the two mixed orders and retain the missing reply
+Verified parent b48080a7fb67517d2f6bbc12c2b4beb52a5cdac0.
+M28 at 914880643fb1dcfe8786678d87a712ca79fc9f50 and M22 unchanged.
+Serial BA delivered 13 reads, issuer rejected, window terminal vote
+unmeasured. Across 8 offers all 24 first responses match. See
+ft25/MIXED.md for replay, 8 comparison tests and limits. Serial 2/4
+investigations complete, resident 1/4 including the AB bounded cut.
+No business score. Public peer 276ae28c834e99c9b66176ec9eb16ddd03d13718
+retains the historical failures. Retain the first M28 observer error.
+After both meters closed, M43 packed AB started. Probe matched M44.
+Current job is the fixed V4 series, packed AB then spread AB, spread BA,
+packed BA. Check each stamp, meter and observer. Preserve failures,
+use trial_public.py for complete arms, cut_trial.py only for a confirmed
+bounded prefix. Continue pending positions only after process exit.
+M51 frozen. Uncommitted ft25/batch, lookup_v6.py, lookup_box.py and
+test_lookup_v6.py are separate V6 work. Lock and format complete,
+five synthetic tests passed, Rust uncompiled. Full working FT25 Python
+suite 131 pass. No concurrent heavy work. V5, Lite and remaining M22
+reverse mixed, profiles, faults, pilot and fresh published commitment
+before scoring remain. Verify V6 in its own target when idle.
 
 ## Permanent priority · ordinary Windows laptops
 
