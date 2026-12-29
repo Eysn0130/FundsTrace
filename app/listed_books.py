@@ -172,16 +172,68 @@ def _serial(text):
     return overlap._merged(overlap._number_reading(text))
 
 
-def _disputed(case_id, books, step):
+def _competing_ids(case_id, indexed, known, query, step):
+    """Scan just (id, serial). Release the read lock between ID ranges.
+
+    Skip only exact negative ASCII keys. Labels, compatibility characters,
+    all matching keys and all fallback input go to the same reference
+    reader. The latter retains the run boundaries and leading-zero rules.
+    """
+    from . import comparison_keys, native
+
+    check = None
+    if native.core is not None:
+        check = native.core.ReferenceFilter(["".join(text for _, text in key) for key in indexed])
+    width = 65536
+    blocks = query(f"""select min(id) lo,max(id) hi from flows where case_id=?
+                and trade_no is not null and trade_no<>'' group by id//{width},id<0""", [case_id])
+    for block in blocks:
+        possible = {}
+        with comparison_keys.rows("""select id,trim(trade_no) from flows
+                where case_id=? and id between ? and ? and trade_no is not null and trade_no<>''""",
+                [case_id, block["lo"], block["hi"]], batches=True) as pages:
+            for rows in pages:
+                step()
+                for index in check.possible(rows) if check is not None else range(len(rows)):
+                    flow, raw = rows[index]
+                    word = indexed.get(_serial(raw))
+                    if word and known.get(flow) not in word[0]:
+                        possible[flow] = word
+        if possible:
+            yield possible
+
+
+def _competitors(case_id, indexed, claims, query, step):
+    from . import comparison_keys, native
+    from .account_identity import _OWN
+    if native.core is None:
+        # Keep the original full projection as an independent control.
+        with comparison_keys.rows(f"""select k,serial,dir,counter,trade_time,trade_time_utc,amount,currency
+                from ({_OWN}) where serial<>''""", [case_id]) as other:
+            for i, row in enumerate(other):
+                if i % 2048 == 0:
+                    step()
+                if word := indexed.get(_serial(row["serial"])):
+                    yield row, word
+        return
+    # Each claim came from the same _OWN projection. Its owner only
+    # excuses it from its own pair. A link to a different source row
+    # may carry an observation's number under a third owner.
+    known = {flow: owner for book in claims for flow, (owner, _) in book.items()}
+    for possible in _competing_ids(case_id, indexed, known, query, step):
+        step()
+        for row in query(f"""select id,k,dir,counter,trade_time,trade_time_utc,amount,currency
+                from ({_OWN}) where id in (select unnest(?::bigint[]))""", [case_id, sorted(possible)]):
+            yield row, possible[row["id"]]
+
+
+def _disputed(case_id, books, claims, query, step):
     """Additional evidence can only veto a proof, never supply one.
 
     A reference under any other number may be shared. A receipt on the
     actual opposite side at the same clock and amount is consistent. Do
     not form a cross product of payments with a common reference.
     """
-    from . import comparison_keys
-    from .account_identity import _OWN
-
     indexed = {}
     disputed = set()
     for pair, entries in books.items():
@@ -195,22 +247,12 @@ def _disputed(case_id, books, step):
                 indexed[number] = pair, entry
     if not indexed:
         return disputed
-    # Use the same key projection and precision as the rest of the read.
-    # A third key need not be one of the ledger pairs being compared.
-    with comparison_keys.rows(f"""select k,serial,dir,counter,trade_time,trade_time_utc,amount,currency
-            from ({_OWN}) where serial<>''""", [case_id]) as other:
-        for i, row in enumerate(other):
-            if i % 2048 == 0:
-                step()
-            word = indexed.get(_serial(row["serial"]))
-            if not word:
-                continue
-            pair, (at, way, price, _, unit, peer, _) = word
-            if row["k"] in pair:
-                continue
-            if (row["k"] != peer or row["counter"] not in pair or row["trade_time_utc"] is not None
-                    or (row["trade_time"], row["dir"], row["amount"], row["currency"]) != (at, -way, price, unit)):
-                disputed.add(pair)
+    for row, (pair, entry) in _competitors(case_id, indexed, (claims[pair] for pair in books), query, step):
+        at, way, price, _, unit, peer, _ = entry
+        if (row["k"] not in pair and
+                (row["k"] != peer or row["counter"] not in pair or row["trade_time_utc"] is not None
+                 or (row["trade_time"], row["dir"], row["amount"], row["currency"]) != (at, -way, price, unit))):
+            disputed.add(pair)
     return disputed
 
 
@@ -311,7 +353,7 @@ def registered(case_id, pairs, query, step):
         if found.setdefault(pair, keys) != keys:
             excluded.add(pair)
     clean = {pair: entries for pair, entries in found.items() if pair not in excluded}
-    disputed = _disputed(case_id, clean, step)
+    disputed = _disputed(case_id, clean, claims, query, step)
     return {pair: Listing(claims[pair], pair in disputed or _answered(case_id, claims[pair]))
             for pair in clean}
 

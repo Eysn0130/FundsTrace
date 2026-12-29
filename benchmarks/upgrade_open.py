@@ -225,6 +225,12 @@ class Recorder:
         for name in ("_coinciding", "_joined", "_leg_folds", "_references"):
             self.observe(ledger, name, "ledger"+name, shape=sizes)
         from importlib.util import find_spec
+        if find_spec("app.mirror_candidates"):
+            from app import mirror_candidates, account_keys
+            self.observe(mirror_candidates.Roster, "may_meet", "mirror_domain", shape=int)
+            self.observe(mirror_candidates, "_sparse", "mirror_shortlist", shape=sizes)
+            self.observe(account_keys, "refresh", "account_keys")
+        self.observe(ledger, "_print", "ledger_digest")
         if find_spec("app.booking_clocks"):
             from app import booking_clocks
             self.observe(booking_clocks, "compare", "booking_clocks", shape=sizes)
@@ -389,6 +395,9 @@ def _verify(case, client, spec, log):
                 where l.case_id=? and f.self_account in (?,?)""", [case, fixture.ACCOUNT, fixture.THIRD])
             require(len({v["source_id"] for v in links}) == 1 and sorted(v["source_row"] for v in links) == list(range(2,90)),
                     "Missing physical posting")
+            owners = {v["id"] for v in links}
+            require(len(owners)==88 and all(v["kept"] in owners for v in links),
+                    "Missing observation or unrelated representative")
             reps = {}
             for v in links:
                 at, i = divmod(v["source_row"]-2, 44)
@@ -405,6 +414,7 @@ def _verify(case, client, spec, log):
         questions = same_side_pairs.undecided_count(case)
         log.write("truth", observations=stats["funds"]["observation_count"], flows=stats["flows"],
                   payments=extras, questions=questions, totals={key:str(value) for key,value in totals.items()},
+                  confirmed=stats["funds"]["confirmed_event_count"],
                   exposure=stats["funds"]["count"], exact=extras==(0 if spec["variant"]=="range" else 44))
         require(stats["funds"]["observation_count"]==count+(0 if spec["variant"]=="range" else 88),
                 "Mismatched number of observations")
@@ -531,6 +541,9 @@ def _open(client, spec, log, *, edit=None, mark=None):
             else:
                 require(len(before) == 1 and spec["variant"] == variant and payments == 44,
                         "Refuse withdrawal of an unverified statement")
+            # The copied seed keeps its own failure and this run reports
+            # late_seed. A fresh operation has a separate registration clock.
+            spec.pop("late", None)
             spec["intent"] = edit
             mark(spec)
             with log.lock:

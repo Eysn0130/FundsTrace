@@ -24,6 +24,7 @@ mod mirror;
 mod page;
 mod payment;
 mod physical;
+mod reference_keys;
 mod sheet;
 mod staged;
 mod statement;
@@ -68,6 +69,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mirror::register(m)?;
     payment::register(m)?;
     physical::register(m)?;
+    reference_keys::register(m)?;
     staged::register(m)?;
     statement::register(m)?;
     trace_windows::register(m)?;
