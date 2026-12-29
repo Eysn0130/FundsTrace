@@ -114,7 +114,7 @@ def _elsewhere(book, days, hours=0, times=3):
 ], ids=["a counter", "a counter with a gap", "a print of a part", "a number that returns", "counters of one day", "counters a day apart", "a batch that rises by one"])
 def test_numbers_that_count_the_rows_of_each_account_name_no_batch(client, make_case, serial, rows, away, once):
     """A bank numbers the rows of every account from one on: the number stands under other accounts, on any day. A batch is
-    booked in one run, so only a row of the same day or the next shows one."""
+    booked in one run, so for a number that may be a counter only a row of the same day or the next shows one."""
     book = _dealings(16, lambda n: n % 2 == 0, serial)
     others = [(f"62300000000009{turn:02}", _rows(_elsewhere(book, away[0], away[1], 2 + turn))) for turn in range(3)]
     case = _case(client, make_case, [("a.csv", [(NUMBER, _rows(book))]), ("b.csv", [(KIN, _rows(book[rows]))]), ("c.csv", others)])

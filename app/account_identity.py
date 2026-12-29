@@ -418,43 +418,49 @@ def issued_numbers(rows):
 
 
 def batches(case_id, numbers):
-    """``{number: [(own number, credit, amount, balance, day)]}``: the rows of those ``numbers`` about which, a day before to a
-    day after, the number stands under more than two own numbers of the case, for ``names_batch``."""
+    """``{number: [(own number, credit, amount, balance, day)]}``: the rows of those ``numbers`` that stand under more than two
+    own numbers of the case, for ``names_batch``."""
     found = {}
     for row in _query("""with rows as materialized (
               select distinct trim(trade_no) number,self_account own,payee_account=self_account credit,amount,balance,
                 coalesce(trade_time_utc,trade_time)::date as day
-              from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and trade_time is not null
-                and trim(trade_no) in (select unnest(?::varchar[])))
-            select * from rows qualify count(distinct own) over (partition by number order by day
-              range between interval 1 day preceding and interval 1 day following)>2""",
+              from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and trim(trade_no) in (select unnest(?::varchar[])))
+            select * from rows where number in (select number from rows group by number having count(distinct own)>2)""",
                       [case_id, sorted(numbers)]) if numbers else ():
         found.setdefault(row["number"], []).append((row["own"], row["credit"], row["amount"], row["balance"], row["day"]))
     return found
 
 
 def _shared_numbers(case_id, keys):
-    """The numbers ``batches`` may be asked about for two of ``keys``: under more than two own numbers of the case, and under
-    two of the keys as one the bank may have issued (``issued_numbers``: long enough, at one time or two)."""
-    return {row["number"] for row in _query("""select number from (
-            select number,own,count(*) times from (select distinct trim(trade_no) number,self_account own,
-                    date_trunc('minute',coalesce(trade_time_utc,trade_time)) stands
-                from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and length(trim(trade_no))>=?)
-            group by number,own)
-        group by number having count(*)>2 and count(*) filter(times<=2 and own in (select unnest(?::varchar[])))>1""",
-                                            [case_id, ISSUED_DIGITS, keys])}
+    """The numbers ``batches`` may be asked about for two of ``keys``: under more than two own numbers of the case, and on one
+    sum under two of the keys, each as one the bank may have issued (``issued_numbers``: long enough, at one time
+    or two). The numbers by which a bank counts the rows of each account seldom meet on one sum."""
+    return {row["number"] for row in _query("""with stands as materialized (
+            select distinct trim(trade_no) number,self_account own,amount,
+                date_trunc('minute',coalesce(trade_time_utc,trade_time)) moment
+              from ledger_book_flows where case_id=? and coalesce(self_account,'')<>'' and length(trim(trade_no))>=?),
+          short as (select number,own from stands group by number,own having count(distinct moment)<=2 and own in (select unnest(?::varchar[])))
+        select distinct number from stands semi join short using (number,own)
+          where number in (select number from stands group by number having count(distinct own)>2)
+          group by number,amount having count(distinct own)>1""", [case_id, ISSUED_DIGITS, keys])}
 
 
-def names_batch(rows, owns, postings):
+# How many days from a couple's row a number that may only count the rows of its account shows a batch (``_short_book``): a
+# batch is booked in one run, while such a number stands under every other account as well, on any day.
+BATCH_DAYS = 1
+
+
+def names_batch(rows, owns, postings, days=None):
     """Whether a number names a batch and no posting, though it looks issued under each of ``owns``: of its ``rows`` in
     the case (``batches``), one stands under a third own number with another sum or balance than ``postings``,
-    ``{(credit, amount, balance, day)}``, where they bear it (2026-12-29), and no more than a day away: a batch is booked in
-    one run, while a bank that numbers the rows of each account from one on writes the same numbers under every account, on
-    any day. The other half of a payment between two ledgers may bear its number, so the same sum on the opposite side tells
-    nothing; nor does a row that leaves its balance out."""
-    return any(own not in owns and any(abs((day - stands).days) <= 1 for *_, stands in postings) and not any(
-        amount == held and (credit != way or balance is None or left is None or balance == left) for way, held, left, _ in postings)
-        for own, credit, amount, balance, day in rows)
+    ``{(credit, amount, balance, day)}``, where they bear it (2026-12-29); with ``days``, no more than so many days away. The
+    other half of a payment between two ledgers may bear its number, so the same sum on the opposite side tells nothing;
+    nor does a row that leaves its balance out."""
+    return any(own not in owns
+               and (days is None or day is not None and any(abs((day - stands).days) <= days for *_, stands in postings))
+               and not any(amount == held and (credit != way or balance is None or left is None or balance == left)
+                           for way, held, left, _ in postings)
+               for own, credit, amount, balance, day in rows)
 
 
 def _tells_time(serial, at):
@@ -679,7 +685,7 @@ def _rows_show(legs, spread=False):
                  min(map(len, sides)), min(credits, len(legs) - credits))
 
 
-def _no_batch(numbers):
+def _no_batch(numbers, days=None):
     return frozenset()
 
 
@@ -1392,14 +1398,14 @@ def _named_apart(case_id, pairs):
 def _short_book(left, right, stated, batch=_no_batch):
     """Whether two exports under an account number and that number with a sequence (``_related``) show the same few rows:
     neither holds a row of its own over the days both cover, each common row bears a second, a balance and a number that
-    stands on it alone and names no batch (``batch``), and together they show one account's dealings (``_kin_book``). A
+    stands on it alone and names no batch (``batch``; the number may only count the rows, ``BATCH_DAYS``), and together they show one account's dealings (``_kin_book``). A
     balance of zero proves nothing and speaks against nothing. Too few to call the numbers one account, but each row is
     one posting."""
     if stated.only_left or stated.only_right or stated.parted:
         return False
     common = list((Counter(left) & Counter(right)).elements())
     numbers = [Counter(map(_serial, side)) for side in (left, right)]
-    return (len(common) == stated.shared and _kin_book(common) and not batch({_serial(leg) for leg in common})
+    return (len(common) == stated.shared and _kin_book(common) and not batch({_serial(leg) for leg in common}, BATCH_DAYS)
             and all(_to_second(leg) and leg.balance is not None and leg.amount and _serial(leg) and all(side[_serial(leg)] == 1 for side in numbers)
                     for leg in common))
 
@@ -2010,13 +2016,13 @@ def _joined(case_id, withheld):
     kindred -= _named_apart(case_id, kindred)
     in_batches = batches(case_id, _shared_numbers(case_id, keys))
 
-    def batch_of(left, right, legs, numbers):
+    def batch_of(left, right, legs, numbers, days=None):
         """Those of ``numbers`` that name a batch: what a third own number of the case writes beside them (``names_batch``)."""
         held = {}
         for leg in legs:
-            if leg.clock and (number := (leg.serial or "").strip()) in in_batches and number in numbers:
+            if (number := (leg.serial or "").strip()) in in_batches and number in numbers:
                 held.setdefault(number, set()).add((leg.direction > 0, leg.amount, leg.balance, leg.clock[1].date()))
-        return {number for number, postings in held.items() if names_batch(in_batches[number], (left, right), postings)}
+        return {number for number, postings in held.items() if names_batch(in_batches[number], (left, right), postings, days)}
 
     def same_cells(flows, left, right):
         """Whether each row of the shorter of two keys stands in the other, alike in every cell of the original but
