@@ -386,3 +386,13 @@ def test_a_line_that_may_be_a_remark_does_not_turn_a_dollar_block_to_yuan():
     wrapped = ["", "", "", "", "", "", "币种：人民币"]
     assert _kept(_book(_line("账号：" + OWN + " 美元"), BLOCK_HEAD, *_page(1), wrapped, *_page(3))) == ({"USD"}, 2)
     assert _totals(_line("账号：" + OWN), BLOCK_HEAD, *_page(1), wrapped, *_page(3)) == {"CNY": "16.00"}
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("line", ["账户币种：HKD", "账户币种,HKD,开户行,虚构银行,账户状态,正常", "美元", "USD", "HKD账户", "(港币)", ",,,美元", "币种,港币",
+                                  "制表：张三,复核：李四,币种：港币", "单位：美元", "甲,乙,丁,金额(美元),戊,己,庚"])
+def test_no_blank_cell_below_a_line_that_names_a_currency_counts_in_yuan(line, again):
+    """Whatever ends the part above, the rows below it never take the yuan for granted; with the account they take its currency."""
+    lines = [_line("账号：" + OWN), BLOCK_HEAD, *_page(1), _line(*line.split(",")), *([BLOCK_HEAD] if again else []), *_page(3)]
+    assert _totals(*lines) in ({"CNY": "8.00"}, {})
+    assert all(row["trade_time"].day < 3 for row in _book(*lines)["rows"])
