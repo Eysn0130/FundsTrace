@@ -23,6 +23,7 @@ def fixture(url):
     with httpx.Client(base_url=url, timeout=90) as client:
         rows = imported(client, 1, pair('SYN-RIVAL', '37.41'))
         anchor = next(x['id'] for x in rows if x['raw_self_account'] == 'SYN-A')
+        peer = next(x['id'] for x in rows if x['raw_self_account'] == 'SYN-B')
         changed = imported(
             client,
             1,
@@ -53,7 +54,7 @@ def fixture(url):
         )
     db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,id,0 from flows where id>10000")
     db.x("insert into cases(name) values ('Second synthetic case')")
-    return str(anchor), str(rival)
+    return str(anchor), str(peer), str(rival)
 
 
 def open_edge(page, source, target='Target'):
@@ -165,51 +166,126 @@ def races(page):
     assert result == [False, True, True], result
 
 
-def originals(page, anchor, rival):
-    endpoints = page.evaluate(
-        'id=>{const e=state.lastGraph.edges.find(e=>e.ids.map(String).includes(id));return [e.source,e.target]}',
+def bounded(n, total):
+    return dict(
+        policy='evidence-bounded-funds-v1',
+        status='bounded' if n else 'exact',
+        observation_count=n,
+        confirmed_event_count=0,
+        unresolved_observation_count=n,
+        count=dict(lower=0, upper=n),
+        totals=[dict(currency='CNY', amount=None, lower='0.00', upper=total)] if n else [],
+    )
+
+
+def originals(page, anchor, peer, rival):
+    from test_event_graph import pair
+
+    edge = page.evaluate(
+        """id=>{
+      const e=state.lastGraph.edges.find(e=>e.ids.map(String).includes(id));
+      const model=state.graphView.edgeItems.get(edgeKey(e)).getModel();
+      return {source:e.source,target:e.target,members:e.ids.map(String),totals:e.amount_totals,
+        count:e.cnt,booked:e.total,funds:e.funds,events:e.event_summary,drawn:model.data.funds,
+        label:model.fundsLabel,expected:edgeLabel(e)};
+    }""",
         anchor,
     )
-    open_edge(page, *endpoints)
+    assert sorted(edge['members']) == sorted([anchor, peer])
+    assert edge['count'] == 2 and edge['booked'] == '74.82'
+    assert edge['totals'] == [dict(currency='CNY', amount='74.82')]
+    assert edge['funds'] == edge['drawn'] == bounded(2, '74.82')
+    assert edge['events'] == dict(
+        confirmed_events=0,
+        confirmed_entries=0,
+        conflict_entries=2,
+        unknown_entries=0,
+        confirmed_amount_totals=[],
+    )
+    assert edge['label'] and edge['label'] == edge['expected']
+    open_edge(page, edge['source'], edge['target'])
     assert page.evaluate("ledgerLab.current.read(1,'observations')")
-    assert anchor in page.evaluate('ledgerLab.current.members')
+    visible = page.evaluate("""()=>ledgerLab.current.rows.map(row=>[
+      String(row.id),row.event_state,row.amount,row.currency,row.observation_ids.map(String)])""")
+    assert sorted(visible) == sorted([[key, 'conflict', '37.41', 'CNY', [key]] for key in (anchor, peer)])
     page.locator(f'#labLedger tr[data-flow="{anchor}"] button').click()
     page.wait_for_function("state.ctx?.phase==='ready'")
-    data = page.evaluate("""() => {
-      const {rows,review}=state.ctx.data;
-      return [review.pair.status,review.pair.candidate_ids.map(String),rows.map(r=>String(r.id)),
-        review.directional_funds.forward.totals[0]];
+    value = page.evaluate("""()=>{
+      const {rows,review,anchor}=state.ctx.data;
+      return {pair:review.pair.status,candidates:review.pair.candidate_ids.map(String),
+        rows:rows.map(r=>[String(r.id),r.trade_no,r.amount,r.balance,r.currency,r.event_state]),
+        anchor:String(anchor.id),funds:review.directional_funds};
     }""")
-    assert data[0] == 'conflict' and rival in data[1] and rival in data[2] and data[3]['amount'] is None, data
-    for key, amount in [(anchor, '37.41'), (rival, '38.42')]:
+    assert value['pair'] == 'conflict' and value['anchor'] == anchor
+    assert sorted(value['candidates']) == sorted([peer, rival])
+    expected = [
+        *pair('SYN-RIVAL', '37.41'),
+        *pair('SYN-OTHER-ONE', day='02'),
+        *pair('SYN-OTHER-TWO', day='03'),
+        pair('SYN-RIVAL', '38.42', day='04')[0],
+    ]
+    declared = [
+        [
+            r['交易流水号'],
+            r['交易金额'],
+            r['本笔交易后账面余额'],
+            r['交易币种'],
+            'conflict' if r['跨账簿事件参考号'] == 'SYN-RIVAL' else 'confirmed',
+        ]
+        for r in expected
+    ]
+    rows = {key: row for key, *row in value['rows']}
+    assert len(rows) == len(value['rows']) == 7 and sorted(rows.values()) == sorted(declared)
+    funds = value['funds']
+    assert funds['forward'] == bounded(1, '37.41') and funds['reverse'] == bounded(0, None)
+    assert funds['booked'] == dict(
+        forward=dict(cnt=1, total='37.41', amount_totals=[dict(currency='CNY', amount='37.41')]),
+        reverse=dict(cnt=0, total='0.00', amount_totals=[]),
+    )
+    for key, index, position in [(anchor, 0, 2), (peer, 1, 3), (rival, 6, 6)]:
+        assert rows[key] == declared[index]
+        source = expected[index]
         button = page.locator(f'.ctx-record[data-id="{key}"],.ctx-peer-record[data-id="{key}"]').first
         with page.expect_response(
             lambda r: f'/record/{key}?' in r.url and 'check_only=true' not in r.url
         ) as response:
             button.click()
-        record = response.value.json()
-        original = record['originals'][0]
-        fields = {cell['header']: cell['value'] for cell in original['cells']}
-        assert (
-            fields['交易金额'] == amount and fields['付款账号'] == 'SYN-A' and fields['收款账号'] == 'SYN-B'
-        ), fields
-        assert original['source_row'] == (2 if key == anchor else 6), original['source_row']
-        page.wait_for_function(
-            "a=>document.querySelector('#ctxDetailContent').innerText.includes(a)", arg=amount
+        assert response.value.ok
+        (original,) = response.value.json()['originals']
+        assert (original['filename'], original['member_path'], original['source_row']) == (
+            '目录原件.zip',
+            'synthetic-events.csv',
+            position,
         )
+        assert [(c['column'], c['header'], c['value']) for c in original['cells']] == [
+            (n, *field) for n, field in enumerate(source.items(), 1)
+        ]
+        article = page.locator('#ctxDetailContent > article')
+        article.locator('dl').wait_for()
+        assert article.count() == 1 and article.is_visible()
+        assert article.locator('p').inner_text() == f'目录原件.zip · synthetic-events.csv · 原行 {position}'
+        shown = article.locator('dl').evaluate('dl=>Array.from(dl.children,n=>[n.tagName,n.textContent])')
+        assert shown == [
+            element for label, cell in source.items() for element in (['DT', label], ['DD', cell or '—'])
+        ]
         page.click('#ctxDetailBack')
     page.click('#ctxClose')
-    print('original rows, exact amounts, conflicting rival and unknown bound verified', flush=True)
+    page.wait_for_function('state.ctx.closed')
+    assert sorted(page.evaluate('ledgerLab.current.members')) == sorted([anchor, peer])
+    print(
+        'Verified 7 review rows, 3 conflicting originals, 2 tracked IDs, exact booked and bounded CNY',
+        flush=True,
+    )
 
 
 def run(args):
     from app import main
     from workbench import mount
 
-    mount(main.app)
+    mount(main.app, all_tools=args.all_tools)
     server, thread, url, _ = serve(0, args.wasm)
     try:
-        anchor, rival = fixture(url)
+        anchor, peer, rival = fixture(url)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.browser)
             page = browser.new_page(viewport={'width': 1600, 'height': 1000})
@@ -226,7 +302,7 @@ def run(args):
             print(page.locator('#labLedger p').inner_text(), flush=True)
             assert page.locator('#edgeTbody tr[data-flow-id]').count() == 50
             races(page)
-            originals(page, anchor, rival)
+            originals(page, anchor, peer, rival)
             for i, count in enumerate([] if args.faults_only else [499, 500, 501, 501]):
                 if i == 3:
                     page.evaluate("showNodeDrawer('Root3')")
@@ -246,6 +322,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--all-tools', action='store_true')
     parser.add_argument('--faults-only', action='store_true')
     parser.add_argument('--browser', default='/usr/bin/chromium')
     parser.add_argument('--wasm', type=Path, required=True)

@@ -18,6 +18,10 @@ window.detailFailures = async function () {
     analysis_revision:v=>v.analysis_revision='stale',
     resolution:v=>v.resolution={revision:'stale'},
     membership_digest:v=>v.membership_digest='stale',
+    swappedEndpoints:v=>{
+      const r=v.rows[0];[r.payer_account,r.payee_account]=[r.payee_account,r.payer_account];
+    },
+    emptyTarget:v=>v.rows[0].payee_account=null,
     duplicate:v=>v.rows[0]=v.rows[1],
     missing:v=>v.rows.pop(),
     observation:v=>v.rows[0].observation_ids=['1'],
@@ -55,6 +59,8 @@ window.detailFailures = async function () {
   const eventFaults={
     priorPage:v=>v.rows[0]=first,
     wrongKind:v=>v.rows[0].granularity='observation',
+    foreignPayer:v=>v.rows[1].payer_account='Unrelated',
+    nestedPayee:v=>v.rows[0].payee_account=[v.rows[0].payee_account],
     arrayEventCase:v=>v.case_id=[1],
     arrayEventCanvas:v=>v.canvas_id=[0],
     arrayRepresentative:v=>v.rows[0].id=[v.rows[0].id],
@@ -200,6 +206,6 @@ window.detailFailures = async function () {
       failures.push([mode,performance.now()-t]);
     } finally {release();window.fetch=real;}
   }
-  assert(ledgerLab.stats.denied===40,'unexpected denial count '+ledgerLab.stats.denied);
+  assert(ledgerLab.stats.denied===44,'unexpected denial count '+ledgerLab.stats.denied);
   return {failures,stats:ledgerLab.stats};
 };
