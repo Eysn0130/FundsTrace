@@ -103,17 +103,35 @@ function harness() {
     contains(node) { return node === this || this.children.some(child => child.contains(node)); }
     matches(selector) { return selector.split(',').some(part => matches(this, part.trim())); }
     closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
-    querySelectorAll(selector) {
-      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
-      return all.filter(node => selector.split(',').some(part => {
-        const tokens = part.trim().split(/\s+/), leaf = tokens.pop();
+    // Walk once in document order. Running another '*' query at every level
+    // repeatedly parsed the same selector for the same subtree.
+    querySelectorAll(selector, firstOnly = false) {
+      const paths = selector.split(',').map(part => part.trim().split(/\s+/).reverse());
+      const found = [];
+      const select = node => paths.some(([leaf, ...ancestors]) => {
         if (!matches(node, leaf)) return false;
         let parent = node.parentElement;
-        for (const token of tokens.reverse()) { while (parent && !matches(parent, token)) parent = parent.parentElement; if (!parent) return false; parent = parent.parentElement; }
+        for (const token of ancestors) {
+          while (parent && !matches(parent, token)) parent = parent.parentElement;
+          if (!parent) return false;
+          parent = parent.parentElement;
+        }
         return true;
-      }));
+      });
+      const visit = node => {
+        for (const child of node.children) {
+          if (select(child)) {
+            found.push(child);
+            if (firstOnly) return true;
+          }
+          if (visit(child)) return true;
+        }
+        return false;
+      };
+      visit(this);
+      return found;
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    querySelector(selector) { return this.querySelectorAll(selector, true)[0] || null; }
     addEventListener(type, handler, options = false) {
       const list = this.listeners.get(type) || []; list.push({ handler, capture: options === true || !!options.capture }); this.listeners.set(type, list);
     }
@@ -1523,4 +1541,105 @@ test('returning from a directly opened linked record restores focus without a pr
   await h.element('ctxDetailBack').click();
   assert.equal(h.element('ctxDetail').hidden,true);
   assert.equal(h.document.activeElement,h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]'));
+});
+
+function bankPage(args) {
+  const start = (args.page - 1) * 8;
+  return { ...args, count: 19, page_size: 8,
+    candidates: Array.from({ length: Math.min(8, 19 - start) }, (_, index) => ({
+      id: String(9007199254740994n + BigInt(start + index)), account: 'SYN-' + (start + index), basis: ['支付订单号']
+    })) };
+}
+
+async function walletLookup(h, read = bankPage) {
+  const initial = result();
+  initial.membership_digest = h.state.lastGraph.membership_digest;
+  await opened(h, initial);
+  const records = [], openedIds = [];
+  h.network(async (path, options) => {
+    if (path === '/api/flows/payment-candidates') return read(JSON.parse(options.body), options.signal);
+    const [_, id, row] = path.match(/^\/api\/context\/(\d+)(?:\/record\/(\d+))?\?/) || [];
+    assert.ok(id, path);
+    if (row) {
+      records.push([id, row, options.headers['X-FundsTrace-Review']]);
+      return { originals: [], payment: row === '11' ? { platform: '微信支付', candidate_count: 19,
+        bank_candidates: [], status: '支付成功', order: '000000000000000001' } : null };
+    }
+    openedIds.push(id);
+    const data = result();
+    data.membership_digest = initial.membership_digest;
+    data.anchor.id = id;
+    data.rows = [data.anchor];
+    data.review.token = openedIds.length === 1 ? 'c'.repeat(32) : 'd'.repeat(32);
+    return data;
+  });
+  await h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]').click();
+  const trigger = h.element('ctxDetailContent').querySelector('[data-wallet-lookup]');
+  trigger.focus();
+  await trigger.click(); await flush();
+  const list = h.element('walletMatches');
+  const nav = label => list.querySelectorAll('button').find(item => item.textContent === label);
+  return { list, nav, trigger, records, openedIds };
+}
+
+test('bank pages move focus and reacquire the exact linked record in both directions', async () => {
+  const h = harness(), { list, nav, records, openedIds } = await walletLookup(h);
+  const revoked = () => h.requests.filter(r => r.options?.method === 'DELETE')
+    .map(r => r.options.headers['X-FundsTrace-Review']);
+  const all = [];
+  for (const page of [1, 2, 3]) {
+    const buttons = list.querySelectorAll('.wallet-bank');
+    assert.equal(buttons.length, page === 3 ? 3 : 8);
+    assert.equal(h.document.activeElement, buttons[0]);
+    assert.equal(nav('上一页').disabled, page === 1);
+    assert.equal(nav('下一页').disabled, page === 3);
+    all.push(...buttons);
+    if (page < 3) {
+      const next = nav('下一页');
+      next.focus(); await next.click(); await flush();
+      assert.equal(next.isConnected, false);
+    }
+  }
+  assert.equal(new Set(all.map(item => item.textContent)).size, 19);
+  await all[0].click();
+  assert.deepEqual(openedIds, []);
+  const bank = '9007199254741010';
+  await all[16].click(); await flush();
+  assert.equal(h.state.ctx.flowId, bank);
+  assert.deepEqual(revoked(), ['a'.repeat(32)]);
+  const back = h.element('ctxDetailContent').querySelector('[data-wallet-return]');
+  back.focus(); await back.click(); await flush();
+  assert.deepEqual(openedIds, [bank, '11']);
+  assert.deepEqual(records, [['12', '11', 'a'.repeat(32)], [bank, bank, 'c'.repeat(32)], ['11', '11', 'd'.repeat(32)]]);
+  await h.element('ctxDetailBack').click();
+  assert.equal(h.document.activeElement, h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]'));
+  await h.close();
+  assert.deepEqual(revoked(), ['a'.repeat(32), 'c'.repeat(32), 'd'.repeat(32)]);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('a late bank page cannot cross a case change, even after returning to the first case', async () => {
+  const h = harness(), gate = deferred();
+  let pending, signal;
+  const { list, nav, openedIds } = await walletLookup(h, (args, abort) => {
+    if (args.page === 1) return bankPage(args);
+    pending = args; signal = abort;
+    return gate.promise;
+  });
+  const stale = list.querySelector('.wallet-bank');
+  await nav('下一页').click(); await flush();
+  assert.equal(signal.aborted, false);
+  await h.selectCase(2);
+  assert.equal(signal.aborted, true);
+  assert.equal(list.isConnected, false);
+  assert.equal(h.element('walletMatches'), null);
+  await h.selectCase(1);
+  await opened(h);
+  const replacement = h.state.ctx;
+  gate.resolve(bankPage(pending)); await flush();
+  await stale.click(); await flush();
+  assert.equal(h.state.ctx, replacement);
+  assert.equal(h.element('walletMatches'), null);
+  assert.deepEqual(openedIds, []);
+  assert.equal(h.trackCalls.length, 0);
 });
