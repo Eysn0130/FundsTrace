@@ -23,7 +23,7 @@ Windows 候选安装检查分别在首次解包与再次启动后关闭应用，
 - 升级后后端会按 P5 把旧版导入重读成新修订：同样的流水换新的流水 id 和批次 id，追踪和画布边随之重映射。所以升级、重装、应用内更新后的核对和卸载后的保留核对，都先应答工作台首屏、等两个旧案的重读落定（`none` 或 `current`），再按流水号比较行与事实（到分）、批次分组、追踪、画布快照、主账号、身份号和原件字节；只允许分配的编号本身变化。保留核对失败时只写固定标签（如 `retention:flow-facts`）；生命周期每一步失败，最后一行日志都写出步骤名、该步自己的固定原因和诊断。
 - `candidate_recheck_run_id`、`candidate_recheck_sha256`、`candidate_recheck_bytes` 必须同时指定。独立 Windows run 只读下载首次唯一 artifact 中的同一 EXE，校对来源提交、原始清单、解包文件全集和 native manifest 后重新运行 fresh 与升级链，报告 `rebuilt:false`；不重建、不进入 Release transfer 写入路径。
 
-0.1.13 起发布证据要求成对声明 `checks.freshInstallerLifecycle` 和 `freshUserCompatibilitySha256`。新增 `fresh-user-compatibility.zip` 只收固定报告与报告声明的截图，逐项对应原候选摘要；0.1.12 及更早归档沿用原合同，若显式声明 fresh 证据则同样严格验证。三条链仍只证明 Windows Server 2022 自动化与合成案件，不代表 Win10/11 实机、DPI 或 SmartScreen 验收，安装包仍未签名。
+0.1.13 起发布证据要求成对声明 `checks.freshInstallerLifecycle` 和 `freshUserCompatibilitySha256`。新增 `fresh-user-compatibility.zip` 只收固定报告与报告声明的截图，逐项对应原候选摘要；0.1.12 及更早归档沿用原合同，若显式声明 fresh 证据则同样严格验证。0.2.1 起还要求 `checks.inAppUpdate` 为 `passed` 并附 `updateUserCompatibilitySha256`；`update-user-compatibility.zip` 收入应用内更新账户的全部报告和截图，重开归档时按构建时的同一套规则再读一遍。三条链仍只证明 Windows Server 2022 自动化与合成案件，不代表 Win10/11 实机、DPI 或 SmartScreen 验收，安装包仍未签名。
 
 - 保留 `com.eysn.fundstrace`、FundsTrace 产品名、appId 派生的注册表键及**当前用户**安装范围。标准 NSIS 引导显示已安装版本；安装目录可以选择。使用新版 EXE 覆盖安装，由同一注册信息找到旧卸载器；不另建 Analytix 安装身份。
 - 安装替换、静默／交互卸载前，检查选定及注册的旧安装目录。仅向该目录中精确 `FundsTrace.exe` 路径的窗口请求正常关闭，等待所属进程退出；Main 通过 stdin EOF 停止自己的 Python 后端。占用或检查失败时交互 Retry／Cancel，静默返回非零；不按 Python／Electron 名称强杀。

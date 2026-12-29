@@ -454,6 +454,7 @@ def verify_update_user(folder, baseline, sha256, size, *, identity, application_
     verify_optional_close(folder, read)
     _, images = verify_production_update(read, installer, private_feed=True)
     verify_account_files(folder, installer, app, application_icon, private_update=True, production_images=images)
+    return images
 
 
 def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,
