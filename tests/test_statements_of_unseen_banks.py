@@ -815,7 +815,8 @@ def test_the_first_payment_against_the_balance_the_statement_opens_with(upload):
         _, lines = ledger(heads, cells)
         counted, waits, records = upload(*lines, above=[title, opening, own])
         assert (sums(counted), waits) == (MOVED, {}), opening
-        assert "期初余额与本行余额之差" in str(dict(records[1]["details"]))
+        # Joined with PR 914 a table that names no deposit asks once whether its balance is money held.
+        assert "期初余额与本行余额之差" in str(dict(records[1]["details"])) or asked(records) == [1]
         counted, waits, _ = upload(lines[0], *reversed(lines[1:]), above=[title, opening, own])
         assert (sorted(sums(counted).values()), waits) == (sorted(MOVED.values()), {}), opening
     _, lines = ledger(heads, cells)
