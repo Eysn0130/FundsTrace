@@ -365,13 +365,11 @@ def test_only_two_models_that_support_the_other_party_in_both_orders_offer_the_c
 
     models[1]["answer"] = reply
     case = make_case()
-    # Where the judges stop the question the books name no holder: with one, the review is asked without them and its
-    # yes is an offer (test_the_review_recovers_what_the_judges_lost_only_where_the_books_name_the_party).
-    view, questions = asked(client, case, MADE, (0, 1, 2), holder=None if offered else "")
+    view, questions = asked(client, case, MADE, (0, 1, 2))
     assert questions and import_queue.settle(client.app, 10)
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     assert [(d["field"], d["column"]) for d in decisions if d["status"] == "suggested"] == [("counter_account", 4)] * offered
-    # The receipt proves both requests of an offer. A sure other meaning is not sent to a review then.
+    # The receipt proves both requests of an offer. A sure other meaning is not sent to a review.
     for decision in decisions:
         receipt = decision["agreement"]["first_readings"]
         assert receipt["first_formed"] == 1 and len({item["request_sha256"] for item in receipt["requests"]}) == 2
@@ -565,8 +563,7 @@ def test_the_review_looks_and_then_answers_in_both_orders_and_offers_only_a_thre
     models[1]["answer"] = lambda role, text: first[role] if meaning(text) else ("NONE", .95)
     reviewer.update(said)
     case = make_case()
-    # Where the judges stop the question the books name no holder: with one, the review is asked without them.
-    view, _ = asked(client, case, MADE, (0, 1, 2), holder="" if (reason or "").startswith("first_") else None)
+    view, _ = asked(client, case, MADE, (0, 1, 2))
     assert import_queue.settle(client.app, 30)
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     outcome, told, counts = _attempt(case)
@@ -766,26 +763,51 @@ def test_a_name_column_of_the_same_word_that_names_somebody_else_ends_the_questi
         assert told == "review_evidence_against"
 
 
-@pytest.mark.parametrize("holder,look,offered", [
-    # The accounts belong, by the case's own books, to the people the rows name: the review is asked without the judges.
-    (None, "PARTY", True),
+ALL = (0, 1, 2, 3, 4)
+SPLIT, AGREED = (("PARTY", .95), ("THIRD", .8)), (("THIRD", .95), ("THIRD", .95))
+
+
+@pytest.mark.parametrize("books,holder,judges,look,asks,reason", [
+    # Every account belongs, by the case's own books, to the person its row names: the review is asked although the
+    # judges stopped the question.
+    (ALL, None, SPLIT, "PARTY", True, None),
     # It still has to say yes, and the heading may still speak for somebody else.
-    (None, "THIRD", False),
+    (ALL, None, SPLIT, "THIRD", True, "review_disagree"),
+    # What both judges surely call something else is never proposed; what the review found stays with the attempt.
+    (ALL, None, AGREED, "PARTY", True, "first_agree_other_meaning"),
     # Where the books name no holder nothing carries the column without the judges, and they stop it as before.
-    ("", "PARTY", False),
+    (ALL, "", SPLIT, "PARTY", False, "first_support_low"), (ALL, "", AGREED, "PARTY", False, "first_abstained"),
+    # The same where two payees have no book: what stands in their rows is not checked.
+    ((0, 1, 2), None, SPLIT, "PARTY", False, "first_support_low"),
 ])
-def test_the_review_recovers_what_the_judges_lost_only_where_the_books_name_the_party(client, make_case, models, reviewer, monkeypatch, holder, look, offered):
-    models[1]["answer"] = lambda _role, text: ("THIRD" if meaning(text) else "NONE", .95)
+def test_the_review_recovers_what_the_judges_lost_only_where_the_books_check_every_row(
+        client, make_case, models, reviewer, monkeypatch, books, holder, judges, look, asks, reason):
+    models[1]["answer"] = lambda role, text: judges[role] if meaning(text) else ("NONE", .95)
     reviewer["look"] = look
     _calibrate(client, monkeypatch, import_party_proof.PATH)
     case = make_case()
-    view, _ = asked(client, case, MADE, (0, 1, 2), holder=holder)
+    view, _ = asked(client, case, MADE, books, holder=holder)
     assert import_queue.settle(client.app, 30)
     found = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested"]
-    # An offer, also under a measured unit: the judges were against it.
-    assert [(d["field"], d["admission"]) for d in found] == [("counter_account", "confirm_required")] * offered
-    assert bool(reviewer["seen"]) == (holder is None)
-    _, reason, counts = _attempt(case)
-    assert counts.get("review_recovered", 0) == (holder is None)
-    if not offered:
-        assert reason == ("review_disagree" if look == "THIRD" else "first_abstained")
+    # An offer, also under a measured unit: the judges did not support it.
+    assert [(d["field"], d["admission"]) for d in found] == [("counter_account", "confirm_required")] * (reason is None)
+    assert bool(reviewer["seen"]) == asks
+    _, told, counts = _attempt(case)
+    assert counts.get("review_recovered", 0) == asks and told == reason
+    if asks:
+        assert counts[f"review_look_{look.lower()}"] == 1 and counts["rows_unchecked"] == 0
+
+
+@pytest.mark.parametrize("judges,offered", [(AGREED, False), (SPLIT, False), (UNSURE, True)])
+def test_an_insureds_column_is_not_recovered_where_only_some_payees_are_the_insured(client, make_case, models, reviewer, judges, offered):
+    """Three payees are insured themselves, and their books prove those rows. Two are paid for somebody else, whose
+    account stands beside their name, and no book of the case shows it."""
+    models[1]["answer"] = lambda role, text: judges[role] if meaning(text) else ("NONE", .95)
+    case = make_case()
+    view, questions = asked(client, case, MADE, (0, 1, 2), heading="被保险人账号", cell=lambda _at, party: account(party if party < 3 else party + 50))
+    assert questions and import_queue.settle(client.app, 30)
+    found = [d["admission"] for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["status"] == "suggested" and d["column"] == 4]
+    # Judges who read the heading as the party's own still need the review, which is told how many rows are unchecked.
+    assert found == ["confirm_required"] * offered and bool(reviewer["seen"]) == offered
+    if offered:
+        assert "另有6行的付款在本案没有第二本账" in reviewer["seen"][0]["supplement"] and _attempt(case)[2]["rows_unchecked"] == 6

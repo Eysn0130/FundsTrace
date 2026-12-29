@@ -22,7 +22,7 @@ from . import second_book
 from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 
 # Short: a calibration entry names the whole question in 256 characters.
-VERSION = f"cols-v2|{evidence_lines.VERSION}"
+VERSION = f"cols-v3|{evidence_lines.VERSION}"
 # The codes a line may carry.
 PARTY_CODES = ("BOOKS", "WAYS", "NAMES", "PAIRS", "OWN", "ALONE", "COMPANION", "REST")
 USE_CODES = ("FITS", "BALANCE", "DAYS", "ONLY")
@@ -181,7 +181,7 @@ def party_lines(case_id, region, column):
         else:
             line("WAYS", UNKNOWN, "核对过的付款只有一个方向，或方向没有读出，另一个方向没有核对到。", money_in=ways["up"], money_out=ways["down"])
     names = party._texts(region, "counter_name") or (None,) * len(region.rows)
-    other, known, unsure = [], 0, 0
+    other, known, unsure = [], set(), 0
     done = set(proved)
     for index, text in enumerate(region.cells[column]):
         number = party._full(text)
@@ -194,15 +194,15 @@ def party_lines(case_id, region, column):
         if (any if index in done else all)(party.surely_apart(names[index], name) for name in held):
             other.append(region.rows[index])
         elif all(party._name(names[index]) == party._name(name) for name in held):
-            known += 1
+            known.add(index)
         else:
             unsure += 1
     if other:
         line("NAMES", AGAINST, "有的账号在本案里的户主，不是同一行写的对方。", rows=other, rows_apart=len(other))
-    elif known >= party.LEAST_ROWS and not unsure:
-        line("NAMES", FOR, "这些账号在本案里的户主，与同一行写的对方户名一致。", rows_same=known)
+    elif len(known) >= party.LEAST_ROWS and not unsure:
+        line("NAMES", FOR, "这些账号在本案里的户主，与同一行写的对方户名一致。", rows_same=len(known))
     else:
-        line("NAMES", UNKNOWN, "本案的账本没有写出足够的户主，不能与同一行的对方户名比较。", rows_same=known, rows_unsure=unsure)
+        line("NAMES", UNKNOWN, "本案的账本没有写出足够的户主，不能与同一行的对方户名比较。", rows_same=len(known), rows_unsure=unsure)
     beside = party._names(region, column)
     split = {number for number, called in beside.items() if any(party.surely_apart(a, b) for a in called for b in called)}
     again = defaultdict(int)
@@ -250,8 +250,13 @@ def party_lines(case_id, region, column):
         line("ALONE", FOR, "表里没有别的未认定的列也可能是对方账号。")
     lines.append(companion(region, column))
     rest = sum(1 for index, text in enumerate(region.cells[column]) if str(text or "").strip() and index not in (partners or ()))
+    # Rows whose number neither a second book nor a known holder checks. A backer who also received some of the
+    # payments passes every line above on those rows, and only here is the rest told apart (`bears_alone`).
+    unchecked = sum(1 for index, text in enumerate(region.cells[column]) if str(text or "").strip() and index not in done and index not in known)
     if rest > 0:
-        line("REST", UNKNOWN, f"另有{rest}行的付款在本案没有第二本账。", rows_alone=rest)
+        line("REST", UNKNOWN, f"另有{rest}行的付款在本案没有第二本账。", rows_alone=rest, rows_unchecked=unchecked)
+    elif unchecked:
+        line("REST", UNKNOWN, f"另有{unchecked}行的号码没有核对到。", rows_unchecked=unchecked)
     return tuple(lines)
 
 
@@ -346,13 +351,18 @@ def use_lines(case_id, region, field, column, profile):
     return tuple(lines)
 
 
+def rows_unchecked(lines):
+    """The rows of the column whose number nothing in the case checks."""
+    return next((line.numbers["rows_unchecked"] for line in lines if "rows_unchecked" in line.numbers), 0)
+
+
 def bears_alone(lines):
     """Whether the comparisons carry the other party's account without the judges: the books' accounts stand in the
     column, those accounts belong in this case to the very people the rows name as the party, the own number never
-    stands there, no other column could be it, and nothing speaks against it. A backer's column does not pass: its
-    accounts belong to the backer, not to the party the rows name."""
+    stands there, no other column could be it, nothing speaks against it, and no row is left unchecked. The last keeps
+    a backer's column out: where some payees back themselves, only the other rows show it."""
     stands = {line.code: line.stands for line in lines}
-    return AGAINST not in stands.values() and all(stands.get(code) == FOR for code in ("BOOKS", "NAMES", "OWN", "ALONE"))
+    return not rows_unchecked(lines) and AGAINST not in stands.values() and all(stands.get(code) == FOR for code in ("BOOKS", "NAMES", "OWN", "ALONE"))
 
 
 def needs(lines):
