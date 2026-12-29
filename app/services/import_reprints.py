@@ -21,6 +21,7 @@ import json
 
 from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
+from app.table_printed_party import CLEARER, clearer
 from . import import_posting_overlap as overlap
 
 PLAN_KEY = "_relisted_rows"
@@ -1016,14 +1017,17 @@ def candidates(case, incoming, history, replays):
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
-               [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
+               [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted],
+               [bool((name := row.get("payee_name" if _own_side(row) == "payer" else "payer_name")) and clearer(name)) for row in wanted]]
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
                      unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
-                     unnest(?::varchar[]) number)"""
+                     unnest(?::varchar[]) number,unnest(?::boolean[]) company)"""
     booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
               and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
     there = "case when w.paid then v.payee_account else v.payer_account end"
+    # The payment company one of the two names is no other counterparty (posting_prints.agree).
+    company = f"regexp_matches(coalesce(case when w.paid then v.payee_name else v.payer_name end,''),'{CLEARER.pattern}','i')"
     # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
     # They are never paired in the database, whose work would grow with the square of their number.
     crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
@@ -1050,7 +1054,7 @@ def candidates(case, incoming, history, replays):
                 select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
                 from flows v join w on {booked}
                 where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
-                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
+                  and (w.other='' or {there} in ('',w.other) or {company}<>w.company or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
                             [*columns, case]):
             found[row.pop("pos")][row["id"]] = row
     return found

@@ -714,6 +714,7 @@ class Unsaid:
 
     def __init__(self, parser):
         self.parser, self.regions, self.places, self.numbers, self.remarks = parser, {}, {}, set(), {}
+        self.printed = {}  # {(member, header row): what the table prints of its other parties (table_printed_party)}
 
     def region(self, path, header_row, headers, candidates, rows):
         """The columns of this table no rule reads, and which of them may tell of the outcome."""
@@ -832,9 +833,12 @@ class Unsaid:
         documents = {item["member_path"]: item for item in plan["documents"]}
         for region in self.regions.values():
             document = documents.get(region["path"])
-            if document is not None and region["left"]:
+            printed = [reading for place, reading in self.printed.items() if self.places.get(place) is region]
+            passed = {index: heading for reading in printed for index, heading in reading.unread.items()}
+            left = {**{index: heading for index, heading in region["left"].items() if not any(index in reading.used for reading in printed)}, **passed}
+            if document is not None and left:
                 document.setdefault(UNREAD_COLUMNS, []).extend(
-                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in list(region["left"].items())[:64])
+                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in sorted(left.items())[:64])
             if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
