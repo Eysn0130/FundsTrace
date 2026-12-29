@@ -1,6 +1,6 @@
 # Cloud canvas research candidate
 
-This is an isolated experiment against baseline `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. See [the checkpoint](PROGRESS.md) for scope and evidence. Use only synthetic data in a disposable Cloud workspace. No production build step, deployment or migration is involved.
+This is an isolated experiment against baseline `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`. See [current results and limitations](RESULTS.md) and [the checkpoint](PROGRESS.md) for scope and evidence. Use only synthetic data in a disposable Cloud workspace. No production build step, deployment or migration is involved.
 
 ## Build and open
 
