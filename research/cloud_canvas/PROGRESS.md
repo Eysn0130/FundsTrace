@@ -89,3 +89,9 @@ The [new replay](terminal_replay.py) held a completed account page and an origin
 On the small case all five nodes passed both paging modes at opening, removal, undo, redo and undo. The 0.05 incoming payment moved CNY between 0.09 and 0.04, leaving incoming EUR 0.02, outgoing CNY 10.09 and outgoing EUR 0.06 unchanged. Each prior original handle was refused after the membership changed. The independent edge-only check correctly lost all single-side IDs each time.
 
 The same run is continuing with the unknown observation history and cold process restart. Next exercise the 501→500→501 node with all pages through history and restart. Three pending latency harness files remain outside this checkpoint awaiting pilots. Subsequent work includes matched opening, paging, visible input and memory around 7999/8000, the rival and paired controls, full offline sweep, V6 matrix, gestures, retention and regressions.
+
+## M57 · 2026-12-29 UTC · fresh backend and browser
+
+[The complete small restart replay](INTERACTION.md#two-source-histories-and-an-independent-restart) passed with ten complete states. Both undo and redo cycles conserved all directed amounts and per-currency subtotals. Removing or restoring the unknown source affected its source counts alone. All 100 pages, 272 displayed entries, ten nine-cell originals and eighteen 28-cell originals matched. The new process rejected the outstanding read from its predecessor, and the fresh browser re-opened both registered unknowns with empty history.
+
+The same-input trusted paging pilot and the extended 501-row history, 51-terminal faults and stronger rival checks are queued in one serial run. The pending scripts are outside this evidence checkpoint. Continue through the matched large measurements, full offline sweep and remaining V6 work. The adapter results do not clear formal product acceptance.
