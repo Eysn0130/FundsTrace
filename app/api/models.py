@@ -193,8 +193,11 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
-    # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn.
+    # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
+    # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
+    # The books are being compared: the figures may change by themselves, and are worth reading again soon.
+    ledgers_pending: bool = Field(default=False, exclude_if=lambda pending: not pending)
     import_coverage: ImportCoverage | None = None
 
 

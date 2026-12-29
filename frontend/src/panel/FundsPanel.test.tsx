@@ -157,6 +157,26 @@ describe('FundsPanel host isolation', () => {
     expect(old.container.querySelector('.currency-total')!.textContent!.replace(/\s+/g, ' ')).toBe('9,999,999,999,999,999.99 CNY');
   });
 
+  it('reads the case again by itself once its books are compared, and asks nothing when none are', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const settled = { ...stats('1'), flows: 60 } as CaseStats, waiting = { ...settled, flows: 120, unjudged_files: 2, ledgers_pending: true } as CaseStats;
+      const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValueOnce(waiting).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(settled);
+      const view = render(<FundsPanel host={host(session('1', 'pending', 0, { stats: read }).value)} />);
+      expect((await screen.findByText('待重新核对')).nextElementSibling?.textContent).toBe('2 份文件');
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('待重新核对')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(4200);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      await screen.findByText('60 笔');
+      const calls = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('opens the verification dialog from a row click', async () => {
     const bound = session('1', 'row-click', 0);
     render(<FundsPanel host={host(bound.value)} />);

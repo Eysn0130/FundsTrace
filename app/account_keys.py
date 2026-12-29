@@ -74,6 +74,14 @@ def full_number(value):
     return key if key is not None and _whole_digits(key) else value
 
 
+def sql_full_number(expression):
+    """``full_number`` in SQL, for the spellings tables use: blanks, hyphens, quotes, and a formula's sign around a number."""
+    bare = f"""regexp_replace({expression},'[\\s\\pZ''"=-]','','g')"""
+    # Nearly every number is digits alone and is left as it stands.
+    return (f"case when not regexp_full_match({expression},'[0-9]*') and regexp_full_match({bare},'[0-9]{{{FULL_DIGITS},}}') "
+            f"then {bare} else {expression} end")
+
+
 # A bank may write the ledger of one currency as the account's number, the currency's code and a digit.
 CURRENCY_CODES = frozenset(("CNY RMB CNH USD HKD EUR JPY GBP AUD CAD SGD NZD CHF KRW THB MYR MOP TWD RUB INR BRL ZAR AED SAR SEK "
                             "NOK DKK PLN CZK HUF TRY IDR PHP VND MXN ILS").split())
