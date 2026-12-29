@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v10``).
+"""Which identifiers name one ledger (``ledger-identity-v11``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -52,7 +52,9 @@ from . import account_keys, balance_chain, counterparty
 # v9 (2026-12-29): an original that cannot be read is no proof that two copies of one book differ (``UNREAD_CELLS``).
 # v10 (the same day): what one table lists under two numbers is one book only by what a payer's batch to two accounts does
 #     not explain (``_own_book``), or where the case writes the two as card and account.
-POLICY = "ledger-identity-v10"
+# v11 (the same day): where the rows are the whole proof of one book, no number of the bank's is needed (``_whole_listing``);
+#     payments made prove one book only beside balances both listings write alike.
+POLICY = "ledger-identity-v11"
 
 
 class Bar(NamedTuple):
@@ -911,13 +913,27 @@ def _unexplained(legs):
 
 def _own_book(matched, sides):
     """Whether the rows two listings share are the dealings of one holder, and not what a batch may pay to two accounts
-    alike (ruling of 2026-12-29): many amounts paid to several counterparties (``PAID_AMOUNTS``), or dealings both ways
-    (``_kin_book``) whose balances the amounts alone do not explain in either listing (``_unexplained``)."""
-    paid = [leg for leg in matched if leg.direction < 0 and leg.amount]
-    if _amounts(paid) >= PAID_AMOUNTS and len(_sides(paid)[1]) >= PAID_PARTIES:
+    alike (ruling of 2026-12-29): many amounts paid to several counterparties (``PAID_AMOUNTS``) with a balance beside each,
+    or dealings both ways (``_kin_book``) whose balances the amounts alone do not explain in either listing (``_unexplained``).
+    Without balances that move the payments prove nothing: a company may split a payroll in halves over two accounts."""
+    paid = [leg for leg in matched if leg.direction < 0 and leg.amount and leg.balance]
+    if (_amounts(paid) >= PAID_AMOUNTS and len(_sides(paid)[1]) >= PAID_PARTIES
+            and len({leg.balance for leg in paid}) >= LISTED_BALANCES):
         return True
     told = [{(leg.clock, leg.direction, leg.amount, leg.balance) for leg in _unexplained(side)} for side in sides]
     return _kin_book([leg for leg in matched if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
+
+
+def _whole_listing(rows, sides, stated=False):
+    """Whether what one table lists under two numbers proves one book whatever number its rows bear: neither number has a
+    row of its own, every row states a balance and each follows from the one before it, and the rows are the holder's own
+    dealings (``_own_book``; ``stated``: the case writes the two as card and account). ``rows``: those both state."""
+    if any(len(side) != len(rows) for side in sides) or any(leg.balance is None or not leg.direction for leg in rows):
+        return False
+    try:
+        return (stated or _own_book(rows, sides)) and _posting_order([(leg, False) for leg in rows]) is not None
+    except _Unsettled:
+        return False
 
 
 def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter, "")}, proved=False, batch=_no_batch, stated=False):
@@ -935,7 +951,8 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
     two lists are equal row for row as well, and ``STILL_SERIALS`` transaction numbers that are no counter stand in
     both, or without numbers ``STILL_ROWS`` rows at as many seconds (2026-12-26).
     ``proved``: the rule for two files finds one book, so balances of rows without a transaction number, or with a counter, count as well;
-    alone they do not, for wages paid in batches move two accounts alike. ``batch``: which numbers the case shows to name one.
+    alone they do not, for wages paid in batches move two accounts alike. So do they where the rows are the whole proof
+    (``_whole_listing``): a short number, a counter, a batch's or none then leaves nothing open. ``batch``: which numbers the case shows to name one.
     ``stated``: the case writes the two numbers as card and account of one book (``written_as_one``); without that the rows
     have to show the holder's own dealings (``_own_book``).
     """
@@ -962,6 +979,7 @@ def _listed(left, right, same_cells=None, party=lambda leg, side: {(leg.counter,
     issued = set.intersection(*(issued_numbers((leg.clock[1], leg.direction, written(leg)) for leg in side) for side in (left, right)))
     issued -= batch(issued & {written(one) for one, _ in pairs})
     numbered = [one for one, _ in pairs if written(one) in issued and one.amount]
+    proved = proved or _whole_listing([one for one, _ in pairs], (left, right), stated)
     balances = len({one.balance for one, _ in pairs if one.amount and (proved or written(one) in issued)} - {None, 0})
     if not proved:
         balances = min(balances, len({written(one) for one in numbered}))

@@ -129,12 +129,12 @@ def compared_again(case):
 
 
 def test_an_original_that_cannot_be_read_proves_no_difference(client, make_case):
-    """One table lists a book without a balance under two numbers, which only its cells show. Without them the earlier answer
-    stands; where there is none, each row counts and is asked."""
+    """One table lists a book under two numbers with few balances, which only its cells show to be one. Without them the earlier
+    answer stands; where there is none, each row counts and is asked."""
     case, rows = make_case("cells"), book(1, [DAY + timedelta(hours=9 * turn, seconds=7 * turn) for turn in range(120)])
-    rows = [{**row, "peer": f"60009900000000{100 + turn % 7:05}"} for turn, row in enumerate(rows)]
+    rows = [{**row, "peer": f"60009900000000{100 + turn % 7:05}", "balance": 50000 + 100 * (turn % 5)} for turn, row in enumerate(rows)]
     one, other = account(0), twin(0)
-    brought(client, case, {one: HEAD + lines(one, rows, "none") + lines(other, rows, "none")})
+    brought(client, case, {one: HEAD + lines(one, rows) + lines(other, rows)})
     paid = lambda: db.q_raw("select count(distinct coalesce(m.kept_id,f.id)) n from flows f left join fact_fold_members m "
                             "on m.case_id=f.case_id and m.flow_id=f.id where f.case_id=?", [case])[0]["n"]
     assert verdicts(case)[one][1].endswith("bar=row_for_row") and (paid(), questions(case)) == (120, [])
@@ -222,7 +222,7 @@ def test_five_equal_facts_alone_never_lose_a_payment(client, make_case):
     assert counted(case) == dict(said)
 
 
-def dealings(kind, count, index):
+def dealings(kind, count, index, number=lambda index, turn: 815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)):
     """The rows two numbers of one table share, for ``test_only_the_holders_own_dealings_prove_one_book``."""
     held, rows = {"opening": 70123 + index, "both ways": 70123 + index, "swept": 0}.get(kind, 0), []
     for turn in range(count):
@@ -231,7 +231,7 @@ def dealings(kind, count, index):
         held += -amount if out else amount
         peer = f"60009900000000{400 + (turn if kind == 'own payments' else 1 if out else 0) % 13:05}"
         rows.append(payment(DAY + timedelta(days=turn, seconds=11 * turn), amount, amount if kind == "the amount" else 5000 if kind == "still" else held,
-                            str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)), peer, "借" if out else "贷"))
+                            str(number(index, turn)), peer, "借" if out else "贷"))
     return rows
 
 
@@ -240,13 +240,19 @@ BATCHES = ("the amount", "wages", "other amounts", "opening", "swept", "still", 
 OWN = ("own payments", "both ways")
 
 
-def test_only_the_holders_own_dealings_prove_one_book(client, make_case):
+# What the bank issued, a few digits, a counter, and one number for a whole batch.
+NUMBERED = {"issued": lambda index, turn: 815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn), "short": lambda index, turn: 20011 + 97 * turn,
+            "a counter": lambda index, turn: 12 + turn, "one batch": lambda index, turn: 70211 + index}
+
+
+@pytest.mark.parametrize("number", NUMBERED)
+def test_only_the_holders_own_dealings_prove_one_book(client, make_case, number):
     """What one table lists under two numbers of one holder, alike in every cell. Two accounts one batch pays alike look so,
     however many rows there are: each counts, and is asked (ruling of 2026-12-29). Payments to many parties, or balances that do
-    not follow from the amounts, prove one book. The list of accounts and that of transactions say the same."""
+    not follow from the amounts, prove one book, whatever number the rows bear. The list of accounts and that of transactions say the same."""
     case, text, said, couples = make_case("batches"), {}, {}, []
     for index, (kind, count) in enumerate(product(BATCHES + OWN, (12, 40, 110))):
-        one, other, rows = account(index), twin(index), dealings(kind, count, index)
+        one, other, rows = account(index), twin(index), dealings(kind, count, index, NUMBERED[number])
         listed = "".join(lines(own, rows) for own in (one, other)).split("\n")[1:]
         text[one] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
         once = kind == "both ways" or kind == "own payments" and count > 12
@@ -359,3 +365,25 @@ def test_two_numbers_of_the_banks_own_are_two_payments(client, make_case):
     other = [{**row, "number": row["number"][::-1].replace("0", "5"), "at": row["at"] + timedelta(seconds=41)} for row in rows]
     brought(client, case, {account(0): HEAD + lines(account(0), rows)}, {twin(0): HEAD + lines(twin(0), other)})
     assert not questions(case)
+
+
+@pytest.mark.parametrize("form", ["one table", "two files"])
+@pytest.mark.parametrize("balance", ["none", "still", "zero", "two accounts"])
+def test_a_payroll_split_in_halves_over_two_accounts_is_asked(client, make_case, balance, form):
+    """A company pays its people half from each of two accounts: party, amount, second and number are alike, and only the balances
+    could tell the two apart (decision of 2026-12-29). Where they don't, each half counts and is asked. No payment is lost."""
+    case, rows, held = make_case("halves"), [], 900_000
+    for month, person in product(range(3), range(5)):
+        held -= (amount := 4000 + 317 * person + 53 * month)
+        rows.append(payment(DAY + timedelta(days=30 * month, seconds=person), amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * len(rows)),
+                            f"6000990000000{400 + person:04}", "借"))
+    half = [{**row, "balance": row["balance"] + 1700} for row in rows] if balance == "two accounts" else rows
+    written = "moving" if balance == "two accounts" else balance
+    one, other = lines(account(0), rows, written), lines(twin(0), half, written)
+    if form == "one table":
+        brought(client, case, {account(0): HEAD + one + other})
+    else:
+        brought(client, case, {account(0): HEAD + one}, {twin(0): HEAD + other})
+    assert [paid for paid, _ in counted(case).values()] == [15, 15]
+    if balance != "two accounts":
+        assert len(questions(case)) == 15
