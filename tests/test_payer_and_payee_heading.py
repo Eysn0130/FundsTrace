@@ -186,3 +186,21 @@ def test_a_heading_that_names_payer_or_payee_is_suggested_and_never_read(heading
 @pytest.mark.parametrize("heading", ["收付款账号", "收款人/收款方账号", "收款人账号", "收付方", "收付方名称", "收付方开户行账号", "收付方式"])
 def test_one_side_or_none_is_no_such_heading(heading):
     assert not party_sides.names_either_side(heading)
+
+
+@pytest.mark.parametrize("heading", [*READ, SAID, "对方单位账号", "对方账号", "对方卡号", "收付方账号", "往来信息", "对方资金账号"])
+def test_a_table_reads_the_same_in_a_csv_and_in_a_workbook(heading):
+    """An uploaded CSV may take the profile that tells accounts and cards apart; it must not drop what the heading says."""
+    import openpyxl
+    rows = [["交易时间", "交易金额", "收付标志", "账号", heading], *([f"2024-03-0{n} 09:30:05", f"{n}0.25", "收" if n % 2 else "付", OWN, cell]
+                                                              for n, cell in enumerate(CELLS, 1))]
+    text, book, held = io.StringIO(), openpyxl.Workbook(), io.BytesIO()
+    csv.writer(text).writerows(rows)
+    for row in rows:
+        book.active.append(row)
+    book.save(held)
+
+    def parties(raw, suffix, **options):
+        plan = table_import.parse(io.BytesIO(raw), suffix=suffix, _structure_reading=True, _amount_sign=True, _source_name="a" + suffix, **options)
+        return [(row["payer_account"], row["payee_account"]) for row in plan["rows"]]
+    assert parties(text.getvalue().encode(), ".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True) == parties(held.getvalue(), ".xlsx")

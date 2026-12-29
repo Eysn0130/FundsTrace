@@ -17246,7 +17246,9 @@ def _counter_scope(candidates, headers):
                                                          for item in candidates.get("counter_name", ())):
                 role = None
             elif _READING_FIELDS.get(_norm(title)) == "counter_account" or any(
-                    item["index"] == index and item.get("ordinary_role") for item in candidates.get("counter_account", ())):
+                    item["index"] == index and (item.get("ordinary_role") or table_structure_reading.clocks_and_parties()
+                                                and item.get("basis") == table_structure_reading.PARTY_BASIS)  # _said_party
+                    for item in candidates.get("counter_account", ())):
                 role = "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
