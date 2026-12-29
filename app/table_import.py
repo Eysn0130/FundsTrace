@@ -878,6 +878,9 @@ def _source_currency(value):
         return "CNY"
     if table_structure_reading.exported_codes() and (code := _worded_currency(value)):
         return code
+    if (table_structure_reading.clocks_and_parties() and re.fullmatch(r"[1-9]\d{2}", value)
+            and (code := _ISO_NUMERIC_CURRENCIES.get(int(value))) in _ISO_CURRENCIES):
+        return code  # 840 is USD. A shorter number may be a bank's own code (12, 13, 14) and stays as it stands.
     return "CNY" if value in _CNY_SYMBOLS or value in _TRADITIONAL_CNY_NAMES else _CURRENCY.get(value, value.upper())
 
 
@@ -3307,8 +3310,144 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
                 item.update(yields=pair, pair_names=pair_names)
 
 
+# Headings of the administrator's templates that mean what a heading read already means, each by its own words.
+_DEFINED_BY_NAME = {_norm(name): meant for name, meant in {
+    "交易时间/APSTRTM": "交易时间", "交易币种代码": "币种代码", "对方付款人名称": "对方名称", "交易对手标准名称": "对方名称"}.items()}
+# The own account, only where no other heading of an account stands beside it.
+_DEFINED_OWN = {_norm(name): meant for name, meant in {
+    "账户代号": "账号", "基本账号": "账号", "账卡号": "账/卡号", "人民币账号(卡号)": "账/卡号", "外汇账号(卡号)": "账/卡号"}.items()}
+# A number whose name does not say whose it is: the own account only where the balance runs on under each of its numbers.
+_OWN_BY_BALANCE = frozenset(map(_norm, ("相关账号", "关联账号", "对应卡号", "线索号码", "款项账号", "交易产品号", "内部结算账号", "子账户账号", "分账号")))
+_ACCOUNT_HEADING = re.compile(r"账号|卡号|账户(?:代?号|代码)?$|户号")
+_CONVERTED_SUM = re.compile(r"(?:金额|发生额)\(折(?:[合算成]+)?[^()]*\)|折(?:[合算成]+)?[^()]*(?:金额|发生额)")
+_CLEAR_WAYS = _IN | _OUT | frozenset(("来账", "往账", "来", "往", "去账", "去", "汇入", "汇出"))
+
+
+def _region_payments(rows, first, width):
+    """The filled rows of the region below its heading, up to the same heading printed again or another table's."""
+    for row, words in _region_rows(rows, first):
+        if row and not words and len(row) >= width and sum(bool(_text(cell)) for cell in row) > 2:
+            yield row
+
+
+def _as_defined(headers, region_rows, profile):
+    """The headings, with those the administrator's templates define written as the heading of that meaning (2026-12-29).
+
+    A name that needs its cells to be sure is written so only where the rows of this table bear it out; what stays as
+    it stands is read as before: left open or asked about."""
+    names = [_norm(_text(header)) for header in headers]
+    taken, meant = set(names), {}
+
+    def give(index, name):
+        if _norm(name) not in taken:
+            taken.add(_norm(name))
+            meant[index] = name
+    loans = [index for index, name in enumerate(names) if name in ("借款金额", "借款发生额")]
+    if len(loans) == 1 and not taken & {"借方金额", "借方发生额", "支出金额", "支出"}:
+        lent = [index for index, name in enumerate(names) if name in ("贷款金额", "贷款发生额")]
+        if len(lent) == 1 or not lent and taken & {"收入金额", "收入发生额", "贷方金额", "贷方发生额", "收入"}:
+            give(loans[0], "支出金额" if taken & {"收入金额", "收入发生额", "收入"} else "借方金额")
+            if lent:
+                give(lent[0], "贷方金额")
+    party = any(name in _ALIASES["counter_name"] for name in names)
+    for index, name in enumerate(names):
+        if (word := _DEFINED_BY_NAME.get(name)) and not (word == "对方名称" and party):
+            give(index, word)
+        if word := _DEFINED_OWN.get(name):
+            if not any(place != index and _ACCOUNT_HEADING.search(other) and not _OTHER_PARTY_WORD.search(other)
+                       and not re.search("付款|收款|转出|转入|汇款", other) for place, other in enumerate(names)):
+                give(index, word)
+    if region_rows is None or not (open_names := {"工作时间", "往来标志", "当前余额", "账户"} & taken):
+        return [meant.get(index, header) for index, header in enumerate(headers)]
+    paid = list(_region_payments(*region_rows[:2], len(headers)))
+    for index, name in enumerate(names):
+        if name not in open_names or names.count(name) > 1:
+            continue
+        cells = [text for row in paid if (text := _text(row[index])) and not _no_entry(text)]
+        if not cells:
+            continue
+        if name == "工作时间":  # A clock, where the day stands in a column of its own.
+            if any(other in _ALIASES["trade_time"] and "日期" in other for other in names) and not taken & _CLOCK_HEADERS and all(
+                    re.fullmatch(r"\d{1,2}[:：]?\d{2}[:：]?\d{2}(?:\.\d+)?|\d{1,2}[:：]\d{2}", cell) for cell in cells):
+                give(index, "交易时间")
+        elif name == "往来标志":
+            if not any(other in _ALIASES["direction"] or other in _DIRECTION_HEADERS or other in _ORDINARY_ROLES and _ORDINARY_ROLES[other] == "direction"
+                       for other in names) and all(_enum(cell) in _CLEAR_WAYS for cell in cells):
+                give(index, "收支标志")
+        elif name == "当前余额":  # One figure on every row is the balance of the day of the printing, no row's own.
+            if not any(place != index and "余额" in other and not _OTHER_PARTY_WORD.search(other) for place, other in enumerate(names)) and len(set(cells)) > 1:
+                give(index, "账户余额")
+        elif any(place != index and re.fullmatch(r"(?:本方|交易|客户)?(?:账号|卡号|账/?卡号)", other) for place, other in enumerate(names)) and not any(
+                other in _ALIASES["self_name"] for other in names) and not any(re.search(r"\d", cell) for cell in cells):
+            give(index, "户名")  # 账户 beside 账号, with names in it and no other column for the holder's.
+    return [meant.get(index, header) for index, header in enumerate(headers)]
+
+
+def _converted_sums(headers, found):
+    """交易金额(折美元) beside 交易金额 is what that amount comes to in another currency, never the amount."""
+    items = found.get("amount", ())
+    kept = [item for item in items if "index" not in item or not _CONVERTED_SUM.search(unicodedata.normalize("NFKC", _text(headers[item["index"]])))]
+    if kept and len(kept) < len(items):
+        found["amount"] = kept
+
+
+def _runs_on(rows, found, own):
+    """(steps, of them run on) of the balance: ``alone`` from one row of a number to the next of the same, ``across`` from
+    a row to the next one of another number. ``own``: the columns that tell the numbers."""
+    amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
+    last, before, alone, across, numbers = {}, None, defaultdict(list), [], set()
+    for row in rows:
+        if not any(_time(_value(row, item)) is not None for item in found.get("trade_time", ())):
+            continue
+        key = tuple(re.sub(r"[\s\-]", "", _text(_value(row, item))) for item in own)
+        held = _shop_figure(_value(row, found["balance"][0])) if found.get("balance") else None
+        if not any(key):
+            continue
+        numbers.add(key)
+        if held is None:
+            continue
+        money = {abs(value) for item in amounts if (value := _shop_figure(_value(row, item)))}
+        moves = lambda other: abs(held - other[1]) in money | other[2]
+        if key in last and last[key][1] != held:
+            alone[key].append(moves(last[key]))
+        if before and before[0] != key and before[1] != held:
+            across.append(moves(before))
+        before = last[key] = key, held, money
+    return numbers, alone, across
+
+
+def _own_by_balance(headers, found, region_rows):
+    """相关账号 and its like, read as the own account where nothing else is and the balance runs on under each number."""
+    if (not found.get("trade_time") or not found.get("balance") or any(found.get(field) for field in (
+            "self_account", "self_card", "payer_account", "payee_account"))):
+        return
+    at = [index for index, header in enumerate(headers) if _norm(_text(header)) in _OWN_BY_BALANCE]
+    if len(at) != 1:
+        return
+    item = {"index": at[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+            "basis": table_structure_reading.OWN_IDENTITY_BASIS}
+    rows = list(_region_payments(*region_rows[:2], len(headers)))
+    numbers, alone, _across = _runs_on(rows, found, [item])
+    if numbers and all(_party_number(key[0]) and alone.get(key) and all(alone[key]) for key in numbers):
+        found["self_account"] = [item]
+
+
+def _not_the_own_account(headers, found, region_rows):
+    """Whether the numbers of the own column change from row to row while one balance runs on across them (2026-12-29)."""
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
+    if not own or not found.get("trade_time") or not found.get("balance"):
+        return False
+    numbers, alone, across = _runs_on(_region_payments(*region_rows[:2], len(headers)), found, own)
+    steps = [step for found_steps in alone.values() for step in found_steps]
+    return len(numbers) > 1 and len(across) >= 3 and sum(across) * 5 >= len(across) * 4 and not (steps and sum(steps) * 5 >= len(steps) * 4)
+
+
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     headers = [_header_value(value, profile) for value in headers]
+    defined = profile in READING_PROFILES and table_structure_reading.active() and table_structure_reading.clocks_and_parties()
+    written = headers
+    if defined:
+        headers = _as_defined(headers, region_rows, profile)
     found = {}
     # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
     split_contradicted = any(
@@ -3458,6 +3597,15 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         found["trade_time"][0]["others_numbers"] = told, next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
         for field in ("self_account", "self_card"):
             found.pop(field, None)
+    elif defined and region_rows is not None and not query_owner:
+        _own_by_balance(headers, found, region_rows)
+        if _not_the_own_account(headers, found, region_rows):
+            found["trade_time"][0]["others_numbers"] = table_structure_reading.ONE_BOOK_ACROSS, next(
+                item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
+            for field in ("self_account", "self_card"):
+                found.pop(field, None)
+    if defined:
+        _converted_sums(written, found)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and not query_owner:
         _said_party(headers, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.party_accounts() and not query_owner:
@@ -3766,7 +3914,7 @@ def _shop_statement(headers, found, region_rows):
 
 
 # A heading that says account or card and not whose.
-_PLAIN_NUMBER_HEADING = re.compile(r"(?:银行|个人|员工|客户|学生|工资|开户|存折)?(?:[账帐]号?/?卡|卡/?[账帐]|[账帐]|卡|银行卡|存折)[号户]?(?:号码?|号)?|(?:bank)?(?:account|card|acct)(?:no|number)?", re.I)
+_PLAIN_NUMBER_HEADING = re.compile(r"(?:银行|个人|员工|客户|学生|工资|开户|存折|交易(?=[账帐]号?/?卡))?(?:[账帐]号?/?卡|卡/?[账帐]|[账帐]|卡|银行卡|存折)[号户]?(?:号码?|号)?|(?:bank)?(?:account|card|acct)(?:no|number)?", re.I)
 _OTHER_SIDE_HEADING = re.compile(r"对方|对手|对端|往来|交易方|(?:收款|付款|收付款)(?:方|人|单位)?(?:[账帐][号户]|卡号|户名|名称?|姓名|全称|单位|客户)|counter|payer|payee|beneficiary", re.I)
 _LIST_WORD = re.compile("代发|批次号|单位[账帐][号户]|缴费人|代收")
 
