@@ -442,3 +442,39 @@ def test_no_other_table_lends_a_lone_letter_its_direction(client, make_case, let
 def test_one_remark_under_the_direction_heading_parts_no_letters(client, make_case, remark):
     ledger = flagged(["D", "D", "J", "J"], balances=False)
     assert _two_sheets(client, make_case, [*ledger[:3], f",,,{remark},,", *ledger[3:]]) == {"in": "30.00", "out": "70.00"}
+
+
+def _lone(letter, rows):
+    """``rows``: (written time, amount as written, balance) of one account under one letter."""
+    text = "账号,交易时间,交易金额,借贷标志,对方账号,对方户名,账户余额\n" + "".join(
+        f"6200990000000000001,{at},{amount},{letter},600099000000000{n:04d},虚构{n},{balance}\n" for n, (at, amount, balance) in enumerate(rows))
+    return table_import.parse(io.BytesIO(text.encode()), suffix=".csv", _structure_reading=True, _amount_sign=True)
+
+
+def _ways(plan):
+    return ["out" if row["payer_account"] == "6200990000000000001" else "in" for row in plan["rows"]]
+
+
+@pytest.mark.parametrize("letter", ["D", "J"])
+def test_a_minus_beside_an_unproved_letter_proves_no_direction(letter):
+    """D 100, D 50, D -70: the third waits as the others do."""
+    assert _ways(_lone(letter, [("2024-03-01", "100.00", ""), ("2024-03-02", "50.00", ""), ("2024-03-03", "-70.00", "")])) == []
+    assert _ways(_lone(letter, [("2024-03-01", "-100.00", ""), ("2024-03-02", "-50.00", "")])) == []
+
+
+@pytest.mark.parametrize("letter", ["D", "J"])
+def test_a_minus_that_the_balances_move_like_the_plain_amounts_leaves_the_table_open(letter):
+    """Money out with the balance before each row, and a return among it: its minus looks like one more payment out."""
+    assert _ways(_lone(letter, [("2024-03-05 09:14:07", "-100.00", "49600.00"), *((f"2024-03-05 09:1{n}:07", "100.00", f"{50000 - 100 * n}.00") for n in (3, 2, 1, 0))])) == []
+
+
+@pytest.mark.parametrize("clock", ["", " 00:00:00"])
+@pytest.mark.parametrize("letter", ["D", "J"])
+def test_balances_of_one_day_without_a_clock_prove_no_letter(letter, clock):
+    """Money out, oldest first, the balance printed before each payment; as well money in, newest first, printed after it."""
+    amounts, before = ("100.00", "140.00", "175.00", "210.00"), ("5000.00", "4900.00", "4760.00", "4585.00")
+    assert _ways(_lone(letter, [(f"2024-03-05{clock}", *row) for row in zip(amounts, before)])) == []
+    # The same figures with days, or clocks, that show their order are read.
+    after = ("4900.00", "4760.00", "4585.00", "4375.00")
+    for at in ("2024-03-0{}", "2024-03-05 09:1{}:07"):
+        assert _ways(_lone(letter, [(at.format(n + 1), *row) for n, row in enumerate(zip(amounts, after))])) == ["out"] * 4

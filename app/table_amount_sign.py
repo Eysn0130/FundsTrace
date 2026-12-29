@@ -3403,20 +3403,59 @@ def _code_meanings(facts, unlocated, proven):
     return {**meanings, **({} if against else {code: way for code in pinyin if (way := PINYIN_CODES[code])})}, unshown
 
 
+def _order_shown(moments):
+    """Whether the moments of a book's rows show in which order they were booked: all of them different, or running one
+    way through the table over two or more. On one day without a clock 5000, 4900, 4760 beside 100, 140, 175 is money out
+    with the balance before each row, oldest first, and as well money in with the balance after it, newest first."""
+    if not all(moments) or len(set(moments)) < 2:
+        return False
+    return len(set(moments)) == len(moments) or list(moments) in (sorted(moments), sorted(moments, reverse=True))
+
+
+def _reads_as_before(rows, proven, card):
+    """Whether these rows of one book, in the order of their times, fit their balances as well when each balance stands
+    before its payment, with another direction for one of them: -100, 100, -150, 150 beside 50000, 49900, 50000, 49850."""
+    rows = sorted(rows, key=lambda fact: (fact["time"], fact["row"]))
+    if len({fact["time"] for fact in rows}) < len(rows):
+        rows = rows if [fact["row"] for fact in rows] == sorted(fact["row"] for fact in rows) else sorted(rows, key=lambda fact: -fact["row"])
+    before = {}
+    for fact, later in zip(rows, rows[1:]):
+        if fact.get("balance") and later.get("balance") and fact.get("amount") and abs(
+                moved := Decimal(str(later["balance"])) - Decimal(str(fact["balance"]))) == abs(Decimal(str(fact["amount"]))):
+            before[fact["row"]] = "in" if (moved > 0) != card else "out"
+    after = {fact["row"]: way for fact in rows if (way := chain_direction(fact, proven, liability=card)[0])}
+    return len(before) >= len(after) and any(before.get(row, way) != way for row, way in after.items())
+
+
 def _lone_meanings(facts, unlocated, proven):
-    """{code: direction} of each D or J that stands alone in its table and moves its balances one way, twice or more."""
-    if not any(lone_letter(fact.get("code")) for fact in facts):
-        return {}
+    """{code: direction} of each D or J that stands alone in its table and moves its balances one way, twice or more. Not
+    where plain amounts and amounts with a minus move them alike: a balance printed before its row shows a return so."""
+    votes, signs = defaultdict(Counter), defaultdict(set)
+    for (code, sign), found in _lone_votes(facts, unlocated, proven).items():
+        votes[code].update(found)
+        signs[code].add(sign)
+    return {code: next(iter(found)) for code, found in votes.items() if len(found) == 1 and found.total() >= 2 and len(signs[code]) == 1}
+
+
+def _lone_votes(facts, unlocated, proven):
+    """{(code, sign): how often the balances move each way} beside a D or J that stands alone in its table."""
     regions, votes = defaultdict(list), defaultdict(Counter)
+    if not any(lone_letter(fact.get("code")) for fact in facts):
+        return votes
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
     for region, members in regions.items():
         if region not in unlocated:
-            card = _card_region(members)
+            card, books = _card_region(members), defaultdict(list)
             for fact in members:
-                if lone_letter(fact.get("code")) and (way := chain_direction(fact, proven, liability=card)[0]):
-                    votes[fact["code"]][way] += 1
-    return {code: next(iter(found)) for code, found in votes.items() if len(found) == 1 and found.total() >= 2}
+                books[_book(fact)].append(fact)
+            ordered = {book for book, rows in books.items() if _order_shown([fact["time"] for fact in sorted(rows, key=lambda fact: fact["row"])])}
+            ordered -= {book for book in ordered if _reads_as_before(books[book], proven, card)}
+            for fact in members:
+                if lone_letter(fact.get("code")) and (fact.get("witness") or _book(fact) in ordered) and (
+                        way := chain_direction(fact, proven, liability=card)[0]):
+                    votes[fact["code"], fact["sign"]][way] += 1
+    return votes
 
 
 def _balance_codes(facts, unlocated, proven):
@@ -5288,6 +5327,16 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             if (letter and not codes.get(code) or outcome[2:3] == (CODE_BASIS,) and not letter
                     and (by_key[key]["path"], by_key[key]["header"]) in lettered) and outcome[0] == "direction" and by_key[key]["status"] != DECIDED:
                 outcomes[key] = "question", "negative_amount" if by_key[key]["sign"] == "-" else "missing_direction"
+    # A minus beside a lone D or J that nothing proves says no more than the letter does; nor does the letter say what it
+    # means beside a minus where the balances prove it only beside plain amounts (a payment taken back).
+    beside_sign = _lone_votes(facts, unlocated, proven)
+    for key, fact in by_key.items():
+        outcomes = fallback if watched(fact) else final
+        way = outcomes.get(key, ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
+        if (lone_letter(fact.get("code")) and not fact["flag"] and not fact["column"] and way[0] == "direction" and (
+                way[2] in {SIGN_BASIS, KIND_BASIS, CODE_BASIS} and (fact["code"], fact["sign"]) not in beside_sign
+                or not codes.get(fact["code"]) and way[2] in {SIGN_BASIS, KIND_BASIS, RUNNING_BASIS, CODE_BASIS})):
+            outcomes[key] = "question", "negative_amount" if fact["sign"] == "-" else "missing_direction"
     # The flag counts, and what denies it is asked about where nothing else is.
     for outcomes in (final, fallback):
         for key in likely.keys() & outcomes.keys():
