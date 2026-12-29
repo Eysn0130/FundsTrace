@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from app.services import canvas_dates, canvas_limits, case_database_review
+from app.services import canvas_answer, canvas_dates, canvas_limits, case_database_review
 from test_canvas_hours import CUT, NAMED, WHOLE, answer, books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 
@@ -62,8 +62,8 @@ def test_hours_left_out_altogether_are_sent_back(answer):  # noqa: F811
 def test_what_is_still_missed_is_named_and_nothing_found_is_lost(answer):  # noqa: F811
     shown = answer(APRIL, {**OUT, "when": "4月1日到4月10日"}, again=[{**OUT, "when": "4月1日到4月11日"}])
     assert "2026-04-01 至 2026-04-15" in results(shown)[0] and "没有确认" not in shown
-    # Of a person the question names, whose side is not sure, the program does not search by itself.
-    assert "没有确认按问到的2026-04-01 至 2026-04-15查全，以上结果可能不全，或含有不符合的流水。" in answer("4月1日到4月15日付给测试远山物流几笔？", {**OUT, "payee": "测试远山物流", "when": "4月1日到4月10日"}, again=[{**OUT, "payee": "测试远山物流", "when": "4月1日到4月11日"}])
+    shown = answer("4月1日到4月15日付给测试远山物流几笔？", {**OUT, "payee": "测试远山物流", "when": "4月1日到4月10日"}, again=[{**OUT, "payee": "测试远山物流", "when": "4月1日到4月11日"}])
+    assert "收款方：测试远山物流；时间：2026-04-01 至 2026-04-15" in results(shown)[0] and "1,860.00" in shown and "没有确认" not in shown
     assert MARKED in answer("超过三万的收款有哪几笔？", {**IN, "over": "50000"}, late=True)
     # Another person in the second round is no answer to the first.
     assert MARKED not in answer("5月付给测试周二几笔？", {"payee": "测试周二"}, again=[{"payee": "测试周二", "when": "5月"}])
@@ -79,6 +79,42 @@ def test_a_wrong_search_that_was_put_right_is_not_shown(answer):  # noqa: F811
 
 MONTHS = [{**OUT, "when": f"{month}月"} for month in (4, 5, 6)]
 LARGE = {**OUT, "when": "5月", "over": "10000"}
+
+
+# What stands first: the results that kept to all that was asked.
+FIRST = {
+    "4 月 1 日到 4 月 15 日之间付出几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-15"},
+    "4月到6月付出多少？": {"付款方：本方；时间：2026-04-01 至 2026-06-30"},
+    "五月份付出几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31", "流水号：SYN0007"},
+    "2026年付出多少？": {"付款方：本方", "付款方：本方；时间：2026-01-01 至 2026-12-31"},
+    "5月5日晚上十点到凌晨一点转过钱吗？": {"付款方：本方；2026-05-05 每晚 22:00 至次日 01:00"},
+    "5月晚上十点到凌晨一点转过钱吗？": {"付款方：本方；2026-05-01 至 2026-05-31 每晚 22:00 至次日 01:00"},
+    "今年付出多少？其中5月付出多少？": {"无：付款方：本方；时间：2027-01-01 至 2027-12-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "一共付出多少？5月付出多少？": {"付款方：本方", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "最近三个月付出多少，5月付出多少？": {"无：付款方：本方；时间：2026-12-02 至 2027-03-01", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "5月付出和今年付出多少？": {"付款方：本方；时间：2026-01-01 至 2026-12-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "大额付款有几笔？超过三万的有几笔？": {"付款方：本方", "付款方：本方；金额超过 30,000"},
+    "一万多的付款有几笔，超过三万的付款有几笔？": {"付款方：本方；金额超过 30,000"},
+    "不到一千的付款不算，还有几笔？": {"付款方：本方；金额不低于 1,000"},
+    "除5月外付出几笔？": {"付款方：本方"},
+    "4月和5月各付出几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-30", "付款方：本方；时间：2026-04-01 至 2026-05-31", "付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "4月1日到4月15日付出几笔？其中4月3日到4月7日几笔？": {"付款方：本方；时间：2026-04-01 至 2026-04-15", "付款方：本方；时间：2026-04-03 至 2026-04-07"},
+    "五月份收了多少？一共付出多少？": {"付款方：本方", "收款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "一共收了多少？超过三万的有几笔？": {"收款方：本方", "收款方：本方；金额超过 30,000"},
+    "5月超过一万的付款有几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31；金额超过 10,000"},
+    "4月到6月超过两千的付款有几笔？": {"付款方：本方；时间：2026-04-01 至 2026-06-30；金额超过 2,000"},
+    "4月到5月超过一万的付款有几笔？": {"付款方：本方；时间：2026-04-01 至 2026-05-31；金额超过 10,000"},
+    "5月超过两千的付款有几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31；金额超过 2,000"},
+    "5月超过一万的付款有几笔，6月有几笔？": {"付款方：本方；时间：2026-05-01 至 2026-05-31；金额超过 10,000", "付款方：本方；时间：2026-06-01 至 2026-06-30；金额超过 10,000"},
+    "4月3日那笔两万多的付给谁？": {"付款方：本方；时间：2026-04-03"},
+    "4月7日付的5000元是付给谁的？": {"付款方：本方；时间：2026-04-07；金额等于 5,000"},
+    "4月7日借给周二的钱后来还了吗？": {"付款方：本方；时间：每周二（2026-04-07 至 2026-04-07）"},
+    "七月份有流水吗？": {"无：时间：2026-07-01 至 2026-07-31"},
+    "去年5月付出多少？": {"付款方：本方；时间：2026-05-01 至 2026-05-31"},
+    "付款超过三万的对方有谁？": {"付款方：本方；金额超过 30,000"},
+    "他付给青石建材的超过三万吗？": {"付款方：本方；收款方：测试青石建材；金额超过 30,000"},
+    "5月以后付出几笔？": {"付款方：本方；时间：2026-05-01 至 2026-06-30"},
+}
 
 
 @pytest.mark.parametrize("question, searches", [
@@ -108,10 +144,12 @@ LARGE = {**OUT, "when": "5月", "over": "10000"}
     ("4月7日借给周二的钱后来还了吗？", [{"payer": "测试周二"}]), ("七月份有流水吗？", [{"when": "7月"}]), ("去年5月付出多少？", [OUT]),
     ("付款超过三万的对方有谁？", [{**OUT, "by": "对方"}]), ("他付给青石建材的超过三万吗？", [{**OUT, "payee": "测试青石建材"}]),
     ("5月以后付出几笔？", [{**OUT, "when": "5月以后"}])])
-def test_right_searches_lose_nothing_in_any_order(answer, question, searches):  # noqa: F811
+def test_right_searches_lose_nothing_in_any_order(request, answer, question, searches):  # noqa: F811
     for order in permutations(searches):
         shown = answer(question, *order)
-        assert MARKED not in shown and len(results(shown)) + shown.count("没有查到流水：") == len(searches), (question, order, shown)
+        first = [line.split("（本案")[0].replace("**没有查到符合条件的流水**：", "无：").strip("*") for line in shown.split(canvas_answer.OTHER)[0].splitlines() if "本案本方账户" in line]
+        # The parts give way to the whole that was asked for, and what else was searched comes after it.
+        assert MARKED not in shown and first and {*first} <= FIRST[question], (question, order, shown)
 
 
 @pytest.mark.parametrize("question, limit, wrong", [
@@ -151,8 +189,8 @@ def test_a_period_and_a_limit_belong_to_one_search(answer):  # noqa: F811
     each(answer, [(question, [MONTHS[1], LARGE], None, ["41,200.00"], ["9,700.50"]), (question, [{**OUT, "over": "10000"}, LARGE], None, ["41,200.00"], ["23,500.40"]),
                   ("4月超过一千的付款有几笔？", [{**lower, "over": "5000"}, lower], None, ["1,860.00"], ["超过 5,000"]),
                   ("4月超过一千的付款有几笔？", [{**lower, "when": "4月1日到4月10日"}, lower], None, ["1,860.00"], ["至 2026-04-10"])])
-    shown = answer(question, {**LARGE, "over": "50000"}, again=[])
-    assert MARKED + "金额超过 10,000查全" in shown and "2026-05-01 至 2026-05-31查全" not in shown
+    shown = answer(question, {**LARGE, "over": "50000"}, again=[])  # The program searches it by itself.
+    assert results(shown)[0].startswith("**付款方：本方；时间：2026-05-01 至 2026-05-31；金额超过 10,000**") and MARKED not in shown and "41,200.00" in shown
     each(answer, [("5月晚上十点到凌晨一点超过一千的付款有几笔？", [{**OUT, **CUT, "when": "5月", "over": "5000"}], [{**OUT, **WHOLE, "when": "5月", "over": "1000"}], ["3,000.00"], ["41,200.00"])])
 
 
@@ -178,7 +216,8 @@ def test_a_person_the_repeat_leaves_out_or_changes_is_not_lost(answer):  # noqa:
     # The question's own person is put in where the call leaves it out.
     assert "收款方：测试周二" in (shown := answer(question, slip, again=[{**WHOLE, "when": "5月5日"}])) and "3,000.00" in shown and NAMED not in shown
     shown = answer(question, slip, again=[{**WHOLE, "when": "5月5日", "payee": "测试吴三"}])
-    assert "收款方：测试周二" in shown and NAMED in shown, shown
+    # And what the model asks of another person does not take the place of it.
+    assert "收款方：测试周二" in results(shown)[0] and "3,000.00" in shown and NAMED not in shown, shown
 
 
 @pytest.mark.parametrize("given, noted", [({"over": "30000"}, False), ({"over": "50000"}, True), ({}, True)])
@@ -214,10 +253,10 @@ def test_the_amount_limits_that_are_read(question, found):
     ("2026年付出多少", "0101 1231"), ("5月超过三万的付款", "0501 0531"), ("三月份一共花了多少？", "0301 0331"),
     ("去年5月付出多少", "0501 0531"), ("2026年5000元以上的付款", "0101 1231"), ("5月5000元以上的付款", "0501 0531"), ("4月1500元以下的付款", "0401 0430"), ("6月底付出几笔", "0621 0630"), ("五月末付出几笔", "0521 0531"), ("5月初付出多少", "0501 0510"), ("5月中付出多少", "0511 0520"), ("5月中旬的付款", "0511 0520"), ("5月上旬付出多少", "0501 0510"),
     ("2026年6月底付出几笔", "0621 0630"), ("5月底到6月初付出多少", "0521 0610"), ("5月6日以后付出多少", "0506 0630"), ("5月6日之前付出多少", "0103 0505"), ("5月起付出多少", "0501 0630"),
-    ("6月15日到最后一天付出多少", "0615 0630"), ("6月15日至今付出多少", "0615 0630"),
+    ("6月15日到最后一天付出多少", "0615 0630"), ("6月15日至今付出多少", "0615 0630"), ("2026年上半年收了多少", "0101 0630"),
     *((one, None) for one in (
         "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月中超过三万的付款", "5月中有几笔付款", "5月底以前付出多少", "月底付出多少",
-        "5月前10天付出多少", "5月第一周付出多少", "除了5月收了多少", "除5月外收了多少", "5月以外收了多少", "每月付出多少", "截至5月收了多少", "5月以后收了多少", "5月之前收了多少", "2026年上半年收了多少",
+        "5月前10天付出多少", "5月第一周付出多少", "除了5月收了多少", "除5月外收了多少", "5月以外收了多少", "每月付出多少", "截至5月收了多少", "5月以后收了多少", "5月之前收了多少",
         "七月份有流水吗", "12月到1月付出多少", "4月7日借的钱还了吗", "4月7日那笔付给谁", "5月收支多少", "5月付出和收入多少", "5月付出多少一共付出多少", "5月付给测试周三多少", "5月付出多少，6月付出多少", "过了5月的付款", "过5月的付款", "5月超过一万的付款和6月的付款"))])
 def test_the_periods_that_are_read(question, found):
     read = canvas_limits.read(question, *BOOKS, PEOPLE)
@@ -239,10 +278,10 @@ def test_a_limit_nobody_named_is_sent_back(answer):  # noqa: F811
         for limit in ({"over": "4000"}, {"at_most": "700"}, {"at_least": "1000", "at_most": "2000"}):
             shown = answer(question, {**right, **limit}, again=[right])
             assert has in shown and MARKED not in shown and NOT_NAMED not in shown and "金额" not in results(shown)[0], shown
-            # What it does not put right is named, and what it had found stands.
-            shown = answer(question, {**right, **limit}, again=[{**right, **limit}])
-            assert ALL in shown and NOT_NAMED not in shown
-            assert ALL in answer(question, {**right, **limit}, again=[]) and ALL in answer(question, {**right, **limit}, again=[{"trade_no": "SYN0007"}])
+            # What it does not put right the program searches by itself, and that stands first.
+            for again in ([{**right, **limit}], [], [{"trade_no": "SYN0007"}]):
+                first = answer(question, {**right, **limit}, again=again).partition(canvas_answer.OTHER)[0]
+                assert has in first and ALL not in first and "金额" not in results(first)[0], first
 
 
 def test_all_that_one_person_was_paid_is_shown_whatever_limit_is_added(answer):  # noqa: F811
@@ -260,15 +299,21 @@ def test_a_limit_nobody_named_loses_nothing_where_the_rest_was_searched(answer):
         assert MARKED not in shown and NOT_NAMED not in shown and len(results(shown)) == count, shown
 
 
-@pytest.mark.parametrize("question, marked", [
-    ("买房的首付是哪笔？", True), ("他有没有可疑的付款？", True), ("最近的付款有哪些？", True), ("5月的呢？", True), ("6月有几笔？", True),
-    *((one, False) for one in ("大额付款有哪些？", "有没有小额付款？", "大笔的付款有哪些？", "几万的付款有哪些？", "一万多的付款有哪些？", "金额比较高的付款有哪些？", "三五千的付款有哪些？",
-                               "４０００以上的付款有哪些？", "付出最多的是哪笔？", "买车付的5000是哪笔？", "整数付款有哪些？"))])
-def test_a_limit_that_may_be_meant_stands_and_is_named(answer, question, marked):  # noqa: F811
+@pytest.mark.parametrize("question", ["买房的首付是哪笔？", "他有没有可疑的付款？", "最近的付款有哪些？", "5月的呢？", "6月有几笔？", "付出最多的是哪笔？", "买车付的5000是哪笔？", "整数付款有哪些？"])
+def test_a_limit_the_question_does_not_name_never_stands_first(answer, question):  # noqa: F811
     month = {"when": question[:2]} if question[1] == "月" else {}
-    shown = answer(question, {**OUT, **month, "over": "4000"})
+    first, _, rest = answer(question, {**OUT, **month, "over": "4000"}).partition(canvas_answer.OTHER)
+    assert "金额超过" not in first and "金额超过 4,000" in rest
+    assert question != "付出最多的是哪笔？" or "41,200.00 | 材料款 | SYN0007" in first and "金额从大到小" in first, first
+
+
+@pytest.mark.parametrize("question, marked", [
+    *((one, True) for one in ("大额付款有哪些？", "有没有小额付款？", "大笔的付款有哪些？", "几万的付款有哪些？", "一万多的付款有哪些？", "金额比较高的付款有哪些？", "三五千的付款有哪些？")), ("４０００以上的付款有哪些？", False)])
+def test_a_limit_that_may_be_meant_stands_and_is_named(answer, question, marked):  # noqa: F811
+    # An amount without a figure: the one the model took is searched, and named.
+    shown = answer(question, {**OUT, "over": "4000"})
     assert len(results(shown)) == 1 and " 4,000" in results(shown)[0] and ALL not in shown
-    assert ("问题没有说金额，以上有结果只查了金额超过 4,000的流水，其他金额的没有列出。" in shown) is marked, shown
+    assert (shown.startswith("注意：") and "没有说明是多少，以下按标题写的金额查，其他金额的没有列出。" in shown) is marked and "没有用作查询条件" not in shown, shown
 
 
 @pytest.mark.parametrize("before, kept", [
@@ -320,11 +365,12 @@ def test_hours_beside_those_that_were_named_are_sent_back(answer):  # noqa: F811
     ("有没有超过三万的付款？", {"over": "30000"}, ["付款方：本方"]), ("有没有超过三万的收款？", {"over": "30000"}, ["收款方：本方"]),
     ("5月支出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转出几笔？", {"when": "5月"}, ["付款方：本方"]), ("5月转入几笔？", {"when": "5月"}, ["收款方：本方"]),
     ("5月收入多少？", {"when": "5月", "party": "本方"}, ["收款方：本方"]), ("5月付给谁？", {"when": "5月", "by": "对方"}, ["付款方：本方"]),
+    ("5月付款方有哪些？", {"when": "5月"}, ["收款方：本方"]), ("5月谁付款了？", {"when": "5月"}, ["收款方：本方"]),
     ("5月付给测试周二几笔？", {"when": "5月", "party": "测试周二"}, ["收款方：测试周二"]),
     # Both ways, neither, or not the case's own side.
-    *((one, {"when": "5月"}, []) for one in ("5月付款和收款有几笔？", "5月有几笔流水？", "5月转账几笔？", "5月转了几笔？", "5月收款人有哪些？", "5月付款方有哪些？", "5月谁付款了？", "5月付给他几笔？", "5月测试周二付款几笔？", "5月收支多少？"))])
+    *((one, {"when": "5月"}, []) for one in ("5月付款和收款有几笔？", "5月有几笔流水？", "5月转账几笔？", "5月收款人有哪些？", "5月付给他几笔？", "5月测试周二付款几笔？", "5月收支多少？"))])
 def test_a_question_of_one_way_is_answered_with_that_way(answer, question, given, lines):  # noqa: F811
-    head, = results(answer(question, given))
+    head, = results(answer(question, given).partition(canvas_answer.OTHER)[0])
     assert all(one in head for one in lines) and (lines or "方：本方" not in head), head
 
 
@@ -356,7 +402,9 @@ def test_this_year_is_the_computers_where_the_books_reach_it(answer, today):  # 
 @pytest.mark.parametrize("when", [{}, {"when": "2026年"}])
 def test_a_year_the_books_do_not_reach_is_told_and_not_guessed(answer, question, word, when):  # noqa: F811
     shown = answer(question, {**IN, "over": "10000", **when})
-    assert word in shown and len(results(shown)) == 1 and ("2026-01-01" in results(shown)[0]) is bool(when), shown
+    # The year asked for stands first, and has nothing. No other year takes its place.
+    assert word in shown and results(shown)[0].startswith("**没有查到") and "2027-01-01" in results(shown)[0], shown
+    assert "2026-01-01" not in shown.partition(canvas_answer.OTHER)[0], shown
 
 
 def test_last_year_before_the_books_is_told(answer, today):  # noqa: F811
@@ -381,10 +429,14 @@ def test_the_year_is_read_by_the_date_that_is_set(today):
 @pytest.mark.parametrize("question, given", [
     *((one, {"party": "测试周二"}) for one in ("他付款多少？", "他转出多少？", "他有没有付款？", "付款有几笔？")),
     ("他5月付了多少？", {"party": "测试周二", "when": "5月"}), ("他5月收了多少？", {"party": "测试周二", "when": "5月"}),
-    *((one, {}) for one in ("给本方的付款有几笔？", "付款给我的有几笔？", "给我的付款有哪些？", "付款给本方的有几笔？", "他付款多少？"))])
+    *((one, {}) for one in ("给本方的付款有几笔？", "付款给我的有几笔？", "给我的付款有哪些？", "付款给本方的有几笔？"))])
 def test_no_side_is_filled_in_where_somebody_else_may_pay(answer, question, given):  # noqa: F811
-    head, = results(answer(question, given))
-    assert "付款方：本方" not in head and ("收款方：本方" not in head or "给本方" in question), head
+    shown = answer(question, given)
+    if question == "付款有几笔？":  # Nobody else is in the question.
+        assert "付款方：本方" in results(shown)[0] and "测试周二" in shown.partition(canvas_answer.OTHER)[2]
+        return
+    head, = results(shown.partition(canvas_answer.OTHER)[0])
+    assert "付款方：本方" not in head and ("收款方：本方" not in head or "给本方" in question or "给我" in question), head
 
 
 def test_a_request_to_list_payments_still_has_its_side(answer):  # noqa: F811

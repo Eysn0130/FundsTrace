@@ -7,7 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
-from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_library, canvas_limits, canvas_named, case_database
+from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
 ANSWER_TOOL = "case_db_answer"
@@ -146,6 +146,19 @@ def beside(facts, holds, text):
 _REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
 
 
+OTHER = "以下是另外查到的，和问话的条件没有全部对上，不能当作对问话的回答。"
+
+
+def _listed(block):
+    return re.findall(r"\]\(ftrow:(\d+)\)", block)
+
+
+def _many(block):
+    """How many payments a result counts, or None where it does not say."""
+    many = re.search(r"共 (\d+) 笔", block)
+    return int(many[1]) if many else None
+
+
 def _condition(block):
     """What a result was asked for, from its first line."""
     line = block.splitlines()[0].removeprefix(canvas_flows.NONE + "符合条件的流水**：")
@@ -200,11 +213,18 @@ def _results(facts, cited, held=False):
         unasked = unasked | broad
     aside = [one for one in every if one not in facts.documents and (one in unasked or canvas_claims.unasked(facts, one))]
     every = [one for one in every if one not in aside]
-    lead = canvas_asked.lead(facts)
+    words, exact, off, whole = ([], set(), set(), False) if held else canvas_kept.told(facts)
+    if exact:
+        # What was found by other days, people or amounts is no answer beside the result that kept to all of it.
+        # A shorter list that a longer one of the same search took in is told by that.
+        exact = {one for one in facts.blocks if one in exact and (one in every or one in aside or not any(_carries(other, one, facts) for other in exact if other != one))}
+        aside = [one for one in aside if one not in exact]
+        every = [one for one in dict.fromkeys([*every, *exact]) if one in every or one in exact]
+    lead = canvas_asked.lead(facts) | exact
     found = [one for one in every if one in facts.found()]
     empty = [one for one in every if one not in found and one not in facts.documents]
     kept = {*facts.documents, *(found if len(found) <= SHOWN else cited & {*found} or found[-SHOWN:]), *(set().union(*map(told, facts.ahead)) & {*found}), *(() if found else empty[-SHOWN:]),
-            *first, *numbered, *(lead & {*every}), *(facts.total & {*every})}
+            *first, *exact, *numbered, *(lead & {*every}), *(facts.total & {*every})}
     if found and {*found} <= broad:
         kept |= {*[one for one in empty if one in fits][-SHOWN:]}
     shown = [one for one in every if one in kept]
@@ -213,13 +233,19 @@ def _results(facts, cited, held=False):
         if not (facts.weekdays and fits & {*found} or unapplied):
             aside = [*aside, listed]
         listed = ""
+    if listed and exact:
+        off = off | {listed}
     if listed:
-        shown = [one for one in shown if one not in facts.documents and (found or one in fits)] + [listed] + [
+        shown = [one for one in shown if one not in facts.documents and (found or one in fits or one in exact)] + [listed] + [
             one for one in shown if one in facts.documents]
     # The two people the question names, and the way it asks about, come before all else.
     # So does the payment whose number it names. The whole case comes after what was named.
     apart = broad if any(one in fits for one in shown) else ()
-    shown.sort(key=lambda one: (one not in facts.total, one not in numbered, one not in lead, one not in first and one not in facts.beside, one in apart))
+    shown.sort(key=lambda one: (one in off, one not in exact and bool(exact) and one not in numbered and one not in facts.documents, one not in facts.total, one not in numbered, one not in lead, one not in first and one not in facts.beside, one in apart))
+    if exact:
+        # The same payments a second time, only searched for with less of what was asked, add nothing.
+        seen = {row for one in exact for row in _listed(one)}
+        shown = [one for one in shown if one not in off or one in numbered or not _listed(one) or not {*_listed(one)} <= seen or len(_listed(one)) != _many(one)]
     room, blocks, left = LARGEST, [], [one for one in found if one not in kept] + [
         one for one in aside if one not in unasked and (one in facts.found() or one not in facts.blocks)]
     for one in shown:
@@ -228,13 +254,15 @@ def _results(facts, cited, held=False):
             left.append(one)
         else:
             blocks.append(one)
+    if exact and (at := next((at for at, one in enumerate(blocks) if one in off), 0)):
+        blocks.insert(at, OTHER)
     said = []
     by_word = any("摘要含“" in one and not one.startswith(canvas_flows.NONE) for one in blocks)
     listed = any("| 摘要 |" in one for one in blocks)
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
         said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
-    said += filter(None, (canvas_hours.told(facts), canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
+    said += filter(None, (not whole and canvas_hours.told(facts), not whole and canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
     if unapplied or facts.everything and canvas_free.narrower(facts) and not blocks:
         said.insert(0, f"没有按“{unapplied or canvas_free.narrower(facts)}”筛选，所以没有列出流水。请写成具体日期再问，如 6月1日到6月15日。" if not blocks else f"以上没有按“{unapplied}”筛选。")
     if facts.cut:
@@ -266,4 +294,4 @@ def _results(facts, cited, held=False):
     if facts.nothing and (not (shown and facts.found()) or any(canvas_free.unanswered(facts, one, shown) for one in facts.lost)):
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [facts.against, *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
+    return "\n\n".join(filter(None, [facts.against, canvas_kept.said(words) if blocks else "", *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING

@@ -1,0 +1,732 @@
+"""Every part of a question that limits the result is found again in a search behind the answer, or the answer says so first.
+
+The question is taken apart into its conditions: the time, the people and who is left out, the amount, the way the money went,
+the currency, the summary, the order and how it is grouped. What is left is set against a list of words that limit nothing.
+Whatever is not on it, 出差时 or 平均, is named, so that a word nobody foresaw does not pass in silence either. Where no search
+kept to all that is read, the program makes one by itself. A result that kept to less never stands as the answer.
+"""
+from dataclasses import dataclass, field
+from decimal import Decimal
+import re
+import unicodedata
+
+from . import canvas_dates, canvas_hours, canvas_limits, canvas_named
+
+_PERSON, _REMARK = 0xE000, 0xE800  # The names and the summaries of the books, one letter each.
+N, S = "[\ue000-\ue7ff]", "[\ue800-\uefff]"
+GAP = "\uf000"  # Where a condition was read.
+_STOP = "，,。.？?！!；;：:、"
+_OWN = "(?:他们|她们|他|她|我们|咱们|咱|我方|我|本方|本人|本案|这个人|此人)"
+
+# These say nothing of which payments are meant.
+
+
+def _spelled(shape):
+    """Every word that a shape with 了? and [号户] stands for. The longest is tried first, so that 分别 is not read as 分."""
+    if match := re.search(r"\[([^]]+)\]|(.)\?", shape):
+        return [one for each in (match[1] or [match[2], ""]) for one in _spelled(shape[:match.start()] + each + shape[match.end():])]
+    return [shape]
+
+
+_PLAIN = re.compile("|".join(sorted((word for shape in (
+    "请问|请|麻烦|帮忙|帮我|帮|给我|替我|我想知道|我想看看?|我想问|我想查|想知道|想看看?|想问一?下?|想查|我要看?|告诉我|能不能|能否|可以|可不可以|查一?下|查查|查到|查出来?|查询|查看|查|看一?下|看一?看|看|找一?下|找出来?|找到|找|列一?下|列出来?|列个?表?|"
+    "数一?下|数数|算一?下|算算|算出来?|算|统计一?下|统计|汇总一?下|汇总|说一?下|说说|讲讲|了解一?下|核对一?下|核实一?下|确认一?下|显示|展示|导出|整理|理一?下|梳理|整个儿?|"
+    "有没有过?|有没|有无|是不是|是否|会不会|对不对|对吗|对吧|没有吗|吗|么|呢|吧|啊|呀|嘛|哈|哦|喂|你好|您好|谢谢|多谢|"
+    "一共|总共|共计|合计|总计|累计|加起来|加在一起|加一起|统共|拢共|总数|总额|总金额|总和|总的|总|共|全部|所有|全都|都|各自|各是|各有|各|分别|"
+    "多少钱|多少笔|多少次|多少|几多|几笔|几次|几个|几条|几家|几回|哪几笔|哪几个|哪几家|哪几次|哪些笔|哪些|哪笔|哪一笔|哪次|哪一次|哪天|哪一天|哪日|哪个|哪位|哪家|哪里|哪儿|哪|什么时候|什么时间|啥时候|啥时|何时|什么人|什么|啥|"
+    "谁谁|谁|哪个人|哪些人|怎么样|怎么|怎样|咋样|咋|如何|为什么|为啥|为何|干什么用的?|干什么|干啥|干嘛|做什么用的?|做什么|具体|详细|明细|清单|列表|情况|详情|记录|信息|内容|数据|"
+    "流水账?|账单|账目|账本|账上|账|帐|交易|转账|付款|收款|汇款|打款|支付|支出|收入|进账|出账|入账|付出|付了|付过|转出|转入|汇出|汇入|打出|打入|流出|流入|花费|花销|开销|开支|花|给出|拿出|拿到|得到|"
+    "付|收|转|汇|打|给|交|支|掏|还|退|借|欠|出|进|来|去|到|往来|来往|往|资金|款项|款子|款|钱|金额|数额|数目|币种|货币|数|笔|次|条|项|元|块|"
+    "收款方|付款方|收款人|付款人|收款账[号户]|付款账[号户]|对方|对手方?|户名|名字|姓名|账号|帐号|账户|帐户|银行卡|卡|人|公司|单位|家|方|"
+    "这个|那个|这些|这|该|本方|本人|本案|案子里?|案件|案里|全案|他们|她们|他|她|它|我们|我|名下|手里|手上|手头|那边|那里|那儿|那|"
+    "一直以来|一直|从头到尾|所有时间|全部时间|历来|从来|历史上|至今|到现在|目前为?止?|曾经|已经|已|过|了|着|的话|的|地|得|之间|期间|里面|里头|里|内|中|当中|上面|上|下|在|于|是|为|有|也|又|就|才|还有|还|再|另外|此外|以及|和|及|与|跟|同|或者?|或是|还是|"
+    "发生|存在|出现|涉及|相关|有关|关于|对于|对|把|将|被|让|叫|由|从|向|朝|按照?|每笔|每一笔|一笔|一次|一个|一下|一些|一|些|个|位|名|份|号|日|天|时间|日期|时候|时|当天|当日|这天|那天|这段时间|那段时间|"
+    "单笔|到底|究竟|实际上?|真的|其实|大概|大约|左右|主要|最终|然后|接着|后来|分成?|分开|列|写着?|写的|写明|摘要|备注|附言|用途|原件|原文|原始|文件|第几行|第几|行|位置|在哪|"
+    "excel|表格|表|画布上?|图上|哪种|哪类|种|类|样|结果|答案|问题|问|知道|需要|要|想|行不行|可|能|会|应该|应|该不该|如果|的时候|来着|究|先|后来到|以来|起|止|半个月|为止|全年|整月|整年|全月|全天|整天|多|几|"
+    "只要|只看|只|仅|光|就是|即|而|但|不过|并且?|且|同时|顺便|另|等|等等|之类|属于|算是|叫做|所|其|互相|相互|彼此|双方|两边|两人|双向|收支|进出|"
+    "多少|有多少|原来|原先|本来|说|别人|人家|往外|动过|拉出来|拉一下|名目|中间|对比一?下?|比较一?下?|比一?下|剩下?|算上|算在里面|逢|进项|出项|退回来?|还回来?|收回来?|回来|哪回|那回|回款|返款|晚上几点|早上几点|几点钟?|几号|几月|不管|不论|无论|两边都|大伙|跟着|前后都|包括|包含|在内|给我们|给咱们?|咱们?|对外|这边|户头|讲下|两家|两个|时段|作依据|来自|那张|儿|审计|你先|全|方面|排一下|过目|带有?|含有?|字样?|对得上|一致|符合|吻合|来源|去向|流向|哪去了|用在|用于|用到|买").split("|") for word in _spelled(shape) if word), key=len, reverse=True)), re.I)
+
+_COINS = {"人民币": "CNY", "软妹币": "CNY", "CNY": "CNY", "RMB": "CNY", "美元": "USD", "美金": "USD", "美刀": "USD", "刀": "USD", "USD": "USD", "港币": "HKD", "港元": "HKD", "港纸": "HKD", "HKD": "HKD", "欧元": "EUR", "EUR": "EUR",
+          "英镑": "GBP", "GBP": "GBP", "日元": "JPY", "JPY": "JPY", "澳元": "AUD", "AUD": "AUD", "加元": "CAD", "CAD": "CAD", "新元": "SGD", "SGD": "SGD", "韩元": "KRW", "澳门元": "MOP", "卢布": "RUB"}
+_HELD = {ord("一"): "\uf001", **{ord(one): "几" for one in "二两三四五六七八九十百千万亿零0123456789,."}}  # Looked at, and no amount.
+_COIN = re.compile("|".join(sorted(_COINS, key=len, reverse=True)), re.I)
+_NUMBER = r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?[百千万亿]{0,2}|[一二两三四五六七八九十百千万零]+)"
+_UNIT = r"(?:元|块钱?|人民币|美元|美金|港币|港元|欧元)"
+_VALUE = rf"(?<![\d.,一二两三四五六七八九十百千万亿几数半零]){_NUMBER}{_UNIT}?(?![一二三四五六七八九十百千万亿\d多来几]|[笔次条个天年月日号点分人家周名岁%倍成毛角])"
+_LIMITS = [(kind, re.compile(shape)) for kind, shape in (
+    ("between", rf"(?:在|从)?(?P<low>{_NUMBER}{_UNIT}?)(?:到|至|~|-|—+)(?P<high>{_NUMBER}{_UNIT}?)(?![\d笔次条个天年月日号点])(?:之间|以内|之内|的范围)?"),
+    ("at_most", rf"(?:不超过|没超过|不高于|不多于|不大于|至多|最多不?超?过?|<=|≤)(?P<value>{_VALUE})|(?P<value2>{_VALUE})(?:及|或|或者|和|包括)?(?:以下|以内|之内|之下)"),
+    ("at_least", rf"(?:不低于|不少于|不小于|不下于|不下|至少|起码|最少|>=|≥)(?P<value>{_VALUE})|(?P<value2>{_VALUE})(?:及|或|或者|和|包括)?(?:以上|之上|往上|起步)"),
+    ("over", rf"(?:超过了?|大于|高于|多于|超出|过|破了?|上了?|>)(?P<value>{_VALUE})"),
+    ("under", rf"(?:不到|不足|低于|少于|小于|没到|不满|<)(?P<value>{_VALUE})"),
+    ("exact", rf"(?P<near>[上破过超近达满够约到差比不没][了过到]?)?(?:正好|刚好|整整|就是|等于|恰好|金额[是为])*(?P<value>{_VALUE})整?(?P<about>左右|上下|出头|多|来|不到)?(?:的|整)?"))]
+_SUM = re.compile(r"(?:一共|总共|合计|总计|累计|加起来|共|总额)[^，,。]{0,3}$")
+
+_K = "[0-9]{1,2}|[一二两三四五六七八九十]{1,2}"
+_ORDER = [(order, re.compile(shape)) for order, shape in (
+    (None, rf"第(?!一[笔次条])(?:{_K})(?:[大小高低多早晚]|[笔次条])的?|倒数(?!第?一[笔次条])第?(?:{_K})?(?:[笔次条])?|第[二三四五六七八九]|排名?第(?!前)(?:{_K})?|排名(?!第?前)|次[大高]"),
+    ("金额从大到小", rf"(?:金额|数额|单笔)?(?:最[大高]|最多(?=的?[那这]?(?:{_K})?[笔次])|(?<=[笔次])最多|最贵)的?(?:一次性)?(?:头|前)?(?:的?[那这]?(?P<k>{_K})?[笔次条])?|(?:金额|数额)(?:排名?第?|从大到小|最大的?)?前(?P<k2>{_K})(?:[笔名位条]|大)?|前(?P<k3>{_K})大(?:的?[笔])?|从大到小"),
+    ("金额从小到大", rf"(?:金额|数额|单笔)?(?:最[小低]|最少(?=的?[那这]?(?:{_K})?[笔次]))的?(?:的?[那这]?(?P<k>{_K})?[笔次条])?|从小到大"),
+    ("时间从晚到早", rf"(?:时间)?(?:最近|最后|最晚|最新|末)(?:的?[那这]?(?P<k>{_K})?[笔次条回]|(?=[付收转打汇给](?!.*[^笔次]几[笔次])))|倒数第?一[笔次条]|(?:按?时间)?倒着排?|(?:时间)?从[晚近新]到[早远旧]|倒序|最晚|最新"),
+    ("时间从早到晚", rf"(?:时间)?(?:最早|最初|最先|最开始|开头|头)的?(?P<k>{_K})?[笔次条回]|第一[笔次条回]|首[笔次]|(?:开头|头|前|首)(?P<k2>{_K})[笔次条回]|最早|最初|最先|(?:时间)?从[早远旧]到[晚近新]|按时间(?:先后)?(?:顺序|排序?|排列)?|先后顺序"))]
+_VAGUE = re.compile(r"[大小巨高低]额|[大小]笔|[几数][十百千万]|[十百千万]多|[一二两三四五六七八九]{2}[百千万]|左右|上下|出头|比?较[高大低小]")  # An amount without a figure.
+_RETURNED = re.compile("(?:同样|同等|相同|一样|同一|等额|同额)(?:的?(?:金额|数额|数|钱))?(?:一[出进]一[进出]|往返|[又再]?.{0,4}(?:转|打|收|退|还)[进回来]+)|一[出进]一[进出]|原路(?:退回|返回)|同额往返")
+_PURPOSE = re.compile(rf"借(?![记方助])[给出款钱]?|归还|偿还|退还|(?<![退归偿])还(?=[款钱清债账贷]|过[^{_STOP}]{{0,3}}[钱款]|了?[回]|了(?!解)|给(?!过|[^{_STOP}]*[付转打汇]))[款钱]?|退(?!休)[款回]?|欠")
+_BY = [("月份", re.compile("每个?月|哪个?月|哪一个月|几月份?|各个?月|按月份?|分月|逐月|月月")), ("摘要", re.compile("按(?:摘要|用途)|每种用途|各(?:项|种)用途|哪(?:种|类|项)用途")),
+       ("对方", re.compile("按对方|按人|每个(?:人|对方|公司)|各(?:个)?(?:对方|公司|人)|每家|每人|各家|分人|(?:谁|哪[个家位]人?|哪些人)(?=.*最多)|最多的?(?:是|人|对方|公司)"))]
+_WHOLE = re.compile("全案|本案全部|整个案|一直以来|从头到尾|所有时间|全部时间|历史上|占|比例|平时")
+
+_OUT = re.compile(r"付(?!款?[方人])|转(?![入进账])|汇(?![入])|花|支出|开销|开支|花费|出账|流出|打(?=给|出|过去|了|过|款|钱)|掏|交(?!易)|(?<![退归])还(?=[款钱]|过|了(?!解))|出(?!来|现|入|处|错)|(?<!查)给(?!我[看查])|借出|还给|退给")
+_IN = re.compile(r"收(?!款?[方人]|据)|入账|进账|(?<!收)进(?!行|出)|转[入进]|汇[入进]|打[进来]|到账|进来|[退还收]了?回|[回返]款|回笼|[付转打汇](?:了|过)?[钱款]?[回过]来|流入|拿到|得到|[付转打汇]过?来")
+_SIDE_NAMES = re.compile("[收付]款?(?:方|人|账[号户]|单位)|对方|支付宝")
+_TO_ME = rf"{_OWN}(?![看查列说找导算统数理排整讲弄拉调核做写发]|过[一目]|汇总)"
+
+_NOT = r"除了|除去|除开|除掉|除|去掉|剔除|排除|扣除|扣掉|刨去|刨掉|撇开|抛开|不算上?|不含|不包括|不包含|不要|不计|不看|别算"
+_ITEM = rf"(?:{_OWN}?[付转打汇]?[给和跟]?)(?P<items>[^{_STOP}]+?)"
+_EXCEPT = [re.compile(shape) for shape in (
+    rf"(?:{_NOT}){_ITEM}(?:以外|之外|(?<![往对])外)(?:的|，|,)?", rf"(?:{_NOT}){_ITEM}(?:的话|(?:的|那[几些]?笔的?)?(?=[{_STOP}]|还|其他|其它|别的|剩|$))",
+    rf"(?P<items>(?:{N}|{S})(?:[、和及与跟](?:{N}|{S}))*)(?:的)?(?:以外|之外|除外|不算在?内?|不计|不要|不含)(?:的)?", rf"(?:{_NOT})(?P<items>(?:{N}|{S})(?:[、和及与跟](?:{N}|{S}))*)的?")]
+_PART_OF_DAY = re.compile("凌晨|清晨|大清早|一大早|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|夜间|深夜|半夜|白天|大半夜")
+
+
+@dataclass
+class Condition:
+    kind: str
+    words: str
+    fits: object  # Whether a search kept to it.
+    fill: dict = field(default_factory=dict)  # What the program's own search has for it.
+
+
+@dataclass
+class Ask:
+    held: dict = field(default_factory=dict)  # {kind: [conditions, any of which will do]}
+    unread: list = field(default_factory=list)
+    alone: bool = True  # Whether it can be searched as it stands.
+    numbers: bool = False
+    either: bool = False  # Which way is not sure.
+    verb: str = ""
+
+    def add(self, one):
+        self.held.setdefault(one.kind, []).append(one)
+
+
+def books(facts, names, remarks):
+    """Keeps the names and summaries of the books that the question may mean. `names`: [(name, whether it is the case's own)]"""
+    plain = _even(facts.question)[:300]
+    parts = {plain[at:at + size] for size in range(2, 21) for at in range(len(plain) - size + 1)}
+    own, found = {name for name, mine in names if mine}, {}
+    for name, _ in names:
+        if len(name) > 1 and _even(name) in plain:
+            found.setdefault(_even(name), {name})
+    for name, _ in names:
+        text = _even(name)
+        if text in found:
+            continue
+        near = {text[at:at + size] for size in range(2, len(text)) for at in range(len(text) - size + 1)} & parts
+        for one in near:
+            if len(re.sub(_COMMON, "", one)) and re.search("[\u4e00-\u9fffA-Za-z]", one) and _PLAIN.sub("", one) and not any(one in full for full in found if found[full] == {full}):
+                found.setdefault(one, set()).add(name)
+    longest = {word: called for word, called in found.items() if not re.fullmatch("(?:周|星期|礼拜)[一二三四五六日天]", word) and len(called) <= 3 and not any(word != other and word in other and len(more) <= 3 for other, more in found.items())}
+    facts.known = {word: sorted(called) for word, called in longest.items()}
+    facts.holders = own
+    facts.remarks = [one for one in remarks if len(one) > 1]
+
+
+_COMMON = re.compile("有限|责任|股份|集团|公司|商行|贸易|物流|科技|实业|建材|咨询|代理|中心|经营部|工作室|服务|商贸|银行|支付|测试")
+
+
+def _even(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+
+
+def _spread(text):
+    """五六月 as 5月、6月, 4到5月 as 4月到5月, and 5.12 as a day where it can be no amount."""
+    text = re.sub(r"(?<![周期拜\d一二三四五六七八九十])([一二三四五六七八九])([一二三四五六七八九])月", lambda one: f"{one[1]}月、{one[2]}月", text)
+    text = re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号]|[到至、和]?[一二三四五六七八九十]{1,2}月)", lambda one: canvas_dates._digits(one[0]), text)
+    text = re.sub(r"(?<![\d.])(\d{1,2})([到至~\-、和及])(?=\d{1,2}月)", lambda one: f"{one[1]}月{one[2]}", text)
+    text = re.sub(r"(\d{1,2})月(\d{1,2})([、和及])(?=\d{1,2}[日号])", lambda one: f"{one[1]}月{one[2]}日{one[3]}{one[1]}月", text)
+    text = re.sub(r"(\d{1,2})月份?的?(?:头|前|开头)的?([0-9]{1,2}|[一二两三四五六七八九十]{1,3})[天日]", lambda one: f"{one[1]}月1日到{one[1]}月{canvas_dates._digits(one[2].replace('两', '二'))}日", text)
+    text = re.sub(r"(?<!\d)(20\d\d)(\d\d)(\d\d)(?!\d)", r"\1-\2-\3", text)
+    text = re.sub(r"(?<!\d)(20\d\d)[./](\d{1,2})[./](\d{1,2})(?!\d)", r"\1-\2-\3", text)
+    return re.sub(r"(?<![\d.])(1[0-2]|0?[1-9])[./](3[01]|[12]\d|0?[1-9])(?![\d.%]|[百千万亿元块])[日号]?", lambda one: f"{int(one[1])}月{int(one[2])}日", text)
+
+
+def _amount(text):
+    text = re.sub(rf"{_UNIT}$", "", text or "").replace(",", "")
+    if match := re.fullmatch(r"(\d+(?:\.\d+)?)([百千万亿]+)", text):
+        value = Decimal(match[1])
+        for unit in match[2]:
+            value *= {"百": 100, "千": 1000, "万": 10_000, "亿": 100_000_000}[unit]
+        return value
+    return canvas_limits._value(text)
+
+
+def _people(facts, names, value, words):
+    def fits(one, side=None):
+        said = [str(one.given[key]) for key in ((side,) if side else ("payer", "payee", "party")) if key in one.given]
+        return any(value in said_one or any(said_one in name or name in said_one for name in names) or re.fullmatch(r"[\d*]{4,}", said_one) for said_one in said if said_one != "本方")
+    return Condition("people", words, fits, {"party": value})
+
+
+def _days(facts, words, spans=None, weekly=None):
+    low, high = (day.toordinal() for day in facts.books)
+    if weekly is not None:
+        held = frozenset(day.toordinal() for day in canvas_dates.on(weekly, spans or [tuple(facts.books)], *facts.books))
+    else:
+        held = canvas_hours.search({"when": spans}, facts.books).days
+
+    def fits(one):
+        if one.days is None:
+            return spans is not None and weekly is None and any(a.toordinal() <= low and b.toordinal() >= high for a, b in spans)
+        return one.days == held and (bool(held) or spans is not None and sorted(one.when) == sorted(spans))
+    when = "" if spans is None else f"{spans[0][0]}至{spans[0][1]}" if spans[0][0] != spans[0][1] else f"{spans[0][0]}"
+    return Condition("time", words, fits, {"when": (when + canvas_dates.week_words(weekly)) if weekly is not None else when} if spans is None or len(spans) == 1 else {}), held
+
+
+def _way(text):
+    """payer or payee, the side of the case's own accounts, both, None where the question names none, or '' where it is not sure."""
+    text = re.sub("(?:帮|给|替)(?:我们?|咱们?)(?=[看查列说找导算统数理排整讲弄拉调核做写]|过[一目]|汇总)|(?:有没有|是不是)|[查列找导写算数]出来?(?!过)", "", _SIDE_NAMES.sub("", text))
+    text = re.sub(f"{GAP}(?:的?(?:之间|期间|中间))?", "", text)
+    out, back = bool(_OUT.search(text)), bool(_IN.search(text))
+    if not out and not back and not re.search("进出|收支", text):
+        return None
+    if re.search("进出|收支|收付|付收", text):
+        return "both"
+    if re.search("往来|来往|双向|互相|相互|之间|谁[^，,。]{0,3}给(?:了|过)?谁", text):
+        return "both" if out and back else None
+    who = rf"(?:{N}|谁|哪些?人|哪[家位]|哪个人|哪些公司|别人|人家)"
+    verb = r"(?:付|转账?|打|汇款?|支付|还|退|借|交)(?:了|过|出去?|款|钱|回)*"
+    to_me = re.search(rf"(?:{verb}|^|[^\u4e00-\u9fff]|{who}[^{_STOP}]{{0,6}})(?:给|向)(?:了|过)?{_TO_ME}", text) or re.search(rf"(?<![从由跟向找问]){_TO_ME}[^{_STOP}]{{0,4}}收", text) or re.search(rf"[付转打汇]过?来|{verb}{_TO_ME}", text)
+    to_them = re.search(rf"(?:{verb})(?:给|向)(?:了|过)?{who}|(?:给|向|往){who}[^{_STOP}]{{0,8}}{verb}|(?:(?<![\u4e00-\u9fff])|(?<=[出款钱笔]))给了?{who}|{_OWN}[^{_STOP}]{{0,6}}给(?:了|过)?{who}|(?<![从由跟向找问]){who}(?!的)(?:(?!{_OWN})[^{_STOP}]){{0,6}}收|{verb}{N}(?!的)", text)
+    from_them = re.search(rf"(?:从|由|跟|向|找|问){who}[^{_STOP}]{{0,8}}(?:收|拿|要|进|得)|收(?:到|了|过)*{who}|(?<![从由跟向找问和与同]){who}(?!的)[^{_STOP}给]{{0,6}}{verb}(?!给(?!{_TO_ME}))", text)
+    to_them = to_them or re.search(rf"{_OWN}(?:又|也|再|还|有|没有?|过|了)*(?:{verb}|给)[^{_STOP}]{{0,4}}(?:他|她|它|对方|人家)", text)
+    if to_me and re.search(rf"(?:他|她|它)[^{_STOP}]{{0,4}}给(?:了|过)?(?:他|她|它)", text):
+        return ""  # Of 他付给他的 nobody knows who is who.
+    if to_them and to_me:
+        return "both"
+    if to_them and not to_me:
+        return "payer" if not re.search(rf"{N}[^{_STOP}]{{0,6}}(?:{verb})给(?:了|过)?{who}", text) and not (back and not re.search(rf"{who}[^{_STOP}]{{0,6}}收", text)) else "" if not back else "both"
+    if (to_me or from_them) and not to_them:
+        rest = text if to_me else text[:from_them.start()] + text[from_them.end():]
+        return "payee" if to_me or not (back and _OUT.search(rest)) else "both"
+    if out and back:
+        return "both"
+    if not re.search(N, text) and re.search(rf"(?:付款|支出|出账|付出|转出|花|收款|收入|进账)[^{_STOP}]*(?:谁|哪)", text) and not re.search(rf"(?:谁|哪)[^{_STOP}]*(?:付款|支出|出账|付出|转出|花|收款|收入|进账)", text):
+        return "payer" if out else "payee"  # Of 付款超过三万的对方有谁 it is the case that pays.
+    if re.search(who, text):
+        return ""
+    return "payer" if out else "payee"
+
+
+_GIVES, _GETS = re.compile(rf"[付转打汇交花掏还退出支借](?!款?[方人]|[入进](?!来)|易)|给"), re.compile(r"收(?!款?[方人]|据)|拿到|得到|进账|入账|到账")
+_ROLE = re.compile(rf"(?P<who>{N}|{_OWN})(?:是|为|作为|当|做|在)(?:的)?(?P<side>[付收])款(?:方|人|账[号户])|(?P<side2>[付收])款(?:方|人|账[号户])(?:是|为|叫|写的是|名)?(?P<who2>{N}|{_OWN})")
+
+
+def _again(text):
+    """The way once more, read by who stands where alone. Where it differs from `_way`, neither is trusted."""
+    if "被" in text or len({*re.findall(N, text)}) != 1:
+        return None
+    if to := re.search(rf"(?:给|向|往)(?:了|过)?(?:(?P<them>{N})|(?P<me>{_TO_ME}))", text):
+        return "payer" if to["them"] else "payee"
+    if re.search(rf"(?:从|由)的?{N}|(?:跟|向|找|问)的?{N}[^{_STOP}]*(?:收|拿|要|借)", text):
+        return "payee"
+    verb = min(filter(None, (_GIVES.search(text), _GETS.search(text))), key=lambda one: one.start(), default=None)
+    if not verb:
+        return None
+    gives, before = verb.re is _GIVES, text[:verb.start()]
+    them, me = re.search(N, before), re.search(_OWN, before)
+    if them and me or not them and not me and not re.search(rf"^[^{_STOP}]{{0,4}}{N}", text[verb.end():]):
+        return None
+    if them and re.search(f"{N}的", before):
+        return None
+    return "payee" if (gives if them else not gives) else "payer"
+
+
+def _ways(text):
+    """Of each part by itself: 付过我们什么钱，我们又付过它什么钱 asks for both."""
+    text = re.sub(rf"{_OWN}(?={N})", "", text)  # 他周二 is one person.
+    text = re.sub(rf"从{_OWN}的?(?:这里|这儿|这边|这|那里|那儿|那边|账上|手里|手上)?", "", text)
+    text = re.sub(f"({N})(?:[、,，和及与跟]{N})+", r"\1", text)
+    text = re.sub(r"(谁|哪[个家位]人?|哪些人|什么人)(?:[给付打转汇])过?(?:的|来的?|过来的?)(?=[?？,，]|$)", r"\1付过来", text)
+    if role := _ROLE.search(text):
+        paying, them = (role["side"] or role["side2"]) == "付", bool(re.fullmatch(N, role["who"] or role["who2"]))
+        return "payee" if paying == them else "payer"
+    whole, some = _way(text), {_way(one) for one in re.split("[,，]|还是|以及|另外|又|和(?=[^,，]{0,8}[付收转汇打退还])", text)} - {None}
+    if "both" in some or {"payer", "payee"} <= some:
+        return "both"
+    if whole in ("payer", "payee") and re.search(N, text) and {_again(one) for one in re.split("[,，]", text) if re.search(N, one) and (_GIVES.search(one) or _GETS.search(one))} != {whole}:
+        return ""
+    return whole if whole in ("both", None, "") or some <= {whole, ""} and whole in some or len(some) != 1 else ""
+
+
+def _clause(facts, clause, first):
+    ask = Ask()
+    text = clause = canvas_dates.clocked(clause)
+    people, remarks = [], []
+
+    def take(match, mark=GAP):
+        nonlocal text
+        text = text[:match.start()] + mark + text[match.end():]
+
+    for number in facts.numbers:
+        for match in [*re.finditer(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", text, re.I)][::-1]:
+            take(match)
+            ask.numbers = True
+    text = re.sub("一直以来|有史以来|从开始到(?:最后|现在|结束)(?!一)|从头到(?:尾|最后(?!一)|现在)|从始至终|自始至终|整个期间", "", text)
+    if match := re.search("第[一二三四五1-5]个?(?:周|星期|礼拜)[一二三四五六日天]", text):
+        ask.unread.append(match[0])
+        take(match)
+    text = re.sub(rf"从来没有?(?=[还付收转打])|没有?(?=[^{_STOP}]*(?:对[吗吧]|是[吗吧])?$)(?=$|[还付收转打]过?[^{_STOP}]*[吗吧]$|[吗呢]$)|(?<!最[大小多少高低早晚近新后]的)(?<!最[大小多少高低早晚近新后])[这那](?:{_K}|几|些)[笔家个次位条](?!月)|(?<={_STOP[0]})没有?$", "", text)
+    text = re.sub(f"过一[眼遍下]|加?在?一块儿|加一块(?!钱)", "", re.sub(f"(?<={S})费", "", text))
+    text = re.sub(r"(\d+)块(\d)毛?(?![\d万千百])", r"\1.\2元", text)
+    text = re.sub(r"(?<!\d)(2\d)年(?=\d{1,2}月)", r"20\1年", text)
+    called = {**{word: list(names) for word, names in facts.weekdays.items()}, **facts.known}
+    for word in sorted(called, key=len, reverse=True):
+        while match := re.search(re.escape(word), text):
+            take(match, chr(_PERSON + len(people)))
+            people.append((word, called[word]))
+    if (person := canvas_named.read(facts.question, facts.own)) and (match := re.search(re.escape(person[1]), text)):
+        take(match, chr(_PERSON + len(people)))
+        people.append((person[1], [person[1]]))
+    for word in sorted(facts.remarks, key=len, reverse=True):
+        if _even(word) and _PLAIN.sub("", _even(word)):
+            while match := re.search(re.escape(_even(word)), text):
+                take(match, chr(_REMARK + len(remarks)))
+                remarks.append(word)
+
+    def shown(piece):
+        """The person's own words for it."""
+        return re.sub(N, lambda one: people[ord(one[0]) - _PERSON][0], re.sub(S, lambda one: remarks[ord(one[0]) - _REMARK], piece)).replace(GAP, "")
+
+    for match in [*re.finditer(rf"[“\"'‘「]([^”\"'’」{_STOP}]{{1,20}})[”\"'’」]", text)][::-1]:
+        if re.search(r"(?:摘要|备注|附言|用途|写|标)[^，,。]{0,6}$", text[:match.start()]) and not re.search(f"{N}|{S}", match[1]):
+            remarks.append(match[1])
+            take(match, chr(_REMARK + len(remarks) - 1))
+
+    for shape in _EXCEPT:
+        while match := shape.search(text):
+            items = match["items"]
+            left = re.sub(f"{N}|{S}|[、和及与跟]|给|的|钱|款|这|那|个|家|[笔]", "", items)
+            who = [people[ord(one) - _PERSON] for one in re.findall(N, items)]
+            what = [remarks[ord(one) - _REMARK] for one in re.findall(S, items)]
+            words = shown(match[0]).strip("，,的")
+            if left or not (who or what):
+                ask.unread.append(words)
+            else:
+                names = tuple(name for word, some in who for name in some)
+                ask.add(Condition("without", words, lambda one, names=names, what=tuple(what): {*names} <= {*one.given.get("without", ())} and {*what} <= {*one.given.get("without_summary", ())}))
+                ask.held["without"][-1].names, ask.held["without"][-1].remarks = names, tuple(what)
+            take(match, "，" if match[0][-1] in "，," else GAP)
+
+    # Time: 每周二 and 5月的周二 first, then the periods, then the hours.
+    text = _spread(canvas_dates.years(text, *facts.books)) if first else text
+    weekly = canvas_dates.weekly(text) if first else None
+    if weekly:
+        text = text.replace(weekly[2], GAP, 1)
+    periods = []
+    while first and (match := canvas_limits._PERIOD.search(text)):
+        for wider in re.finditer(rf"(?:截[至止]到?|到)?{re.escape(match[0])}(?:(?:[以之]?[后前]|以来|起)(?![来期\d一二两三四五六七八九十几]))?", text):
+            # 5月以后 and 截至4月10日 are read as they stand.
+            word = re.sub("^截[至止]到?", "截至", wider[0])
+            if wider.start() <= match.start() < wider.end() and word != match[0] and not word.startswith("到"):
+                try:
+                    canvas_dates.ranges(word, *facts.books)
+                except canvas_dates.Unread:
+                    continue
+                match = wider
+                periods.append(word)
+                break
+        else:
+            periods.append(match[0])
+        take(match)
+    spans = []
+    for one in periods:
+        try:
+            spans.append((one, [span for span in canvas_dates.ranges(re.sub("月中(?!旬)", "月中旬", one), *facts.books)]))
+        except canvas_dates.Unread:
+            ask.unread.append(one)
+    union = set()
+    if weekly:
+        if len(spans) > 1:
+            ask.unread += [one for one, _ in spans]
+        condition, _ = _days(facts, weekly[2], spans[0][1] if len(spans) == 1 else None, weekly[1])
+        ask.add(condition)
+    else:
+        for one, some in spans:
+            near = [span for span in some if span[0] <= facts.books[1] and span[1] >= facts.books[0]]
+            condition, held = _days(facts, one, near if len(near) == 1 else some)
+            union |= held
+            ask.add(condition)
+        if len(spans) > 1:
+            for condition in ask.held["time"]:
+                condition.fits = lambda one, fits=condition.fits: fits(one) or one.days == union
+    ways = canvas_dates.hours(clause)
+    clocks = [*canvas_dates._CLOCKS.finditer(text := re.sub(r"[零〇一二两三四五六七八九十]+(?=[点时])", lambda one: canvas_dates._digits(one[0].replace("两", "二")), text))]
+    if clocks and len(ways) == len(clocks):
+        for match, way in zip(clocks, ways):
+            ask.add(Condition("hours", match[0], lambda one, way=way: one.timed and any((one.start or "00:00", one.stop or "23:59") == tuple(some) for some in way),
+                              {"clock_from": way[0][0], "clock_to": way[0][1]} if len(way) == 1 else {}))
+    for match in clocks[::-1]:
+        if len(ways) != len(clocks):
+            ask.unread.append(match[0])
+        take(match)
+
+    for match in [*_RETURNED.finditer(text)][::-1]:
+        ask.add(Condition("by", match[0], lambda one: one.given.get("by") == "同额往返", {"by": "同额往返"}))
+        take(match)
+    for match in _PURPOSE.finditer(text):
+        # What was lent, returned or paid back is only some of the payments, and which ones the summary alone can tell.
+        stem = re.search("[借还退欠]", match[0])[0]
+        if any(stem in str(one.given.get("summary", "")) for one in facts.searches):
+            ask.add(Condition("summary", match[0], lambda one, stem=stem: stem in str(one.given.get("summary", ""))))
+        elif match[0] not in ask.unread:
+            ask.unread.append(match[0])
+    text = re.sub("最([多少])的?(?:是|为)?(?=哪一?[笔次])", lambda one: ("最大" if one[1] == "多" else "最小") + "的一笔", text)
+    text = re.sub("([笔次])(?!数)([^，,。]{1,4})最多", r"\1最多\2", text)
+    for order, shape in _ORDER:
+        while match := shape.search(text):
+            if order is None:
+                ask.unread.append(match[0])
+            else:
+                groups = [value for key, value in match.groupdict().items() if value]
+                many = int(canvas_dates._digits(groups[0].replace("两", "二"))) if groups else 1
+                ask.add(Condition("order", match[0], lambda one, order=order, many=many: one.given.get("order") == order and int(one.given.get("limit") or 10) >= many,
+                                  {"order": order, "limit": min(many, 20)}))
+            take(match)
+    orders = ask.held.get("order", [])
+    if len(orders) == 2 and len(tops := [one for one in orders if re.match("[开头前首]", one.words)]) == 1 and re.search("[按倒排顺序]|^时间|到", (sort := next(one for one in orders if one not in tops)).words):
+        # 按时间倒着排，头两笔: the two that this order has first.
+        order, many = sort.fill["order"], tops[0].fill["limit"]
+        ask.held["order"] = [Condition("order", f"{sort.words}，{tops[0].words}", lambda one: one.given.get("order") == order and int(one.given.get("limit") or 10) >= many, {"order": order, "limit": many})]
+    for kind, shape in _LIMITS:
+        while match := shape.search(text):
+            found = match.groupdict()
+            if kind == "between":
+                low, high = found["low"], found["high"]
+                if (unit := re.search("[百千万亿]+(?=元|块|$)", high)) and re.fullmatch(r"\d+(?:\.\d+)?|[一二两三四五六七八九十]", low):
+                    low += unit[0]
+                given = {"at_least": _amount(low), "at_most": _amount(high)}
+            else:
+                value = _amount(found.get("value") or found.get("value2"))
+                if kind != "exact" and (out := re.match(rf"的?[^{_STOP}]{{0,6}}?(?:都?不算|除外|不要|不计|不看)(?:在内)?", text[match.end():])):
+                    # 不到一千的不算 asks for the others.
+                    kind_ = {"under": "at_least", "at_least": "under", "over": "at_most", "at_most": "over"}[kind]
+                    text = text[:match.end()] + GAP + re.sub("都?不算|除外|不要|不计|不看|在内", "", out[0]) + text[match.end() + out.end():]
+                else:
+                    kind_ = kind
+                given = {"at_least": value, "at_most": value} if kind == "exact" else {kind_: value}
+            coin = re.search("美元|美金|港币|港元|欧元|人民币", match[0])
+            if kind == "exact" and (found["near"] or found["about"] or not re.search(rf"[百千万亿]|{_UNIT}|\d[.,]\d", match[0]) and "金额" not in match[0]) or None in given.values() or _SUM.search(text[:match.start()]):
+                if kind == "exact" and not re.search(rf"[百千万亿\d]|{_UNIT}", match[0]):
+                    text = text[:match.start()] + match[0].translate(_HELD) + text[match.end():]
+                    continue
+                ask.unread.append(shown(match[0]))
+            else:
+                marks = {*given.values()}
+                ask.add(Condition("amount", match[0], lambda one, given=given, marks=marks: canvas_limits._points(
+                    scale := marks | {Decimal(one.given[name]) for name in canvas_limits._LIMITS if name in one.given}, given, facts.exact | marks) == canvas_limits._points(
+                    scale, one.given, facts.exact | marks), {name: f"{value:f}" for name, value in given.items()}))
+            take(match, coin[0] if coin else GAP)
+    text = text.replace(_HELD[ord("一")], "一")
+    coins = []
+    text = re.sub(rf"(?:{_COIN.pattern}|外币|[、和及])+的?(?:也|都|一起|一并)?(?:算上|算在内?|算进|包括在内|包含在内|在内)(?:里面?)?", "", text, flags=re.I)  # Named to leave nothing out.
+    while match := _COIN.search(text):
+        coins.append((match[0], _COINS[match[0].upper()]))
+        take(match)
+    for word, code in coins:
+        ask.add(Condition("currency", word, lambda one, code=code: _COINS.get(str(one.given.get("currency", "")).upper()) == code or len({some for _, some in coins}) > 1 and "currency" not in one.given, {"currency": code}))
+    for by, shape in _BY:
+        if match := shape.search(text):
+            if by == "对方":
+                ask.add(Condition("by", match[0], lambda one: one.given.get("by") == "对方" or bool(one.most), {"by": by}))
+            else:
+                ask.add(Condition("by", match[0], lambda one, by=by: one.given.get("by") == by, {"by": by}))
+                take(match)
+            break
+    text = re.sub("最多", "", text) if "by" in ask.held else text
+
+    # Who, and which way.
+    named = [people[ord(one) - _PERSON] for one in re.findall(N, text)]
+    ours = [(word, some) for word, some in named if all(name in facts.holders for name in some)]
+    several = len({name for name in facts.holders if not re.fullmatch(r"[\d*]+", name)}) > 1
+    others = [one for one in named if one not in ours]
+    if len(ours) == len({word for word, _ in ours}) and not several:
+        for one in re.findall(N, text):
+            if people[ord(one) - _PERSON] in ours:
+                text = text.replace(one, "他")
+        named = others
+    for word, some in dict((word, some) for word, some in named).items():
+        ask.add(_people(facts, some, some[0] if len(some) == 1 else word, word))
+    for word in dict.fromkeys(remarks[ord(one) - _REMARK] for one in re.findall(S, text)):
+        ask.add(_summary(word))
+    pair = facts.pair and all(any(one == name or one in name for word, some in named for name in some) or one in ("本方",) for one in facts.pair)
+    from .canvas_flows import _asks_most
+    way = None if pair or ours and several or _asks_most(facts.question, {*facts.own, *facts.parties}) else _ways(text)
+    if way and re.search(N, text) and (len(re.findall(r"[\u4e00-\u9fff]\s+(?=[\u4e00-\u9fff\d])", facts.question)) > 1 or re.search(f"{N}的?(?:[付收汇打]款|转账){GAP}*$", text)):
+        way = ""  # Of 青石 付款 nobody knows who paid.
+    if way and any(word in facts.weekdays for word, _ in people) and not re.search(rf"给{N}|{_TO_ME}", text):
+        way = ""  # 周二转出去的 may be the person or the day.
+    if pair:
+        ask.held.pop("people", None)
+        ask.add(Condition("people", "、".join(word for word, _ in named) or "付款方和收款方", lambda one: _same(facts, one, facts.pair), {"payer": facts.pair[0], "payee": facts.pair[1]}))
+    elif way == "both":
+        for side, shape in (("payer", _OUT), ("payee", _IN)):
+            ask.add(Condition("way", (shape.search(text) or ["进出"])[0], lambda one, side=side: not {"payer", "payee"} & one.given.keys() or one.given.get(side) in ("本方", *facts.holders)
+                              or side not in one.given and bool(_strangers(facts, one)), {side: "本方"}))
+    elif way:
+        other = "payee" if way == "payer" else "payer"
+        whom = ask.held.get("people", [])
+
+        def turned(one):
+            ours = one.given.get(way)
+            if ours is not None and (ours == "本方" or ours in facts.holders):
+                return True
+            return ours is None and any(each.fits(one, other) for each in whom)
+        verb = (_OUT if way == "payer" else _IN).search(text) or _OUT.search(text) or _IN.search(text)
+        ask.add(Condition("way", verb[0] if verb else "收付方向", turned, {way: "本方"}))
+    ask.either = way == ""
+    if not named and (inside := re.search("[户卡][^，,。]{0,3}(?:之间|互相|相互|互转|倒来倒去)|互相|相互|互转|内部", text)):
+        ask.unread.append(inside[0].replace(GAP, ""))  # From one own account to another is no condition of a search.
+    ask.verb = (_OUT.search(text) or _IN.search(text) or [""])[0]
+    if len(ask.held.get("people", ())) > 1 and re.search(rf"{N}[^{_STOP}]{{0,4}}(?:给|向|和|跟|与)[^{_STOP}]{{0,3}}{N}[^{_STOP}]{{0,4}}(?:付|转|打|汇|之间|往来|来往)", text):
+        ask.alone = False  # Between the two of them, and not each with the case.
+
+    # What is left may limit the result as well.
+    left = re.sub(f"{N}|{S}|{GAP}|[{_STOP}]|[^\\w\u4e00-\u9fff]", "|", text)
+    for run in left.split("|"):
+        # 出差时 is named whole, not 差 alone.
+        at, holes = 0, []
+        for match in _PLAIN.finditer(run):
+            if match[0]:
+                holes += [(at, match.start())] * (match.start() > at)
+                at = match.end()
+        holes += [(at, len(run))] * (len(run) > at)
+        for start, stop in holes:
+            word = run[start:stop]
+            if len(word) == 1:
+                word = run[max(0, start - 1):stop + 1]
+            known = next((one for one in facts.remarks if len(word) > 1 and word in _even(one)), None)
+            if known:
+                ask.add(_summary(word))
+            else:
+                ask.unread.append(word)
+    vague = [word for word in ask.unread if _VAGUE.search(word)]
+    if vague and "amount" not in ask.held and any({*canvas_limits._LIMITS} & one.given.keys() for one in facts.searches):
+        # 大额 has no figure of its own. The one the model took is said.
+        ask.unread = [word for word in ask.unread if word not in vague]
+        ask.add(Condition("amount", Vague("、".join(vague)), lambda one: bool({*canvas_limits._LIMITS} & one.given.keys())))
+    return ask
+
+
+class Vague(str):
+    """Words for an amount that name no figure."""
+
+
+def _summary(word):
+    return Condition("summary", word, lambda one: (said := _even(str(one.given.get("summary", "")))) != "" and (said in _even(word) or _even(word) in said), {"summary": word})
+
+
+def _same(facts, one, pair):
+    def is_one(value, name):
+        return value is not None and (value == name or value in name or name in value or value == "本方" and name in facts.holders or name == "本方" and value in facts.holders)
+    return is_one(one.given.get("payer"), pair[0]) and is_one(one.given.get("payee"), pair[1])
+
+
+_REFERS = re.compile("其中|这些|那些|上面|刚才|以上这|呢$|^那|同一")
+
+
+def read(facts):
+    """[Ask] for each sentence of the question that asks for something, or [] where there is nothing to hold to."""
+    from .canvas_answer import of_documents
+    if not facts.question or facts.only or facts.pieces or not facts.books or not all(facts.books):
+        return []
+    papers = any(not one.startswith("**本案知识库里还没有资料**") for one in facts.documents)
+    found = []
+    for clause in _clauses(facts):
+        ask = _clause(facts, clause, True)
+        if papers:
+            # Of the other words nobody knows whether they speak of the paper.
+            when = re.search(f"[^{_STOP}]{{0,10}}?(?:以后|之后|以前|之前|期间|的时候|那天|当天|前后)", clause)
+            ask.held, ask.unread, ask.alone = {kind: some for kind, some in ask.held.items() if kind in ("time", "without")}, [when[0]] if when and "time" not in ask.held else [], False
+        if of_documents(facts):
+            ask.alone = False
+        if ask.numbers or facts.earlier and (_REFERS.search(clause) or not canvas_limits.stands(clause)):
+            ask.alone = False
+        for word in [*ask.unread]:
+            # What nobody here can read, the model may have: 丁 is 合成丁.
+            if any(_has(one, word) for one in facts.searches):
+                ask.unread.remove(word)
+                ask.add(Condition("people" if not any("summary" in one.given and _has(one, word) for one in facts.searches) else "summary", word, lambda one, word=word: _has(one, word)))
+        if found and "people" in found[-1].held and "people" not in ask.held and "way" in ask.held and re.search("他|她|它|对方|人家", clause):
+            # 吴三付了多少？给他付过什么？ He may be 吴三, or the one whose books these are.
+            del ask.held["way"]
+            ask.either = True
+            ask.add(found[-1].held["people"][0])
+        searched = _searches(facts)
+        if not found and "people" not in ask.held and re.search("[他她](?!人)", clause) and searched and all(_strangers(facts, one) for one in searched):
+            # The model takes 他 for somebody else, of whom the talk may have been before. The program does not know better.
+            ask.held.pop("way", None)
+            ask.either = True
+            ask.add(Condition("people", re.search("[他她]们?", clause)[0], lambda one: bool(_strangers(facts, one))))
+        for one in found[-1:]:
+            # 5月付了多少？收了多少？ goes on about May. 一共付了多少 does not.
+            if not _ALL.search(clause):
+                for kind in ({"time", "people"} if "people" in ask.held or re.search("^(?:另外|此外|还有|再有|同时)|什么[钱款]", clause) else {"time", "hours", "people", "currency", "amount", "summary", "without"}) & one.held.keys() - ask.held.keys():
+                    if ask.held or ask.unread or ask.either:
+                        ask.held[kind] = one.held[kind]
+                if "way" not in ask.held and not ask.either and (ask.held or ask.unread) and not re.search("流水|往来|来往|交易|记录|进出", clause):
+                    # 一共收了多少？超过三万的有几笔？ is still about what was received.
+                    ask.either, ask.verb = one.either, one.verb
+                    if "way" in one.held:
+                        ask.held["way"] = one.held["way"]
+        found.append(ask)
+    return [ask for ask in found if ask.held or ask.unread] or found[:1]
+
+
+_ALL = re.compile("一共|总共|合计|总计|全案|本案|全部|所有")
+
+
+_ASKS = re.compile("多少|哪|几|谁|什么|啥|吗|何|是否|有没有|有无|没有$|没$|呢$|查|列|统计|汇总|找|看|告诉|对比|比较")
+
+
+def _clauses(facts):
+    """Its sentences, and the parts of one that each ask of their own time or person: 5月付了多少，6月收了多少."""
+    clauses = []
+    for clause in re.split("[?;!。]", unicodedata.normalize("NFKC", facts.question)):
+        clause = _even(clause).strip(_STOP)
+        if clause and clauses and not _ASKS.search(clause):
+            clauses[-1] += "," + clause  # 哪一笔？人民币的 only adds to the question before it.
+        else:
+            clauses.append(clause)
+    for clause in clauses:
+        parts = [one for one in clause.split(",") if one]
+        dated = canvas_dates.years(clause, *facts.books).split(",")
+        if len(parts) > 1 and all(re.search("多少|几[笔次]|哪|谁|什么|啥|吗|是否|有无|[有是]没?不?[有是]|没有$", one) for one in parts) and (
+                len(dated) == len(parts) and all(canvas_limits._PERIOD.search(_spread(one)) for one in dated) or any(all(marked(one) for one in parts) for marked in (
+                    lambda one: any(word in one for word in facts.known), lambda one: any(_even(word) in one for word in facts.remarks), lambda one: any(shape.search(one) for _, shape in _ORDER)))
+                or all(re.match("另外|此外|还有|再有|同时", one) for one in parts[1:])):
+            yield from parts
+        elif clause:
+            yield clause
+
+
+def without(facts, given):
+    """The conditions, without those whom the question leaves out."""
+    if not facts.question or facts.pieces or {"trade_no", "file", "original"} & given.keys():
+        return given
+    asks = [ask for ask in read(facts) if ask.held]
+    if len(asks) != 1 or len(asks[0].held.get("without", ())) != 1:
+        return given
+    one = asks[0].held["without"][0]
+    if any(str(given.get(key, "\n")) in name or name in str(given.get(key, "\n")) for key in ("payer", "payee", "party") for name in one.names):
+        return given  # What the one left out was paid may be looked at by itself.
+    return {**given, **({"without": one.names} if one.names else {}), **({"without_summary": one.remarks} if one.remarks else {})}
+
+
+def _strangers(facts, one):
+    several = len({name for name in facts.holders if not re.fullmatch(r"[\d*]+", name)}) > 1
+    return [value for key in ("payer", "payee", "party") if (value := one.given.get(key)) and value != "本方" and (several or value not in facts.holders)]
+
+
+def _missing(facts, ask, one):
+    """The kinds of conditions a search did not keep to."""
+    return [kind for kind, some in ask.held.items() if not any(condition.fits(one) for condition in some)]
+
+
+def _exact(facts, ask, one):
+    """Whether a search kept to all that was asked, and to nothing that was not: that would leave payments out."""
+    if _missing(facts, ask, one):
+        return False
+    more = {"time": one.days is not None, "hours": one.timed, "amount": bool({*canvas_limits._LIMITS} & one.given.keys()) and not facts.spoken, "people": bool(_strangers(facts, one)),
+            **{kind: kind in one.given for kind in ("summary", "currency", "file", "without", "without_summary")},
+            "way": bool({"payer", "payee"} & one.given.keys()) and not _strangers(facts, one) and not ask.either}
+    if "without" in ask.held:
+        more["without_summary"] = False
+    return not any(on and kind not in ask.held for kind, on in more.items())
+
+
+def _searches(facts):
+    return [one for one in facts.searches if "trade_no" not in one.given]
+
+
+_EACH = re.compile("(?:哪些|哪几笔|什么)(?:流水|转账|交易|钱|款|付款|收款|支出|收入|往来|记录|费)?(?:$|[?？。,，])|明细|逐笔|列出|列一下|哪几笔")
+LISTED = 20  # So many payments a search of the program's own lists where the question asks which they were.
+
+
+def listing(facts, given):
+    return {**given, "order": "时间从早到晚", "limit": LISTED} if given and _EACH.search(facts.question) and not {"by", "order"} & given.keys() else given
+
+
+def lacking(facts):
+    """[the searches the program has still to make for what was asked]"""
+    made = []
+    for ask in read(facts):
+        if not ask.alone or not ask.held and ask.unread:
+            continue
+        exact = [one for one in _searches(facts) if _exact(facts, ask, one) and not (ask.either and {"payer", "payee"} & one.given.keys())]
+        kinds = {kind: some for kind, some in ask.held.items() if kind != "without"}
+        each = next((kind for kind, some in kinds.items() if len(some) > 1), None)
+        if exact and (not each or all(any(condition.fits(one) for one in exact) for condition in kinds[each])):
+            continue
+        if any(not condition.fill for some in kinds.values() for condition in some) or sum(len(some) > 1 for some in kinds.values()) > 1:
+            continue
+        for condition in kinds[each] if each else (None,):
+            if condition and any(condition.fits(one) for one in exact):
+                continue
+            given = {}
+            for kind, some in kinds.items():
+                given.update((condition if kind == each else some[0]).fill)
+            if "party" in given and (side := {"payer", "payee"} & given.keys()):
+                given["payee" if side == {"payer"} else "payer"] = given.pop("party")
+            if "by" in given and "order" in given:
+                del given["order"], given["limit"]
+            given = listing(facts, given)
+            if given not in made:
+                made.append(given)
+    return made[:4]
+
+
+def told(facts):
+    """(what the answer says before any figure, the results that kept to all that was read, those that did not,
+    whether each part of the question has one that did)"""
+    asks, words, exact, off, whole = read(facts), [], set(), set(), True
+    searches = facts.searches
+    for ask in asks:
+        plain = _searches(facts)
+        # SYN0006 对方的流水 asks of one payment, which the case as a whole does not answer.
+        kept = [one for one in plain if _exact(facts, ask, one)] if ask.held or not ask.numbers else []
+        exact |= {one.block for one in kept}
+        words += ask.unread
+        if ask.either:
+            words.append(ask.verb)
+        if ask.numbers and not kept:
+            whole = False
+            continue
+        if not kept:
+            whole = False
+            if plain:
+                best = min((_missing(facts, ask, one) for one in plain), key=len)
+                words += [str(condition.words) for kind in best for condition in ask.held[kind]]
+            elif not facts.flows:
+                continue
+        else:
+            words += [condition.words for condition in ask.held.get("amount", ()) if isinstance(condition.words, Vague)]
+            words += [condition.words for some in ask.held.values() if len(some) > 1 for condition in some if not any(condition.fits(one) for one in kept)]
+    if exact and whole:
+        off = {one.block for one in searches if "trade_no" not in one.given} - exact
+    words = [word for word in dict.fromkeys(words) if word]
+    return words, exact, off, bool(exact) and whole
+
+
+def _has(one, word):
+    values = [_even(str(one.given[key])) for key in ("payer", "payee", "party", "summary", "file") if key in one.given and one.given[key] != "本方"]
+    return any(word in value or len(value) > 1 and value in word for value in values) or one.timed and bool(_PART_OF_DAY.fullmatch(word))
+
+
+def said(words):
+    """The sentence that stands before all figures."""
+    vague = [word for word in words if isinstance(word, Vague)]
+    words = [f"“{word}”" for word in words if word not in vague]
+    return "\n\n".join(filter(None, [
+        f"注意：问话里的{'、'.join(words)}这次没有用作查询条件，以下结果没有按它筛选或计算，不能直接当作答案。" if words else "",
+        f"注意：问话里的{'、'.join(f'“{word}”' for word in vague)}没有说明是多少，以下按标题写的金额查，其他金额的没有列出。" if vague else ""]))

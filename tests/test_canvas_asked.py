@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from app.services import canvas_asked, canvas_dates
+from app.services import canvas_answer, canvas_asked, canvas_dates
 from app.services.canvas_flows import Facts
 from test_canvas_hours import answer, books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
@@ -95,7 +95,10 @@ NOTE = "问话里的“周二”按本案的“测试周二”查，不是按星
 @pytest.mark.parametrize("calls", [[TUESDAYS], [{"when": "周二"}, TUESDAYS], [TUESDAYS, {}], [{}, {"payer": "周二", **IN}, TUESDAYS], [{}, {"payer": "测试周二", **IN}]])
 def test_a_person_called_like_a_day_is_that_person(told, calls):
     _, shown = told("周二从来没还过钱，对吗？", *calls)
-    assert NOTE in shown.splitlines()[0] and "周二" in shown.splitlines()[0].split("（")[0] and "| 还款 |" in shown, shown
+    # Whether a payment paid something back only its summary can tell, and that is said first.
+    first, title = [line for line in shown.splitlines() if line][:2]
+    assert first.startswith("注意：") and "“还”" in first
+    assert NOTE in title and "周二" in title.split("（")[0] and "| 还款 |" in shown, shown
     assert LIST not in shown and "2026-05-19" not in shown.split(WHOLE)[0]
 
 
@@ -125,7 +128,10 @@ def test_a_result_for_the_day_that_was_named_never_goes(told, question, when, ti
 
 def test_a_day_is_not_said_to_be_a_person(told):
     said, shown = told("5月12日（周二）付了几笔？", {"when": "5月12日"})
-    assert "核对条件" not in said[0] and len(results(shown)) == 1 and "测试周二" not in results(shown)[0]
+    # Nothing was paid out on that day, which is the answer. What came in is not taken for it.
+    asked, other = shown.split(canvas_answer.OTHER)
+    assert "核对条件" not in said[0] and asked.startswith("**没有查到符合条件的流水**：付款方：本方；时间：每周二（2026-05-12") and "测试周二" not in asked
+    assert "| 测试周二 | 测试林一 | CNY | 5,000.00 |" in other
 
 
 def test_a_real_day_of_the_week_is_searched_as_such(told):
@@ -243,9 +249,11 @@ def test_the_way_is_left_open_where_it_is_not_sure():
 def test_an_end_that_cuts_off_the_last_day_is_sent_back_and_not_shown(lenient, question, sql, end):
     said, again, shown = lenient(question, sql)
     assert "没有查全" in said[0] and f"time < '{end}'" in said[0] and f"time < '{end}'" in again
-    assert LIST not in shown and "漏掉了首日或末日" in shown
+    # The program then searches by itself, to the last day, and nothing is left out.
+    many, last = {"6月付了哪些？": (5, "SYN0022"), "都有哪些手续费？": (1, "SYN0022"), "5月有哪些转账？": (7, "SYN0011")}.get(question, (22, ""))
+    assert LIST not in shown and f"共 {many} 笔" in shown and last in shown and "漏掉了首日" not in shown, shown
     said, again, shown = lenient(question, sql, "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-01' AND time < '2026-07-01'")
-    assert not again and LIST in shown and "2026-07-01" in shown and "| 450.75 |" in shown and "漏掉了首日" not in shown
+    assert "漏掉了首日" not in shown and (canvas_answer.OTHER in shown or not again and LIST in shown and "2026-07-01" in shown and "| 450.75 |" in shown), shown
 
 
 @pytest.mark.parametrize("question, sql, words", [
@@ -298,7 +306,7 @@ def test_the_whole_case_stays_where_it_is_asked_for(told):
 def test_a_table_of_the_model_s_own_is_as_any_other(lenient):
     _, _, shown = lenient("最早的一笔流水是什么？", "SELECT flow_no FROM ledger_rows ORDER BY time LIMIT 1")
     assert "| SYN0001 | [A.csv 第 2 行](ftrow:1) |" in shown and "| 时间 | 付款方 | 收款方 | 币种 | 金额 | 摘要 | 交易流水号 | 原件位置 |" in shown
-    assert "共 1 笔，时间 2026-04-02 至 2026-04-02。" in shown and "查询只取 1 行" in shown
+    assert "**最早的一笔**：2026-04-02 08:15:20，测试远山贸易 付给 测试林一 CNY 88,000.00" in shown and "列出 1 笔，另有 21 笔未列" in shown
 
 
 def test_a_query_that_names_no_payment_is_no_answer(lenient):
@@ -403,7 +411,11 @@ def test_the_whole_book_is_no_answer_to_a_time_nothing_kept_to(books, client, de
     ask("case_db_summary", call), ask("case_db_summary", {}), ask("case_db_query", {"sql": "SELECT flow_no FROM ledger_rows"})
     shown = ask("case_db_answer", {"text": "[[R1]]"})
     shown = (ask("case_db_answer", {"text": "[[R1]]"}) if "again" in shown else shown)["content"][0]["text"]
-    assert f"没有按“{call['when']}”筛选" in shown and "|" not in shown, shown
+    if call["when"] == "上周二":  # A day of the calendar, which the books do not reach.
+        assert shown.startswith("**没有查到符合条件的流水**：时间：") and "上周二按电脑日期是" in shown
+    else:
+        assert f"“{call['when']}”这次没有用作查询条件" in shown.splitlines()[0]
+        assert f"没有按“{call['when']}”筛选" in shown and "| 时间 |" not in shown, shown
 
 
 def test_a_role_is_no_name(told):
@@ -435,7 +447,9 @@ def test_words_for_the_whole_time_are_no_limit(told, words):
 @pytest.mark.parametrize("question", ["上个月付了多少？", "最近两周付了多少？"])
 def test_a_time_the_model_never_searched_by_is_named(told, question):
     _, shown = told(question, {})
-    assert "没有按“" in shown and "|" not in shown, shown
+    # The program searches those days by itself, and the whole case is no answer to them.
+    first, _, _ = shown.partition(canvas_answer.OTHER)
+    assert first.startswith("**没有查到符合条件的流水**：付款方：本方；时间：") and "按电脑日期是" in shown and "|" not in first, shown
 
 
 def test_a_pair_leads_to_both_of_its_rows(told):
@@ -457,6 +471,6 @@ def test_nothing_on_a_day_nobody_asked_about_is_not_told(told):
 
 def test_completeness_is_said_once(lenient):
     _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE time >= '2026-06-15'")
-    assert "程序数过，本案在 2026-06-15 至 2026-06-30 共 4 笔，都在查询结果里。" in shown and "不能当作" not in shown, shown
+    assert shown.startswith("**时间：2026-06-15 至 2026-06-30**") and "共 4 笔" in shown and "不能当作" not in shown, shown
     _, _, shown = lenient("从6月15日到最后一天一共有几笔流水？", "SELECT flow_no FROM ledger_rows WHERE epoch(time) >= epoch(TIMESTAMP '2026-06-15')")
-    assert "不能当作已经查全" in shown and "都在查询结果里" not in shown, shown
+    assert shown.startswith("**时间：2026-06-15 至 2026-06-30**") and "共 4 笔" in shown and "都在查询结果里" not in shown, shown

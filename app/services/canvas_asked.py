@@ -54,9 +54,12 @@ def _even(question):
     return _SPLIT.sub(r"\1", unicodedata.normalize("NFKC", question).replace("，", ","))
 
 
-def _dates(question):
-    """Without blanks, and with 五月十二日 as 5月12日. 周二 stays as it is."""
-    return re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号])", lambda one: canvas_dates._digits(one[0]), re.sub(r"\s", "", question))
+def _dates(question, books=()):
+    """Without blanks, and with 五月十二日 as 5月12日. 周二 stays as it is. With the `books`, 上个月 is written as its dates."""
+    plain = re.sub(r"\s", "", question)
+    if books and all(books):
+        plain = canvas_dates.years(plain, *books)
+    return re.sub(r"[零〇一二三四五六七八九十]+(?=[年月日号])", lambda one: canvas_dates._digits(one[0]), plain)
 
 
 def numbers(question):
@@ -126,7 +129,7 @@ def week(facts, whole=True):
     """The search for the days of the week the question names, or None. `whole`: only where it is read to its last word, so
     that the search is all that was asked."""
     from . import canvas_flows
-    plain = re.sub(r"[零〇一二两三四五六七八九十]+(?=[点时])", lambda one: canvas_dates._digits(one[0]), _dates(_even(facts.question))).rstrip("?。!")
+    plain = re.sub(r"[零〇一二两三四五六七八九十]+(?=[点时])", lambda one: canvas_dates._digits(one[0]), _dates(_even(facts.question), facts.books)).rstrip("?。!")
     found = canvas_dates.weekly(plain)
     if not found or facts.weekdays or facts.surnamed or _DATED.search(plain) or _NO_WEEK.search(found[0]) or whole and re.search("[他她它]|[这该]个?账户", plain):
         return None
@@ -218,7 +221,7 @@ def person(facts):
     for word, called in facts.weekdays.items():
         name = called[0] if len(called) == 1 else word
         if not any(_about(one, word, called) for one in facts.searches):
-            spans = canvas_limits._PERIOD.findall(_dates(facts.question))
+            spans = canvas_limits._PERIOD.findall(_dates(facts.question, facts.books))
             asked.append({"party": name, **({"when": spans[0]} if len(spans) == 1 else {})})
     return asked
 
@@ -364,7 +367,7 @@ def named(facts, one):
         if one.days != week_days:
             return False
     elif days:
-        spans = [match[0] for match in canvas_limits._PERIOD.finditer(_dates(plain))]
+        spans = [match[0] for match in canvas_limits._PERIOD.finditer(_dates(plain, facts.books))]
         try:
             found = canvas_dates.ranges(spans[0], *facts.books) if len(spans) == 1 else ()
         except canvas_dates.Unread:

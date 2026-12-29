@@ -31,6 +31,7 @@ class Search:
     stop: str | None
     books: tuple
     month: bool = False  # Of a month or more.
+    when: tuple = ()  # The days as they were asked for, beyond the books too.
     block: str = ""
     most: tuple = ()  # What it wrote into `Facts.most`.
 
@@ -56,7 +57,7 @@ def search(given, books):
         days = frozenset(day for a, b in given["when"] for day in range(max(a.toordinal(), low - 1), min(b.toordinal(), high) + 1))
     rest = {key: str(value) if key in ("over", "at_least", "under", "at_most") else value for key, value in given.items()
             if key not in ("when", "weekly", "clock_from", "clock_to", "sources")}
-    return Search(rest, days, given.get("clock_from"), given.get("clock_to"), books, month)
+    return Search(rest, days, given.get("clock_from"), given.get("clock_to"), books, month, tuple(given.get("when", ())))
 
 
 def _parts(days, start, stop):

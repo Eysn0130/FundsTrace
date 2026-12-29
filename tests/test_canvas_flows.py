@@ -253,7 +253,7 @@ def test_nothing_found_and_a_name_the_case_has_not(ask):
 
 def test_a_condition_that_cannot_be_read_is_answered(ask):
     asked = ask()
-    for given in ({"payer": "本方", "payee": "他"}, {"when": "上周二"}, {"when": "最近"}, {"over": "一万"}, {"amount": "1"}, {"limit": "3"}):
+    for given in ({"payer": "本方", "payee": "他"}, {"when": "最近"}, {"over": "一万"}, {"amount": "1"}, {"limit": "3"}):
         assert asked.tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
@@ -435,7 +435,7 @@ def test_few_records_are_listed_and_the_other_way_is_named(ask):
     assert "没有查到 合成丙物流 付给 本方 的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
 
 
-@pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
+@pytest.mark.parametrize("words", ["周二", "星期三", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
 def test_what_is_no_date_is_refused(words):
     with pytest.raises(canvas_dates.Unread):
         canvas_dates.ranges(words, date(2025, 6, 1), date(2026, 3, 27))

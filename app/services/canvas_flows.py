@@ -12,7 +12,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -195,6 +195,9 @@ class Facts:
     complete: bool = False  # Whether they found every one.
     cut: str = ""  # What a free query left out of the time asked for, and is not shown for (canvas_free).
     surnamed: bool = False  # 周五福 is a party, and the question names it.
+    known: dict = field(default_factory=dict)  # {the question's words for somebody of the books: their names} (canvas_kept).
+    holders: set = field(default_factory=set)  # The names and numbers of the case's own side.
+    remarks: list = field(default_factory=list)  # The summaries of the books.
     weekdays: dict = field(default_factory=dict)  # {周二: the parties of the case who are called so}.
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
@@ -599,6 +602,11 @@ def _where(given):
         value = given["party"]
         (paid, values), (got, more) = _named("payer", value), _named("payee", value)
         add(f"({paid} or {got})", [*values, *more], f"往来涉及：{value}")
+    for value in given.get("without", ()):
+        (paid, values), (got, more) = _named("payer", value), _named("payee", value)
+        add(f"not coalesce(({paid} or {got}),false)", [*values, *more], f"不含：{value}")
+    for value in given.get("without_summary", ()):
+        add(f"not coalesce(({_WRITTEN.format('summary')}),false)", [value], f"摘要不含“{value}”")
     if "currency" in given:
         code = CURRENCIES.get(given["currency"].upper(), given["currency"])
         add("upper(trim(currency)) in (upper(?),upper(?))", [code, given["currency"]], f"币种：{given['currency']}")
@@ -988,6 +996,11 @@ class Flows:
         self._people(db, given)
         self._checked(db, given)
         given = canvas_asked.rows(facts.question, given)
+        if self.export is None:
+            given = canvas_kept.without(facts, given)
+            for one in given.get("without", ()):
+                canvas_sums.ask(db, one)
+            self.searched = replace(self.searched, given={**self.searched.given, **{key: given[key] for key in ("without", "without_summary") if key in given}})
         if self.named_alone:
             facts.objected.add("alone")  # Asked back, the same is read again of the next try.
         if given.get("by") == RETURNED:
@@ -2000,6 +2013,8 @@ def who(db, facts):
         names = [row[0] for row in db.execute("select distinct trim(name) from party_names where contains(name,'周')").fetchall()]
         facts.weekdays = canvas_asked.people(facts, names)
         facts.surnamed = canvas_asked.surnamed(facts.question, names)
+        canvas_kept.books(facts, db.execute("select name,bool_or(own) from party_names where name<>'' group by 1 order by 1 limit 20000").fetchall(),
+                          [row[0] for row in db.execute("select distinct summary from ledger_rows where nullif(trim(summary),'') is not null order by 1 limit 5000").fetchall()])
 
 
 def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trade, position):
