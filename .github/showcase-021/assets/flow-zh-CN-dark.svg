@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 410" width="480" height="410" xml:lang="zh-CN" role="img" aria-labelledby="name description">
+<title id="name">从图谱到原始记录</title>
+<desc id="description">选中连线，按 Enter 查看双方往来，再依次打开追踪核对、明细和可用的原件。</desc>
+<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto"><path d="M0 0 6 3.5 0 7Z" fill="#7895ae"/></marker></defs>
+<rect width="480" height="410" rx="18" fill="#101d2c"/>
+<g font-family="Arial, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+<rect x="28" y="16" width="424" height="79" rx="12" fill="#24384b" stroke="#4f677e"/>
+<text x="240" y="48" font-size="21" fill="#f4f8ff" font-weight="700">选中账户连线</text>
+<text x="240" y="76" font-size="17" fill="#c1cfdf" font-weight="500">按 Enter 查看资金流向</text>
+<path d="M240 95v16" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<rect x="28" y="115" width="424" height="79" rx="12" fill="#24384b" stroke="#4f677e"/>
+<text x="240" y="147" font-size="21" fill="#f4f8ff" font-weight="700">追踪核对</text>
+<text x="240" y="175" font-size="17" fill="#c1cfdf" font-weight="500">核对双方账户和收付方向</text>
+<path d="M240 194v16" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<rect x="28" y="214" width="424" height="79" rx="12" fill="#82e4dc" stroke="#82e4dc"/>
+<text x="240" y="246" font-size="21" fill="#052b2d" font-weight="700">明细</text>
+<text x="240" y="274" font-size="17" fill="#052b2d" font-weight="500">对照原文件名、行号和原始字段</text>
+<path d="M240 293v16" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<rect x="28" y="313" width="424" height="79" rx="12" fill="#24384b" stroke="#4f677e"/>
+<text x="240" y="345" font-size="21" fill="#f4f8ff" font-weight="700">查看原件</text>
+<text x="240" y="373" font-size="17" fill="#c1cfdf" font-weight="500">原件仍可用时打开核对</text>
+</g>
+</svg>

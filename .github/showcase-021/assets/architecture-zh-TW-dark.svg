@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 410" width="480" height="410" xml:lang="zh-TW" role="img" aria-labelledby="name description">
+<title id="name">桌面工作環境如何運作</title>
+<desc id="description">Electron 管理視窗和本機 Python 服務。G6 與 React 透過 FastAPI 存取案件服務，DuckDB 儲存案件資料，上傳的原始檔另存。</desc>
+<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto"><path d="M0 0 6 3.5 0 7Z" fill="#7895ae"/></marker></defs>
+<rect width="480" height="410" rx="18" fill="#101d2c"/>
+<g font-family="Arial, 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+<text x="240" y="38" font-size="18" fill="#c1cfdf" font-weight="600">本機 · 桌面工作環境</text>
+<rect x="22" y="56" width="436" height="87" rx="12" fill="#24384b" stroke="#4f677e"/>
+<text x="240" y="86" font-size="22" fill="#f4f8ff" font-weight="700">Electron</text>
+<text x="240" y="120" font-size="18" fill="#c1cfdf" font-weight="500">G6 關係圖    /    React 案件與匯入</text>
+<path d="M240 143V187" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<text x="327" y="171" font-size="15" fill="#c1cfdf" font-weight="500">本機請求</text>
+<rect x="22" y="191" width="436" height="82" rx="12" fill="#82e4dc" stroke="#82e4dc"/>
+<text x="240" y="222" font-size="21" fill="#052b2d" font-weight="700">Python · FastAPI</text>
+<text x="240" y="253" font-size="17" fill="#052b2d" font-weight="500">案件查詢與匯入   /   Rust 輔助解析</text>
+<path d="M240 273V292M126 310V304Q126 292 138 292H342Q354 292 354 304V310" stroke="#7895ae" fill="none" stroke-width="1.7"/>
+<path d="M126 304V316" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<path d="M354 304V316" stroke="#7895ae" fill="none" stroke-width="1.7" marker-end="url(#arr)"/>
+<rect x="22" y="320" width="208" height="72" rx="12" fill="#24384b" stroke="#4f677e"/>
+<rect x="250" y="320" width="208" height="72" rx="12" fill="#24384b" stroke="#4f677e"/>
+<text x="126" y="349" font-size="19" fill="#f4f8ff" font-weight="700">DuckDB</text>
+<text x="126" y="376" font-size="16" fill="#c1cfdf" font-weight="500">案件資料</text>
+<text x="354" y="349" font-size="19" fill="#f4f8ff" font-weight="700">檔案目錄</text>
+<text x="354" y="376" font-size="16" fill="#c1cfdf" font-weight="500">上傳的原始檔</text>
+</g>
+</svg>

@@ -1,0 +1,20 @@
+# 展示素材来源
+
+2026-12-29 · 0.2.1 源码基准 `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`。仅使用公开源码和中性合成输入。应用界面由 [合成预览入口](../../../scripts/preview_synthetic.py) 运行，Linux Chromium，简体中文，设备像素比 2。窗口尺寸按 CSS 像素列出。与 Windows 安装后界面、产品功能验收、发行状态分别取证。
+
+## 实拍清单
+
+- 新建独立工作区。用单个 CSV 导入中性合成记录，使用「流水全览」上图，在「视图」选资金流向分层、金额和全部标签。在画布选中连线，按 Enter，观察「资金流向」显示双方、总额与逐笔明细。点「追踪核对」后从「明细」读回文件名、行号、原列与金额。操作前后核对了同一付款方、收款方和原行。截图不包括真实账户、个人信息、运行地址或凭据。
+- [工作台](../assets/workspace.webp) 为 2160 × 900 整窗。通过界面移出外围关系，平移、缩放画布给右侧面板留出空间。[横向近景](../assets/linked.webp) 为 3314 × 1310 像素，左上角 (1004,364)。[图谱](../assets/graph.webp) 取 (1043,431) 起 1716 × 1250，[关联流水](../assets/details.webp) 取 (2812,365) 起 1502 × 1226。两处等比缩到同宽、上下排列为[窄屏图](../assets/linked-mobile.webp)，属于同一帧的两个局部。
+- [展开视图](../assets/widefull.webp) 为 2460 × 960 的较大追踪范围。[追踪分析](../assets/analytics.webp)、[字段映射](../assets/mapping.webp) 和 [Excel 导出范围](../assets/export.webp) 来自 1550 × 960 窗口。后两幅分别取 (1180,377) 起 1680 × 528 和 (885,241) 起 1330 × 1438。导出窗口对应调整画布之前的范围。
+- [原始记录](../assets/source.webp) 为 780 × 830 窗口，[来源近景](../assets/record.webp) 取 (51,329) 起 960 × 1090。只做裁切、等比缩放、压缩及图外排版。保留软件本身的标记、字段、数字与界面语言。下载、原件留存、授权和外部服务需分别满足产品条件。
+
+## 设计资源
+
+[图标](../assets/icon.png) 与[批准的 256 像素文件](../../../docs/brand/icons/icon-256.png) 逐字节相同，遵循[品牌规范](../../../docs/brand/README.md)。图标无重绘、描边、阴影或滤镜。架构和操作路径是自绘 SVG，按语种与配色分别维护。步骤取自上述实测，架构以应用宿主、接口和存储职责为准。图示不表示运行时遥测。
+
+[光学玻璃插图](../assets/lens.webp) 来自 ImageGen，原图 1774 × 887，保留比例转 WebP。已检查整幅图，右侧为单枚透镜，背景有蓝灰折射光与少量金色高光。未见人物、文字、标志、数据路径、图表或控件。仅用作设计背景，图上不承载产品证据。
+
+原始生成提示（英文）
+
+> Create a wide landscape 2:1 photographic background plate for a premium Swiss optical instrument campaign. A single substantial physical optical glass loupe, an elegant low solid cylinder with a softly convex top, beautifully polished beveled rim, subtle pale blue edge tint, resting directly on a cool white matte surface. Seen from a near-overhead oblique angle, a narrow diagonal beam of afternoon light through the lens throws a precise luminous caustic, a soft indigo shadow and a tiny hint of spectral gold toward lower center. The lens occupies the far right third, very close and tactile, cropped slightly by the right edge. Entire left half empty, pale cloud white, visually quiet. Studio macro product photography, controlled sophisticated contrast, true refraction, spare and calm, beautifully imperfect real light, no decoration. Absolutely no writing, numbers, diagram, lines representing data, screens, UI, logos, mark, people, metal, handle or other objects.
