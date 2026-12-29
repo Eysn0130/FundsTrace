@@ -3,7 +3,7 @@ Usage: python -B ledger_report.py run-file [run-file ...] [--strict]
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
@@ -52,6 +52,36 @@ def planned(size, complete):
         yield kind, 'close', 1, None
 
 
+def route_sample(sample, size):
+    """Single-observation synthetic events. Native profile reads can outlast the row."""
+    kind, name, mode = sample['kind'], sample['name'], sample.get('mode')
+    required = Counter()
+    if name == 'article':
+        required.update(('manifest', 'bind', 'original', 'journal', 'ids'))
+    elif mode:
+        required['ids'] = 1
+        if mode == 'events':
+            required['events'] = 1
+        if name == 'open' and kind in ('mixed', 'unknown'):
+            required['account'] = math.ceil(size / 50) if kind == 'mixed' else 1
+
+    metrics = sample['service']
+    assert len(metrics) <= sample['fetches']
+    assert sum(row[-1] for row in metrics) <= sample['bytes']
+    for route, server, start, headers, finish, count in metrics:
+        assert all(math.isfinite(v) for v in (server, start, headers, finish, count))
+        assert server >= 0 and count >= 0 and -1 <= start <= headers <= finish <= sample['elapsed']
+    focus = [m for m in metrics if m[0] != 'other']
+    seen = Counter(m[0] for m in focus)
+    # Only the selected row has to be usable. The main and profile replies
+    # run alongside the drawer and can still be outstanding at that frame.
+    if name == 'open' and kind != 'edge':
+        for key in ('main', 'profile'):
+            assert seen.pop(key, 0) <= 1
+    assert seen == required, (kind, name, sample.get('page'), seen, required)
+    return focus
+
+
 def validate_actions(setup, result):
     order = [(e['kind'], e['name'], e.get('page'), e.get('mode')) for e in result['timings']]
     assert order == [
@@ -77,6 +107,8 @@ def validate_actions(setup, result):
                 assert e['slowest'] >= 0 and e['afterLast'] >= 0
             else:
                 assert e['toLast'] is e['afterLast'] is e['slowest'] is None and e['bytes'] == 0
+        if setup.get('routeTiming'):
+            route_sample(e, setup['size'])
         last = e['end']
 
 
@@ -264,6 +296,49 @@ def report(runs):
                 sum(e['bytes'] for e in hits),
                 *(summary([e[k] for e in hits])[1] for k in ('slowest', 'toLast', 'afterLast')),
             )
+
+    print('\n## Completed drawer requests in each input window (ms)\n')
+    table('N Arm View Action Actions Foreground Other Bytes Server95 Client95 LastByte95 Remaining95')
+    by_route = defaultdict(list)
+    for (n, arm, view, name), values in sorted(rows.items()):
+        timed = [e for e in values if 'service' in e]
+        if not timed:
+            continue
+        groups = [[m for m in e['service'] if m[0] != 'other'] for e in timed]
+        for group in groups:
+            for metric in group:
+                by_route[n, arm, metric[0]].append(metric)
+        hits = [(e, g) for e, g in zip(timed, groups, strict=True) if g]
+        last = [max(m[4] for m in g) for e, g in hits]
+        count = sum(map(len, groups))
+        row(
+            n,
+            arm,
+            view,
+            name,
+            len(timed),
+            count,
+            sum(e['fetches'] for e in timed) - count,
+            sum(m[-1] for g in groups for m in g),
+            summary([max(m[1] for m in g) for e, g in hits])[1],
+            summary([max(m[4] - m[2] for m in g) for e, g in hits])[1],
+            summary(last)[1],
+            summary([e['elapsed'] - t for (e, g), t in zip(hits, last, strict=True)])[1],
+        )
+    print('\n## Request details by route (ms)\n')
+    table('N Arm Route Requests Bytes Server95 Headers95 Body95 Client95 MaxClient')
+    for (n, arm, route), values in sorted(by_route.items()):
+        row(
+            n,
+            arm,
+            route,
+            len(values),
+            sum(m[-1] for m in values),
+            summary([m[1] for m in values])[1],
+            summary([m[3] - m[2] for m in values])[1],
+            summary([m[4] - m[3] for m in values])[1],
+            *summary([m[4] - m[2] for m in values])[1:],
+        )
     print('\n## Retained after the first complete round (MiB and counts)\n')
     table('N Block Arm HeapDelta BackingDelta DocumentsDelta NodesDelta ListenersDelta')
     for n, profiles, _ in runs:

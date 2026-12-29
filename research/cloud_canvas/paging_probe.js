@@ -170,16 +170,21 @@ window.pagingProbe=(()=>{
       const at=now();
       const observed=queue.concat(observer.takeRecords()).filter(e=>e.interactionId &&
         e.startTime>=job.event-1 && e.startTime<=at);
-      // Record only aggregate same-origin waits. No URL, query or payload
+      // Record same-origin waits by route class. No URL, query or payload
       // leaves the page. Concurrent requests can overlap.
       const requests=resources.concat(traffic.takeRecords()).filter(r=>r.initiatorType==='fetch' &&
         r.startTime>=job.event-1 && r.responseEnd<=at && new URL(r.name).origin===location.origin);
       const last=requests.length?Math.max(...requests.map(r=>r.responseEnd)):null;
+      const service=[];
+      for (const r of requests) for (const m of r.serverTiming||[]) {
+        if (/^cv_[a-z]+$/.test(m.name)) service.push([m.name.slice(3),m.duration,
+          r.startTime-job.event,r.responseStart-job.event,r.responseEnd-job.event,r.encodedBodySize]);
+      }
       const gaps=job.gaps;
       assert(gaps.length>=2 && job.event!=null,'no trusted event');
       return {start:job.event,end:at,elapsed:at-job.event,queue:job.start-job.event,
         ready:readyAt-job.event,frames:gaps.length,worst:Math.max(...gaps),
-        fetches:requests.length,bytes:requests.reduce((sum,r)=>sum+r.encodedBodySize,0),
+        service,fetches:requests.length,bytes:requests.reduce((sum,r)=>sum+r.encodedBodySize,0),
         slowest:requests.length?Math.max(...requests.map(r=>r.duration)):null,
         toLast:last===null?null:last-job.event,afterLast:last===null?null:at-last,
         over50:gaps.filter(n=>n>50).length,over100:gaps.filter(n=>n>100).length,

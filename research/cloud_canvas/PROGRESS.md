@@ -61,3 +61,11 @@ Three separate equal-order controls at 80, 600 and 8000 and the updated adverse,
 The 51-terminal repeat reached all 21 account faults, 11 registration refusals, 29 altered replies and nine delays. Its next assertion stopped on a harness KeyError. The browser returns the sort message in `notice`, while the diagnostic log calls it `status`. Corrected that field before the queued history run. This attempt does not count as a completed terminal replay.
 
 The independent serial queue is continuing with rivals, history, paired, cancellation, hub, precision and binding tests. Next rerun the 51-terminal check and the corrected 8000 setup, then verify the obstructed captions and run the repeated large profiles, offline sweep, edit comparisons and remaining gesture, memory and regression checks.
+
+## M65 · 2026-12-29 UTC · history, rivals and request timing
+
+[The history and rival repeats](INTERACTION.md#repeating-the-history-after-the-event-checks) passed after the stricter event and order checks. The mixed replay walked all 176 pages across six states, matching every expected CNY and EUR subtotal and all 18 originals. The two unknown-direction entries remained without a link. The 12 native context checks still returned 422. All four delayed page and article deliveries lost authority across A→B→A switches. A cold restart discarded the old registration.
+
+[Optional timing](PAGING.md#isolating-the-drawer-reads) separates service through headers and completed drawer requests from other same-origin fetches. Seven report tests, two response tests, syntax checks and four old logs passed. Live confirmation of those route counts and the large transport check is pending.
+
+The serial run continues with paired 499 through 513, the fan, cancellation, hub, precision and binding checks. Next verify access to the obstructed labels, rerun the two failed controls, then run repeated large full page walks and the remaining V6 visual, edit, interaction, retention and regression suites.

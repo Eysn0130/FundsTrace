@@ -340,6 +340,9 @@ def profile(pw, url, args, setup, base, block):
         finally:
             browser.close()
     memory = peak.results()
+    if not args.route_timing:
+        for entry in rows:
+            entry.pop('service', None)
     emit(
         measured=arm,
         block=block,
@@ -392,6 +395,10 @@ def run(args):
     from app import main
 
     install(main.app)
+    if args.route_timing:
+        from response_clock import ResponseClock
+
+        main.app.add_middleware(ResponseClock)
     server, thread, url, _ = serve(0, args.wasm, stable_wire=args.stable_wire)
     try:
         fixture = prepare(url, args.n, args.size)
@@ -402,6 +409,7 @@ def run(args):
             blocks=args.blocks,
             allPages=args.all_pages,
             stableWire=args.stable_wire,
+            routeTiming=args.route_timing,
         )
         results = defaultdict(list)
         differences = []
@@ -433,6 +441,7 @@ if __name__ == '__main__':
     cli.add_argument('--rounds', type=int, default=10)
     cli.add_argument('--blocks', type=int, default=2)
     cli.add_argument('--strict', action='store_true')
+    cli.add_argument('--route-timing', action='store_true', help='measure isolated ASGI response headers')
     cli.add_argument('--all-pages', action='store_true', help='repeat full walks in every round')
     cli.add_argument('--stable-wire', action='store_true', help='separate ordered diagnostic only')
     args = cli.parse_args()

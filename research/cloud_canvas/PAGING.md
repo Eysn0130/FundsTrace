@@ -70,3 +70,16 @@ Repeat both pilots with `--stable-wire --strict`. At 80 accounts, both rounds an
 The first `--n 8000 --size 501 --rounds 1 --blocks 1 --all-pages --stable-wire --strict` attempt failed before collecting a single timed input. The graph had a frame and the harness incorrectly required at least two NDJSON reads. [The graph route](../../app/main.py) streams a large opening when negotiated and there is no frame base. A request with an accepted base receives JSON with row references. The original assertion did not log the actual stream count. It only established fewer than two. Neither an 8000 timing nor a product failure can be inferred from that attempt.
 
 The correction observes response type and presence of a requested base at opening, removal and restoration. Weak sets of prior backing objects count actual node and edge reuse. The observer is removed before timing, and neither frame tokens nor object data enter these counts. This fixture expects ordinary JSON and no backing frame below 8000. At 8000 and above it expects one initial stream followed by two accepted JSON frame reads with actual reuse. The [transfer service](../../app/graph_transfer.py) can decline the separate partial projection optimization on a case with a source ledger. Reused row references do not establish partial server computation.
+
+## Isolating the drawer reads
+
+Add `--route-timing` to both arms of a run. The temporary ASGI wrapper emits a Server Timing duration from application entry through response headers. It leaves the response status and body alone. Metrics use fixed categories. They contain no request targets, source locators or handles. The observer records the category, duration, start, response start, response end and encoded body byte count. It retains the separate all-fetch totals used above. A response must start its request and finish its body inside the input window to count, with one millisecond of tolerance for the start timestamp. Main account and profile reads may finish outside that window. All operator intervals still include the full observed wait.
+
+The reporter checks the request counts against the fixture separately from the row checks. Each observation or counterpart page requires one observation read. Each event page requires the event lookup and one confirmation batch because this particular fixture has one observation per event. Opening the mixed node adds all 11 exact-account pages at 501, and opening the two unknown records adds one. Opening each original requires a manifest, registration, original, journal and final observation read. Native main account and profile requests are included if complete. Other traffic is counted separately. Missing required reads fail the check.
+
+In the action table Server95 and Client95 are p95 across actions of the longest foreground service and request times in each action. LastByte95 is relative to trusted input. Remaining95 measures from that last response through the usable frame. The route table instead uses individual requests. Headers95 includes client queueing and service. Body95 uses response end minus response start. Times on parallel requests and independently sampled percentiles must not be added. These measures are specific to this loopback setup.
+
+```bash
+python -B "$R/test_response_clock.py"
+python -B "$R/test_ledger_report.py"
+```

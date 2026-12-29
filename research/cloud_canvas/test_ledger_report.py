@@ -3,9 +3,42 @@
 from copy import deepcopy
 import unittest
 
-from ledger_report import planned, summary, validate_actions, validate_transport
+from ledger_report import planned, route_sample, summary, validate_actions, validate_transport
 from ledger_perf_lab import compare
 from memory_probe import Peak
+
+
+class RouteSeparation(unittest.TestCase):
+    def sample(self, kind, action, mode, routes):
+        data = dict(
+            kind=kind, name=action, mode=mode, elapsed=90, bytes=len(routes) * 100, fetches=len(routes)
+        )
+        data['service'] = [[route, 30, 0, 32, 40, 100] for route in routes]
+        return data
+
+    def test_full_window(self):
+        for kind, action, mode, routes in [
+            ('edge', 'open', 'events', ['events', 'ids']),
+            ('mixed', 'open', 'observations', ['profile', 'main', 'ids'] + ['account'] * 11),
+            ('fan', 'open', 'observations', ['ids']),
+            ('fan', 'relationsPage', 'relations', ['ids']),
+            ('unknown', 'open', 'observations', ['ids', 'account', 'main']),
+            ('unknown', 'article', None, ['manifest', 'bind', 'original', 'journal', 'ids']),
+            ('unknown', 'close', None, []),
+        ]:
+            sample = self.sample(kind, action, mode, ['other', *routes])
+            self.assertEqual([m[0] for m in route_sample(sample, 501)], routes)
+            if 'ids' in routes:
+                sample['service'].pop(1 + routes.index('ids'))
+                with self.assertRaises(AssertionError):
+                    route_sample(sample, 501)
+
+    def test_stages(self):
+        for ix, value in [(0, 'other'), (1, -1), (2, 33), (3, 41), (4, 91), (5, 101)]:
+            sample = self.sample('edge', 'page', 'events', ['events', 'ids'])
+            sample['service'][1][ix] = value
+            with self.assertRaises(AssertionError):
+                route_sample(sample, 501)
 
 
 class Transport(unittest.TestCase):
