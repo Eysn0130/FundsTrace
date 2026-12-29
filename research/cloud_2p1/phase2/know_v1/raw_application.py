@@ -158,7 +158,11 @@ def read(client, sample, prior):
                 proof = raw_books.read(case,sample)
                 detail,query = routes_audit.inspect(client,source,sample,proof)
                 require(not detail["selected"] and query==prior["bound"], "stale location")
-                visible = readback._window(client,prior,sample)
+                # The native tracing endpoint accepts exactly one registered source.
+                # Keep the outer lifecycle's plural census for retirement and replay.
+                only, = prior["sources"]
+                require(only == asdict(source), "wrong window source")
+                visible = readback._window(client,dict(prior,source=only),sample)
                 require([x["id"] for x in visible["targets"]]==list(sample.ids[1:])
                         and [x["amount"] for x in visible["targets"]]==report["evidence"]["debits"]
                         and [x["peer"] for x in visible["targets"]]==[

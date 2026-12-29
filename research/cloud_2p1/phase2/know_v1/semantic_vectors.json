@@ -1,0 +1,33 @@
+{
+  "schema": "ft25-semantic/1",
+  "evidence_revision": "synthetic-interchange-rule/1",
+  "operator": "settled-transfer.1",
+  "synthetic_only": true,
+  "production": false,
+  "activation": false,
+  "packets": {
+    "direction": {"kind":"direction","format":"清算对账联","edition":1,"institution":"LAB-C0FFEE000001","documents":["本地过账时刻,试算值〔分〕,终值〔分〕,账户键,结算币,账面发生〔分〕,起值〔分〕,清算导出机构,记号,入账状态,发起端,交易附言\n2025-01-04 10:01:01,105,100684,0000765,CNY,105,100579,LAB-C0FFEE000001,贷,已记账,企业网银,货款入账\n2025-01-04 10:01:02,17,19983,0000765,USD,17,20000,LAB-C0FFEE000001,借,已记账,手机银行,订金\n2025-01-04 10:02:01,207,100477,0000765,CNY,207,100684,LAB-C0FFEE000001,借,已记账,企业网银,货款\n2025-01-04 10:02:02,111,20094,0000765,USD,111,19983,LAB-C0FFEE000001,贷,已记账,柜面汇款,到账\n2025-01-04 10:03:01,333,100810,0000765,CNY,333,100477,LAB-C0FFEE000001,贷,已记账,手机银行,合同款\n2025-01-04 10:03:02,235,19860,0000765,USD,234,20094,LAB-C0FFEE000001,借,已记账,企业网银,尾款\n"],"ids":[],"manifest":[]},
+    "issuer": {"kind":"issuer","format":"清算对账联","edition":1,"institution":"LAB-C0FFEE000002","documents":["本地过账时刻,账户键,对端键,记号,账面发生〔分〕,终值〔分〕,结算币,账簿编号,事件签发方,清算通道,清算类型,跨簿键,本户抬头,对端抬头,业务简码,清算导出机构,入账状态,发起端,交易附言,试算值〔分〕\n2025-02-05 11:00:08,SYN-Q-2002,SYN-P-1001,贷,1009,,USD,SYN-TX-111001,SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-REF-111001,Holder-SYN-Q-2002,Holder-SYN-P-1001,转账,LAB-C0FFEE000002,已记账,企业网银,货款入账,1009\n2025-02-05 11:00:15,SYN-Q-2002,SYN-P-1001,贷,1009,,USD,SYN-TX-222002,SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-REF-222002,Holder-SYN-Q-2002,Holder-SYN-P-1001,转账,LAB-C0FFEE000002,已记账,企业网银,货款入账,1009\n","本地过账时刻,账户键,对端键,记号,账面发生〔分〕,终值〔分〕,结算币,账簿编号,事件签发方,清算通道,清算类型,跨簿键,本户抬头,对端抬头,业务简码,清算导出机构,入账状态,发起端,交易附言,试算值〔分〕\n2025-02-05 11:00:01,SYN-P-1001,SYN-Q-2002,借,1009,8991,USD,SYN-TX-222002,SYN-BANK,SYN-CLEAR,SYN-PAY,SYN-REF-222002,Holder-SYN-P-1001,Holder-SYN-Q-2002,转账,LAB-C0FFEE000002,已记账,企业网银,货款,1008\n"],"ids":[],"manifest":[]},
+    "window": {"kind":"window","format":"清算对账联","edition":1,"institution":"LAB-C0FFEE000003","documents":["本地过账时刻,账户键,本户抬头,对端键,对端抬头,记号,账面发生〔分〕,结算币,终值〔分〕,业务简码,清算导出机构,入账状态,发起端,交易附言,试算值〔分〕,行凭号\n2025-03-09 08:20:01,41001,甲,42002,乙,出,100,CNY,5,转账,LAB-C0FFEE000003,已记账,柜面汇款,货款,100,\n2025-03-10 09:05:08,41001,甲,43003,丙,进,11,CNY,16,转账,LAB-C0FFEE000003,已记账,手机银行,到款,11,701\n2025-03-10 09:05:39,41001,甲,44004,丁,出,3,CNY,13,转账,LAB-C0FFEE000003,已记账,企业网银,尾款,3,702\n2025-03-10 09:06:08,41001,甲,45005,戊,出,11,CNY,2,转账,LAB-C0FFEE000003,已记账,手机银行,材料费,12,703\n"],"ids":["701","702","703"],"manifest":["701","702","703"]}
+  },
+  "examples": [
+    {"correlation_id":"syn-ft25-1","kind":"direction","changes":[],"event":"current","expect":{"answer":{"status":"supported","column":3,"rows":[[2,"0000765","CNY","贷","1.05","1006.84"],[3,"0000765","USD","借","0.17","199.83"],[4,"0000765","CNY","借","2.07","1004.77"],[5,"0000765","USD","贷","1.11","200.94"],[6,"0000765","CNY","贷","3.33","1008.10"],[7,"0000765","USD","借","2.34","198.60"]],"totals":{"CNY":"6.45","USD":"3.62"}},"original":{"flag":9,"amount":6,"alternative":2,"contradictions":[7]}}},
+    {"correlation_id":"syn-ft25-2","kind":"issuer","changes":[],"event":"current","expect":{"answer":{"status":"supported","payer":[1,2],"receiver":[0,3],"rivals":[[0,2]],"amount":"10.09","totals":{"USD":"20.18"}},"original":{"references":["SYN-REF-222002","SYN-REF-222002","SYN-REF-111001"],"basis":["distinct_issuer_event"]}}},
+    {"correlation_id":"syn-ft25-3","kind":"window","changes":[],"event":"current","expect":{"answer":{"status":"supported","kind":"range","currency":"CNY","joint":["0.09","0.11"],"targets":[{"id":"702","row":4,"peer":"44004","amount":"0.03","bounds":["0.00","0.03"]},{"id":"703","row":5,"peer":"45005","amount":"0.11","bounds":["0.06","0.11"]}]},"original":{"anchor":"701","opening":"0.05","principal":"0.11","confirmed":"0.09","unresolved":"0.02","remaining":["0.00","0.02"]}}},
+    {"correlation_id":"syn-ft25-4","kind":"direction","changes":[[0,1,6,"账面发生〔分〕","账面发生〔元〕"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"incompatible_layout"}},
+    {"correlation_id":"syn-ft25-5","kind":"direction","changes":[[0,7,9,"借","贷"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"direction"}},
+    {"correlation_id":"syn-ft25-6","kind":"issuer","changes":[[0,2,8,"SYN-TX-111001","SYN-TX-222002"],[0,2,12,"SYN-REF-111001","SYN-REF-222002"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"unresolved_competition"}},
+    {"correlation_id":"syn-ft25-7","kind":"issuer","changes":[[0,2,1,"2025-02-05 11:00:08","2025-02-05"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"clock_precision"}},
+    {"correlation_id":"syn-ft25-8","kind":"issuer","changes":[[0,2,19,"货款入账","货款冲正"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"adverse_remarks"}},
+    {"correlation_id":"syn-ft25-9","kind":"window","changes":[[0,2,9,"5",""]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"missing_balance"}},
+    {"correlation_id":"syn-ft25-10","kind":"window","changes":[[0,5,9,"2","1"]],"event":"current","expect":{"answer":{"status":"withheld"},"reason":"balance"}},
+    {"correlation_id":"syn-ft25-11","kind":"window","changes":[],"event":"withdraw_before_release","expect":{"answer":{"status":"withheld"},"reason":"revoked"}},
+    {"correlation_id":"syn-ft25-12","kind":"issuer","changes":[],"event":"change_revision","expect":{"answer":{"status":"withheld"},"reason":"stale"}},
+    {"correlation_id":"syn-ft25-13","kind":"direction","changes":[],"event":"deadline_at_release","expect":{"answer":{"status":"withheld"},"reason":"timeout"}},
+    {"correlation_id":"syn-ft25-14","kind":"issuer","changes":[],"event":"edition_expired","expect":{"answer":{"status":"withheld"},"reason":"expired"}},
+    {"correlation_id":"syn-ft25-15","kind":"window","changes":[],"event":"unsupported_reader","expect":{"answer":{"status":"withheld"},"reason":"unsupported_version"}},
+    {"correlation_id":"syn-ft25-16","kind":"direction","changes":[],"event":"missing_capability","expect":{"answer":{"status":"withheld"},"reason":"unsupported_capability"}},
+    {"correlation_id":"syn-ft25-17","kind":"issuer","changes":[],"event":"missing_constraint","expect":{"answer":{"status":"withheld"},"reason":"missing_constraint"}},
+    {"correlation_id":"syn-ft25-18","kind":"window","changes":[],"event":"wrong_purpose","expect":{"answer":{"status":"withheld"},"reason":"unsupported_scope"}}
+  ]
+}
