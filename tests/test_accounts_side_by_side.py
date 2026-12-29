@@ -224,3 +224,20 @@ def test_a_debt_that_takes_turns_with_deposits_holds_nothing_back(seed):
         left[own] = left.get(own, Decimal(3000000)) + way * amount
         rows.append(Row(at, own, f"peer{at % 11}", amount, left[own], ("number", "number", "figure"), way * amount * (-1 if own == "E" else 1)))
     assert part.apart(rows) == {}
+
+
+@pytest.mark.parametrize("accounts,behind,most", [("ABC", 0, 85), ("ABC", 60, 250), ("ABCDE", 0, 50), ("ABCDE", 60, 105)])
+def test_a_loan_among_deposits_hides_no_exchanged_stretch(accounts, behind, most):
+    """Review of 7aa640be: the others turn within the stretch, which says nothing of the loan's rows above it.
+
+    ``most`` of the 1,800 exchanged rows of 30 tables are not held, a named limit; before it, 1,200, 1,073, 365 and 612 were not."""
+    missed = 0
+    for seed in range(30):
+        draw, left, rows = random.Random(seed), {}, []
+        for at in range(120 + behind):
+            own, amount, way = draw.choice(accounts), Decimal(draw.randint(100, 999999)) / 100, draw.choice((-1, 1))
+            left[own] = left.get(own, Decimal(3000000)) + way * amount
+            rows.append(Row(at, own, f"peer{at % 9}", amount, left[own], ("number", "number", "figure"),
+                            way * amount * (-1 if own == "A" else 1) * (-1 if 60 <= at < 120 else 1)))
+        missed += len(set(range(60, 120)) - part.apart(rows).keys())
+    assert missed <= most
