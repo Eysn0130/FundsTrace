@@ -249,3 +249,11 @@ def test_a_finished_import_takes_the_answer_and_keeps_it_when_reviewed_again(cli
     complete(client, case, turned, ready=True)
     assert booked(client, case, 7) == [("", "", False)] * 7
     assert db.q_raw("select count(*) n from import_source_operations where case_id=? and active", [case]) == [{"n": 1}]
+
+
+@pytest.mark.parametrize("heading", ["对方单位账号", "交易对手本次完整账号", "对手方账户(卡号)", "对方账号号码"])
+@pytest.mark.parametrize("carrier", [as_csv, as_xlsx], ids=["csv", "xlsx"])
+def test_an_upload_reads_the_other_party_in_either_file_type(client, make_case, carrier, heading):
+    """What the heading says holds in a CSV, whose profile sorts accounts from cards, as in a workbook."""
+    view = preview(client, make_case(), carrier(table([heading], [[A], [B], [""], [C]])), "table.csv" if carrier is as_csv else "table.xlsx")
+    assert asked(view) == [] and view["mapping"]["counter_account"] == heading
