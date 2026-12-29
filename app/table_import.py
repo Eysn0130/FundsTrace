@@ -3902,7 +3902,7 @@ def _shop_statement(headers, found, region_rows):
     if not own or not found.get("trade_time") or any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for item in own):
         return False
     others = [text for row in _region_payments(*region_rows[:2], len(headers)) for item in found.get("counter_account", ()) if (text := _text(_value(row, item)))]
-    if len(set(others)) > 1 or len(others) == 1 and sum(1 for _ in _region_payments(*region_rows[:2], len(headers))) == 1:
+    if len(set(others)) > 1 or 0 < len(others) < 3:
         return False  # The customers would stand there: this is a bank's statement of its card (交易卡号 beside 交易对手账卡号).
     shops = [index for index, header in enumerate(headers) if _SHOP_HEADING.fullmatch(_norm(_text(header)))]
     holders = [index for index, header in enumerate(headers) if _norm(_text(header)) in _HOLDER_HEADINGS]
