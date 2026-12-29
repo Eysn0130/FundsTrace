@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10+62d3-clock-1"
+POLICY = "same-side-pending-v10+62d3-clock-2"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -618,6 +618,8 @@ class _Classes:
         # Pairs a related number links (F47): two materials' own numbers
         # differ by nature, so their numbers never tell such a pair apart.
         self.linked = set()
+        self.runs = {}
+        self.comparisons = set()
         # Uncontested automatic matches have no pending group. Any
         # pair affected by a person's verdict stays visible for withdrawal.
         self.automatic = set()
@@ -674,13 +676,18 @@ def _groups(case_id):
     # Different clocks never enter the exact-moment index. Use the full
     # bank books here, keeping the original identity view of every leg.
     from . import booking_clocks
-    clocks = booking_clocks.compare(case_id)
-    synchronized = set()
+    clocks, runs = booking_clocks.compare(case_id)
+    synchronized, repeated = set(), []
     if clocks:
-        missing = {flow for pair in clocks for flow in pair if flow not in rows}
+        missing = {flow for pair in clocks for key in pair for flow in runs.get(key, (key,)) if flow not in rows}
         if missing:
             rows.update(_rows(case_id, missing))
-        for pair, certain in booking_clocks.supported(clocks, rows):
+        separate = {flow for pair in full | partial.keys() for flow in pair}
+        for left, right, certain in booking_clocks.supported(clocks, runs, rows, separate):
+            if len(left) > 1 or len(right) > 1:
+                repeated.append((left, right))
+                continue
+            pair = tuple(sorted((left[0], right[0])))
             if pair in full or pair in partial:
                 continue
             partial[pair] = "clock"
@@ -739,8 +746,8 @@ def _groups(case_id):
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
-    if full or partial:
-        groups = _with_links(groups, full, partial, rows)
+    if full or partial or repeated:
+        groups = _with_links(groups, full, partial, rows, repeated)
         if proved:
             for group in groups:
                 pair = tuple(group["members"])
@@ -751,14 +758,14 @@ def _groups(case_id):
             # must agree directly and no competing row may be left aside.
             for group in groups:
                 members = tuple(group["members"])
-                if (not group["rule"] and not group["relation"]
+                if (not group["rule"] and not group["relation"] and not group.get("runs")
                         and all(pair in synchronized for pair in combinations(members, 2))):
                     group["automatic"] = members
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
-def _with_links(groups, full, partial, rows):
+def _with_links(groups, full, partial, rows, repeated=()):
     """Groups joined by related-number links (F47): each connected set of flows is one group.
 
     Signatures keep the fact group they came from, so two flows of two fact
@@ -772,6 +779,15 @@ def _with_links(groups, full, partial, rows):
             joined.union(group["members"][0], flow_id)
     for left, right in full | partial.keys():
         joined.union(left, right)
+    # Repeated identical clocks use a second, independent signature
+    # index. A cell relation always joins the same instant. A clock
+    # relation always joins two different instants, so they cannot overlap.
+    blocks = {block[0]: block for pair in repeated for block in pair}
+    for key, members in blocks.items():
+        for flow in members[1:]:
+            joined.union(key, flow)
+    for left, right in repeated:
+        joined.union(left[0], right[0])
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
@@ -780,7 +796,14 @@ def _with_links(groups, full, partial, rows):
         linked[joined.find(pair[0])][frozenset(pair)] = relation
     for pair in full:
         ruled[joined.find(pair[0])].add(pair)
-    for root in (*linked, *ruled):
+    runs, comparisons = defaultdict(dict), defaultdict(dict)
+    for key, members in blocks.items():
+        runs[joined.find(key)].update(dict.fromkeys(members, key))
+    for left, right in repeated:
+        a, b = left[0], right[0]
+        compare = comparisons[joined.find(a)]
+        compare[a, b] = compare[b, a] = "clock"
+    for root in (*linked, *ruled, *runs):
         parts.setdefault(root, [])
     merged = []
     for root, found in parts.items():
@@ -794,14 +817,17 @@ def _with_links(groups, full, partial, rows):
         identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
         merged.append({"members": members, "signature": signature, "relation": relation,
                        "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
-                       "links": linked.get(root, {}), "rule": ruled.get(root, set())})
+                       "links": linked.get(root, {}), "rule": ruled.get(root, set()),
+                       "runs": runs.get(root, {}), "comparisons": comparisons.get(root, {})})
     return merged
 
 
 def _pair_relation(group, left, right, rows=None):
     """The pending relation of two members, or None. ``rows`` is no longer read (v6 has no ``historical``)."""
-    return group["links"].get(frozenset((left, right))) or group["relation"].get(
-        (group["signature"][left], group["signature"][right]))
+    return (group["links"].get(frozenset((left, right))) or
+            group["relation"].get((group["signature"][left], group["signature"][right])) or
+            (group["comparisons"].get((group["runs"].get(left), group["runs"].get(right)))
+             if group.get("runs") else None))
 
 
 def _decisions(case_id):
@@ -962,7 +988,9 @@ def _conflicts(rows, classes, left, right, apart):
         for y in classes.members(right):
             if decision_id := apart.between(x, y):
                 return "separate", [decision_id]
-            if frozenset((x, y)) not in classes.linked and _flow_relation(rows[x], rows[y]) == "distinct":
+            if (frozenset((x, y)) not in classes.linked
+                    and (classes.runs.get(x), classes.runs.get(y)) not in classes.comparisons
+                    and _flow_relation(rows[x], rows[y]) == "distinct"):
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
     return None
@@ -984,6 +1012,8 @@ def _resolve(case_id, groups, rows):
     # item 4) are one by rule, before any answer: no answer is asked of them.
     for group in groups:
         classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
+        classes.runs.update(group.get("runs", {}))
+        classes.comparisons.update(group.get("comparisons", {}))
         for left, right in sorted(group.get("rule", ())):
             classes.union(left, right)
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
@@ -1053,16 +1083,17 @@ def _open_left(group, rows, classes, apart):
             return False
     if any(_judged(rows, classes, *sorted(pair), apart) is None for pair in group.get("links", ())):
         return True
-    signatures = defaultdict(set)
-    for root, members in roots.items():
-        for flow_id in members:
-            signatures[root].add(group["signature"][flow_id])
-    found = sorted(roots)
-    for index, left in enumerate(found):
-        for right in found[index + 1:]:
-            if (any((x, y) in group["relation"] for x in signatures[left] for y in signatures[right])
-                    and _judged(rows, classes, left, right, apart) is None):
-                return True
+    for signature, relation in _axes(group):
+        by_label = defaultdict(set)
+        for root, members in roots.items():
+            for flow_id in members:
+                if flow_id in signature:
+                    by_label[signature[flow_id]].add(root)
+        for a, b in relation:
+            for left in by_label[a]:
+                for right in by_label[b]:
+                    if left < right and _judged(rows, classes, left, right, apart) is None:
+                        return True
     return False
 
 
@@ -1204,7 +1235,7 @@ def rebuild(case_id):
                 folds += [(flow_id, kept) for flow_id in found]
         if group["key"] in classes.automatic:
             continue
-        if not group["relation"] and not group["links"]:
+        if not group["relation"] and not group["links"] and not group.get("runs"):
             # Only observations a related number links by rule (F47): counted
             # once, nothing to ask, no group stored.
             continue
@@ -1523,6 +1554,13 @@ def _records(case_id, flow_ids, rows=None):
     return records
 
 
+def _axes(group):
+    if group["relation"]:
+        yield group["signature"], group["relation"]
+    if group.get("runs"):
+        yield group["runs"], group["comparisons"]
+
+
 def _oversize_page(group, anchor, offset, limit):
     """``(total, [(left, right)])`` of an oversized group's pending pairs, the anchor's first.
 
@@ -1530,29 +1568,33 @@ def _oversize_page(group, anchor, offset, limit):
     signature and only this page's pairs are listed (review item 7).
     """
     order = sorted(group["members"], key=lambda flow_id: (flow_id != anchor, flow_id))
-    signature = group["signature"]
-    partners = defaultdict(set)
-    for left, right in group["relation"]:
-        partners[left].add(right)
-    positions = defaultdict(list)
-    for index, flow_id in enumerate(order):
-        positions[signature[flow_id]].append(index)
-    size = {key: len(found) for key, found in positions.items()}
-    total = (sum(size[left] * size[right] for left in size for right in partners[left] if right != left and right in size) // 2
-             + sum(size[key] * (size[key] - 1) // 2 for key in size if key in partners[key]))
+    total, axes = 0, []
+    for signature, relation in _axes(group):
+        partners, positions = defaultdict(set), defaultdict(list)
+        for left, right in relation:
+            partners[left].add(right)
+        for index, flow_id in enumerate(order):
+            if flow_id in signature:
+                positions[signature[flow_id]].append(index)
+        size = {key: len(found) for key, found in positions.items()}
+        total += sum(size[left] * (size[right] - int(right == left))
+                     for left, right in relation if left in size and right in size) // 2
+        axes.append((signature, partners, positions))
     # A related voucher or a different clock connects two particular
     # originals. It may already be represented by the cell signatures.
     extra = defaultdict(list)
     if group.get("links"):
         rank = {flow: index for index, flow in enumerate(order)}
         for a, b in group["links"]:
-            if signature[b] not in partners[signature[a]]:
+            if not any(b in signature and a in signature and signature[b] in partners[signature[a]]
+                       for signature, partners, _ in axes):
                 i, j = sorted((rank[a], rank[b]))
                 extra[i].append(j)
                 total += 1
     page, skip = [], offset
     for index, left in enumerate(order):
-        mine = [positions[key] for key in partners[signature[left]] if key in positions]
+        mine = [positions[key] for signature, partners, positions in axes if left in signature
+                for key in partners[signature[left]] if key in positions]
         if index in extra:
             mine.append(sorted(extra[index]))
         later = sum(len(found) - bisect_right(found, index) for found in mine)

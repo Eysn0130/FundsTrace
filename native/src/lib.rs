@@ -15,6 +15,7 @@ mod bank;
 mod budget;
 mod chronology;
 mod coincidences;
+mod cross_windows;
 mod evidence;
 mod identity;
 mod independent;
@@ -61,6 +62,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     budget::register(m)?;
     chronology::register(m)?;
     coincidences::register(m)?;
+    cross_windows::register(m)?;
     evidence::register(m)?;
     ledger_index::register(m)?;
     mirror::register(m)?;

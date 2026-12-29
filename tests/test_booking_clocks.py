@@ -248,9 +248,12 @@ def _burst(index, size, step, shift):
     return cells
 
 
-def test_dense_clock_review(client, make_case):
+@pytest.mark.parametrize("runs,widths,count,money_expected", [
+    ([(37, 0), (71, 1)], (37, 41), 186, "2295.24"),
+    ([(260, 0), (600, 0), (300, 1)], (260, 600, 41), 2061, "25432.74"),
+], ids=["small", "large"])
+def test_dense_clock_review(client, make_case, database, runs, widths, count, money_expected):
     case = make_case("SYN clock runs")
-    runs = [(37, 0), (71, 1)]
     for side in (0, 1):
         rows = [line for i, (n, step) in enumerate(runs) for line in _burst(i, n, step, side*41)]
         register(client, case, _source(f"dense{side}", rows))
@@ -260,9 +263,9 @@ def test_dense_clock_review(client, make_case):
                count(distinct g.group_key) as groups
         from same_side_group_members g join flows f on f.case_id=g.case_id and f.id=g.flow_id
         where g.case_id=? group by 1 order by 1""", [case])
-    assert money == (186, {"CNY": "2295.24"})
-    assert [(r["members"], r["groups"]) for r in review] == [(74, 1), (82, 1)]
-    for item, width in zip(review, (37, 41)):
+    assert money == (count, {"CNY": money_expected})
+    assert [(r["members"], r["groups"]) for r in review] == [(2*n, 1) for n in widths]
+    for item, width in zip(review, widths):
         url = f"/api/v1/cases/{case}/same-side-groups/{item['k']}/pairs"
         for offset, size in ((0, 20), (width*width-2, 2)):
             params = {"offset": offset, "limit": 20, "anchor": item["first_id"]}
@@ -273,6 +276,24 @@ def test_dense_clock_review(client, make_case):
                 assert pair["left"]["source_file"] != pair["right"]["source_file"]
                 if not offset:
                     assert str(item["first_id"]) in (pair["left"]["id"], pair["right"]["id"])
+
+    if widths[0] == 37:
+        # Answer one dense group, keeping the other one open.
+        group = review[0]["k"]
+        ids = [str(r["flow_id"]) for r in db.q_raw("""
+            select flow_id from same_side_group_members where case_id=? and group_key=? order by 1""", [case, group])]
+        for verdict, expected in (("separate", "separate"), ("open", None)):
+            revision = client.get("/api/graph", params={"case_id": case}).raise_for_status().json()["analysis_revision"]
+            client.post(f"/api/v1/cases/{case}/same-side-decisions", json={
+                "group_key": group, "verdict": verdict, "analysis_revision": revision,
+                "member_ids": ids, "scope": "group"}).raise_for_status()
+            cold_reopen(database)
+            assert _count(client, case) == money
+            for index, item in enumerate(review):
+                url = f"/api/v1/cases/{case}/same-side-groups/{item['k']}/pairs"
+                page = client.get(url).raise_for_status().json()
+                assert page["total"] == widths[index]**2
+                assert {pair["judged"] for pair in page["items"]} == {None if index else expected}
 
 
 def test_every_oversize_page_combines_links_and_cell_evidence_exactly_once():
@@ -291,3 +312,35 @@ def test_every_oversize_page_combines_links_and_cell_evidence_exactly_once():
             total, rows = same_side_pairs._oversize_page(group, anchor, offset, 17)
             assert total == len(expected)
             assert rows == expected[offset:offset+17]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_two_payments_in_one_second_and_one_different_print(client, make_case, order):
+    case = make_case("SYN clock twins")
+    truth = {}
+    tables = [[], []]
+    for i, (in_first, same, late) in enumerate([(2, 1, 1), (1, 1, 1), (3, 1, 2), (1, 0, 2), (2, 0, 2), (2, 2, 1)]):
+        own, peer = _id(1520+i), _id(1820+i)
+        truth[own] = i
+
+        def payment(seconds):
+            return _post(EPOCH+timedelta(seconds=seconds), own, peer, -843, "", None)
+
+        for target, n, m in ((tables[0], in_first, 0), (tables[1], same, late)):
+            target.extend([payment(0)]*n + [payment(41)]*m + [payment(20400)])
+    for side in order:
+        register(client, case, _source(f"visit{side}", tables[side]))
+    money = _count(client, case)
+    paid = {r["own"]: (r["n"], r["questions"], r["near"]) for r in db.q_raw("""
+        select f.self_account as own, count(distinct coalesce(m.kept_id,f.id)) as n,
+               count(distinct (p.left_id,p.right_id)) filter(where p.left_id is not null) as questions,
+               count(distinct (p.left_id,p.right_id)) filter(where a.trade_time<>b.trade_time) as near
+          from flows f
+          left join fact_fold_members m on m.case_id=f.case_id and m.flow_id=f.id
+          left join same_side_group_pairs p on p.case_id=f.case_id and p.left_id=f.id and p.judged is null
+          left join flows a on a.case_id=p.case_id and a.id=p.left_id
+          left join flows b on b.case_id=p.case_id and b.id=p.right_id
+         where f.case_id=? group by 1""", [case])}
+    actual = [paid.get(key) for key in truth]
+    assert money == (26, {"CNY": "219.18"})
+    assert [(item[0], item[2]) for item in actual] == [(4, 1), (3, 0), (6, 4), (4, 2), (5, 4), (4, 0)]

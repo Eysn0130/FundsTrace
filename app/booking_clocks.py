@@ -11,11 +11,12 @@ from itertools import groupby
 import json
 import re
 
-from . import account_identity, db
+from . import account_identity, db, native
 from .services import import_posting_overlap as overlap
 
 DAY = timedelta(days=1)
 NEAR = timedelta(minutes=15)
+MICROSECOND = timedelta(microseconds=1)
 _WALLET = ("支付宝·", "微信支付·", "支付机构·")
 _SHEET = re.compile(r"(?:^|/)worksheets/[0-9]{4}$")
 
@@ -266,7 +267,9 @@ def _has_twin(row, exports, simultaneous):
     precedence. An endpoint, balance or serial may rule the twin out.
     """
     for twin in simultaneous[row["moment"]]:
-        if twin["documents"].isdisjoint(exports):
+        # A flow already present in both files consumes its own copy.
+        # It cannot also be the twin of an extra payment in that file.
+        if twin["documents"].isdisjoint(exports) or not twin["documents"].isdisjoint(row["documents"]):
             continue
         if (row["serial"] and twin["serial"] and
                 overlap._number_reading(row["serial"]) != overlap._number_reading(twin["serial"])):
@@ -278,64 +281,117 @@ def _has_twin(row, exports, simultaneous):
     return False
 
 
+def _nearby(slot):
+    """Candidate positions only. The same eligibility and evidence
+    decisions run below, whichever enumerator produced these positions.
+    """
+    if native.core is None:
+        start = 0
+        for j, right in enumerate(slot):
+            while start < j and right["moment"] - slot[start]["moment"] >= DAY:
+                start += 1
+            for i in range(start, j):
+                if slot[i]["moment"] != right["moment"]:
+                    yield i, j
+        return
+
+    # Keep exact equality of book values. The Rust index only sees opaque
+    # tokens and integer microseconds. No float timestamp or cent rounding.
+    tokens = {}
+
+    def code(key):
+        return tokens.setdefault(key, len(tokens) + 1) if key else 0
+
+    origin = slot[0]["moment"]
+    points = [((row["moment"] - origin) // MICROSECOND, code(row["documents"]),
+               code(overlap._number_reading(row["serial"])), code(row["balance"]) if row["moving"] else 0,
+               code(row["peer"])) for row in slot]
+    index = native.core.CrossWindows(points, NEAR // MICROSECOND, DAY // MICROSECOND)
+    while pairs := index.page(4096):
+        yield from pairs
+
+
+def _prints(slot, runs):
+    """All physical occurrences stay addressable. Enumerate identical
+    evidence at one instant only once, unfolding after the scope check.
+    """
+    seen = {}
+    for row in slot:
+        shape = (row["moment"], row["documents"], row["serial"], row["peer"], row["named"], row["note"],
+                 row["balance"], row["moving"], row.get("midnight"))
+        first = seen.setdefault(shape, row)
+        if first is not row:
+            key = first["id"]
+            runs.setdefault(key, [key]).append(row["id"])
+    return list(seen.values())
+
+
 def compare(case_id):
     """Find candidates only across files. Never match by nearest time
     or consume a competitor because it came first in a scan.
     """
     documents = _documents(case_id)
     if not documents or not (slots := _slots(case_id, documents)):
-        return {}
+        return {}, {}
     _midnight(case_id, slots)
     issued, returns = _context(case_id, documents, slots)
-    options = {}
+    options, runs = {}, {}
     for slot in slots:
+        slot = _prints(slot, runs)
         simultaneous = defaultdict(list)
         for row in slot:
             simultaneous[row["moment"]].append(row)
-        start = 0
-        for index, right in enumerate(slot):
-            while start < index and right["moment"] - slot[start]["moment"] >= DAY:
-                start += 1
-            for i in range(start, index):
-                left = slot[i]
-                if not left["documents"].isdisjoint(right["documents"]):
-                    continue
-                grade = _grade(left, right, issued, returns)
-                if (grade is None or _has_twin(left, right["documents"], simultaneous)
-                        or _has_twin(right, left["documents"], simultaneous)):
-                    continue
-                options[tuple(sorted((left["id"], right["id"])))] = grade
-    return options
+        for i, j in _nearby(slot):
+            left, right = slot[i], slot[j]
+            if not left["documents"].isdisjoint(right["documents"]):
+                continue
+            grade = _grade(left, right, issued, returns)
+            if (grade is None or _has_twin(left, right["documents"], simultaneous)
+                    or _has_twin(right, left["documents"], simultaneous)):
+                continue
+            members = tuple(sorted((left["id"], right["id"])))
+            options[members] = bool(grade and not any(flow in runs for flow in members))
+    return options, runs
 
 
-def supported(options, rows):
-    """Bind the bank comparison to persisted physical rows. A verified
-    voucher or incompatible institution scopes cannot be joined here.
+def _batches(members, rows, separate):
+    """Partition by all support fields used for a weak question. An
+    existing decision route (e.g. a related voucher) keeps its own edge.
     """
-    for pair, proved in options.items():
-        a, b = (rows.get(flow, ()) for flow in pair)
-        if not a or not b:
+    found = defaultdict(list)
+    for member in members:
+        originals = rows.get(member)
+        if not originals or any(not r["kind"] or r["verified"] or r["wallet"] for r in originals):
             continue
-        originals = [*a, *b]
-        if any(not r["kind"] or r["verified"] or r["wallet"] for r in originals):
+        scopes = {row["scope"] for row in originals if row["scope"]}
+        if len(scopes) > 1:
             continue
-        if len({r["scope"] for r in originals if r["scope"]}) > 1:
-            continue
-        if {r["member_sha256"] for r in a}.intersection(r["member_sha256"] for r in b):
-            continue
-        if proved:
-            # A secondary reference can contradict a mapped number. Check
-            # every physical support on both sides, even on a reupload.
-            for first in a:
-                if first["issued"] is not None and any(
-                        other["issued"] is not None and
-                        overlap.vector_relation(first["issued"], other["issued"]) == "distinct" for other in b):
-                    proved = False
-                    break
-            for row in originals:
-                numbers = row["issued"]
-                if numbers is None or (row["trade"] in numbers.values()
-                                       and row["trade"] not in overlap.own_readings(numbers).values()):
-                    proved = False
-                    break
-        yield pair, proved
+        shas = frozenset(r["member_sha256"] for r in originals)
+        key = next(iter(scopes), None), shas, member if member in separate else None
+        found[key].append(member)
+    return [(scope, shas, tuple(ids)) for (scope, shas, _), ids in found.items()]
+
+
+def _compatible(left, right):
+    for row in (*left, *right):
+        numbers = row["issued"]
+        if numbers is None or (row["trade"] in numbers.values()
+                               and row["trade"] not in overlap.own_readings(numbers).values()):
+            return False
+    return all(overlap.vector_relation(a["issued"], b["issued"]) != "distinct" for a in left for b in right)
+
+
+def supported(options, runs, rows, separate):
+    """Yield disjoint blocks of eligible pairs, never inferring equal
+    payments from their multiplicity. Only an isolated pair can prove one.
+    """
+    blocks = {}
+    for (a, b), proved in options.items():
+        for key in (a, b):
+            if key not in blocks:
+                blocks[key] = _batches(runs.get(key, (key,)), rows, separate)
+        for x, first, left in blocks[a]:
+            for y, second, right in blocks[b]:
+                if (x and y and x != y) or not first.isdisjoint(second):
+                    continue
+                yield left, right, proved and _compatible(rows[a], rows[b])
