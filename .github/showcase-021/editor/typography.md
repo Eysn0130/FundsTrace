@@ -9,7 +9,5 @@
 ## 材质和来源
 
 - 研究 [DeerFlow 首页](https://github.com/bytedance/deer-flow)中的[视频](https://github.com/user-attachments/assets/a8bcadc4-e040-4cf2-8fda-dd768b999c18)。开篇透明材质靠侧面厚度和不均匀的反光呈现，约 12 秒处能看到柔焦与清晰边缘并存。仅取光学观察。所有字形、构图和灯光独立制作，外部影像未嵌入成品。
-- 中文用 [Noto Sans SC](https://github.com/google/fonts/tree/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc) 670，英文用 [Inter](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/inter) 647，光学尺寸 32。均为 SIL OFL 1.1，字体文件不随图分发。按可见字高匹配，中文比拉丁大写约高 3%，两种文字间隙取拉丁字高的 0.35 倍。
-- HarfBuzz 排字，按字面建立可透光的实体。Blender 4.3.2 Cycles 正交相机，圆角边缘和磨砂面，折射率 1.506。侧面、亮边、投影只属于排印部分。手机构图收窄反光范围，尽量保住字腔。图外替代文字直接给出名称。
-- [原始图标](../../../docs/brand/icons/icon-256.png)按正方形比例独立放置。保留自带底色、轮廓和透明区域，两个主题同源，无额外阴影或滤镜。站点直接使用[逐字节副本](../assets/icon.png)。题图的图标也从批准尺寸集取用，置于物理渲染完成之后。
-- 窄幅交付为 [浅色](../assets/mark-narrow.webp)和[深色](../assets/mark-narrow-dark.webp)两幅 1620 × 499 WebP。各自经过 254、324 和 406 像素宽的可读性检查。图标原始边长 256，排版边长 193。
+- 一律保持批准图标原有的正方形比例、底色和透明边界。图标独立于字体材质，不额外加阴影、外框或滤镜。站点使用[原尺寸副本](../assets/icon.png)，与[批准文件](../../../docs/brand/icons/icon-256.png)逐字节一致。
+- 排印审查先在相同背景和字高下比较笔端、字腔、间距和重心。反光不能切碎笔画。主题变体只调整背景和文字的透光与反射。图注、入口、标题另用可选取的正文。
