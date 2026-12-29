@@ -17,6 +17,7 @@ import unicodedata
 
 from . import canvas_dates, canvas_hours, canvas_named
 
+CENT = Decimal("0.01")  # Nobody pays less: from there on it is every payment.
 _LIMITS = ("over", "at_least", "under", "at_most")
 _UNIT = {"千": 1000, "万": 10_000, "亿": 100_000_000}
 _COIN = r"(?:元|块钱?|人民币|美元|美金|港币|港元|欧元)"
@@ -31,7 +32,7 @@ _LIMIT = re.compile("|".join((
 # 5月中付出 is the middle of it. 5月中超过三万的 may be all of May, and is not read.
 _PART = "[初底末]|[上中下]旬|中(?=[付转收支花])"
 _MARK = rf"(?:\d{{4}}年(?:\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)?|\d{{4}}-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}月(?:份|\d{{1,2}}[日号]|{_PART})?)"
-_PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?![\d\-/.])")
+_PERIOD = re.compile(rf"(?<![\d\-/.])从?{_MARK}(?:[到至~～—](?:{_MARK}|\d{{1,2}}[日号]))?(?:(?<=[年月日号])|(?![\d\-/.]))")
 _TOTAL = "一共|总共|合计|总计|加起来|共"
 _OUT, _IN = "付给|转给|付出去?|支出|转出去?|花|付款|付", "收款|收到|收进来?|收入|进账|转入|收"
 _WAY = f"{_OUT}|{_IN}|转(?!账)"
@@ -50,6 +51,7 @@ class Asked:
     held: frozenset = frozenset()
     open: bool = False  # No limit was named, and none may be there.
     ways: tuple = ()  # The hours, as the question may be read.
+    endless: bool = False  # 晚上十点以后 names no end: what runs on past midnight is no other hour.
 
 
 # 5月的呢 goes on from the question before it, and its limit with it.
@@ -112,6 +114,19 @@ def year(facts):
     return f"{found[0][0]}到{found[0][1]}" if found and found[0] else None
 
 
+def edges(facts, given):
+    """The conditions, with the figure itself in or out as the word of the question has it: 超过一万 leaves it out and 一万以上
+    takes it in, whichever of the two the model filled in."""
+    if not facts.question or not facts.books or not any(name in given for name in _LIMITS):
+        return given
+    found, given = read(facts.question, *facts.books, {*facts.own, *facts.parties}), dict(given)
+    for name, value in (found and found[1] or {}).items():
+        twin = {"over": "at_least", "at_least": "over", "under": "at_most", "at_most": "under"}[name]
+        if name not in given and given.get(twin) == value:
+            given[name] = given.pop(twin)
+    return given
+
+
 def side(facts):
     """payer or payee, the side of the case's own accounts where the question names one way: 有没有超过三万的付款."""
     if not facts.question or not facts.books or read(facts.question, *facts.books, {*facts.own, *facts.parties}) is None:
@@ -121,9 +136,9 @@ def side(facts):
     if len(found) != 1 or re.fullmatch("转", way := found[0]["way"]):
         return None
     before, after = plain[:found[0].start()], plain[found[0].end():]
-    # N付款 and 谁付款 are paid by those, and 付给他 comes in.
-    if re.search("N|谁", before) or re.search("给?谁", after) and way not in ("付给", "转给") or re.search(
-            "给(?:[他她]|本方|本人|本案|这个账户|该账户)", way + after):
+    # N付款 and 谁付款 are paid by those, 他付款 by whoever was spoken of, and what is 给本方 or 给我的 comes in.
+    if re.search("[N谁他她]", before) or re.search("给?谁", after) and way not in ("付给", "转给") or re.search(
+            "给(?:[他她]|本方|本人|本案|我(?![查看列导把])|这个账户|该账户)", plain):
         return None
     return "payer" if re.fullmatch(_OUT, way) else "payee"
 
@@ -190,7 +205,7 @@ def _points(marks, given, exact):
     low = [(Decimal(given[name]), edge) for name, edge in (("over", 1), ("at_least", 0)) if name in given]
     high = [(Decimal(given[name]), edge) for name, edge in (("under", -1), ("at_most", 0)) if name in given]
     return frozenset((mark, edge) for mark in marks for edge in (-1, 0, 1)
-                     if (edge or mark in exact) and (mark, edge) >= (0, 0) and all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
+                     if (edge or mark in exact) and (mark, edge) >= (CENT, 0) and all((mark, edge) >= one for one in low) and all((mark, edge) <= one for one in high))
 
 
 def _said(limit):
@@ -216,7 +231,7 @@ def _asked(facts, searches):
         asked.append(Asked("amount", "所有金额", "不填 over、at_least、under、at_most", _points(marks, {}, facts.exact), True))
     if ways:
         # Hours cut short are the business of canvas_hours. Here is whether there were any, and none beside them.
-        asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]]), ways=tuple(ways)))
+        asked.append(Asked("hours", "每天 " + canvas_hours.named([ways[0]]), canvas_hours.fill([ways[0]]), ways=tuple(ways), endless=_endless(facts.question)))
     return asked, (marks, next((one.held for one in asked if one.kind == "days"), None), ways and ways[0])
 
 
@@ -229,6 +244,20 @@ def _held(facts, one, kind, scale):
         return nights  # 5月6日 00:00 to 01:00 is the end of the night of the 5th.
     first, last = (day.toordinal() for day in facts.books)
     return frozenset(range(first, last + 1)) if one.days is None else frozenset(day for day in one.days if first <= day <= last)
+
+
+def _endless(question):
+    return any(match["after"] and not match.groups()[9] for match in canvas_dates._CLOCKS.finditer(re.sub(r"\s+", "", canvas_dates._digits(question))))
+
+
+def _within(one, way, endless):
+    """Whether a search looks at no hour beside the stretch."""
+    asked = frozenset().union(*canvas_hours._minutes(*way))
+    (_, evening), *late = one.parts
+    if not endless:
+        return evening | frozenset().union(*(found for _, found in late)) <= asked
+    # The night after it may stand by itself: 00:00 to 05:00.
+    return evening <= asked or min(evening) == 0 and max(evening) < min(asked)
 
 
 def _monthly(one, ask, held):
@@ -251,8 +280,7 @@ def _look(facts, searches):
 
     def inside(one, ask):
         if ask.kind == "hours":
-            minutes = frozenset().union(*(found for _, found in one.parts))
-            return one.timed and any(minutes <= frozenset().union(*canvas_hours._minutes(*way)) for way in ask.ways)
+            return one.timed and any(_within(one, way, ask.endless) for way in ask.ways)
         held = _held(facts, one, ask.kind, scale)
         return held <= ask.held or _monthly(one, ask, held)
     # One payment looked up by its number is no search for those of the question.

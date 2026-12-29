@@ -939,6 +939,9 @@ class Flows:
                 self._called(db, given)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
+        given = canvas_limits.edges(facts, given)
+        if "when" in given and re.search("月中(?=[付转收支花])", re.sub(r"\s", "", facts.question)):
+            given = {**given, "when": re.sub("月中(?!旬)", "月中旬", re.sub(r"\s", "", given["when"]))}
         if self.export is None:
             if not {"when", "trade_no", "file", "original"} & given.keys() and (year := canvas_limits.year(facts)):
                 given = {**given, "when": year}
@@ -1204,6 +1207,9 @@ class Flows:
         if {"money", "payer", "payee", "trade_no", "file", "original"} & given.keys() or given.get("by") == RETURNED or not (
                 side := canvas_limits.side(self.facts)):
             return given
+        if "party" in given and given["party"] not in OWN_WORDS and not _ours(given["party"], self.facts.own, self.facts.parties) and (
+                given["party"] not in self.facts.question):
+            return given  # 付款有几笔 after a question about 周二 may be what 周二 paid.
         given = dict(given)
         given[side] = given.pop("party") if "party" in given and _ours(given["party"], self.facts.own, self.facts.parties) else OWN
         if "party" in given:

@@ -207,7 +207,7 @@ def test_the_amount_limits_that_are_read(question, found):
     ("4月1日到4月15日有哪些流水", "0401 0415"), ("4 月 1 日到 15 日付出几笔？", "0401 0415"), ("五月份收了多少钱？", "0501 0531"), ("2026年5月4日那天发生了什么交易？", "0504 0504"),
     ("2026-04-01到2026-04-15的流水", "0401 0415"), ("2026-04-15的流水", "0415 0415"), ("本案2026年3月一共收了多少？", "0301 0331"), ("4月到6月付给测试周二多少？", "0401 0630"),
     ("2026年付出多少", "0101 1231"), ("5月超过三万的付款", "0501 0531"), ("三月份一共花了多少？", "0301 0331"),
-    ("去年5月付出多少", "0501 0531"), ("6月底付出几笔", "0621 0630"), ("五月末付出几笔", "0521 0531"), ("5月初付出多少", "0501 0510"), ("5月中付出多少", "0511 0520"), ("5月中旬的付款", "0511 0520"), ("5月上旬付出多少", "0501 0510"),
+    ("去年5月付出多少", "0501 0531"), ("2026年5000元以上的付款", "0101 1231"), ("5月5000元以上的付款", "0501 0531"), ("4月1500元以下的付款", "0401 0430"), ("6月底付出几笔", "0621 0630"), ("五月末付出几笔", "0521 0531"), ("5月初付出多少", "0501 0510"), ("5月中付出多少", "0511 0520"), ("5月中旬的付款", "0511 0520"), ("5月上旬付出多少", "0501 0510"),
     ("2026年6月底付出几笔", "0621 0630"), ("5月底到6月初付出多少", "0521 0610"),
     *((one, None) for one in (
         "今年付出多少", "上个月付出多少", "最近三个月付出多少", "4到5月收了多少", "4、5月收了多少", "5月、6月收了多少", "5月6月收了多少", "5月中超过三万的付款", "5月中有几笔付款", "5月底以前付出多少", "月底付出多少",
@@ -370,3 +370,52 @@ def test_the_year_is_read_by_the_date_that_is_set(today):
     assert canvas_limits.read("去年付出多少", *long) is None
     with pytest.raises(canvas_dates.Unread):
         canvas_dates.ranges("今年", *long)
+
+
+@pytest.mark.parametrize("question, given", [
+    *((one, {"party": "测试周二"}) for one in ("他付款多少？", "他转出多少？", "他有没有付款？", "付款有几笔？")),
+    ("他5月付了多少？", {"party": "测试周二", "when": "5月"}), ("他5月收了多少？", {"party": "测试周二", "when": "5月"}),
+    *((one, {}) for one in ("给本方的付款有几笔？", "付款给我的有几笔？", "给我的付款有哪些？", "付款给本方的有几笔？", "他付款多少？"))])
+def test_no_side_is_filled_in_where_somebody_else_may_pay(answer, question, given):  # noqa: F811
+    head, = results(answer(question, given))
+    assert "付款方：本方" not in head and ("收款方：本方" not in head or "给本方" in question), head
+
+
+def test_a_request_to_list_payments_still_has_its_side(answer):  # noqa: F811
+    assert "付款方：本方" in results(answer("给我列一下5月的付款", {"when": "5月"}))[0]
+
+
+@pytest.mark.parametrize("hours", [("22:00", "23:59"), ("22:00", "05:00"), ("22:00", "06:00")])
+def test_hours_that_name_no_end_run_into_the_night(answer, hours):  # noqa: F811
+    start, stop = hours
+    shown = answer("晚上十点以后付出几笔？", {**OUT, "clock_from": start, "clock_to": stop})
+    assert MARKED not in shown and stop in results(shown)[0]
+    # Their beginning is named.
+    shown = answer("晚上十点以后付出几笔？", {**OUT, "clock_from": "20:00", "clock_to": stop}, again=[{**OUT, "clock_from": start, "clock_to": stop}])
+    assert MARKED not in shown and "20:00" not in shown
+
+
+def test_the_night_after_an_open_stretch_may_stand_by_itself(answer):  # noqa: F811
+    halves = [{**OUT, "clock_from": "22:00", "clock_to": "23:59"}, {**OUT, "clock_from": "00:00", "clock_to": "05:00"}]
+    for order in permutations(halves):
+        shown = answer("晚上十点以后付出几笔？", *order)
+        assert len(results(shown)) == 2 and MARKED not in shown, shown
+
+
+@pytest.mark.parametrize("question, given, title", [
+    ("今年5000元以上的付款有几笔？", {"over": "5000"}, "不低于 5,000"), ("超过5000元的付款有几笔？", {"at_least": "5000"}, "超过 5,000"), ("多于5000元的付款有几笔？", {"at_least": "5000"}, "超过 5,000"),
+    ("至少5000元的付款有几笔？", {"over": "5000"}, "不低于 5,000"), ("不少于5000元的付款有几笔？", {"over": "5000"}, "不低于 5,000"),
+    ("不到5000元的付款有几笔？", {"at_most": "5000"}, "不到 5,000"), ("不足5000元的付款有几笔？", {"at_most": "5000"}, "不到 5,000"), ("少于5000元的付款有几笔？", {"at_most": "5000"}, "不到 5,000"),
+    ("5000元以下的付款有几笔？", {"under": "5000"}, "不高于 5,000"), ("5000元以内的付款有几笔？", {"under": "5000"}, "不高于 5,000"), ("不超过5000元的付款有几笔？", {"under": "5000"}, "不高于 5,000"),
+    ("至多5000元的付款有几笔？", {"under": "5000"}, "不高于 5,000")])
+def test_the_word_decides_whether_the_figure_itself_counts(answer, today, question, given, title):  # noqa: F811
+    today(date(2026, 7, 1))
+    # 5,000.00 was paid twice.
+    shown = answer(question, {**OUT, **given})
+    assert title in results(shown)[0] and MARKED not in shown, shown
+
+
+def test_small_points(answer):  # noqa: F811
+    shown = answer("5月中付出几笔？", {**OUT, "when": "5月中"})
+    assert "2026-05-11 至 2026-05-20" in shown and MARKED not in shown
+    assert MARKED not in answer("5月付出几笔？", {**MONTHS[1], "at_least": "0.01"})
