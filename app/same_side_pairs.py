@@ -76,7 +76,8 @@ from .services.import_posting_overlap import vector_relation
 # v23 (2026-12-29): two spellings of one own number whose rows bear one transaction number are asked, balances or none
 # (``_one_number_written_two_ways``).
 # v24 (the same day): their digits tell which two cells may write one number, not a list of spellings (``account_keys.one_by_writing``).
-POLICY = "same-side-pending-v24"
+# v25 (the same day): two files that print one payment at times up to a quarter of an hour apart (``near_times``).
+POLICY = "same-side-pending-v25"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -2334,6 +2335,9 @@ def _groups(case_id, printed=None):
     alike, alike_rows = alike | written, {**written_rows, **alike_rows}
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
+    once, open_near, near_rows = _nearly_timed(case_id, groups, full | links.keys(), {**held_rows, **rows})
+    full, held_rows = full | once, {**near_rows, **held_rows}
+    links.update(dict.fromkeys(open_near, "unproved"))
     if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
         describe(added)
         rows.update(added)
@@ -2344,6 +2348,33 @@ def _groups(case_id, printed=None):
             group["copied"] = group["rule"] & copied
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
+
+
+def _nearly_timed(case_id, groups, met, rows):
+    """``(full, partial, rows)`` of ``near_times.compared``, but for a row that is joined or asked already beside a row of
+    the same file (``met``, ``groups``), and a payment of several files asked beside one of them, not beside each."""
+    from . import near_times
+    once, asked, found = near_times.compared(case_id)
+    if not found:
+        return set(), set(), {}
+    beside, joined = defaultdict(set), _Classes()
+    pairs = {*met, *((left, right) for group in groups if not found.keys().isdisjoint(group["members"]) for left in group["members"]
+                     for right in group["members"] if left != right and (group["signature"][left], group["signature"][right]) in group["relation"])}
+    for left, right in pairs:
+        for one, other in ((left, right), (right, left)):
+            if one in found and (stated := rows.get(other) or found.get(other)):
+                beside[one] |= _files({other: stated}, [other])
+    order = {flow_id: _stable(stated) for flow_id, stated in found.items()}
+    full, partial = set(), set()
+    for pair in sorted(once | asked, key=lambda pair: (pair not in once, sorted((order[flow_id], flow_id) for flow_id in pair))):
+        left, right = pair
+        if not (beside[left].isdisjoint(_files(found, [right])) and beside[right].isdisjoint(_files(found, [left]))
+                and joined.find(left) != joined.find(right)
+                and _files(found, joined.members(left)).isdisjoint(_files(found, joined.members(right)))):
+            continue
+        joined.union(left, right)
+        (full if pair in once else partial).add(pair)
+    return full, partial, {flow_id: found[flow_id] for pair in full | partial for flow_id in pair}
 
 
 def _alike_in_two_books(case_id):

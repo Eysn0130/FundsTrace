@@ -67,7 +67,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 
 **互为副本的一组行恰有一份计入**（`posting-identity-v14`，2026-12-24 协调者裁定）。判定为同一笔的几行只计一份，任何情况下不得全部扣着；不能证明是同一笔的照常计入，再列入同侧待核，不得静默不计。
 
-- 是不是同一笔，看两行都写了的格。一边空白、占位或当时没有认出的列不算不同，两边都写了且不同才算不同。流水号或交易后余额不同就是两笔。同一本方账号、同一流水号、同一时刻、同向、同额、同余额的就是同一笔，卡号、网点、交易类型、对方、摘要写得不同都不拦。只差前导零的流水号不算不同，也不能单独作证。摘要、备注多由往来人员自填，不同不作为“不是同一笔”的依据，有流水号或余额能证明同一笔的，摘要不同也只计一笔。两行都没有流水号和余额、又都写了摘要而写得不同的，计两笔并待核：不是摘要证明了两笔，而是缺号、缺余额，又不是逐格相同，证明不了是同一笔。名称、开户行在流水号或余额相同时也是如此。
+- 是不是同一笔，看两行都写了的格。一边空白、占位或当时没有认出的列不算不同，两边都写了且不同才算不同。流水号或交易后余额不同就是两笔。同一本方账号、同一流水号、同一时刻、同向、同额、同余额的就是同一笔，卡号、网点、交易类型、对方、摘要写得不同都不拦。两份文件各写的时刻不同时，银行逐笔编的同一流水号加同一余额、相差不到一天的，也是同一笔；只有其中一项相同的，两笔都计并待核（见下方英文判定表之后的 “Two files, two clocks”）。只差前导零的流水号不算不同，也不能单独作证。摘要、备注多由往来人员自填，不同不作为“不是同一笔”的依据，有流水号或余额能证明同一笔的，摘要不同也只计一笔。两行都没有流水号和余额、又都写了摘要而写得不同的，计两笔并待核：不是摘要证明了两笔，而是缺号、缺余额，又不是逐格相同，证明不了是同一笔。名称、开户行在流水号或余额相同时也是如此。
 - 账号是账本的身份。同一账号下多张卡、多个户名各列一遍的，是同一本账，只计一份。户名取案件登记的，没有登记的注明不一致。
 - 原件可能在任何位置把同一行再列一遍。同一账本内时刻、金额和交易后余额都相同、金额不为 0 的两行，按时间排出余额，只计一份能与前后余额接上、按列出的次数计接不上的，多出的行是重复。同一秒内另有反向金额、或银行在同一秒各行都印期末余额，使两种读法都接得上的，逐行计入。只有日期或只写到分的，前后余额都须接上，当天（当分）还不得有反向等额。余额恒定不动的账，余额不作依据。
 - 同一份文件内本来就重复出现的行按出现次数一一对应，另一份文件多出的次数另计。
@@ -89,6 +89,23 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 8. As 7, but on two sheets of one workbook | one, where the two sheets share at least 20 different seconds | the others |
 | 9. As 7, but both rows write a summary and the summaries differ | two | yes |
 | 10. One row states a number or a balance, and the other states neither | two | yes |
+
+**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v25`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has a row of its own moment in the other file that its number and balance allow to be the same. They meet one to one, those that write most alike first.
+
+| What the two rows write | Payments | Question |
+| --- | --- | --- |
+| One second, which one of them writes with a fraction | as rows of one second (table above); what is not alike or proved counts twice | where not one |
+| One issued transaction number and one balance, less than a day apart, also past midnight | one, whatever else differs. Two where as much came back between them | none for one; two are asked |
+| One issued number and no two balances to compare, or one balance and no two numbers, less than a day apart | two | yes |
+| One issued number and two balances, or one balance and two numbers | two | yes |
+| Two numbers, or two balances without an issued number in common | two | none |
+| Neither a number nor a balance that tells, at most 15 minutes apart, both within the time the other file covers, the counterparties may be one | two | yes, unless the clocks of the two files agree |
+
+- A counter's number, a batch's and one that its file writes on several rows are no issued number. They prove nothing here, not even beside one balance: then the balance alone asks.
+- The clocks of two files agree where they write at least ten payments of the account at the very same moment for each one that only comes near. A payment that one of them lists alone is then its own.
+- Several equal payments within minutes in one file are payments of their own and are never compared with each other. Two of one minute that both files print stay two.
+- Cost: 15 minutes and one day are choices. Without number and balance, a payment printed more than 15 minutes apart counts twice without a question; so does one between files whose clocks agree otherwise, and one that a file which starts or ends more than 15 minutes away prints. A payment made again within 15 minutes, each print in one file only, is asked about. Rows that write the day alone, or midnight, follow the rule on half-written times below.
+- An existing case gets the rule by comparing again; no file is read again.
 
 - Rows 2 to 4 are proof, the others are not. What is not proved is counted. A summary, a branch or a bank name proves neither one payment nor two.
 - One balance is proof because one ledger cannot leave it after two payments of an amount above zero unless as much came in between (ruling of 2026-12-26). That is why the rows must bear one complete own account number, and why the balances around them, a running balance of its own on each card, or as much moved the other way within the second refute it. It replaces the ruling of 2026-12-25 under which two cards of one file also needed a number. Two rows of one file that name no counterparty, such as the yearly fee of each card booked in one second, may be two payments beside one closing balance: both count, and are asked. A placeholder, zeros or a masked number name no counterparty. Beside a balance alone, or a balance and a log or voucher number, two different written counterparties are two payments. A transaction number and a balance that are both one within one account number stay one payment, whatever counterparty each row writes (row 1). A bank may print the closing balance of a second beside each of its rows: the proof needs the balance right before in the same file, and that balance has to lead to it with one payment. Where the file holds none, where a movement without a balance, or a row that could not be imported, may lie between, or where as much came back within the second or at a time of that day that is not written, both count and are asked, whatever the order of the files. Limit: a file that leaves out movements of its own period (an export of one direction only) can still lead from one balance to the next by chance. A transaction number does not outweigh balances that count both rows.
