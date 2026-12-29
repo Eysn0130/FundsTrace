@@ -1994,7 +1994,9 @@ def reversal_suspect_note(case_id, flow_id):
             return None
         question = json.loads(details[PARTY_FIELD])
         cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
-        open_part = "这几列的内容待判定" if any(cell.get("role") == "beside" for cell in question["cells"]) else "对方号码待判定"
+        roles = {cell.get("role") for cell in question["cells"]}
+        open_part = ("这几列的内容待判定" if "beside" in roles else "本方待判定" if "own" in roles
+                     else "完整号码待核对" if "damaged" in roles else "对方号码待判定")
         return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，{open_part}。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     if reason.startswith(TAKEN_BACK):

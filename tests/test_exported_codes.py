@@ -268,8 +268,16 @@ def test_the_question_of_the_codes_is_not_lost_beside_another(more, currency, fi
     assert len(plan["rows"]) == 3 and asked == fields
 
 
-@pytest.mark.parametrize("note", ["I：失败，A：成功", "说明：I-已撤销", "A 表示交易成功 I 表示交易失败", "I为未入账", "I：退回", "“I”表示失败",
-                                  "I、A分别表示失败、成功", "Ｉ：失败", "I: failed", "A=Active I=Inactive", "失败(I)", "I 待处理；A 完成", "I Inactive A Active"])
+@pytest.mark.parametrize("note,asked", [
+    ("I：失败，A：成功", []), ("A 表示交易成功 I 表示交易失败", []), ("说明：I-已撤销", [3]), ("I为未入账", [3]), ("“I”表示失败", [3]), ("Ｉ：失败", [3]), ("I: failed", [3])])
+def test_a_code_the_source_says_has_failed_moves_nothing(note, asked):
+    """Since v25 a legend line is taken at its word: I books nothing, A asks where the line leaves it out."""
+    plan = _statuses("I", "A", notes=[[note, *[""] * 6]])
+    assert [record["reason_code"] for record in plan["records"] if record["source_row"] == 2] == ["failed_transaction"]
+    assert len(plan["rows"]) == 1 and _asked(plan) == asked
+
+
+@pytest.mark.parametrize("note", ["I：退回", "I、A分别表示失败、成功", "A=Active I=Inactive", "失败(I)", "I 待处理；A 完成", "I Inactive A Active"])
 def test_a_status_code_the_source_explains_is_not_read_as_blank(note):
     assert _asked(_statuses("I", "A", notes=[[note, *[""] * 6]])) == [2, 3]
 
