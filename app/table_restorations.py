@@ -570,7 +570,10 @@ class _Book:
 
     def _closes_turned(self, first, last, run, turned):
         """Whether the moments about a run close without a gap, and only with each of its rows against its word: their
-        words are left aside, and the balances give each one way."""
+        words are left aside, and the balances give each one way. Where a payment is made again after its return, or was
+        made twice before it, the rows may be one round printed twice, and the ledger names no way for any of them
+        ("repeat_or_real"): then the row against its word has to close, and by its word to leave a gap, whichever rows are
+        prints."""
         end = len(self.times) - 1
         low, high = first - AROUND, last + AROUND
         if high > end:
@@ -581,9 +584,18 @@ class _Book:
         mine = {fact["row"] for fact in run}
         ways = {fact["row"]: None if fact["row"] in mine else signs._turned(fact["flag"]) for fact in rows
                 if fact["row"] in mine or fact["row"] in turned}
-        ledger = sequences.rebuild([self._row(fact, (), ways) for fact in rows])
-        return not ledger.gaps and all(
-            (move := ledger.proofs[fact["row"]].move) is not None and move == _change(fact, signs._turned(fact["flag"])) for fact in run)
+        ledger, against = sequences.rebuild([self._row(fact, (), ways) for fact in rows]), {fact["row"]: signs._turned(fact["flag"]) for fact in run}
+
+        def closes(said):
+            return not sequences.rebuild([self._row(fact, (), ways | against | said) for fact in rows]).gaps
+
+        def one_way(fact):
+            proof = ledger.proofs[fact["row"]]
+            if proof.move is None and proof.reason == "repeat_or_real":
+                return closes({}) and not closes({fact["row"]: fact["flag"]})
+            return proof.move == _change(fact, against[fact["row"]])
+
+        return not ledger.gaps and all(map(one_way, run))
 
     @staticmethod
     def _amounts(rows):

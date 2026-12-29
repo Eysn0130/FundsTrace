@@ -148,6 +148,89 @@ def test_the_same_return_again_and_again_is_a_habit_of_the_export():
     assert _judged(days) == [OUT_AS_WRITTEN, ASKED] * 4
 
 
+def _again(clock, word="出", way="出", text="转账"):
+    return f"2030-06-01 {clock}", B, 250, word, way, text
+
+
+@pytest.mark.parametrize("moves,at", [
+    ([PAID, _return(), _again("09:04:37"), _again("09:09:00", "进", "进")], 1),
+    ([PAID, _again("09:04:00", "进", "进"), _again("09:04:37"), _return("09:09:00")], 3),
+    ([_again("08:00:00"), _again("08:01:00", "进", "进"), PAID, _return(), _again("09:04:37")], 3),
+    ([PAID, _again("09:00:30"), _return(), _again("09:05:00")], 2),
+    ([PAID, _return(), _again("09:04:37")], 1),
+    ([PAID, _again("09:00:30"), _return()], 2),
+    ([PAID, _again("09:00:33"), _again("09:01:05"), _again("09:01:39"), _return("09:04:32"), _again("09:05:28")], 4),
+], ids=["again and returned again", "after a return by its word", "after an earlier round", "twice, returned, again", "again", "twice before",
+        "four times, returned, again"])
+def test_a_payment_made_again_about_its_return_leaves_the_return_its_way(moves, at):
+    """The like round may be one printed twice, so the ledger names no way for its rows; the return by its word leaves a gap all the same."""
+    judged = _judged(moves)
+    assert judged.pop(at) == LIKELY
+    assert judged == [(row[4], False, False) for place, row in enumerate(moves) if place != at]
+
+
+def test_a_round_again_with_a_word_for_the_return_is_not_asked_about():
+    moves = [PAID, _return(text="退款"), _again("09:04:37"), _again("09:09:00", "进", "进", "退款")]
+    assert _judged(moves) == [OUT_AS_WRITTEN, TURNED, OUT_AS_WRITTEN, IN_AS_WRITTEN]
+
+
+@pytest.mark.parametrize("moves,stays", [
+    ([PAID, _return(), _again("09:04:37"), _return("09:09:00")], [ASKED, ASKED]),
+    ([PAID, _again("09:00:30"), _again("09:04:00"), _again("09:05:00", "进", "进")], []),
+    ([PAID, _again("09:00:30"), _again("09:00:30"), _again("09:01:00", "进", "进")], []),
+    ([PAID, _again("09:04:00", "进", "进"), _again("09:04:37"), _again("09:09:00", "进", "进")], []),
+    ([PAID, _again("09:01:00", "进", "进"), _again("09:02:00"), _return("09:40:00")], [ASKED]),
+], ids=["two equal returns", "a third payment", "two in one second", "two rounds as written", "a return long after"])
+def test_like_rounds_that_prove_no_wrong_word_stay_as_written(moves, stays):
+    judged = _judged(moves)
+    assert [row for row in judged if row[1] or row[2]] == stays
+    assert [row[0] for row in judged] == [move[3] == "进" and "进" or "出" for move in moves]
+
+
+@pytest.mark.parametrize("run_on", [True, False], ids=["one row again", "two rows again"])
+def test_a_row_printed_again_later_is_no_return(run_on):
+    """The fifth row is the third once more, under a later clock: the balances run on from the fourth. Where the fourth is
+    printed again behind it, they read the same as a return and a payment: that asks."""
+    moves = [PAID, _again("09:00:33"), _again("09:01:05"), _again("09:01:39"), _again("09:05:28")]
+    head, level = _book(40)
+    rows, level = _moved(level, moves[:5 if run_on else 4])
+    again = [[clock, *row[1:7], "SYN-AGAIN-" + clock[-2:], *row[8:]] for clock, row in (("2030-06-01 09:04:32", rows[2]), ("2030-06-01 09:05:06", rows[3]))]
+    rows[4:4] = again[:1 if run_on else 2]
+    tail, _ = _book(30, month=7)
+    shift = level - (Decimal(tail[0][5]) - Decimal(tail[0][3]) * (1 if tail[0][4] == "进" else -1))
+    read = _parse([*head, *rows, *([*row[:5], f"{Decimal(row[5]) + shift:.2f}", *row[6:]] for row in tail)])
+    turned = [(number - 42, bool(details.get("amount_sign_question"))) for number, (_, flow, details) in read.items()
+              if 42 <= number < 48 and flow[0] != A]
+    assert turned == ([] if run_on else [(4, True)])
+
+
+def test_like_rounds_at_random_turn_no_right_word_unasked():
+    """Payments and returns of one sum, each with its right word; in half of the books a receipt of twice the sum is left out."""
+    draw, asked_about = random.Random(20291229), 0
+    for turn in range(60):
+        moves, clock = [], 0
+        for _ in range(draw.randint(3, 7)):
+            clock += draw.choice((130, 173, 240, 500))  # sooner, an older rule pairs them
+            way = draw.choice("出出进")
+            moves.append(_again(f"{9 + clock // 3600:02d}:{clock // 60 % 60:02d}:{clock % 60:02d}", way, way))
+        lost = draw.randrange(1, len(moves)) if turn % 2 else None
+        if lost:
+            moves.insert(lost, (moves[lost - 1][0], C, 500, "进", "进", "转账"))
+        head, level = _book(40)
+        rows, level = _moved(level, moves)
+        tail, _ = _book(30, month=7)
+        shift = level - (Decimal(tail[0][5]) - Decimal(tail[0][3]) * (1 if tail[0][4] == "进" else -1))
+        tail = [[*row[:5], f"{Decimal(row[5]) + shift:.2f}", *row[6:]] for row in tail]
+        table = [row for place, row in enumerate([*head, *rows, *tail]) if not lost or place != 40 + lost]
+        read = _parse(table)
+        assert len(read) == len(table)
+        for row, (_, flow, details) in zip(table, read.values()):
+            if (flow[0] == A) != (row[4] == "出"):
+                assert lost and details.get("amount_sign_question"), moves
+                asked_about += 1
+    assert asked_about < 30
+
+
 def test_an_account_that_passes_a_receipt_on_in_halves_asks():
     halves = [("2030-06-02 09:00:00", C, 500, "进", "进"), ("2030-06-02 09:05:00", B, 250, "出", "出"), ("2030-06-02 09:09:00", B, 250, "出", "出")]
     assert _judged([PAID, _return(), *halves])[1] == ASKED
