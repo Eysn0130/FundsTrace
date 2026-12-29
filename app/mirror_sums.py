@@ -16,6 +16,7 @@ It proves nothing and joins nothing: a row with a sign is no evidence.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
 from datetime import timedelta
 
@@ -93,6 +94,42 @@ def signs(case_id, ids, classes, decided, private=()):
     broken = _runs_on(case_id, missing, owns, classes)
     return {row["id"]: "not_singly" if row["book"] in broken else "sum" for row in [*kinds["own"], *kinds["sum"]]
             if row["book"] in broken or row["kind"] == "sum"}
+
+
+# The houses that pay for others: whatever else the cell writes, it is theirs.
+_HOUSE = re.compile("财付通|微信支付|微信转账|支付宝|网联|银联|云闪付|快钱|拉卡拉|通联支付|(?:支付|清算)[^,，。]{0,8}公司|待清算|清算资金")
+
+
+_BANK = re.compile("(?:银行|信用社|信用合作联社|农村合作联社)(?:股份)?(?:有限)?(?:责任)?(?:公司)?(?:.{0,20}(?:分行|支行|营业部|营业室|中心|分理处))?")
+
+
+# What a payment house writes beside its name. Anything else there, a person above all, is not the house's.
+_HOUSE_WORDS = re.compile("中国|网络|技术|科技|信息|服务|客户|备付金|商户|商务|平台|支付|转账|红包|提现|充值|快捷|消费|交易|款项|资金|账户|[-_/()·]|[0-9]")
+
+
+def service(name):
+    """Whether a name cell writes a bank, a payment or card service or a kind of transfer, and no person or business of its own."""
+    name = re.sub(r"\s", "", unicodedata.normalize("NFKC", name))
+    house = _HOUSE.search(name) and (name.endswith("公司") or not _HOUSE_WORDS.sub("", _HOUSE.sub("", name)))
+    return bool(house or (found := _BANK.search(name)) and found.end() == len(name) or evidence_resolution._DEALING.fullmatch(name))
+
+
+def beside_a_service(case_id, ids, classes):
+    """The records among ``ids``, which write a bank or a service, beside which a larger row of the same way stands in the same book that
+    writes one too, whether it is joined with a counterpart or not: a sum may hold the other half. On the same day, and for money
+    that came in up to the next bank day, when a day's sum may be settled; of Saturday and Sunday none is one."""
+    if not ids:
+        return set()
+    first = classes.one_book
+    rows = db.q_raw("""with head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
+            f as (select f.id,coalesce(h.book,f.self_account) book,f.self_account=f.payer_account paying,f.amount,f.currency,
+                    cast(coalesce(f.trade_time_utc,f.trade_time) as date) as day,trim(case when f.self_account=f.payer_account then f.payee_name else f.payer_name end) as name
+                from ledger_key_flows f left join head h on h.number=f.self_account where f.case_id=? and coalesce(f.self_account,'')<>''),
+            mine as (select *,case when paying then 0 else case dayofweek(day) when 5 then 3 when 6 then 2 else 1 end end as later
+                from f where id in (select unnest(?::bigint[])))
+        select distinct m.id,k.name from mine m join f k on k.book=m.book and k.paying=m.paying and k.currency=m.currency and k.amount>m.amount
+            and k.day between m.day and m.day+cast(m.later as integer) where coalesce(k.name,'')<>''""", [list(first), list(first.values()), case_id, sorted(ids)])
+    return {row["id"] for row in rows if service(row["name"])}
 
 
 def _missing(said, rows, with_fee):

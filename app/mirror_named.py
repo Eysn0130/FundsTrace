@@ -20,7 +20,10 @@ What must hold, each by the records and never by a remark:
   back, from A or from anyone who has no book here (``back``). Nor did what B's book paid come back to it soon after, where the one that
   names is the payer (``returned``, v74): the row that fits may be a stranger's. No other row claims it, in any book (``claim``).
 - The number the row writes belongs to nobody the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
-- No name, reference, bank number, balance or other row speaks against the two. Where nobody knows
+- No name, reference, bank number, balance or other row speaks against the two. The name of a bank, of a payment or card service or of a
+  kind of transfer (``mirror_sums.service``), where the unnamed row writes one, is nobody's and speaks against nothing (v74), unless the case knows it
+  as the holder of another account; but no larger row under such a name may stand near it (``mirror_sums.beside_a_service``), joined or not:
+  such a house settles in sums. Where nobody knows
   the holder of B's book, the name A's row writes for it is missing knowledge and no contradiction (v74), and it teaches nothing else. But
   it speaks against the two where the case knows it as the holder of another account or of A's own book, where other rows call that
   account otherwise, or where the rows this rule looks at call that book by two names (``_named_twice``).
@@ -197,7 +200,8 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
             census[why] += 1
             continue
         found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references, "card": case.card(namer),
-                      "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1, "learned": case.learned(namer, silent)})
+                      "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1, "learned": case.learned(namer, silent),
+                      "service": any(name for name in {one[silent["far"] + "_name"] for one in silent["prints"]} if counterparty.given(name, name=True) and mirror_sums.service(name))})
     return _named_twice(found, case, census)
 
 
@@ -274,7 +278,11 @@ class _Case:
                 return "two banks"
             for name in {one[side + "_name"] for one in row["prints"] if counterparty.given(one[side + "_name"], name=True)}:
                 if self.names(name, other) or self.names.another(name, other) or not mirror_cards._holders({name}):
-                    return "another name"
+                    if row is not silent or not mirror_sums.service(name):
+                        return "another name"
+                    if self._elsewhere(name, self.book(other["self_account"])):
+                        return "holder of another"
+                    continue
                 if row is silent and self._unheld(row, name, other) and self._somebody(row, name, other):
                     return "holder of another"
         return None
@@ -339,9 +347,11 @@ def _numbers(case_id, links, classes, peers, apart, withheld, pairs, census):
     decided = {one for one, other in peers.items() if other is not None}
     signs = mirror_sums.signs(case_id, {pair["silent"]: book(pair["rows"][1 - pair["at"]]["self_account"]) for pair in kept}, classes, decided,
                               mirror_sums.private_cards(links))
+    summed = mirror_sums.beside_a_service(case_id, {pair["silent"] for pair in kept if pair["service"]} - signs.keys(), classes)
+    signs = {**dict.fromkeys(summed, "service"), **signs}
     for pair in kept:
         if sign := signs.get(pair["silent"]):
-            census["a sum beside it" if sign == "sum" else "book not singly listed"] += 1
+            census[{"sum": "a sum beside it", "service": "a sum of the service"}.get(sign, "book not singly listed")] += 1
     return [pair for pair in kept if pair["silent"] not in signs]
 
 

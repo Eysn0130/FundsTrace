@@ -76,11 +76,13 @@ def _facts(client, cid):
     # Nobody knows the holder of B's book: the name A writes is no contradiction. Nor where D calls him alike.
     [_a(_name(PAY, "合成乙")), _book(B, "", GOT)],
     [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "出", B, "2.00", {"对手户名": "合成乙"}))],
+    # A writes the bank or the house that sent it, or the kind of transfer, and not B's holder.
+    *([_a(_name(PAY, house)), _book(B, "", GOT), _holders((B, "", "合成乙"))] for house in ("合成财付通支付科技有限公司", "合成银行股份有限公司", "跨行转账")),
     # An equal payment to an account the table gives to somebody else, on another day; one to a private person's card, larger, beside it.
     [_a(BLANK, ("2041-03-17 10:00:00", "出", PRIVATE, "300.00")), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
     [_a(BLANK, ("10:00:20", "出", PRIVATE, "4000.00", {"对手户名": "合成丁"})), _book(B, "", GOT), _holders((SHOP, PRIVATE, "合成丁"))],
     ], ids=["number", "blank", "received-number", "received-blank", "far-payment", "names-a-third-book", "holder", "holder-unknown", "called-alike",
-            "equal-to-another", "larger-to-a-person"])
+            "payment-house", "bank", "kind-of-transfer", "equal-to-another", "larger-to-a-person"])
 def test_the_only_row_of_a_whole_book_is_the_one_named(client, make_case, members):
     cid = _case(client, make_case, *members)
     rules, count, waiting = _facts(client, cid)
@@ -127,8 +129,20 @@ NEAR = {
     # Somebody else is meant.
     "another-name": [_a(_name(PAY, "合成戊己")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
     "longer-name": [_a(_name(PAY, "张三丰")), _book(B, "", GOT), _holders((B, "", "张三"))],
+    # The house's name stands beside a person's, or on the row that names the book; or it settles in sums, here in one already joined.
+    "house-and-a-person": [_a(_name(PAY, "支付宝-合成戊己")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
+    "house-on-the-other-row": [_a(PAY), _book(B, "", _name(GOT, "合成财付通支付科技有限公司")), _holders((A, CA, "合成甲"))],
+    "house-with-a-sum": [_a(_name(PAY, "财付通"), ("10:05:00", "出", D, "900.00", {"对手户名": "财付通支付科技有限公司"})), _book(B, "", GOT),
+                         _whole(D, "", ("10:05:02", "进", A, "900.00")), _holders((B, "", "合成乙"))],
+    "house-with-another-house's-sum": [_a(_name(PAY, "跨行转账"), ("16:00:00", "出", D, "900.00", {"对手户名": "合成银行股份有限公司"})), _book(B, "", GOT),
+                                       _whole(D, "", ("16:00:02", "进", A, "900.00")), _holders((B, "", "合成乙"))],
+    # Friday's receipt, and a sum of the house on Monday, joined with its payment.
+    "house-settles-on-monday": [_a(("10:00:02", "进", NOTE, "300.00", {"对手户名": "财付通"}), ("2041-03-18 09:30:00", "进", D, "900.00", {"对手户名": "财付通"})),
+                                _book(B, "", ("10:00:00", "出", A, "300.00")), _whole(D, "", ("2041-03-18 09:29:58", "出", A, "900.00")), _holders((B, "", "合成乙"))],
+    "house-known-as-a-holder": [_a(_name(PAY, "合成银行股份有限公司")), _book(B, "", GOT), _holders((B, "", "合成乙"), (SHOP, "", "合成银行股份有限公司"))],
+    # B's receipt is missing from A's book, where a fee of the same amount stands: the balances show it.
+    "house-and-a-gap": [_a(_name(BLANK, "合成银行股份有限公司"), ("10:00:30", "出", B, "300.00", {"skip": True})), _book(B, "", GOT), _holders((B, "", "合成乙"))],
     # Nobody knows B's holder; but the case knows the name as another's or as A's own, or D calls B's holder otherwise, or in letters that agree with nothing.
-    "payment-house": [_a(_name(PAY, "合成财付通支付科技有限公司")), _book(B, "", GOT), _holders((B, "", "合成乙"))],
     "holder-of-another": [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _holders((SHOP, "", "合成乙"))],
     "holder-of-its-own": [_a(_name(PAY, "合成甲")), _book(B, "", GOT), _holders((A, CA, "合成甲"))],
     "called-otherwise": [_a(_name(PAY, "合成乙")), _book(B, "", GOT), _book(D, "", ("2041-03-01 09:00:00", "出", B, "2.00", {"对手户名": "欧阳戊己"}))],
@@ -184,8 +198,14 @@ WHY = {
     "hole-that-cancels-out": {"rows around": 1},
     "another-name": {"another name": 1},
     "longer-name": {"another name": 1},
+    "house-and-a-person": {"another name": 1},
+    "house-on-the-other-row": {"another name": 1},
+    "house-with-a-sum": {"a sum of the service": 1},
+    "house-with-another-house's-sum": {"a sum of the service": 1},
+    "house-settles-on-monday": {"a sum of the service": 1},
+    "house-known-as-a-holder": {"holder of another": 1},
+    "house-and-a-gap": {"a book lacks a row": 1},
     "receipt-names-another": {"another name": 1},
-    "payment-house": {"another name": 1},
     "holder-of-another": {"holder of another": 1},
     "holder-of-its-own": {"holder of another": 1},
     "called-otherwise": {"holder of another": 1},
