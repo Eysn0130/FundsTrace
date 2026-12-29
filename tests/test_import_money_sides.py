@@ -407,3 +407,32 @@ def test_a_missing_payment_beside_a_zero_row_makes_it_wait_only_on_its_own_side(
     odd = ["2026-05-01 08:01:01", "2026-05-20 08:01:01", "2026-05-01 08:01:03", "2026-05-01 08:01:04"]
     assert _steps(["110.00", "110.00", "100.00", "105.00"], odd) == (3, ["zero_amount"])
     assert _steps(["110.00", "98.00", "88.00", "93.00"], odd) == (3, ["missing_amount"])
+
+
+def _book(rows):
+    """[(clock, amount, way, balance)] of one account; the reasons of the rows that do not count."""
+    lines = ["交易时间,本方账号,交易金额,收付标志,余额,对方账号", *(f"{clock},6200990000000000001,{amount},{way},{balance},6200880000000000019" for clock, amount, way, balance in rows)]
+    plan = table_import.parse(io.BytesIO("\n".join(lines).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    return len(plan["rows"]), [record["reason_code"] for record in plan["records"] if record["disposition"] != "accepted"]
+
+
+def test_a_lost_sum_waits_where_the_clock_of_its_row_is_out_of_order():
+    """Review of 50d4969b: the step was taken for the row the clock calls the later one, though that row's payment does not make it."""
+    ways = [("10.00", "收"), ("7.00", "付"), ("0.00", "付"), ("5.00", "收"), ("3.00", "付"), ("8.00", "收")]
+    for lost, reason in ((31, "missing_amount"), (0, "zero_amount")):
+        balance, rows = 100, []
+        for number, (amount, way) in enumerate(ways):
+            balance += (1 if way == "收" else -1) * int(float(amount)) - (lost if number == 2 else 0)
+            rows.append([f"2026-05-01 08:0{number}:00", amount, way, f"{balance}.00"])
+        rows[1][0], rows[2][0] = rows[2][0], rows[1][0]
+        assert _book(rows) == (5, [reason])
+
+
+def test_balances_that_are_not_those_of_the_payments_beside_them_hold_no_zero_row():
+    """Two sub-accounts by turns: no step is explained by a payment beside it."""
+    held, rows = [1000, 50000], []
+    for number in range(12):
+        amount = 0 if number in (5, 8) else 11 + 3 * number
+        held[number % 2] += amount
+        rows.append((f"2026-05-01 08:{number:02d}:00", f"{amount}.00", "收", f"{held[number % 2]}.00"))
+    assert _book(rows) == (10, ["zero_amount"] * 2)

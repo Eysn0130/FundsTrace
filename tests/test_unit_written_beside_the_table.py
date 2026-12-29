@@ -38,6 +38,8 @@ BESIDE = {
     "金额单位": lambda word: [["金额单位", word]], "behind the account": lambda word: [["账号", OWN, "单位", word]],
     "behind the currency": lambda word: [["户名", "虚构甲", "币种", "人民币", "单位", word]],
     "behind a title": lambda word: [["交易明细", "", "单位", word]], "the line below": lambda word: [["单位"], [word]],
+    "均为": lambda word: [[f"单位均为{word}"]], "of this table": lambda word: [[f"本表单位{word}"]],
+    "of all sums": lambda word: [[f"表内所有金额单位均为{word}"]], "of this table, two cells": lambda word: [["本表单位", word]],
     "a print date": lambda word: [[f"打印日期：2026-06-01 单位：{word}"]]}
 ALONE = {
     "alone": lambda word: [[word]], "far right": lambda word: [["", "", "", "", "", "", word]],
@@ -85,10 +87,15 @@ def test_a_name_asks_only_where_the_table_names_no_unit(name):
 
 @pytest.mark.parametrize("line", [
     "万元户补贴明细", "虚构万元科技有限公司", "注册资本 500万元", "注册资本500万元人民币", "起点金额5万元", "日累计限额 5 万元", "虚构银行分行", "角色", "部分",
-    "客户经理：万元", "千元机专卖店交易明细", "单位名称：虚构万元公司"])
+    "客户经理：万元", "千元机专卖店交易明细", "单位名称：虚构万元公司", "单位均为企业", "付款单位均为虚构万元实业", "开户单位均为万科", "本单位万人"])
 def test_other_words_with_the_same_letters_say_nothing(line):
     assert _amounts([[line]]) == ["12.50"] * 6
     assert _amounts(name=f"{line}.csv") == ["12.50"] * 6
+
+
+@pytest.mark.parametrize("line", ["单位暂按万元计", "单位以万元计"])
+def test_a_unit_in_words_of_its_own_is_asked(line):
+    assert _waits([[line]]) and _waits(between=[[line]])
 
 
 @pytest.mark.parametrize("cells", [["户名", "万元"], ["客户经理", "万元"], ["授信额度", "500", "万元"]])

@@ -5364,7 +5364,7 @@ def _watch_moves(watch, record, row, candidates, headers):
     if table_structure_reading.clocks_and_parties():
         # A posting day beside a clock orders nothing within that day.
         days = {_date_only(_value(row, item)) for item in candidates.get("trade_time", ()) if _time(_value(row, item)) is not None}
-        steps = watch.setdefault("steps", {}).setdefault(ledger, {"way": 0, "zeros": [], "blank": []})
+        steps = watch.setdefault("steps", {}).setdefault(ledger, {"way": 0, "fit": 0, "zeros": [], "blank": []})
         here = balance, zero, time, movement, days
         if before is None:
             steps["last"] = None
@@ -5398,7 +5398,9 @@ def _watch_steps(steps, above, below):
     if later and above[4] != below[4] and times[0].date() == times[1].date():
         later = 0
     down, up = bool(change and _moves_by(change, below[3])), bool(change and _moves_by(-change, above[3]))
-    steps["way"] += later or down - up
+    steps["way"] += down - up or later
+    if above[1] is None and below[1] is None:
+        steps["fit"] += 1 if down or up else -1  # Whether the balances are those of these payments at all.
     # A zero row knows the step on either side of it, whether the payment there explains it, and which row is the later one.
     if below[1] is not None:
         steps["zeros"].append((below[1][0], {"above": (change, up, later)}))
@@ -5414,14 +5416,15 @@ def _settle_steps(watch):
     row before it in time. Not where the rows beside it explain it as they stand: one has its balance, the other's own payment is the step."""
     for steps in watch.get("steps", {}).values():
         _close_blank(steps)
-        for record, sides in steps["zeros"]:
+        for record, sides in steps["zeros"] if steps["fit"] >= 0 else ():
             if record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount":
                 continue
             if len(sides) == 2 and any(not one[0] and (not other[0] or other[1]) for one, other in (tuple(sides.values()), tuple(sides.values())[::-1])):
                 continue
             for side, (change, explained, later) in sides.items():
-                later = later or (steps["way"] > 0) - (steps["way"] < 0) if side == "above" else later or (steps["way"] < 0) - (steps["way"] > 0)
-                if change and (later > 0 or not later and not explained):
+                way = (steps["way"] > 0) - (steps["way"] < 0) if side == "above" else (steps["way"] < 0) - (steps["way"] > 0)
+                # Where the clock calls the row before it in the table the later one, that row's own payment has to be the step.
+                if change and ((later or way) > 0 or not explained and (not (later or way) or way > 0)):
                     record["details"].update(financial_effect="undetermined", validation_issues="missing_amount",
                                              reason=f"读到的金额为零，而本行余额与上一笔相差 {abs(change):,.2f}，本行不按零金额略过。")
                     record.update(disposition="unresolved", reason_code="missing_amount")
