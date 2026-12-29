@@ -87,6 +87,9 @@ python -B "$R/churn_lab.py" --wasm "$W" --n 8000 --steady
 python -B "$R/churn_lab.py" --wasm "$W" --n 8000
 python -B "$R/detail_lab.py" --wasm "$W"
 python -B "$R/terminal_lab.py" --wasm "$W" --originals --source-faults
+python -B "$R/terminal_authority.py" --wasm "$W"
+python -B "$R/terminal_replay.py" --wasm "$W" --rebind --history mixed unknown --articles
+python -B "$R/terminal_replay.py" --wasm "$W" --count 498 --rebind --history mixed --articles
 python -B "$R/terminal_lab.py" --wasm "$W" --count 498 --originals --source-faults --faults
 python -B "$R/test_cancel_body.py"
 python -B "$R/cancel_lab.py" --wasm "$W" --rounds 10
@@ -239,7 +242,7 @@ The check requires the selected item, drag and pan displacement, anchored zoom d
 
 In the candidate, open a node and choose 来源观察. A payment on a single account can appear on that account without a connecting relationship. A payment with no stated direction stays unknown. The pager checks the native tracked account read against the graph, then verifies the complete observation set in batches of 50. A pending or rejected read has no source actions.
 
-Use 回查 for the usual native review. Choose 查看原行 for a registered source posting with neither account side. This case cannot open the native side-based context. The temporary workbench reads the selected original via the application's verified source reader. The article shows the ordered raw cells and separate registration and journal statuses. The adapter offers no review decision and never adds a side or an edge. Close the dialog with Escape or 关闭. See [source checks](INTERACTION.md#payments-without-a-second-account) for the limits of this comparison.
+Use 回查 for the usual native review. Choose 查看原行 for a registered source posting with neither account side. This case cannot open the native side-based context. The temporary workbench reads the selected original via the application's verified source reader. The article shows the ordered raw cells and separate registration and journal statuses. The workbench first binds an original read to the registration and opening case, canvas, generations, revisions and membership, then consumes it once. Invalid requests have no cells. The replay command holds real pages across case and canvas switches, then closes both the temporary server process and the browser and reopens the same disposable database. It accepts no external data path. The adapter offers no review decision and never adds a side or an edge. Close the dialog with Escape or 关闭. See [source checks](INTERACTION.md#payments-without-a-second-account) for the limits of this comparison.
 
 ## Read and render boundaries
 
