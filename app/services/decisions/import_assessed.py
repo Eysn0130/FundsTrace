@@ -310,6 +310,45 @@ def _ledgers(region, roles):
     return list(ledgers.values())
 
 
+def _written_steps(region, roles, combination, turned=False):
+    """The (rows, balance entries) of each ledger under `roles`; None in place of the entries where a row has no
+    movement. `turned`: the rows from the last to the first, as a file that lists the newest first was booked."""
+    from . import import_queue
+
+    for indexes in _ledgers(region, roles):
+        indexes = indexes[::-1] if turned else indexes
+        rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
+        entries, carried = [], Decimal(0)
+        for row in rows:
+            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
+            if movement is None:
+                yield rows, None
+                break
+            carried += movement
+            if (written := import_queue._chain_money(row.get(combination.balance))) is not None:
+                entries.append(balance_chain.Entry(written, (carried,)))
+                carried = Decimal(0)
+        else:
+            yield rows, entries
+
+
+def broken_steps(region, field, column):
+    """(steps compared, steps that do not close) of the balance with `column` read as `field`, in the order of the rows
+    that breaks fewer: a blank balance carries its movement on, so a file with the newest row first reads differently."""
+    roles = {**_roles(region), field: column}
+    if (combination := _combination(region, roles)) is None:
+        return 0, 0
+    found = []
+    for turned in (False, True):
+        ledgers = [entries for _rows, entries in _written_steps(region, roles, combination, turned)]
+        if any(entries is None for entries in ledgers):
+            return 0, 0
+        ledgers = [entries for entries in ledgers if len(entries) > 1]
+        found.append((sum(len(balance_chain.analyse(entries).breaks) for entries in ledgers), sum(len(entries) - 1 for entries in ledgers)))
+    broken, compared = min(found)
+    return compared, broken
+
+
 def _chain(region, roles):
     """(steps, closes) of the balance equation under `roles` {field: column}.
 
@@ -322,23 +361,13 @@ def _chain(region, roles):
     To be corrected before any path of this check is opened: a blank balance carries its movement on in the order of
     the file only, which is wrong where the file lists the newest row first (import_balance_proof._segment sums each
     order for itself)."""
-    from . import import_queue
-
     if (combination := _combination(region, roles)) is None:
         return 0, None
-    balance, clock = combination.balance, roles.get("trade_time")
+    clock = roles.get("trade_time")
     steps, orders, unread = 0, set(), False
-    for indexes in _ledgers(region, roles):
-        rows = [{column: texts[index] for column, texts in region.cells.items()} for index in indexes]
-        entries, carried = [], Decimal(0)
-        for row in rows:
-            movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
-            if movement is None:
-                return 0, None
-            carried += movement
-            if (written := import_queue._chain_money(row.get(balance))) is not None:
-                entries.append(balance_chain.Entry(written, (carried,)))
-                carried = Decimal(0)
+    for rows, entries in _written_steps(region, roles, combination):
+        if entries is None:
+            return 0, None
         if len(entries) < 2:
             continue
         read = balance_chain.analyse(entries)
@@ -910,13 +939,15 @@ def names_party(entries):
 
 def question(narrowed, second_book=False):
     """The question version a unit is calibrated under: packet, options and this check. A second-book question also
-    asks the first models what the heading names."""
+    asks the first models what the heading names. The review answers on the program's lines, which are part of it."""
+    from .column_evidence import VERSION as evidence
+
     if second_book:
         from . import heading_meaning
         # A unit is named without a plus sign.
-        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION))
+        return "|".join((import_columns.SECOND_BOOK_QUESTION.replace("+", "|"), heading_meaning.version(heading_meaning.PARTY_ACCOUNT).replace("+", "|"), VERSION, evidence))
     asked = import_columns.SCOPED_QUESTION_VERSION if narrowed else import_columns.COLUMN_VERSION
-    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}"
+    return f"{import_columns.COLUMN_VERSION}|{asked}|{VERSION}|{evidence}"
 
 
 def _reader(session, request, profile):
