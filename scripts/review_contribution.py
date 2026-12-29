@@ -125,7 +125,9 @@ def report(truths, answers, details, looked, yes=YES):
             ids.setdefault(key, []).append(name)
     return {"cases": len(truths), "true": sum(truth is not None for truth in truths.values()),
             "layers": {layer: dict(sorted(counts.items())) for layer, counts in layers.items()},
-            "review_changes": dict(sorted(changes.items())), "program_stops": dict(sorted(stops.items()))}, ids
+            "review_changes": dict(sorted(changes.items())), "program_stops": dict(sorted(stops.items())),
+            # Runs of a program that did not mark the question yet: its refusals cannot be told and are not counted.
+            "asked_without_mark": sum(bool(detail.get("readings")) and party(detail)[0] is None for detail in details.values())}, ids
 
 
 def seconds(details):

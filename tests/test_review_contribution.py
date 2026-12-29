@@ -59,6 +59,7 @@ def test_every_layer_counts_every_case(counted):
                                 {n: c[3] for n, c in CASES.items() if c[3]}, "PARTY")
     assert found["cases"] == len(CASES) == sum(found["review_changes"].values()) and found["true"] == 9
     assert all(sum(layer.values()) == len(CASES) for layer in found["layers"].values())
+    assert found["asked_without_mark"] == 0
     assert ids["whole_wrong"] == ["agreed with a wrong yes", "a yes for the wrong column"]
     assert found["program_stops"] == {"program_stopped_right_yes_review_citation_invalid": 1, "program_stopped_wrong_yes_review_evidence_against": 1}
     assert counted.seconds({n: c[2] for n, c in CASES.items() if c[2]}) == {"reviews": 9, "median": 30, "longest": 30}

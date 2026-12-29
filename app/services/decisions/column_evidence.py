@@ -22,7 +22,7 @@ from . import second_book
 from .evidence_lines import AGAINST, FOR, HEADING, ROWS, UNKNOWN, Line
 
 # Short: a calibration entry names the whole question in 256 characters.
-VERSION = f"cols-v1|{evidence_lines.VERSION}"
+VERSION = f"cols-v2|{evidence_lines.VERSION}"
 # The codes a line may carry.
 PARTY_CODES = ("BOOKS", "WAYS", "NAMES", "PAIRS", "OWN", "ALONE", "COMPANION", "REST")
 USE_CODES = ("FITS", "BALANCE", "DAYS", "ONLY")
@@ -92,40 +92,36 @@ class _Read(NamedTuple):
 
 def _compared(region, n):
     names = party._texts(region, "counter_name")
-    own = {str(text).strip() for text in party._texts(region, "self_name") or () if _named(text)}
-    same, apart, holder, blank, unsure, filled = [], [], [], 0, 0, 0
+    own = {party._name(text) for text in party._texts(region, "self_name") or () if _named(text)}
+    same, apart, blank, unsure = [], [], 0, 0
     for index, text in enumerate(region.cells[n]):
         if not party._somebody(text):
             continue
-        filled += 1
         beside = names[index]
-        if any(party._name(text) == party._name(name) for name in own):
-            holder.append(index)
-            if not party._somebody(beside) or party._name(text) == party._name(beside):
-                # A transfer between the holder's own accounts names the holder on both sides, in the right column too.
-                blank += not party._somebody(beside)
-                continue
         if not party._somebody(beside):
             blank += 1
         elif _named(text) and party._name(text) == party._name(beside):
-            same.append(index)
+            # The holder's own name on both sides is a transfer between own accounts, in the right column too.
+            if party._name(text) not in own:
+                same.append(index)
         elif _apart(text, beside):
             apart.append(index)
         else:
             unsure += 1
     people = _different({str(region.cells[n][index]).strip() for index in same})
-    only_own = len(holder) == filled >= ROWS
-    rows = tuple(region.rows[index] for index in (apart or (holder if only_own else same))[:ROWS])
-    if len(apart) > 1 or only_own:
-        return _Read(AGAINST, len(same), people, blank, unsure, rows, not apart)
-    unsure += len(apart)  # One row alone may be a short form or a slip.
+    # One pair of names may be a short form or a slip, however many rows repeat it.
+    pairs = {(party._name(region.cells[n][index]), party._name(names[index])) for index in apart}
+    rows = tuple(region.rows[index] for index in (apart or same)[:ROWS])
+    if len(pairs) > 1:
+        return _Read(AGAINST, len(same), people, blank, unsure, rows, all(party._name(region.cells[n][index]) in own for index in apart))
+    unsure += len(apart)
     enough = len(same) >= party.LEAST_ROWS and people >= LEAST_NAMES and not unsure
     return _Read(FOR if enough else UNKNOWN, len(same), people, blank, unsure, rows)
 
 
 def companion(region, column):
     """The COMPANION line: whether a name column of the same word (兜底人名称 beside 兜底人账号) names, row by row, whom the
-    decided party-name column names. Clear other holders on two rows, or the book's own on every row, speak against; the same holder on
+    decided party-name column names. Two different clear pairs of names speak against, one pair may be a short form; the same holder on
     enough rows and for enough different people speaks for. A mask, a cut or another spelling, few people, no such
     column, and several that do not all say one thing cannot be checked. Pure: the table alone."""
     found = companions(region, column)
@@ -145,7 +141,7 @@ def companion(region, column):
                "blank_rows": blank, "unsure_rows": max(item.unsure for item in read)}
     left = f"另有{blank}行没有写对方户名，核对不了。" if blank else ""
     said = {FOR: f"{listed}与这个表头同一称呼，逐行写的就是对方户名，涉及{numbers['people']}个不同的人或单位。",
-            AGAINST: (f"{listed}与这个表头同一称呼，每一行写的都是本账户自己的户名。" if first.own else
+            AGAINST: (f"{listed}与这个表头同一称呼，对方是别人的行里写的却是本账户自己的户名。" if first.own else
                       f"{listed}与这个表头同一称呼，写的人和同一行的对方户名明显不是同一个。"),
             UNKNOWN: f"{listed}与这个表头同一称呼，但能对上的行或人太少，或只是写法不同，说明不了。"}[first.stands]
     return Line("COMPANION", first.stands, said + left, columns, first.rows, numbers)
@@ -286,6 +282,8 @@ def _broken(region, field, column):
     closing = [n for n in sorted(region.cells) if n != column and n not in region.decided and field != "direction"
                and (told := import_assessed.broken_steps(region, field, n))[0] >= ROWS and not told[1]]
     against = bool(closing) and broken >= ROWS and broken * 2 > compared
+    if compared and not broken:
+        return Line("BALANCE", UNKNOWN, f"按这种用途读，余额核对的{compared}步都接得上，但还有别的读法，定不下来。", (column,), numbers={"steps": compared, "broken": 0})
     return Line("BALANCE", AGAINST if against else UNKNOWN, f"按这种用途读，余额核对了{compared}步，有{broken}步接不上" + (
         f"；换成第{closing[0]}列则全部接得上。" if against else "；漏列、冲正、行的次序或记账口径都会这样，说明不了。"),
         (column, *closing[:1]) if against else (column,), numbers={"steps": compared, "broken": broken})

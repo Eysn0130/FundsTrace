@@ -55,9 +55,17 @@ def test_one_name_on_every_row_proves_little():
     assert line.stands == UNKNOWN and line.numbers["people"] == 1
 
 
-def test_the_books_own_holder_speaks_against_even_where_the_rows_name_it():
-    line = stands(("陈本户",) * 6, names=("陈本户",) * 6)
+def test_the_books_own_holder_speaks_against_only_where_the_rows_name_somebody_else():
+    line = stands(("陈本户",) * 6)
     assert line.stands == AGAINST and "本账户自己" in line.said
+    assert stands(("陈本户",) * 6, names=("陈本户",) * 6).stands == UNKNOWN
+    # Filled on the holder's own transfers alone, it agrees wherever it is filled.
+    assert stands(("陈本户", "陈本户", "陈本户", "", "", ""), names=("陈本户", "陈本户", "陈本户", *PEOPLE[3:])).stands == UNKNOWN
+
+
+def test_one_short_form_repeated_is_one_doubt():
+    line = stands(("滨海电网",) * 3 + PEOPLE[3:], names=("电网滨海公司",) * 3 + PEOPLE[3:])
+    assert line.stands == UNKNOWN
 
 
 @pytest.mark.parametrize("party", ["陈本户", ""])
