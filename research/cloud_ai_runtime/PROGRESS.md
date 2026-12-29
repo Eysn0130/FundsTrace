@@ -5,24 +5,22 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M11 Isolate fresh trials and compare thread and memory profiles
-Parent 9f074a437add68d9d508d5419d5dc6e8bceb6a8f. Verify this candidate with git rev-parse HEAD and remote.
-All 10 judge profiles in evidence/judge_profiles.json. Stock, threads,
-mmap, read, two slots, no continuous batching and forced flash matched
-native bytes. Disabling flash shifted confidence up to 0.047, all eight
-replies differed. No promotion. Slot performance mixed. New paired13
-and joint Q+embedding resident modes require real trials.
-13 Rust, 21 Python tests and Clippy passed. 40 synthetic development
-seeds checked. Capsule probe passed with loopback only. Real Cordis
-registry disposal passed after using plugin fibers instead of ctx.start.
-Second evidence diagnostic witness_direct and witness_serial denied
-a repeated call. Active dev/budget_direct then budget_serial session
-77197 tests tool withdrawal without changing original evidence. Binary
-2c7c47e9c2dbd45c3b34790913db8eb98467e8a3fa2757c68dca4509ef4fe0f8.
-Next run isolated first pilot and paired13, mixed sessions, repeated
-chat, Qwen ablations and ik/mistral CPU probes (verified sources in
-/workspace/ft5/upstream). Freeze final holdout only after the code is
-stable. Finish validation, evidence, limits, recovery and handoff.
+### M12 Verify 2+1 refusal and recovery and run an isolated CPU pilot
+Parent 806411358e504d2a19cbe52d2ed932e39549a5b3. Verify this candidate with git rev-parse HEAD and remote.
+evidence/flow_report.json retains both no-source and repeat-call failures
+on both paths. With an explicit one-call tool budget, verify native CLI
+then withdraw catalog for final turn (official_review_gateway.py 297-320,
+385-392). Same answers, valid witness-only stamp, 1 MCP call and verified
+readback without adoption. 150.94 s direct, 163.14 Rust. Request hashes
+differ on generated call ID only. Synthetic task, no formal qualification.
+Isolated pilot packets 0 and 5, all bytes equal on three paths. Cold wall
+40.03/38.21/26.80 s direct/Rust serial/paired13. No broad gain inferred.
+M11 binary. Active CPU-only ik build /workspace/ft5/ik-build.log session
+96153 (functions wait cell 383 then both challenger tests). Upstream public
+artifacts and all raw outputs remain in external scratch. No OOM events.
+Next harden usage, holdout cost measures and recovery, run real mixed
+sessions and ablations, then freeze and collect holdout. Do not change
+frozen inputs or candidate. Follow RUN.md and current operating scope.
 
 ## Permanent priority · ordinary Windows laptops
 
@@ -277,3 +275,22 @@ abstention. No writes. Separate diagnostic with witness-only receipt
 running dev/witness_direct then witness_serial (session 63873).
 Next capture both failures and new results, compare repeated cache and
 CPU profiles, run long DSH tools and frozen fresh blinded tests.
+
+### M11 Isolate fresh trials and compare thread and memory profiles
+Parent 9f074a437add68d9d508d5419d5dc6e8bceb6a8f. Verify this candidate with git rev-parse HEAD and remote.
+All 10 judge profiles in evidence/judge_profiles.json. Stock, threads,
+mmap, read, two slots, no continuous batching and forced flash matched
+native bytes. Disabling flash shifted confidence up to 0.047, all eight
+replies differed. No promotion. Slot performance mixed. New paired13
+and joint Q+embedding resident modes require real trials.
+13 Rust, 21 Python tests and Clippy passed. 40 synthetic development
+seeds checked. Capsule probe passed with loopback only. Real Cordis
+registry disposal passed after using plugin fibers instead of ctx.start.
+Second evidence diagnostic witness_direct and witness_serial denied
+a repeated call. Active dev/budget_direct then budget_serial session
+77197 tests tool withdrawal without changing original evidence. Binary
+2c7c47e9c2dbd45c3b34790913db8eb98467e8a3fa2757c68dca4509ef4fe0f8.
+Next run isolated first pilot and paired13, mixed sessions, repeated
+chat, Qwen ablations and ik/mistral CPU probes (verified sources in
+/workspace/ft5/upstream). Freeze final holdout only after the code is
+stable. Finish validation, evidence, limits, recovery and handoff.
