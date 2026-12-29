@@ -21,8 +21,7 @@ const server = createServer((req, res) => {
   seen.push(req.url);
   res.writeHead(200, {'content-type': 'text/html; charset=utf-8'}).end('<title>Synthetic page</title><p>Synthetic page</p>');
 });
-// Chromium fetches its own spelling dictionary on Linux; that names a language, nothing of a case.
-server.on('connect', (req, socket) => { if (req.url !== 'redirector.gvt1.com:443') seen.push('CONNECT ' + req.url); socket.destroy(); });
+server.on('connect', (req, socket) => { seen.push('CONNECT ' + req.url); socket.destroy(); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const local = 'http://127.0.0.1:' + server.address().port;
 const env = {...process.env, TMPDIR: dir, FT_HARNESS_TEST_GATE: dir};
@@ -60,7 +59,8 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.
 <rect width="80" height="40" fill="#175CD3"/>${twice('svg', 'element', url => `<image xlink:href="${url}" width="9" height="9"/>`)}<script>fetch("${local}/svg/script")</script></svg>`;
 let app;
 try {
-  app = await electron.launch({args: [desktop, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance',
+  // French: where Windows has no spelling of its own for the language, Chromium fetches a dictionary by itself.
+  app = await electron.launch({args: [desktop, '--synthetic', '--agent-workbench', '--agent-workbench-acceptance', '--lang=fr',
     '--proxy-server=' + local, '--host-resolver-rules=MAP * 203.0.113.10, EXCLUDE 127.0.0.1, EXCLUDE localhost'], env,
     executablePath: process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop, 'package.json'))('electron')});
   await app.evaluate(({shell}) => { globalThis.ftExternal = []; shell.openExternal = async url => { globalThis.ftExternal.push(url); }; });
@@ -72,6 +72,8 @@ try {
   await chat.waitForFunction(() => Boolean(window.FundsHarnessEmbed), null, {timeout: 45000});
   const question = page.locator('dialog.feedback-confirm[open]');
   const quiet = async (what, ms = 1500) => { await delay(ms); assert.deepEqual(seen, [], what + ' reached outside'); };
+
+  await quiet('the start');
 
   // 1. An answer: the case's own picture shows, an outside one shows its address.
   const work = await caseWorkspace(app);

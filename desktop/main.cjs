@@ -170,6 +170,8 @@ else if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A page's hints must not look names up on their own: a name can carry case data, and no request rule sees it.
   app.commandLine.appendSwitch('dns-prefetch-disable');
+  // No session, however it comes to exist, may fetch Chromium's spelling dictionary.
+  app.on('session-created', created => { created.setSpellCheckerEnabled(false); });
   app.on('second-instance', () => {
     const win = [...windows][0]; if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
   });
