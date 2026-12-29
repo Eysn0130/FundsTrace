@@ -446,6 +446,33 @@ class AffectedTests(unittest.TestCase):
             train("3", self.git(root, "rev-parse", "HEAD"))
             self.assertEqual(ci.nearest_base(first, head, root), first)
 
+    def test_a_train_begun_on_the_pull_request_hides_none_of_its_commits(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-begun-") as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q", "-b", "main")
+
+            def commit(name):
+                (root / name).write_text(name, encoding="utf-8")
+                self.git(root, "add", name)
+                self.git(root, "commit", "-qm", name)
+                return self.git(root, "rev-parse", "HEAD")
+
+            main = commit("main")
+            self.git(root, "checkout", "-q", "-b", "other")
+            other = commit("other")
+            self.git(root, "checkout", "-q", "-b", "pr", main)
+            for name in ("a", "b", "c"):
+                head = commit(name)
+            train = "refs/remotes/origin/train/1"
+            self.git(root, "update-ref", train, head)
+            self.assertEqual(ci.nearest_base(main, head, root), main)
+            # The same once that train has taken in other work.
+            self.git(root, "checkout", "-q", "-b", "train", head)
+            self.git(root, "merge", "-q", "--no-ff", "-m", "join", other)
+            self.git(root, "update-ref", train, "HEAD")
+            self.assertEqual(ci.nearest_base(main, head, root), main)
+            self.assertEqual(ci.changed_paths(main, head, root), ["a", "b", "c"])
+
     def test_changed_tests_come_first_then_the_closest_to_each_source(self):
         with tempfile.TemporaryDirectory(prefix="funds-trace-ci-affected-") as temporary:
             root = Path(temporary)
@@ -464,6 +491,10 @@ class AffectedTests(unittest.TestCase):
                 ["tests/test_changed.py", "tests/test_importer_rows.py", "tests/test_view.py",
                  "tests/test_many.py", "tests/test_some.py"])
             self.assertEqual(ci.affected_tests(["docs/a.md", "scripts/test.py"], root), [])
+            # A changed test file brings those that take helpers from it, not those that only name it.
+            (root / "tests" / "test_borrows.py").write_text("from test_some import helper", encoding="utf-8")
+            (root / "tests" / "test_names.py").write_text("# see test_some", encoding="utf-8")
+            self.assertEqual(ci.affected_tests(["tests/test_some.py"], root), ["tests/test_some.py", "tests/test_borrows.py"])
             (root / "tests" / "test_desktop_resources.py").write_text("", encoding="utf-8")
             (root / "tests" / "test_layout.py").write_text("layout_harness.mjs rows.csv", encoding="utf-8")
             self.assertEqual(ci.affected_tests(["LICENSE", "tests/layout_harness.mjs", "tests/fixtures/rows.csv"], root),

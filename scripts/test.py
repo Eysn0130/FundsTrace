@@ -238,8 +238,8 @@ def main(argv=None):
         def run(extra):
             here = dict(env)
             # Half the time of these tests goes into planning small queries, which allocates memory all the time:
-            # with jemalloc it takes a third less. Only on the CI machines, which ship nothing; not for the tests
-            # that measure time or memory.
+            # with jemalloc it takes a third less. Only on the CI machines, which ship nothing, and not for the tests
+            # that run alone because they measure memory or tight times; some timed tests with room to spare run here.
             if "--ci-pass=together" in extra and (allocator := os.environ.get("CI_ALLOCATOR")):
                 here["LD_PRELOAD"] = allocator
             # Name the root: pytest would otherwise guess it from any argument that is an

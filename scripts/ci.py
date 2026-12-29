@@ -127,6 +127,9 @@ def nearest_base(base, head, root):
     best = (len(changed_paths(start, head, root)), start)
     trains = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin/train/").stdout.decode().split()
     for train in dict.fromkeys(trains):
+        # A train begun on this commit, or moved to it, has only the PR's own commits before it: nothing to compare with.
+        if head in git("rev-list", "--first-parent", train).stdout.decode().split():
+            continue
         # A train that took this commit in already would leave nothing to test: look at the train before it did.
         while train and git("merge-base", "--is-ancestor", head, train, check=False).returncode == 0:
             parent = git("rev-parse", "--verify", "--quiet", f"{train}^1", check=False)
@@ -157,8 +160,13 @@ def affected_tests(paths, root):
         if path in PACKAGED_DOCUMENTS:
             ranked.append([PACKAGED_TEST] if PACKAGED_TEST in tests else [])
             continue
+        if path in tests:
+            # Other test files may take their helpers from this one.
+            imports = re.compile(rf"^\s*(?:from|import)\s+(?:tests\.)?{re.escape(source.stem)}\b", re.MULTILINE)
+            ranked.append([test for test, text in tests.items() if test != path and imports.search(text)])
+            continue
         # The runner's own name, "test", is a word in every file; only test_ci.py covers it.
-        if path in tests or path == "scripts/test.py" or source.suffix.lower() == ".md":
+        if path == "scripts/test.py" or source.suffix.lower() == ".md":
             continue
         name = source.name if source.suffix != ".py" else (
             source.parent.name if source.stem == "__init__" else source.stem)
