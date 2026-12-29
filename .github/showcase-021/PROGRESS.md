@@ -26,3 +26,9 @@
 - 仓库依据见 [协作规则](../../AGENTS.md)、[贡献与验证](../../CONTRIBUTING.md)、[品牌](../../docs/brand/README.md)、[数据边界](../../docs/source-boundaries.md)、[中文许可](../../LICENSE)、[许可说明](../../docs/licensing.md)、[第三方通知](../../THIRD_PARTY_NOTICES.md)。改变 Web 行为前查 [Modern Web Guidance 1.0.2](https://github.com/GoogleChrome/modern-web-guidance/tree/2b4aa13a72dd47cd135b06ce5abfccd92e19b24f/skills/modern-web-guidance/guides)。
 - 2026-12-29 UTC，初始检查。HTTPS 单分支无标签浅克隆，远端、HEAD 与指定基准一致，工作树干净，原先无 .github/README.md。保留原首页。已核对 [good-readme](https://github.com/evilmartians/agent-skills/blob/f86d39585f1c75dfffdcf7b6285263c7a8cb1e81/skills/good-readme/SKILL.md)、[design-taste-frontend](https://github.com/Leonxlnx/taste-skill/blob/7de35f0ae302b709f3d3e402d637288bd0298632/skills/taste-skill/SKILL.md) 与 [taste-copywriting](https://github.com/Leonxlnx/taste-skill/blob/7de35f0ae302b709f3d3e402d637288bd0298632/skills/taste-copywriting/SKILL.md) 的文本入口。Taste 最高稳定版本标签 v2.6.0 对应指定提交。临时获取，未启用其钩子或脚本，使用前逐项审计。内置 ImageGen 可调用，本次未生成图像。
 - 初查 [示例](../../docs/examples/harbor-path/README.md) 与 CSV，Python csv + Decimal 复算见编辑手记。未验官网一致性、XLSX、实际导出、当前发行或界面。手记为概念筛选，三套实样和三轮视觉核验仍待完成。下一步从关口 1 对照官网示例与 CSV，先查共同收款方及原行，再锁定首屏。
+
+### 实拍与三案 · 2026-12-29
+
+同线程持续目标已接管，首次回执 adaa7c2b61ce45859b324050ce7fe61ad1577013 远端已核实。后续直接实施至终稿，勿等待协调交接。当前应用受测基准 bdb6ea4，首页仍保留原状。官网 /、/docs.html#examples、/download.html、/assets/fundstrace-synthetic.csv 均取得，示例 CSV 与仓库逐字节相同。GitHub latest 与 releases/latest 同指 v0.1.17，官网未提供 0.2.1 安装包。首要操作选回放与合成练习。
+
+已完成 [六组对读](editor/references.md)、[实拍与概念轮](editor/art.md) 及 assets 内的候选截图和真实合成导出。临时构建初次漏带 contracts，补齐基准原件重建成功。新建云杉练习案，实测同额两笔分属第 9、10 行。python3 checks/check_case.py 通过。旧例和官网只列两张表，实导有六张，保留按追踪流水号查找的共同动作。ImageGen 光学图已审，待压缩排版。下一关完成三语文案比较、图解与正式首页和静态页，继续逐项补证。未测 Windows、发布包、真实服务，不接业务数据。
