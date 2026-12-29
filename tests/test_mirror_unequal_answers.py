@@ -148,7 +148,7 @@ def test_the_answer_travels_in_a_package(client, make_case):
     assert figures[0] == figures[1]
 
 
-@pytest.mark.parametrize("form", ["fee in its own column", "payroll, one receipt of three"])
+@pytest.mark.parametrize("form", ["fee in its own column", "payroll, one receipt of three", "payroll, every receipt held"])
 def test_the_canvas_draws_the_rest_on_the_payer(client, make_case, form):
     case, [question] = questions(client, make_case, *ASKED[form][1])
     assert answer(client, case, question, "same").status_code == 200
@@ -156,7 +156,14 @@ def test_the_canvas_draws_the_rest_on_the_payer(client, make_case, form):
     graph = client.get("/api/graph", params={"case_id": case, "canvas_id": 0}).raise_for_status().json()
     edges = {edge["target"]: edge for edge in graph["edges"]}
     nodes = {node["account"]: node for node in graph["nodes"]}
-    receipt, paid_out, edge = D(question["payee"][0]), D(question["payer"][0]), edges.pop(PAYEE)
+    paid_out = D(question["payer"][0])
+    if form == "payroll, every receipt held":
+        # The payment's own row stands on another relation, which names where it is counted.
+        [other] = [edge for target, edge in edges.items() if target not in (PAYEE, THIRD, FOURTH)]
+        assert (other["cnt"], other["total"], other["counted_elsewhere"]) == (0, "0.00", 1)
+        assert sum(D(edge["total"]) for edge in graph["edges"]) == paid_out == D(nodes[PAYER]["out_amt"])
+        return
+    receipt, edge = D(question["payee"][0]), edges.pop(PAYEE)
     assert (edge["cnt"], D(edge["total"])) == (1, receipt)
     assert (D(nodes[PAYEE]["in_amt"]), D(nodes[PAYER]["out_amt"])) == (receipt, paid_out)
     # A fee is a line on the payer's own account; the rest of a payroll still goes where its row says.

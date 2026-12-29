@@ -1073,7 +1073,8 @@ def observation_edges(case_id, source_sql, params):
     Same-side judgments and reciprocal directory ledgers can both join records
     on different edges. Count each fact only on its representative's edge and
     retain the other connections, including in a partial selection."""
-    if not db.q_raw("select 1 from fact_fold_members where case_id=? and flow_id<>kept_id limit 1", [case_id]):
+    if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
+            union all select 1 from covered_payments where case_id=$1 limit 1""", [case_id]):
         return []
     return db.q_raw(totals_cte(source_sql) + """, _funds_edge_reps as (
             select id,payer_account,payee_account,first_value(id) over w fact_id,
@@ -1093,7 +1094,8 @@ def terminals_counted_elsewhere(case_id, source_sql, params):
     That payment is counted where its representative is drawn, never on the subtotal line as well."""
     from . import counterparty
     if not db.q_raw("""select 1 from fact_fold_members where case_id=$1 and flow_id<>kept_id
-            union all select 1 from event_members where case_id=$1 and status='confirmed' limit 1""", [case_id]):
+            union all select 1 from event_members where case_id=$1 and status='confirmed'
+            union all select 1 from covered_payments where case_id=$1 limit 1""", [case_id]):
         return []
     columns = "case_id,id,payer_account,payee_account,payer_name,payee_name,self_account,own_transfer,summary,channel,amount,currency,balance"
     shared = "select * from _funds_ranked where observation_count>1"

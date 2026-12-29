@@ -5232,7 +5232,8 @@ function nodeLabel(n) {
   let t = n.name_leaf ? `${star}${name}` : `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
   // Records with no counterparty: exact subtotals of this account, one line each (F37).
-  for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
+  for (const line of n.terminal_subtotals || []) // A fee inside a payment is no payment of its own: its line states the amount alone.
+    t += `\n${line.label} ${!line.cnt && line.amount_totals?.length ? '' : `${FundsMoney.count(line.cnt)}笔·`}${totalLabel(line.amount_totals, line.total)}`;
   if (n.open_rows) t += `\n收付待定 ${FundsMoney.count(n.open_rows.cnt)}条·${totalLabel(n.open_rows.amount_totals)}`;
   return t;
 }
@@ -7881,7 +7882,7 @@ function mirrorGroupBasis(group) {
 function mirrorLeadText(lead) {
   if (!lead) return '';
   const figure = lead.figure ? ` ${esc(lead.figure)}` : '';
-  return { fee: `金额相差原件所印手续费${figure}`, exchange: `按原件所印汇率${figure}折算相符`,
+  return { fee: `金额相差原件所印手续费${figure}`, exchange: `按原件所印汇率${figure} 折算相符`,
     parts: `同一批次号${figure}`, payroll: lead.figure ? `付款摘要写明共${figure} 笔` : '付款摘要写明多笔', order: `两侧写有同一订单号${figure}`,
     remark: '两侧摘要互写对方户名或尾号' }[lead.kind] || '';
 }
@@ -7940,7 +7941,7 @@ function mirrorPairsMarkup(group) {
     · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}${row.trade_no ? ` · 流水号 ${esc(row.trade_no)}` : ''}${
       row.balance != null ? ` · 余额 ${moneyHtml(row.balance, row.currency)}` : ''}${origin(row)}</span>`;
   const items = (page.items || []).map(item => {
-    const suggested = item.suggested && item.judged !== 'separate' && group.verdict !== 'separate';
+    const suggested = item.suggested && !group.facts?.lead?.payer && item.judged !== 'separate' && group.verdict !== 'separate';
     const tags = [suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
       item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
       item.judged === 'separate' && '已认定两笔'].filter(Boolean);
@@ -8154,7 +8155,7 @@ function mirrorGroupMarkup(selection, visible) {
     const score = Number(group.score_same) || 0;
     const unpairable = mirrorSameUnavailable(group);
     const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
-    const together = !unpairable && multi && !group.verdict ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
+    const together = !unpairable && multi && !group.verdict && !group.facts?.lead?.payer ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
         data-group="${esc(group.group_key)}" aria-pressed="${String(activeVerdict === verdict)}"${dormant ? ` aria-describedby="${noteId}"` : ''}${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
@@ -8164,7 +8165,7 @@ function mirrorGroupMarkup(selection, visible) {
           : (activeVerdict === verdict && mirrorAnswered(group) ? '已认定，再点撤回 · '
             : verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
-      ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
+      ${option('same', multi && !group.facts?.lead?.payer ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
         dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
