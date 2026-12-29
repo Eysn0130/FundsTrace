@@ -67,7 +67,7 @@ window.clarity = () => {
 };
 
 // Compare all model geometry, independent of G6 auto-generated item IDs.
-window.sceneDigest = async () => {
+window.sceneDigest = async (capture=false) => {
   const hash = async rows => {
     const bytes = new TextEncoder().encode(JSON.stringify(rows));
     const digest = await crypto.subtle.digest('SHA-256',bytes);
@@ -79,6 +79,7 @@ window.sceneDigest = async () => {
     return [m.source?edgeKey(m):m.id,m.x,m.y,m.size,m.type,m.label,m.fundsLabel,m.controlPoints,m.lane,m.curvePolicy,
       m.style,m.labelCfg?.style];
   }).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  if (capture) return JSON.stringify([rows(g.getNodes()),rows(g.getEdges())]);
   return {nodeHash:await hash(rows(g.getNodes())),edgeHash:await hash(rows(g.getEdges())),
     camera:g.get('group').getMatrix()};
 };

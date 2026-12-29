@@ -29,18 +29,32 @@ def seed(n):
     db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n+1])
 
 
-def serve(n):
+def serve(n, wasm, ordered=False):
     from app import main, graph_transfer
     app = main.app
-    seed(n)
+    if wasm:
+        from fastapi.responses import FileResponse
+        @app.get('/lab/delta.wasm')
+        def module():
+            return FileResponse(wasm,media_type='application/wasm')
+    if n:
+        seed(n)
     spans = []
     # Single-user temporary server. Trace nested production calls, never edit
     # the checkout or change returned values.
+    # For exact visual comparisons only, give the opening graph a repeatable
+    # first native G6 item. Later timed queries retain the server's wire order.
+    opening = ordered
     def trace(module, key):
         original = getattr(module, key)
         def measured_call(*args, **kwargs):
+            nonlocal opening
             start = time.perf_counter()
             value = original(*args, **kwargs)
+            if opening and key == "_graph":
+                value["nodes"].sort(key=lambda row: row["account"])
+                value["edges"].sort(key=lambda row: (row["source"],row["target"]))
+                opening = False
             spans.append(dict(path=key, end=1000*(time.perf_counter()-start),
                               delta=bool(kwargs.get("delta"))))
             return value
@@ -107,7 +121,7 @@ class Peak:
 
 
 def run(args):
-    server, thread, url, spans = serve(args.n)
+    server, thread, url, spans = serve(args.n, args.wasm,args.ordered)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.browser, args=['--enable-precise-memory-info'])
@@ -120,7 +134,6 @@ def run(args):
             page.add_init_script(path=HERE/'check.js')
             page.goto(url)
             page.wait_for_function('state.lastGraph?.nodes.length === '+str(args.n)+' && !state.graphLoading && !state.firstScreen && !layoutJob')
-            print(page.evaluate("lab.install()"),flush=True)
             if args.grid:
                 page.evaluate('''() => {
                   for (const row of state.lastGraph.nodes) {
@@ -132,6 +145,11 @@ def run(args):
                 }''')
             page.evaluate("lab.camera()")
             page.wait_for_timeout(300)
+            if args.wasm:
+                page.evaluate("() => { lab.reference = FundsGraphView.createIndex; }")
+                page.add_script_tag(path=HERE/'adapter.js')
+                page.evaluate("installCanvasDelta('/lab/delta.wasm')")
+            print(page.evaluate("lab.install()"),flush=True)
             page.evaluate('auditCanvas(%d,false)' % args.n)
             for i in range(2*args.rounds):
                 included = i%2 == 0
@@ -147,7 +165,15 @@ def run(args):
                     page.wait_for_function('([id,target])=>lab.settled(id,target)',arg=[args.n+1,included])
                     sample = page.evaluate('lab.end()')
                 sample["peakRss"] = peak.peak
+                if args.wasm:
+                    sample['rust']=page.evaluate('canvasDelta')
+                    assert sample['rust']['patches']==i+1 and not sample['rust']['fallbacks'], sample
                 requests = list(spans)
+                if args.capture and i<2:
+                    path=Path(args.capture+str(i)+'.json')
+                    assert path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+                    path.write_text(page.evaluate('sceneDigest(true)'))
+                    page.locator('#graphContainer').screenshot(path=path.with_suffix('.png'))
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))
                 sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
@@ -164,6 +190,9 @@ if __name__ == '__main__':
     parser.add_argument('--browser',default='/usr/bin/chromium')
     parser.add_argument('--rounds',type=int,default=1)
     parser.add_argument('--grid',action='store_true')
+    parser.add_argument('--wasm',type=Path)
+    parser.add_argument('--capture')
+    parser.add_argument('--ordered',action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='canvas-') as folder:
         os.environ['FUND_DATA_DIR'] = folder

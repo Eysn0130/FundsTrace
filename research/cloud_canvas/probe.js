@@ -33,7 +33,7 @@ window.lab = (() => {
     window[group] = Object.freeze(copy);
   }
   function install() {
-    window.lab.reference = FundsGraphView.createIndex;
+    window.lab.reference ??= FundsGraphView.createIndex;
     if (G6.version !== '4.8.19') throw Error('unexpected renderer');
     wrap('FundsGraphView',['createIndex']);
     wrap('FundsGraphLayout',['placeIncremental','openingOverview','run','fitViewport']);

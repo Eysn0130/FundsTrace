@@ -1,0 +1,165 @@
+'use strict';
+// Installed explicitly by the lab after the opening graph. All production
+// routes and money rows stay in the page. A slot is never a business ID.
+window.installCanvasDelta = async function installCanvasDelta(url) {
+  const {instance:{exports:wasm}} = await WebAssembly.instantiateStreaming(fetch(url));
+  const original = FundsGraphView.createIndex;
+  const append = window.appendGraphItems;
+  const plans = new WeakMap();
+  const stats = {updates:0, patches:0, fallbacks:0, epoch:0};
+  let last, active;
+  function same(a,b) {
+    if (a===b) return true;
+    if (!a || !b || typeof a!=='object' || typeof b!=='object' ||
+        Array.isArray(a)!==Array.isArray(b)) return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length &&
+      keys.every(k=>Object.hasOwn(b,k) && same(a[k],b[k]));
+  }
+  const compatible = (prev,graph) => prev && isCurrentCase(prev.context) &&
+    prev.data===state.lastGraph && prev.data.analysis_revision===graph.analysis_revision &&
+    prev.data.resolution_revision===graph.resolution_revision &&
+    prev.slots.size===graph.nodes.length && graph.nodes.every(v=>prev.slots.has(v.account));
+
+  function build(data) {
+    const n=data.nodes.length,m=data.edges.length;
+    if (n+m>1100000 || !Array.isArray(data.tracked_ids)) return original(data);
+    const prev=compatible(last,data)?last:null;
+    const slots=prev?.slots || new Map();
+    // Register with graph-view's private neighborhood ordering cache.
+    const idx=original({nodes:[],edges:[]});
+    const {nodeById,edgeByKey,mainNodeIds,nodeIds,edgeKeys}=idx;
+    const words=4+n+3*m, ptr=wasm.reserve(words);
+    if (!ptr) throw Error('slot capacity');
+    const input=new Uint32Array(wasm.memory.buffer,ptr,words);
+    const epoch=(stats.epoch+1)>>>0 || 1;
+    input.set([prev?.epoch||0,epoch,n,m]);
+    const nodes=new Set(), edges=new Set(), keys=[];
+    for (const node of data.nodes) {
+      const id=node.account;
+      if (typeof id!=='string' || nodeById.has(id)) throw Error('ambiguous node');
+      if (!prev) slots.set(id,slots.size);
+      nodeById.set(id,node);
+      nodeIds.add(id);
+      if (node.is_main===1 || node.data?.is_main===1) mainNodeIds.add(id);
+      const dirty=!prev || !same(prev.idx.nodeById.get(id),node);
+      input[4+slots.get(id)]=Number(dirty);
+      if (dirty) nodes.add(id);
+    }
+    let offset=4+n;
+    for (const e of data.edges) {
+      const a=slots.get(e.source),b=slots.get(e.target);
+      if (a===undefined || b===undefined) throw Error('missing endpoint');
+      const key=edgeKey(e);
+      keys.push(key);
+      edgeByKey.set(key,e);
+      edgeKeys.add(key);
+      input[offset++]=a;
+      input[offset++]=b;
+      input[offset++]=Number(!prev || !same(prev.idx.edgeByKey.get(key),e));
+    }
+    const t=performance.now(), out=wasm.update();
+    stats.kernelMs=performance.now()-t;
+    if (!out) throw Error('rejected update');
+    const header=new Uint32Array(wasm.memory.buffer,out,5+n);
+    const links=header[4+n], length=5+n+links+header[1]+header[2];
+    const result=new Uint32Array(wasm.memory.buffer,out,length).slice();
+    const dirty=5+n+links;
+    for (let j=0;j<result[1];j++) edges.add(keys[result[dirty+j]]);
+    function get(id, direction) {
+      const slot=slots.get(id);
+      if (slot===undefined) return undefined;
+      const values=new Set();
+      for (let i=result[4+slot];i<result[5+slot];i++) {
+        const k=keys[result[5+n+i]];
+        if (!direction) {values.add(k);continue;}
+        const {source,target}=edgeByKey.get(k);
+        if (source===target) continue;
+        if (source===id && direction!=='in') values.add(target);
+        if (target===id && direction!=='out') values.add(source);
+      }
+      return values;
+    }
+    idx.incidentEdges={get:id=>get(id),has:id=>slots.has(id),size:n,maxDegree:result[0],
+      *values(){for (const id of nodeIds) yield get(id);}};
+    idx.incoming={get:id=>get(id,'in')};
+    idx.outgoing={get:id=>get(id,'out')};
+    idx.neighbors={get:id=>get(id,'both')};
+    const context=caseContext();
+    const reusable=prev && prev.data.membership_digest && data.membership_digest &&
+      prev.data.membership_digest!==data.membership_digest && result[2]===0 &&
+      prev.idx.edgeKeys.size===m && prev.idx===state.graphView.fullIndex;
+    if (reusable) plans.set(data,{context,idx,nodes,edges});
+    last={slots,context,idx,epoch,data};
+    Object.assign(stats,{epoch,updates:stats.updates+1,dirtyNodes:nodes.size,
+      dirtyEdges:edges.size,rebuilt:result[3],removed:result[2],wasmBytes:wasm.memory.buffer.byteLength});
+    return idx;
+  }
+  function createIndex(graph) {
+    try { return build(graph); }
+    catch (error) {
+      last=null;
+      stats.fallbacks++;
+      stats.reason=String(error);
+      return original(graph);
+    }
+  }
+
+  // Check the renderer's own style and geometry invariants as well as Rust's
+  // fact frontier. Manual moves and theme changes can affect unchanged rows.
+  function partition(models,items,dirty,isEdge) {
+    const changed=[];
+    for (const m of models) {
+      const id=isEdge?edgeKey(m):m.id, current=items.get(id)?.getModel();
+      if (dirty.has(id) || !current || current.type!==m.type || current.label!==m.label ||
+          (isEdge ? current.curvePolicy!==m.curvePolicy || (current.lane||0)!==(m.lane||0)
+               || !same(current.controlPoints||[],m.controlPoints)
+             : current.img!==m.img || current.x!==m.x || current.y!==m.y || !same(current.size,m.size)) ||
+          !matchesGraphStyle(current.style,m.style) || !matchesGraphStyle(current.labelCfg?.style,m.labelCfg.style)) {
+        changed.push(m);
+      } else {
+        current.data=m.data;
+        current.fundsLabel=m.fundsLabel;
+      }
+    }
+    return changed;
+  }
+  function patch(graph,nodes,edges,nodeItems,edgeItems,changed) {
+    if (!active || active.idx!==state.graphView.index || !isCurrentCase(active.context))
+      return append(graph,nodes,edges,nodeItems,edgeItems,changed);
+    const ns=partition(nodes,nodeItems,active.nodes,false);
+    const es=partition(edges,edgeItems,active.edges,true);
+    stats.patches++;
+    stats.inspectedByG6=[ns.length,es.length];
+    return append(graph,ns,es,nodeItems,edgeItems,changed);
+  }
+  const render=window.renderGraph;
+  window.renderGraph=function(rebinding,reconcile,options) {
+    const g=state.graph, v=state.graphView, plan=plans.get(state.lastGraph);
+    plans.delete(state.lastGraph);
+    if (!plan || rebinding || options?.restoringCanvas || state.forceRebuild || !state.graphInited ||
+        !isCurrentCase(plan.context) || v.visibleIds || graphViewIsFiltered() || v.fullIndex!==plan.idx ||
+        v.nodeItems.size!==plan.idx.nodeIds.size || v.edgeItems.size!==plan.idx.edgeKeys.size ||
+        ![...plan.idx.nodeIds].every(k=>v.nodeItems.has(k)) || ![...plan.idx.edgeKeys].every(k=>v.edgeItems.has(k)))
+      return render.apply(this,arguments);
+    active=plan;
+    const change=g.changeData, oldNodes=v.nodeItems, oldEdges=v.edgeItems;
+    // Small scenes otherwise take changeData, even for a single value edit.
+    // Keep production layout, labels, clipping, selection and camera handling.
+    g.changeData=function(data,...rest) {
+      if (v.index!==plan.idx || !Array.isArray(data.edges) || data.edges.length!==oldEdges.size ||
+          data.nodes.length!==oldNodes.size || data.nodes.some(n=>!oldNodes.has(n.id)) ||
+          data.edges.some(e=>!oldEdges.has(edgeKey(e)))) return change.call(this,data,...rest);
+      return patch(g,data.nodes,data.edges,oldNodes,oldEdges);
+    };
+    try {return render.apply(this,arguments);}
+    finally {active=null;g.changeData=change;}
+  };
+  window.appendGraphItems=patch;
+  window.FundsGraphView=Object.freeze({...FundsGraphView,createIndex});
+  const view=state.graphView;
+  if (view.index!==view.fullIndex) throw Error('open an unfiltered scene');
+  view.index=view.fullIndex=createIndex(state.lastGraph);
+  window.canvasDelta=stats;
+  return stats;
+};
