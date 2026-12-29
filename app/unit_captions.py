@@ -40,6 +40,8 @@ _SCALE = (r"(?:[十百千万亿萬億]+\s*(?:[元圆圓]|人民[币幣]|美[元�
 # 单位 or unit beside a scale in words nobody here understands: never passed over.
 _VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?:[:=]|[为為是系暂按以用]|\s|$)|(?<![a-z])units?\s*(?:[:=]|$))[^,;。]{0,16}?" + _SCALE
                     + "|" + _SCALE[:-1] + r"|[十百千万亿萬億]+[元圆圓])\s*[为為][单單単]位|(?:expressed|stated|shown|amounts?)\s+in\s+(?:[a-z]{3}\s+)?(?:thousands|millions|billions)", re.I)
+# 数据单位均为万元, 单位“万元”, 单位（人民币）：万元, 金额均为万元: whatever stands between, the line ends in the unit.
+_AT_THE_END = re.compile(r"(?:[单單単]位|金[额額])(?:[^\d,;元圆圓]{0,10}[^\d,;元圆圓十百千万亿萬億一二三四五六七八九两兩几幾数壹贰叁肆伍陆柒捌玖拾])?([十百千万亿萬億]+[元圆圓])[整计計]?(?:\W*(?:人民[币幣]|rmb|cny))?\W*$", re.I)
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
@@ -74,8 +76,8 @@ def _kind(unit, beside):
     return YUAN if source._UNIT.get(unit) == 1 else PLAIN if beside and unit in source._UNIT else ASK
 
 
-def _spoken_in(text, named=False):
-    """(kind, unit) of a title or a line that names a unit among other words, or None."""
+def _words_spoken(text, named=False):
+    """What _spoken_in reads in the words this program knows."""
     for match in (*_IN_TEXT.finditer(text), *_IN_ENGLISH.finditer(text), *_FOR_UNIT.finditer(text)):
         if unit := word(match[1], True):
             return _kind(unit, True), unit
@@ -86,6 +88,14 @@ def _spoken_in(text, named=False):
     if (match := _TAIL.search(text)) and (unit := word(match[1])) and unit not in {"分", "角", "厘"} and not _WHOSE.search(text[:match.start(1)].rstrip(" :,-_—、/|")):
         return _kind(unit, False), unit
     return (ASK, match[0].strip()) if (match := _VAGUE.search(text)) else None
+
+
+def _spoken_in(text, named=False):
+    """(kind, unit) of a title or a line that names a unit among other words, or None."""
+    said = _words_spoken(text, named)
+    if (said is None or said[0] == YUAN) and (end := _AT_THE_END.search(text)) and not _WHOSE.search(text[:end.start(1)].rstrip()):
+        return ASK, end[1]
+    return said
 
 
 def of_name(name):
