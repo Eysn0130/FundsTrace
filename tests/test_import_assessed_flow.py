@@ -8,7 +8,7 @@ import pytest
 
 from app import db
 from app.services import import_column_decision
-from app.services.decisions import calibration, import_agreement, import_assessed, import_queue, review
+from app.services.decisions import calibration, evidence_import, import_agreement, import_assessed, import_queue, review
 from test_automatic_table_import import preview
 from test_decisions_import_queue import asked_column, attempts, models, staged  # noqa: F401
 from test_decisions_review import runtime  # noqa: F401
@@ -287,6 +287,90 @@ def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_
         [decision] = staged(client, case, view).json()["decisions"]
         ready = _submit(client, case, view, decision).raise_for_status().json()
         assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+
+
+@pytest.mark.parametrize("said, look, admission, outcome", [
+    # A mistake the two judges share, however sure they are: the review finds the direction and it is written.
+    ("NEW", "direction", "auto", None), ("NONE", "direction", "auto", None),
+    ("NEW", "NEW", None, ("undecided", "new_column_suggested")),
+    ("NEW", "NONE", None, ("undecided", "review_abstained")), ("NONE", "NONE", None, ("undecided", "review_abstained"))])
+def test_sure_judges_who_name_no_field_are_always_reviewed(
+        client, make_case, monkeypatch, runtime, said, look, admission, outcome):
+    from app.services import official_review_wire as wire
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+    from test_official_review_tools import agent_review, calls
+
+    class Reviewer(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if not tools:
+                return {"choice": look}
+            answer = {"answer": look, "basis": ["BALANCE" if look == "direction" else "HEADING"], "confidence": 0.97}
+            return agent_review(self, [calls("column_profile", {"column": 3}), calls(wire.SUBMIT, answer, "c9")],
+                                prompt, offers, read, fresh, binding, tools=tools, answer_schema=answer_schema, thinking=thinking)
+
+    runtime(Reviewer({"d1-2b": (said, .99), "d3-nano": (said, .99)}, None))
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False), model, 0.9, 0.95, 300, 0, "0" * 64),))
+    case = make_case()
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    found = [d["admission"] for d in staged(client, case, view).raise_for_status().json()["decisions"]]
+    assert found == ([admission] if admission else [])
+    if outcome:
+        assert attempts(case)["c3"] == outcome
+
+
+@pytest.mark.parametrize("said, reason", [("NEW", "new_column_suggested"), ("NONE", "first_abstained")])
+@pytest.mark.parametrize("fails", ["review", "table"])
+def test_a_review_beyond_the_judges_that_does_not_end_leaves_their_answer(client, make_case, monkeypatch, runtime, said, reason, fails):
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+
+    asked = []
+
+    class Reviewer(Answers):
+        def review_counterparty(self, *_args, **_named):
+            asked.append(1)
+            raise TimeoutError
+
+    runtime(Reviewer({"d1-2b": (said, .99), "d3-nano": (said, .99)}, None))
+    if fails == "table":  # past the evidence read's limit: it can never be read whole
+        monkeypatch.setattr(evidence_import, "MAX_CELLS", 1)
+    case = make_case()
+    view = preview(client, case, REVIEWED)
+    assert import_queue.settle(client.app, 20)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert attempts(case)["c3"] == ("undecided", reason)
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%c3'", [case])
+    assert json.loads(row["counts_json"]).get("review_pending", 0) == bool(asked) == (fails == "review")
+
+
+@pytest.mark.parametrize("ends, outcome, pending", [
+    ("investigation_timeout", ("undecided", "new_column_suggested"), 1),
+    ("investigation_tool_failed", ("undecided", "new_column_suggested"), 1),
+    ("input_over_budget", ("undecided", "new_column_suggested"), 1),
+    # The model's own refused answer is the review's end.
+    ("investigation_reply_invalid", ("undecided", "investigation_reply_invalid"), 0),
+    ("stale", None, 0)])
+def test_how_a_review_beyond_the_judges_ended_decides_whether_their_answer_stays(client, make_case, monkeypatch, runtime, ends, outcome, pending):
+    from app.services.decisions import investigate
+    from test_decisions_import_queue import attempts
+    from test_decisions_review import Answers
+
+    runtime(Answers({"d1-2b": ("NEW", .99), "d3-nano": ("NEW", .99)}, {"choice": "NONE"}))
+    monkeypatch.setattr(investigate, "agent", lambda *_args, **_named: investigate.AgentResult(None, ends))
+    case = make_case()
+    preview(client, case, REVIEWED)
+    import_queue.settle(client.app, 20)
+    if outcome is None:
+        assert attempts(case).get("c3", ("stale", None))[0] == "stale"
+        return
+    assert attempts(case)["c3"] == outcome
+    [row] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%c3'", [case])
+    assert json.loads(row["counts_json"]).get("review_pending", 0) == pending
 
 
 @pytest.mark.parametrize("confidences, admission", [((.95,), "auto"), ((.3,), "confirm_required"),
