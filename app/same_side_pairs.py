@@ -82,7 +82,8 @@ from .services.import_posting_overlap import vector_relation
 # v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
 # that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
-POLICY = "same-side-pending-v28"
+# v32 (the same day): rows of two own numbers alike in all but a day are asked. v29 to v31 were trials.
+POLICY = "same-side-pending-v32"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -2742,7 +2743,10 @@ def _run_alike(case_id, bank, asked):
     (``asked``: {flow: the own numbers beside which it is asked or joined already}), where the two books run alike and nothing tells them apart: they share
     ``RUN_BALANCES`` moving balances with side, amount and currency, less than a day apart, or a stretch of rows with time, side
     and amount (``account_identity._alike_stretch``), to the minute where one of the two writes no seconds. A balance of
-    zero or of the amount itself (money that comes to an empty account) says nothing. Two numbers of the bank's own, two
+    zero or of the amount itself (money that comes to an empty account) says nothing. One listing may give the day the bank
+    booked a payment, the other the day it was made: rows exactly one day apart that are alike in all else, the balance and the
+    number included, are asked as well where they bear a number or the books share those balances (ruling of 2026-12-29); what is paid every day
+    leaves another balance. Two numbers of the bank's own, two
     counterparties, two holders, or money that went from the one number to the other make two payments. Each row counts, and is asked."""
     from . import account_identity
     base = f"""
@@ -2773,14 +2777,19 @@ def _run_alike(case_id, bank, asked):
               having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
             ) """ + pair.format(keys="paid,utc,amount,minute_of", near="""(a.moment=b.moment or second(a.moment)=0 or second(b.moment)=0)
               and coalesce(a.balance=b.balance,true)""", told="a.amount", least=account_identity.RUN_AMOUNTS), [case_id, case_id])
-    books = defaultdict(lambda: ([], []))
-    for kind, found in enumerate((by_balance, by_time)):
+    by_day = db.q_raw(base + """, shared as (
+              select paid,utc,amount,balance,number,peer,called from legs where balance is not null and (number<>'' or balance<>0 and balance<>amount) group by all
+              having count(distinct own) between 2 and """ + f"""{account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
+            ) """ + pair.format(keys="paid,utc,amount,balance,number,peer,called", near="abs(epoch(a.moment)-epoch(b.moment))=86400", told="a.id", least=1),
+                       [case_id, case_id])
+    books = defaultdict(lambda: ([], [], []))
+    for kind, found in enumerate((by_balance, by_time, by_day)):
         for row in _read_ends(bank, _not_passed_on(case_id, found)):
             if (not settled(row["own"], row["own2"])
                     and account_identity.same_party((row["peer"], row["called"]), (row["peer2"], row["called2"])) != "apart"
                     and not account_identity._holder_conflict({row["holder"], row["holder2"]}) and not bank.two(*_ends(row))):
                 books[row["own"], row["own2"]][kind].append(row)
-    timed = {own for couple, (_, by_clock) in books.items() if by_clock for own in couple}
+    timed = {own for couple, (_, by_clock, _) in books.items() if by_clock for own in couple}
     legs, whole = defaultdict(list), set()
     for row in db.q_raw(f"""select self_account own,payer_account=self_account paid,amount,coalesce(trade_time_utc,trade_time) moment
             from {_spelled(case_id, _book(case_id))} where case_id=? and self_account in (select unnest(?::varchar[])) and amount<>0
@@ -2798,9 +2807,9 @@ def _run_alike(case_id, bank, asked):
             for row in legs[own]] for own in couple))
 
     taken = []
-    for couple, (by_held, by_clock) in books.items():
-        if len({row["balance"] for row in by_held}) >= RUN_BALANCES:
-            taken += by_held
+    for couple, (by_held, by_clock, by_day) in books.items():
+        alike = len({row["balance"] for row in (*by_held, *by_day)} - {0}) >= RUN_BALANCES
+        taken += [*(by_held if alike else ()), *(row for row in by_day if alike or row["number"])]
         if by_clock and stretch(couple):
             taken += by_clock
     taken = [row for row in taken if row["own2"] not in asked.get(row["one"], ()) and row["own"] not in asked.get(row["other"], ())]

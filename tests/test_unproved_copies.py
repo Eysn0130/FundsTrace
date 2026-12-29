@@ -482,3 +482,30 @@ def test_a_payroll_run_from_two_accounts_funded_alike_loses_no_half(client, make
     assert len(questions(case)) == asked  # And none about the holder's own book, which counts once.
     [joined] = db.q_raw("select count(*) n from standing_ledger_identities where case_id=?", [case])
     assert joined["n"] > 0
+
+
+@pytest.mark.parametrize("numbers", [True, False], ids=["numbers", "no numbers"])
+def test_rows_one_day_apart_in_two_listings_of_one_book_are_asked(client, make_case, numbers):
+    """One listing gives the day a payment late in the evening was made, the other the day it was booked: alike in all else, the
+    balance included, they are asked as the other rows are (ruling of 2026-12-29). What is paid every day at one time
+    leaves another balance, or none is written: that is no such row."""
+    case, text, said = make_case("booked"), {}, {}
+    for index, form in enumerate(("booked a day later", "paid every day", "paid every day, no balance")):
+        rows = []
+        for turn in range(30):
+            late = turn % 3 == 2
+            at = DAY + timedelta(days=turn, hours=(23 if late else 9 + turn % 8) - DAY.hour, minutes=7 if late else turn)
+            rows.append(payment(at, 500 if index and late else 700 + 13 * turn, 400_123 - 811 * turn - index, str(815_000_000_000_000_000 + 7_919_000_033 * (100 * index + turn)) if numbers else "",
+                                f"6000990000000{700 + turn % 2}", "借"))
+        second = [{**row, "at": row["at"] + timedelta(days=1)} if row["at"].hour == 23 and not index else row for row in rows]
+        if index:  # The second book has a payment of the next day in place of the first one's.
+            second = [{**row, "at": row["at"] + timedelta(days=1), "balance": row["balance"] - 97, "number": row["number"][::-1]} if row["at"].hour == 23 else row for row in rows]
+        one, other, balance = account(index), twin(index), "none" if index == 2 else "moving"
+        text[one] = HEAD + lines(one, rows, balance) + lines(other, second, balance)
+        said[form] = one, other
+    brought(client, case, text)
+    found, asked = counted(case), Counter(questions(case))
+    waiting = [asked[tuple(sorted(pair))] for pair in said.values()]
+    assert all(found[own][0] == 30 for pair in said.values() for own in pair)
+    # Rows without a number or a balance are asked where a whole stretch of them runs alike, and every third row here does not.
+    assert waiting == [30, 20, 20 if numbers else 0]

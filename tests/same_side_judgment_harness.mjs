@@ -200,4 +200,8 @@ test('a pair whose amounts differ says which amount counts once judged one payme
     judged: null, kept: null, amount_difference: null }]));
   assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
   assert.match(equal, /同一账本、同时同额同对手的 2 条记录/);
+  assert.doesNotMatch(equal, /相差 1 天/);
+  const booked = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: { ...row('2', '100.00'), trade_time: '2026-03-05 09:10:11' },
+    relation: 'unproved', judged: null, kept: null, amount_difference: null }]));
+  assert.match(booked, /相差 1 天/, 'one file gives the day of the payment, the other the day it was booked');
 });
