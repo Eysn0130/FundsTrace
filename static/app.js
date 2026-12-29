@@ -9690,8 +9690,9 @@ function renderCtxRows(rows, picked) {
     const marker = anchor ? '本笔' :
       ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
     const date = fields.trade_time_source_date;
-    const stamp = !date && !provedDay(row) && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
-    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || provedDay(row) || row.trade_time);
+    const day = fields.trade_time_precision === 'date_or_midnight' ? provedDay(row) : null;
+    const stamp = !date && !day && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
+    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || day || row.trade_time);
     const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
