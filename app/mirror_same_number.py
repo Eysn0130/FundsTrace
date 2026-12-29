@@ -155,8 +155,8 @@ def _written_once(case_id, found, classes):
 
 def _passed_on(case_id, found, classes):
     """The payer record IDs of the pairs whose number stands besides only on the same sum coming into the paying book, or going
-    out of the receiving one: at the same time, from or to a third number written whole, and by the balances just before the
-    payment or just after the receipt. One such row a book."""
+    out of the receiving one: at the same time, from or to a third number written whole, and by the balances with no other row
+    between the two; which of them came first the balances alone do not say, and it changes nothing. One such row a book."""
     pairs = {}
     for pair in found:  # A number of two pairs tells nothing.
         number = mirror_pairs._plain_serial(pair[0])
