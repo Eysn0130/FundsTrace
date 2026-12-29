@@ -95,6 +95,44 @@ def pages(page, i, count, mode):
     print(json.dumps(dict(kind=mode, count=count, fan=i == 3, ms=elapsed)), flush=True)
 
 
+def relations(page):
+    """Enumerate all 501 directed targets independently of index and wire order."""
+    all_ids = {f'Root3=>Peer{i}': str(13000 + i) for i in range(1, 502)}
+    seen = set()
+    page.evaluate("()=>{window.retiredRelation=null;}")
+    for num in range(1, 12):
+        assert page.evaluate("n=>ledgerLab.current.read(n,'relations')", num), page.locator(
+            '#labLedger p'
+        ).inner_text()
+        result = page.evaluate("""()=>{
+          const items=[...document.querySelectorAll('#labLedger [data-relation]')];
+          if (!window.retiredRelation) window.retiredRelation=items[0].querySelector('button');
+          return items.map((tr,i)=>{
+            const row=ledgerLab.current.rows[i],item=state.graphView.edgeItems.get(tr.dataset.relation);
+            return [tr.dataset.relation,row.ids.map(String),Array.from(tr.cells,c=>c.textContent),
+              item.getModel().fundsLabel,!!tr.querySelector('button:not(:disabled)')];
+          });
+        }""")
+        assert len(result) == (50 if num <= 10 else 1)
+        for key, ids, cells, label, active in result:
+            assert key in all_ids and key not in seen and ids == [all_ids[key]], (key, ids)
+            assert active and cells == ['查看流向', *key.split('=>'), label, '1'], (key, cells, label)
+            seen.add(key)
+    assert seen == set(all_ids)
+    assert page.locator('#labLedger [data-next]').is_disabled()
+    assert page.evaluate("""()=>{
+      const before=ledgerLab.current;
+      retiredRelation.click();
+      window.retiredRelation=null;
+      return ledgerLab.current===before && before.page===11 && !edgeWorkspace;
+    }""")
+    last = result[0][0]
+    page.locator('#labLedger tr[data-relation] button').click()
+    page.wait_for_function("key=>edgeWorkspace?.key===key && ledgerLab.current?.rows.length===1", arg=last)
+    assert page.locator('#edgeTbody tr').get_attribute('data-flow-id') == all_ids[last]
+    print('501 incident relationships, detached action and last edge verified', flush=True)
+
+
 def races(page):
     result = page.evaluate("""async () => {
       const pager=ledgerLab.current, real=window.fetch;
@@ -196,6 +234,8 @@ def run(args):
                     open_edge(page, 'Root' + str(i))
                 for mode in ['observations', 'events']:
                     pages(page, i, count, mode)
+                if i == 3:
+                    relations(page)
             page.add_script_tag(path=HERE / 'faults.js')
             print(page.evaluate("detailFailures()"), flush=True)
             assert not errors, errors

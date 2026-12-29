@@ -4,6 +4,27 @@
 (() => {
   const size=50;
   const stats={aborted:0,stale:0,denied:0};
+  // IDs arrive as safe integers or original decimal tokens. Do not let
+  // arrays, imprecise numbers or a coercible object own a source action.
+  function idKey(value) {
+    if ((typeof value!=='string' && !Number.isSafeInteger(value)) ||
+        !/^[1-9]\d{0,18}$/.test(String(value)) || BigInt(value)>9223372036854775807n)
+      throw Error('来源编号不完整');
+    return String(value);
+  }
+  function checkFact(row,observation) {
+    const id=idKey(row.id);
+    if (!Array.isArray(row.observation_ids) ||
+        (observation ? row.granularity!=='observation' :
+          row.granularity!==(row.fact_status==='confirmed'?'confirmed_event':'unresolved_observation')))
+      throw Error('流水口径不一致');
+    if (row.amount!==null) {
+      if (typeof row.amount!=='string') throw Error('金额格式不完整');
+      FundsMoney.cents(row.amount);
+    }
+    if (row.currency!==null && typeof row.currency!=='string') throw Error('缺少币种信息');
+    return id;
+  }
   let current;
   function retire() {
     if (!current) return;
@@ -15,24 +36,19 @@
     retire();
     const graph=state.lastGraph, context=caseContext(), view=state.graphView;
     const revision=graph.analysis_revision, resolution=graph.resolution_revision??null;
-    const digest=graph.membership_digest;
+    const digest=graph.membership_digest, tracked=state.tracked;
     const isBound=()=> (edge?edgeWorkspaceIsCurrent(workspace):nodeWorkspaceIsCurrent(workspace))
       && isCurrentCase(context) && state.lastGraph===graph && view===state.graphView &&
       graph.analysis_revision===revision && (graph.resolution_revision??null)===resolution &&
-      graph.membership_digest===digest && !state.graphLoading;
+      graph.membership_digest===digest && state.tracked===tracked && !state.graphLoading &&
+      !state.screenRefreshRequired && !state.screenFailed;
     if (!isBound() || !revision || !digest) return;
     const ids=new Set();
-    const add=id=>{
-      if (typeof id==='number' && !Number.isSafeInteger(id) || !/^[1-9]\d*$/.test(String(id)))
-        throw Error('来源编号不完整');
-      ids.add(String(id));
-    };
+    const add=id=>ids.add(idKey(id));
+    const index=view.fullIndex;
+    const relations=edge?[]:[...(index.incidentEdges.get(workspace.account)||[])];
     if (edge) workspace.ids.forEach(add);
-    else {
-      const index=view.fullIndex;
-      for (const key of index.incidentEdges.get(workspace.account)||[])
-        index.edgeByKey.get(key).ids.forEach(add);
-    }
+    else for (const key of relations) index.edgeByKey.get(key).ids.forEach(add);
     if (!ids.size) return;
     const members=Object.freeze([...ids]);
     // Remember only identity, never row data or actions, across event pages.
@@ -48,10 +64,8 @@
           !value.rows.length) throw Error('分页结果不完整');
       const seen=new Set(), identity=[];
       for (const row of value.rows) {
-        const group=row.observation_ids;
-        if (!Array.isArray(group) || !group.length ||
-            !group.some(id=>String(id)===String(row.id)) ||
-            (row.observation_count!=null && row.observation_count!==group.length))
+        const representative=checkFact(row,false), group=row.observation_ids.map(idKey);
+        if (!group.includes(representative) || row.observation_count!==group.length)
           throw Error('缺少来源编号');
         for (const id of group) {
           const key=String(id);
@@ -59,7 +73,7 @@
             throw Error('来源集合不一致');
           seen.add(key);
         }
-        identity.push([String(row.id),group.map(String).sort()]);
+        identity.push([representative,group.sort()]);
       }
       const previous=eventPages.get(next), signature=JSON.stringify(identity);
       if (previous!==undefined && previous!==signature) throw Error('本页流水已变更');
@@ -88,6 +102,16 @@
       <th>金额</th><th>状态</th><th>摘要</th></tr></thead><tbody></tbody></table></div>`;
     const find=selector=>root.querySelector(selector);
     const body=find('tbody'), status=find('p');
+    const header=find('thead tr'), initial=[...header.cells].map(cell=>cell.textContent);
+    const columns=['操作','付款账号','收款账号','图上标注','来源数'];
+    if (relations.length) {
+      const option=document.createElement('button');
+      option.type='button';
+      option.className='btn small';
+      option.dataset.kind='relations';
+      option.textContent='关联流向（'+relations.length+'）';
+      find('[data-prev]').before(option);
+    }
     const ledger=edge && document.querySelector('.edge-ledger');
     const scroll=body.parentElement.parentElement;
     if (edge) ledger.before(root);
@@ -101,7 +125,25 @@
       seq++;
       if (controller) {stats.aborted++;controller.abort();controller=null;}
     }
-    const valid=token=>token===seq && isBound() && root.isConnected;
+    // Native confirmation, node writes and removal own the workspace
+    // even while a previous fetch can still resolve successfully.
+    const blocked=()=>workspace.phase==='removing' || !!workspace.confirming ||
+      (!edge && (workspace.phase!=='ready' || nodeWrites.size>0 ||
+        !!document.querySelector('#ndBrowse')?.disabled));
+    const valid=token=>token===seq && isBound() && root.isConnected && !blocked();
+    function sync(owner) {
+      if (owner!==workspace || !root.isConnected) return;
+      const busy=blocked();
+      if (busy && controller) {
+        cancel();
+        scroll.setAttribute('aria-busy','false');
+        status.textContent='读取已取消 · 操作结束后请重新查看';
+      }
+      for (const button of root.querySelectorAll('button')) {
+        button.disabled=busy || (button.hasAttribute('data-prev') && page===1) ||
+          (button.hasAttribute('data-next') && page*size>=total);
+      }
+    }
     const verify=(result,bound)=>{
       if (result.analysis_revision!==revision || (result.resolution?.revision??null)!==resolution ||
         ((bound || 'case_id' in result) && String(result.case_id)!==String(context.caseId)) ||
@@ -110,9 +152,11 @@
         throw Error('画布或账本已更新，请重新打开');
     };
     async function read(next=1,mode=kind) {
-      if (!isBound()) {if (current?.root===root) retire();return false;}
-      if (!Number.isSafeInteger(next) || next<1 || next>Math.ceil(members.length/size) ||
-          !['events','observations'].includes(mode)) return false;
+      if (current?.root!==root || !root.isConnected) return false;
+      if (!isBound()) {retire();return false;}
+      const linked=mode==='relations', limit=linked?relations.length:members.length;
+      if (blocked() || !Number.isSafeInteger(next) || next<1 || next>Math.ceil(limit/size) ||
+          !['events','observations','relations'].includes(mode)) return false;
       cancel();
       const token=seq, before=performance.now();
       controller=new AbortController();
@@ -137,16 +181,25 @@
             ids:batch.join(','),size,page:1,granularity:'observations'});
           const value=await api('/api/flows?'+query,{signal});
           verify(value,true);
-          const byId=new Map(value.rows.map(row=>[String(row.id),row]));
+          if (!Array.isArray(value.rows)) throw Error('缺少来源流水');
+          const byId=new Map(value.rows.map(row=>[checkFact(row,true),row]));
           if (value.page!==1 || value.size!==size || value.total!==batch.length ||
               value.rows.length!==batch.length || value.rows.some(row=>
-                row.granularity!=='observation' || row.observation_ids?.length!==1 ||
-                String(row.id)!==String(row.observation_ids[0])) ||
+                row.observation_ids.length!==1 ||
+                idKey(row.id)!==idKey(row.observation_ids[0])) ||
               batch.some(id=>!byId.has(id))) throw Error('来源集合不完整');
           return batch.map(id=>byId.get(id));
         };
         let result,count,commit;
-        if (mode==='observations') {
+        if (linked) {
+          // The case-wide top counterparties are a different universe. Walk
+          // the actual directed incidence in the frozen canvas publication.
+          await observation([members[0]]);
+          if (!valid(token)) {stats.stale++;return false;}
+          if (view.fullIndex!==index) throw Error('流向已变更，请重新打开');
+          result=relations.slice((next-1)*size,next*size).map(key=>index.edgeByKey.get(key));
+          count=relations.length;
+        } else if (mode==='observations') {
           result=await observation(part);
           count=members.length;
         } else {
@@ -162,16 +215,63 @@
           result=value.rows;
         }
         if (!valid(token)) {stats.stale++;return false;}
-        commit?.();
-        page=next;kind=mode;total=count;rows=result;
-        scroll.hidden=edge && kind==='events';
+        const native=edge && mode==='events';
+        const staged=document.createElement('tbody');
+        if (!native) for (const row of result) {
+          const tr=staged.insertRow();
+          if (linked) {
+            // Never guess a direction from an observation's display name.
+            // Keep the native action bound to the exact current G6 item.
+            const key=edgeKey(row), item=view.edgeItems.get(key);
+            tr.dataset.relation=key;
+            const live=()=>view.fullIndex===index && index.edgeByKey.get(key)===row &&
+              item && !item.destroyed && view.edgeItems.get(key)===item &&
+              item.getModel().data===row && edgeKey(item.getModel())===key;
+            const action=tr.insertCell();
+            let caption;
+            if (live()) {
+              const open=document.createElement('button');
+              open.type='button';
+              open.textContent='查看流向';
+              open.className='btn small';
+              open.setAttribute('aria-label','查看流向 '+row.source+' → '+row.target);
+              open.onclick=()=>{
+                if (!valid(token) || rows!==result || !live()) return;
+                return showEdgeDrawer(item.getModel(),item);
+              };
+              action.append(open);
+              caption=item.getModel().fundsLabel;
+            } else {
+              action.textContent='当前视图外';
+            }
+            for (const text of [row.source,row.target,caption||'—',row.ids.length]) {
+              const cell=tr.insertCell();
+              cell.style.whiteSpace='pre-wrap';
+              cell.style.overflowWrap='anywhere';
+              cell.style.maxWidth='18em';
+              cell.textContent=String(text);
+            }
+            continue;
+          }
+          tr.dataset.flow=String(row.id);
+          const button=document.createElement('button');
+          button.className='btn small';
+          button.textContent='回查';
+          button.onclick=()=>{if (valid(token) && rows===result) return openContext(String(row.id));};
+          tr.insertCell().append(button);
+          const values=[row.observation_ids.join(', '),row.trade_time,row.payer_account,
+            row.payee_account,moneyLabel(row.amount,row.currency),
+            row.event_state==='unknown'?'未知':row.event_state,row.summary];
+          for (const value of values) tr.insertCell().textContent=value??'未知';
+        }
+        scroll.hidden=native;
         scroll.scrollTop=scroll.scrollLeft=0;
         if (edge) {
           workspace.phase='ready';
           ledger.hidden=!scroll.hidden;
-          if (kind==='events') {
-            workspace.rows=rows;
-            workspace.total=total;
+          if (native) {
+            workspace.rows=result;
+            workspace.total=count;
             renderEdgeRows(workspace);
             document.querySelector('#edgeTableScroll').scrollTop=0;
           } else {
@@ -179,31 +279,33 @@
             syncEdgeWorkspaceControls(workspace);
           }
         }
-        if (!scroll.hidden) for (const row of rows) {
-          const tr=body.insertRow();
-          tr.dataset.flow=String(row.id);
-          const button=document.createElement('button');
-          button.className='btn small';
-          button.textContent='回查';
-          button.onclick=()=>{if (valid(token)) return openContext(String(row.id));};
-          tr.insertCell().append(button);
-          const values=[(row.observation_ids||[row.id]).join(', '),row.trade_time,row.payer_account,
-            row.payee_account,moneyLabel(row.amount,row.currency),
-            row.event_state==='unknown'?'未知':row.event_state,row.summary];
-          for (const value of values) tr.insertCell().textContent=value??'未知';
-        }
-        status.textContent=`第 ${page} / ${Math.ceil(total/size)} 页 · 共 ${total} ${kind==='events'?'笔':'条'} · 每页 50`;
+        header.replaceChildren(...(linked?columns:initial).map(label=>{
+          const th=document.createElement('th');
+          th.textContent=label;
+          return th;
+        }));
+        body.replaceChildren(...staged.children);
+        page=next;kind=mode;total=count;rows=result;
+        status.textContent=`第 ${page} / ${Math.ceil(total/size)} 页 · 共 ${total} ${linked?'个流向':kind==='events'?'笔':'条'} · 每页 50`;
         for (const b of root.querySelectorAll('[data-kind]')) {
           b.setAttribute('aria-pressed',String(b.dataset.kind===kind));
           b.classList.toggle('primary',b.dataset.kind===kind);
         }
-        find('[data-prev]').disabled=page===1;
-        find('[data-next]').disabled=page*size>=total;
+        sync(workspace);
+        commit?.();
         stats.lastMs=performance.now()-before;
         return true;
       } catch (error) {
         if (!valid(token)) {stats.stale++;return false;}
-        if (edge) {workspace.phase='error';syncEdgeWorkspaceControls(workspace);}
+        rows=[];
+        body.replaceChildren();
+        if (edge) {
+          workspace.rows=[];
+          workspace.phase='error';
+          document.querySelector('#edgeTbody').replaceChildren();
+          document.querySelector('#edgeDisplayed').textContent='流水未载入';
+          syncEdgeWorkspaceControls(workspace);
+        }
         stats.denied++;
         status.textContent=error.message+' · 点击查看按钮重试';
         return false;
@@ -217,14 +319,31 @@
     for (const b of root.querySelectorAll('[data-kind]')) b.onclick=()=>read(1,b.dataset.kind);
     find('[data-prev]').onclick=()=>read(page-1);
     find('[data-next]').onclick=()=>read(page+1);
-    current={root,read,cancel,isBound,members,get rows(){return rows;},get page(){return page;}};
+    // trackedWrite revokes graph reads twice, before the PUT and after its
+    // receipt. A locally removing drawer stays inert through both barriers.
+    // On rejection it can resume only on the identical publication.
+    function holdRemoval() {
+      if (workspace.phase!=='removing' || !isBound()) return false;
+      sync(workspace);
+      return true;
+    }
+    current={root,read,cancel,sync,isBound,holdRemoval,members,get rows(){return rows;},get page(){return page;}};
+    sync(workspace);
     return read(1,edge?'events':'observations');
+  }
+  for (const name of ['syncEdgeWorkspaceControls','syncNodeWorkspaceControls']) {
+    const original=window[name];
+    window[name]=function(...args) {
+      const result=original.apply(this,args);
+      current?.sync(args[0]===undefined && name==='syncNodeWorkspaceControls'?nodeWorkspace:args[0]);
+      return result;
+    };
   }
   for (const [name,edge] of [['loadEdgeWorkspace',true],['loadNodeWorkspace',false]]) {
     const original=window[name];
     window[name]=async function(ws=edge?edgeWorkspace:nodeWorkspace) {
       if (!ws || !(edge?edgeWorkspaceIsCurrent(ws):nodeWorkspaceIsCurrent(ws))) return;
-      if (edge && ws.phase==='removing') return;
+      if (ws.phase==='removing' || ws.confirming) return;
       retire();
       if (edge && ws?.ids?.length && edgeWorkspaceIsCurrent(ws) && ws.phase!=='removing') {
         ++ws.readSequence;
@@ -240,8 +359,8 @@
   for (const name of ['disposeEdgeWorkspace','disposeNodeWorkspace','revokeGraphReads']) {
     const original=window[name];
     window[name]=function(...args) {
-      if (current && (name==='revokeGraphReads' || !current.isBound() ||
-          (name==='disposeEdgeWorkspace'?edgeWorkspace:nodeWorkspace))) retire();
+      if (current && (name==='revokeGraphReads' ? !current.holdRemoval() :
+          !current.isBound() || (name==='disposeEdgeWorkspace'?edgeWorkspace:nodeWorkspace))) retire();
       return original.apply(this,args);
     };
   }

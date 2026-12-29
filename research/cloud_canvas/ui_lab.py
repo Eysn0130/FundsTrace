@@ -30,7 +30,10 @@ def controls(page):
     }""")
     assert not result['overlap'] and result['inside'], result
     assert result['body'] <= 1 and result['drawer'] <= 1, result
-    assert len(result['heights']) == 4 and min(result['heights']) >= 24 and all(result['labels']), result
+    expected = 5 if page.locator('#drawer.account-detail').count() else 4
+    assert len(result['heights']) == expected and min(result['heights']) >= 24 and all(result['labels']), (
+        result
+    )
     assert page.locator('#labLedger button.primary[aria-pressed=true]').count() == 1
     return result
 
@@ -80,6 +83,32 @@ def drawer(page, edge, shots, tag):
     print(
         json.dumps(dict(view=tag, kind=kind, openMs=elapsed, controls=begin, last=end['count'])), flush=True
     )
+    if not edge:
+        page.locator('#labLedger [data-kind=relations]').press('Enter')
+        page.wait_for_function(
+            "ledgerLab.current.rows.length===2 && document.querySelector('#labLedger [data-relation]')"
+        )
+        listed = controls(page)
+        assert listed['mode'] == 'relations' and listed['count'] == 2
+        assert page.evaluate("""()=>{
+          const rows=[...document.querySelectorAll('#labLedger tr[data-relation]')];
+          return rows.length===2 && rows.every(row=>{
+            const incoming=row.dataset.relation==='A143=>A0';
+            const expected=incoming?['A143','A0']:['A0','A1'];
+            const cells=[...row.cells].map(c=>c.textContent);
+            return row.dataset.relation===expected.join('=>') && cells[1]===expected[0] && cells[2]===expected[1]
+              && cells[4]===(incoming?'1':'62') && !!row.querySelector('button')
+              && row.querySelector('button').getBoundingClientRect().height>=24 &&
+              cells[3]===state.graphView.edgeItems.get(row.dataset.relation).getModel().fundsLabel;
+          });
+        }""")
+        if shots:
+            page.screenshot(path=shots / f'{tag}-relations.png')
+        incoming_button = page.locator('#labLedger tr[data-relation="A143=>A0"] button')
+        incoming_button.press('Space')
+        page.wait_for_function("edgeWorkspace?.key==='A143=>A0' && ledgerLab.current?.rows.length===1")
+        assert page.locator('#edgeTbody tr[data-flow-id="144"]').count() == 1
+        print('incoming relation verified', tag, flush=True)
     page.click('#btnCloseDrawer')
     page.wait_for_function("!ledgerLab.current && !document.querySelector('#labLedger')")
 
