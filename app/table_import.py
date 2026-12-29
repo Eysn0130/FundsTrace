@@ -3370,7 +3370,7 @@ def _said_party(headers, found, region_rows):
         # The holder's own card: another column that names no party repeats it, the holder's name stands beside it on
         # every row, or one number stands beside several people. Nor is it a column of accounts where most cells write names.
         return
-    if numbers:
+    if numbers or either and same is not None and not words:  # Under the older alias a short code (SYN-0002) was read before.
         found["counter_account"] = [{"index": named[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
 
