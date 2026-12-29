@@ -56,6 +56,7 @@ def test_unavailable_windows_counters_do_not_raise_or_enable_parallel_work(monke
 
 def test_linux_reads_available_not_total_or_free_and_accounts_for_load(monkeypatch):
     monkeypatch.setattr(resources, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(resources, "_linux_groups", lambda: iter(()))
     info = "MemTotal: 16777216 kB\nMemFree: 4000 kB\nMemAvailable: 54321 kB\n"
     monkeypatch.setattr(resources, "open", mock_open(read_data=info), raising=False)
     monkeypatch.setattr(resources, "os", SimpleNamespace(
@@ -80,3 +81,36 @@ def test_macos_missing_statistics_and_load_do_not_break_import(monkeypatch):
 @pytest.mark.skipif(sys.platform != "darwin", reason="exercises the actual Mach ABI")
 def test_macos_host_statistics_read_on_the_host():
     assert resources.available_bytes() >= 0
+
+
+def test_linux_nested_limits_reserve_memory_for_chat_and_other_slices(tmp_path, monkeypatch):
+    parent = tmp_path / "shared"
+    child = parent / "application"
+    child.mkdir(parents=True)
+    monkeypatch.setattr(resources, "_linux_groups", lambda: iter((child, parent)))
+    gib = 1 << 30
+    for group, limit, used, quota in ((parent, 16, 15, "200000"), (child, 8, 4, "350000")):
+        (group / "memory.max").write_text(str(limit * gib))
+        (group / "memory.current").write_text(str(used * gib))
+        (group / "cpu.max").write_text(quota + " 100000")
+    assert resources._linux_available(20 * gib) == gib
+    assert resources._linux_available(gib // 2) == gib // 2
+    assert resources._linux_workers(8) == 2
+    assert resources._linux_workers(1) == 1
+    (parent / "memory.max").write_text("max")
+    (parent / "cpu.max").write_text("max 100000")
+    assert resources._linux_available(20 * gib) == 4 * gib
+    assert resources._linux_workers(8) == 3
+    (child / "memory.current").write_text(str(9 * gib))
+    (child / "cpu.max").write_text("50000 100000")
+    assert resources._linux_available(20 * gib) == 0
+    assert resources._linux_workers(8) == 1
+
+
+def test_linux_group_walk_stops_at_controller_root(monkeypatch):
+    from pathlib import Path
+    base = Path("/sys/fs/cgroup")
+    monkeypatch.setattr(resources, "open", mock_open(read_data="0::/a/b\n"), raising=False)
+    assert list(resources._linux_groups()) == [base / "a/b", base / "a", base]
+    monkeypatch.setattr(resources, "open", mock_open(read_data="0::/../hidden\n"))
+    assert list(resources._linux_groups()) == [base]

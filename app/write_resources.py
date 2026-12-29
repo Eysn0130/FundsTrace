@@ -28,6 +28,53 @@ def _mac_available():
         system.mach_port_deallocate(task, host)
 
 
+def _linux_groups():
+    """Visible cgroup v2 limits, including enclosing slices and a namespace root."""
+    from pathlib import Path
+    base = Path("/sys/fs/cgroup")
+    try:
+        with open("/proc/self/cgroup", encoding="utf-8") as membership:
+            for line in membership:
+                if line.startswith("0::/"):
+                    relative = Path(line[4:].rstrip("\n"))
+                    if relative.is_absolute() or ".." in relative.parts:
+                        break
+                    group = base / relative
+                    while group != base:
+                        yield group
+                        group = group.parent
+                    break
+    except (OSError, ValueError):
+        pass
+    yield base
+
+
+def _linux_available(physical):
+    # A parent's charge includes the other containers in that slice. Treat
+    # page cache as occupied rather than promising it to an active reread.
+    for group in _linux_groups():
+        try:
+            limit = (group / "memory.max").read_text(encoding="ascii").strip()
+            if limit == "max":
+                continue
+            used = int((group / "memory.current").read_text(encoding="ascii"))
+            physical = min(physical, max(0, int(limit) - used))
+        except (OSError, ValueError):
+            continue
+    return physical
+
+
+def _linux_workers(allowed):
+    for group in _linux_groups():
+        try:
+            quota, period = (group / "cpu.max").read_text(encoding="ascii").split()
+            if quota != "max" and int(period) > 0:
+                allowed = min(allowed, max(1, int(quota) // int(period)))
+        except (OSError, ValueError):
+            continue
+    return allowed
+
+
 def available_bytes() -> int | None:
     """Estimated physical memory available now. A smaller commit limit wins."""
     try:
@@ -44,7 +91,7 @@ def available_bytes() -> int | None:
                     if line.startswith("MemAvailable:"):
                         _, value, unit = line.split()
                         if unit == "kB":
-                            return max(0, int(value)) * 1024
+                            return _linux_available(max(0, int(value)) * 1024)
     except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
         pass
     return None
@@ -82,6 +129,7 @@ def idle_cpus() -> int:
         total = os.cpu_count() or 1
         allowed = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else total
         load = os.getloadavg()[0]
-        return max(1, int(allowed * (1 - max(0, load) / total)))
+        idle = max(1, int(allowed * (1 - max(0, load) / total)))
+        return _linux_workers(idle) if sys.platform == "linux" else idle
     except (AttributeError, OSError, ValueError, OverflowError, ctypes.ArgumentError):
         return 1
