@@ -69,11 +69,9 @@ def _entry(item, owner, row_number, packaged):
 
 def _physical(case_id, info, query, step, claims):
     """Compare a page of the left block with its corresponding page on the right."""
-    from .services import imports
-    if info["origin"] == "upload":
-        if not imports.source_is_available(case_id, info["source_id"]):
-            return
-    elif info["origin"] != "package":
+    # Validate the full journal even if a retained upload has gone
+    # missing. Such evidence can still support questions, never a fold.
+    if info["origin"] not in ("upload", "package"):
         return
     packaged = info["origin"] == "package"
     if packaged:
@@ -161,9 +159,77 @@ def _complete(ordered):
     return len(carried - {0}) >= ledger.BAR.carried and _runs(ordered) != _runs(reversed(ordered))
 
 
+class ReviewedPairs(dict):
+    """The ordinary pair decisions plus their temporary observation of
+    which supporting uploads were still retained during this comparison."""
+
+    def __init__(self):
+        super().__init__()
+        self.originals = {}
+
+
 class Listing(NamedTuple):
     claims: dict
     review: bool
+    originals: dict
+
+
+_SUPPORT = ":uploads="
+
+
+def _observe(case_id, identifiers):
+    # Identifier and retention only. This is neither a read of the files
+    # nor a new assertion about their contents.
+    from .services import imports
+    return {source: imports.source_is_available(case_id, source) for source in identifiers}
+
+
+def _remembered(stamp):
+    if not stamp or _SUPPORT not in stamp:
+        return None
+    try:
+        value = json.loads(stamp.partition(_SUPPORT)[2])
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(value, dict) and all(isinstance(flag, bool) for flag in value.values()):
+        return value
+
+
+def _encode(originals):
+    return _SUPPORT + json.dumps(originals, sort_keys=True, separators=(",", ":"))
+
+
+class SupportChanged(RuntimeError):
+    """A validated statement's retention changed before publication."""
+
+
+def check_print(case_id, stamp):
+    if stamp and ":statement:" in stamp:
+        originals = _remembered(stamp)
+        if originals is None or originals != _observe(case_id, originals):
+            raise SupportChanged("Ledger support changed before publication")
+
+
+def current(case_id, pairs):
+    """Check the actual observations used by this read again at publication."""
+    originals = getattr(pairs, "originals", {})
+    return not originals or originals == _observe(case_id, originals)
+
+
+def changed_cases():
+    """Cold open before any public read. Only decisions with a statement
+    proof depend on retention. A package has its own recorded witness."""
+    from . import account_identity, db
+    stale = set()
+    for row in db.q_raw("""select distinct s.case_id,s.policy,s.print from ledger_identity_state s
+            semi join ledger_identity_pairs p on s.case_id=p.case_id and ends_with(p.detail,'=statement')
+            where s.policy=? or starts_with(s.policy,?)""", [account_identity.POLICY, "ledger-identity-v2+62d3-listing-"]):
+        case = row["case_id"]
+        originals = _remembered(row["print"])
+        if (row["policy"] != account_identity.POLICY or originals is None
+                or originals != _observe(case, originals)):
+            stale.add(case)
+    return stale
 
 
 def _serial(text):
@@ -267,7 +333,7 @@ def _answered(case_id, claims):
     return bool(standing or cliques)
 
 
-def fingerprint(case_id):
+def fingerprint(case_id, originals=None):
     """Statement proofs also depend on uses under entirely different keys.
 
     A new, changed or withdrawn reference must retire the old result
@@ -280,7 +346,15 @@ def fingerprint(case_id):
     result, = db.q_raw("""select count(*) n,sum(hash(id,trade_no,self_account,payer_account,payee_account,
               trade_time,trade_time_utc,amount,currency)::hugeint) signature
             from flows where case_id=? and coalesce(trim(trade_no),'')<>''""", [case_id])
-    return f":statement:{result['n']}:{result['signature']}"
+    if originals is None:
+        # Rechecking a previous result during a write. A missing seal
+        # cannot keep a statement proof standing.
+        states = db.q_raw("select print from ledger_identity_state where case_id=?", [case_id])
+        previous = _remembered(states[0]["print"]) if states else None
+        if previous is None:
+            return ":statement:unattested"
+        originals = _observe(case_id, previous)
+    return f":statement:{result['n']}:{result['signature']}" + _encode(originals)
 
 
 def questions(case_id):
@@ -332,7 +406,7 @@ def registered(case_id, pairs, query, step):
     used = defaultdict(set)
     for row in query("select distinct k,source_id from ledger_identity_rows"):
         used[row["k"]].add(row["source_id"])
-    found, excluded, claims = {}, set(), defaultdict(dict)
+    found, excluded, claims, uploads = {}, set(), defaultdict(dict), defaultdict(set)
     for info in members:
         pair = info["a"], info["b"]
         if pair not in possible or pair in excluded:
@@ -349,13 +423,19 @@ def registered(case_id, pairs, query, step):
         if not _complete(ordered):
             excluded.add(pair)
             continue
+        if info["origin"] == "upload":
+            uploads[pair].add(info["source_id"])
         keys = frozenset(ordered)
         if found.setdefault(pair, keys) != keys:
             excluded.add(pair)
     clean = {pair: entries for pair, entries in found.items() if pair not in excluded}
     disputed = _disputed(case_id, clean, claims, query, step)
-    return {pair: Listing(claims[pair], pair in disputed or _answered(case_id, claims[pair]))
-            for pair in clean}
+    listings = {}
+    for pair in clean:
+        originals = _observe(case_id, uploads[pair])
+        review = not all(originals.values()) or pair in disputed or _answered(case_id, claims[pair])
+        listings[pair] = Listing(claims[pair], review, originals)
+    return listings
 
 
 def matches(claims, pair, flows):

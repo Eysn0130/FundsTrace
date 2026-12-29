@@ -44,7 +44,7 @@ from . import balance_chain, comparison_keys, counterparty, native
 # same_side_folds; a case read under v1 (stored only) is read again.
 # A derived policy, deliberately distinct from later upstream ledger identities.
 # Recheck earlier folds at cold open even when their original facts have not changed.
-POLICY = "ledger-identity-v2+62d3-listing-3"
+POLICY = "ledger-identity-v2+62d3-listing-4"
 
 
 class Bar(NamedTuple):
@@ -1415,7 +1415,7 @@ def _joined(case_id, withheld):
         for other, *leg in zip(row["others"], row["stamps"], row["amounts"], row["balances"]):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault((row["currency"], row["serial"]), []).append(named)
-    found, held, links = {}, {}, []
+    found, held, links = {}, listed_books.ReviewedPairs(), []
 
     def settle(legs, names, unread, compared, flows):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
@@ -1493,6 +1493,7 @@ def _joined(case_id, withheld):
                     and not verdict.only_left and not verdict.only_right
                     and (listing := listings.get((left, right)))
                     and listed_books.matches(listing.claims, (left, right), flows)):
+                held.originals.update(listing.originals)
                 if listing.review:
                     verdict = verdict._replace(detail=verdict.detail + " review=statement")
                 else:
@@ -2353,8 +2354,10 @@ def _compared(case_id):
 def refresh(case_id, compared=None):
     """Store the case's ledger identities, open pairs and repeated legs (``compared``, else read now);
     True when any changed."""
-    from . import db
+    from . import db, listed_books
     found, held, folds = compared or _compared(case_id)
+    if not listed_books.current(case_id, held):
+        raise listed_books.SupportChanged("Ledger support changed during comparison")
     changed = _store(case_id, "ledger_identities", (("member", "varchar"), ("ledger", "varchar"), ("basis", "varchar")), found)
     changed |= _store(case_id, "ledger_identity_pairs", (
         ("left_key", "varchar"), ("right_key", "varchar"), ("verdict", "varchar"), ("shared", "bigint"),
@@ -2369,14 +2372,15 @@ def refresh(case_id, compared=None):
         "select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]))
     db.x("insert into ledger_identity_state(case_id,policy,print,recheck) values (?,?,?,null) "
          "on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=null",
-         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP), _print(case_id)])
+         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP),
+          _print(case_id, getattr(held, "originals", {}))])
     return changed
 
 
 _NOTHING = "0:None"
 
 
-def _print(case_id):
+def _print(case_id, originals=None):
     """A digest of every record of the case that names a number already joined or counted as one leg,
     in any role, under the number it is read as: a write that leaves it unchanged touched none of them
     (``read_later``). Include source links: the last support for a transaction
@@ -2384,7 +2388,7 @@ def _print(case_id):
     A statement can change a balance proof without changing any links.
     Hash which marked rows it covers, so unrelated notes leave them standing."""
     from . import db, financial_membership, listed_books
-    books = listed_books.fingerprint(case_id)
+    books = listed_books.fingerprint(case_id, originals)
     if not db.q_raw("""select 1 from ledger_identities where case_id=?
             union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
                     [case_id, case_id]):
@@ -2484,10 +2488,23 @@ def before_drawing(case_id, end):
 
 
 def _read(case_id):
+    from . import db, listed_books
     with _finished:
         _comparing[case_id] += 1
     try:
-        return _read_case(case_id)
+        try:
+            return _read_case(case_id)
+        except listed_books.SupportChanged:
+            # One fresh comparison on a moving filesystem. Never publish
+            # the old proof or spin on an unstable mount. A second loss
+            # follows the ordinary visible unread and recovery path.
+            with db.case_headroom("ledger_identity", case_id), db.transaction():
+                if not db.q_raw("select 1 from cases where id=?", [case_id]):
+                    return
+                retire_statement(case_id)
+                with _guard:
+                    _tried.discard(case_id)
+            return _read_case(case_id)
     finally:
         with _finished:
             _comparing[case_id] -= 1
@@ -2574,10 +2591,12 @@ def _written(case_id):
 
 def _taking_up(case_id):
     """Let the identities stored for the case stand, in the caller's transaction, where they wait to."""
-    from . import db
-    if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
-                    [case_id, POLICY + _TAKING_UP]):
+    from . import db, listed_books
+    rows = db.q_raw("select print from ledger_identity_state where case_id=? and policy=?",
+                    [case_id, POLICY + _TAKING_UP])
+    if not rows:
         return False
+    listed_books.check_print(case_id, rows[0]["print"])
     db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
     return True
 
@@ -2854,6 +2873,19 @@ def readings_changed(case_id):
     if enabled():
         _queue([case_id])
     return True
+
+
+def retire_statement(case_id):
+    """During cold open, before the first public view. Rebuild every
+    dependent projection with the former keys hidden. The normal startup
+    queue reads this case after commit, including after an interruption."""
+    from . import analysis_snapshot, db, event_resolution
+    from .services import upgrade_reread
+    with upgrade_reread.same_write(case_id):
+        db.x("delete from ledger_identity_state where case_id=?", [case_id])
+        _retrace(case_id)
+        event_resolution.rebuild(case_id, force_full=True, ledgers_read=True)
+        analysis_snapshot.invalidate(case_id, refresh_source_index=False)
 
 
 def ensure_all():

@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10+62d3-print-1"
+POLICY = "same-side-pending-v10+62d3-print-2"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -1384,17 +1384,23 @@ def backfill(case_id):
 
 def ensure():
     """Startup: read missing number cells once and compute groups for cases written before this policy."""
-    from . import analysis_snapshot, mirror_pairs
+    from . import account_identity, analysis_snapshot, listed_books, mirror_pairs
+    lost = listed_books.changed_cases()
     stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill,
             coalesce(s.policy,'') policy from cases c
         left join same_side_state s on s.case_id=c.id
         where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
           and exists(select 1 from flows f where f.case_id=c.id)""", [NUMBERS_VERSION, POLICY, NUMBERS_VERSION])
+    stale.extend({"case_id": case, "backfill": False} for case in sorted(lost - {r["case_id"] for r in stale}))
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases done.
         for row in stale:
             with db.case_headroom("same_side_policy", row["case_id"]), db.transaction():
-                if row["backfill"] and not backfill(row["case_id"]) and row["policy"] == POLICY:
+                refreshed = row["backfill"] and backfill(row["case_id"])
+                if row["case_id"] in lost:
+                    account_identity.retire_statement(row["case_id"])
+                    continue
+                if row["backfill"] and not refreshed and row["policy"] == POLICY:
                     continue
                 if rebuild(row["case_id"]):
                     mirror_pairs.rebuild(row["case_id"])
