@@ -47,7 +47,7 @@ from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
-    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, identifier_shape, masked as _masked_number, spelling_key as _spelling_key,
 )
 from . import same_ledger_repeat
 
@@ -3621,12 +3621,18 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and (
             told := table_structure_reading.SHOP_STATEMENT if _shop_statement(headers, found, region_rows) else _listed_numbers(headers, found, region_rows)):
-        found["trade_time"][0]["others_numbers"] = told, next(item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
-        for field in ("self_account", "self_card"):
-            found.pop(field, None)
+        if told == table_structure_reading.LISTED_ONE_BOOK and _account_and_card(headers, found, region_rows):
+            found["trade_time"][0]["own_pair"] = True  # Counts, and asks once for the table.
+        else:
+            found["trade_time"][0]["others_numbers"] = told, next(
+                item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
+            for field in ("self_account", "self_card"):
+                found.pop(field, None)
     elif defined and region_rows is not None and not query_owner:
         _own_by_balance(headers, found, region_rows)
-        if _not_the_own_account(headers, found, region_rows):
+        if _not_the_own_account(headers, found, region_rows) and _account_and_card(headers, found, region_rows):
+            found["trade_time"][0]["own_pair"] = True
+        elif _not_the_own_account(headers, found, region_rows):
             found["trade_time"][0]["others_numbers"] = table_structure_reading.ONE_BOOK_ACROSS, next(
                 item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
             for field in ("self_account", "self_card"):
@@ -3965,6 +3971,18 @@ def _shop_statement(headers, found, region_rows):
         return False
     above = {re.sub(r"\D", "", run) for row in rows[:first - 1] for cell in row or () for run in re.findall(r"\d[\d \-]{7,}\d", _text(cell))}
     return not any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers)
+
+
+def _account_and_card(headers, found, region_rows):
+    """Whether the own column holds two numbers alone, one the shape of an account and one of a card, each on two rows or
+    more: a common print of an account beside its own card, both on one balance (review of 2026-12-29)."""
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
+    often = Counter()
+    for row in _region_payments(*region_rows[:2], len(headers)):
+        often[next((text for item in own if (text := re.sub(r"[\s\-]", "", _text(_value(row, item))))), "")] += 1
+        if len(often) > 2:
+            return False
+    return len(often) == 2 and min(often.values()) >= 2 and {identifier_shape(number) for number in often} == {"account", "card"}
 
 
 # A heading that says account or card and not whose.
@@ -7809,8 +7827,8 @@ def _balance_goes_on(above, row, candidates):
                                       for item in candidates.get(field, ()) if (value := _shop_figure(_value(line, item)))}
 
 
-# 账号为 6200… and 账号【6200…】 say what 账号：6200… says.
-_LABELLED_OTHERWISE = re.compile(r"^\s*((?:本方|银行|客户|查询)?(?:[账帐]号|卡号))\s*(?:为|是|[【\[(（〔])\s*(\d[\d \-]{6,}\d)\s*[】\])）〕]?\s*$")
+# 账号为 6200…, 账号【6200…】 and 账户编号：6200… say what 账号：6200… says.
+_LABELLED_OTHERWISE = re.compile(r"^\s*((?:本方|银行|客户|查询)?(?:[账帐]号|卡号)(?=\s*[^\s:：])|[账帐]户编号)\s*(?:为|是|[:：【\[(（〔])\s*(\d[\d \-]{6,}\d)\s*[】\])）〕]?\s*$")
 
 
 def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
@@ -7845,7 +7863,7 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         if texts == heading or not any(texts):
             continue
         if not any(_time(_value(row, item)) is not None for item in times):
-            block.append((number, [_LABELLED_OTHERWISE.sub(r"\1：\2", text) for text in texts]))
+            block.append((number, [_LABELLED_OTHERWISE.sub(lambda found: ("账号" if "编号" in found[1] else found[1]) + "：" + found[2], text) for text in texts]))
             continue
         entries += 1
         if block:
@@ -15023,6 +15041,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     notes.update(_asked_currency(row, candidates))
 
 
+OWN_PAIR_REASON = "本表一列里写着一个账号和一张卡号，余额跨两个号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照两个都是本方的计入，全表只问这一次"
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
 DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
@@ -19590,6 +19609,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
+    named_others = Counter()  # by the same table: its rows that name another account beside the one above, which is the holder's then
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -21132,7 +21152,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "reason": f"R{index}C{agent_column} 与 R{index}C{counter_column} 的收付端点未能同时核准，保留原行待核。"}
                 if (result is not None and result.get("self_account") and _table_account(sheet["path"], document["header_rows"]) == "dealings"
-                        and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                        and (any("own_pair" in item for item in candidates.get("trade_time", ())) or not any(
+                            item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                     result, disposition, reason = None, "unresolved", "missing_identity"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": DEALINGS_REASON}
                 if result is not None and (conflict := withdrawal_conflicts.get(index)):
@@ -21512,16 +21533,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
-            whose = None
+            whose, pair = None, any("own_pair" in item for item in candidates.get("trade_time", ()))
             if reason == "missing_identity" and _table_account(sheet["path"], document["header_rows"]) == "dealings":
                 details["reason"] = DEALINGS_REASON
             if (disposition == "accepted" and sign_book and result.get("self_account")
-                    and not result.get("counter_account") and owed_tables.another_account(sign_book)
+                    and (pair or owed_tables.another_account(sign_book))
                     and not _table_account(sheet["path"], document["header_rows"])
-                    and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                    and (pair or not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                 account_table = sheet["path"], *document["header_rows"][-1:]
+                named_others[account_table] += not pair and bool(result.get("payer_account") and result.get("payee_account"))
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
-                    {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
+                    {"statement", "dealings"}, _question_cells(row, candidates), OWN_PAIR_REASON if pair else OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
@@ -21928,7 +21950,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
-    for asking in open_accounts.values():
+    for account_table, asking in open_accounts.items():
+        if named_others[account_table] * 2 >= len(asking):
+            continue
         # Once a table, at the first row that asks nothing else; where each row asks, once one of them is answered. A row
         # that names the row asking for its direction is open by that, and names this one when the answer has it read again.
         if found := next(((record, whose) for record, whose in asking if whose and record["disposition"] == "accepted"

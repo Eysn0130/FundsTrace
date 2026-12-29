@@ -59,7 +59,9 @@ _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb
 
 def _flat(cell):
     text = source._raw(cell)
-    return re.sub(r"[‘’`]", "'", unicodedata.normalize("NFKC", text)).strip() if isinstance(text, str) else ""
+    # (精确到分) says how the sums are written, 合计 23 笔 how many rows there are.
+    text = re.sub(r"[(（\[【]\s*精确到分\s*[)）\]】]", "", re.sub(r"[‘’`]", "'", unicodedata.normalize("NFKC", text)).strip() if isinstance(text, str) else "")
+    return re.sub(r"(合计|总计|共计)\s*[:：]?\s*(\d{1,7})\s*([笔条])", r"\1\2\3", text)
 
 
 def word(text, stated=False):
@@ -201,7 +203,7 @@ def of_row(row, below=()):
 
 # What may stand beside a unit without a question. A closed list (2026-12-29): it takes questions away and never waits or
 # scales. Whatever it does not know counts in the stated unit and asks once.
-_NAMED = (r"(?:账户|帐户|账号|帐号|账|帐|卡|户|号码?|客户|商户|公司|企业|单位(?=名|编|代)|[开開]户|银行|支行|分行|行|网点|机构|部门|柜员|操作员?|经办|制表|打印|"
+_NAMED = (r"(?:会计|账户|帐户|账号|帐号|账|帐|卡|户|号码?|客户|商户|公司|企业|单位(?=名|编|代)|[开開]户|银行|支行|分行|行|网点|机构|部门|柜员|操作员?|经办|制表|打印|"
           r"导出|编制|查询|申请|证件|身份证|联系|电话|地址|姓名|户名|名称?|全称|简称|人|员|日期?|时间|期间|起止|起始|开始|截止|终止|结束|始|止|年|月|编号|代码|序号|流水号|凭证号|"
           r"本方|我方|对方|类型|种类|产品|页码?|页数|第|共|笔数?|条数?|总|交易|明细|对[账帐]单|[账帐]单)+")
 _TEXT_LABEL = re.compile(_NAMED + r"|name|account(?:name|no\.?|number)?|date|period|page|branch|bank|customer", re.I)
@@ -213,6 +215,7 @@ _IDENTITY = re.compile(r"(?:账户|帐户|客户|单位|公司)?(?:姓名|户名
 _TITLED = r"(?:个人|对公|单位|企业|客户|账户|帐户|活期|定期|存款|借记卡|储蓄|人民[币幣]|交易|历史|资金|收支|往来|银行|流水|明细|清单|对?[账帐]单|记录|查询|结果|报表|分户|[账帐]|表|打印|电子|回单)"
 _SOMEBODY = re.compile(r"[^:]{0,40}?(?:公司|银行|支行|分行|营业部|营业厅|分理处|储蓄所|信用社|联社|网点|合作社|事务所|商行|中心)(?:股份有限公司)?" + _TITLED + "*")
 _A_TITLE = re.compile(_TITLED + "+")
+_OF_THE_FORM = re.compile(r"保留[两2]位小数|精确到分|(?:合计|总计|共计)\d{1,7}[笔条]")  # How the sums are written, and how many rows there are.
 _MONEY_WORDS = re.compile(r"(?:(?:币种|币别|货币)(?:名称)?:?)?(?:人民[币幣]|rmb|cny|本位币)?(?:[元圆圓])?", re.I)
 
 
@@ -251,7 +254,7 @@ def unread_beside(row, below=()):
             if colon and not value and _SUM_LABEL.fullmatch(label):
                 whose = True
                 continue
-            if not _OF_FIGURES.search(part) and (_SOMEBODY.fullmatch(part) or _A_TITLE.fullmatch(part) or part in {"保留两位小数", "保留2位小数"}):
+            if not _OF_FIGURES.search(part) and (_SOMEBODY.fullmatch(part) or _A_TITLE.fullmatch(part) or _OF_THE_FORM.fullmatch(part)):
                 continue
             return unit, part
     return None
