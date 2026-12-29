@@ -122,7 +122,9 @@ from .table_import import _ISO_CURRENCIES
 # (mirror_mutual.LATER_RULE).
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
-POLICY = "ledger-mirror-pairs-v64"
+# v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
+# by the two minutes; the pair waits (_steady). v65 and v66 belong to other changes.
+POLICY = "ledger-mirror-pairs-v67"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -2485,7 +2487,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
     relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
     that record may be either one's counterpart. So it does when a lone payment and a lone receipt within
-    WHOLE_REACH could be this receipt's and this payment's own (v39). The pair waits; the lone records are
+    WHOLE_REACH could be this receipt's and this payment's own (v39), and when they would be so by one clock that is off by a
+    fixed time, though a receipt then stands before its payment (``_steady``, v67). The pair waits; the lone records are
     left to the later rules, and those no rule folds wait in the pair's group. A pair let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
     proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
     folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
@@ -2515,8 +2518,19 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
 def _swaps(payer, payee, lone, dated):
     """Whether a lone payment may be this receipt's own and a lone receipt this payment's own, within WHOLE_REACH."""
     paid, got = ([row for row in lone if (row["self_account"] == row["payer_account"]) == paying] for paying in (True, False))
-    return (any(_within(row, payee, dated, WHOLE_REACH) and posting_order(row, payee, dated) != VIOLATES for row in paid)
+    return _steady(payer, payee, paid, got, dated) or (any(_within(row, payee, dated, WHOLE_REACH) and posting_order(row, payee, dated) != VIOLATES for row in paid)
             and any(_within(payer, row, dated, WHOLE_REACH) and posting_order(payer, row, dated) != VIOLATES for row in got))
+
+
+def _steady(payer, payee, paid, got, dated):
+    """Whether a lone payment (``paid``) and this receipt, and this payment and a lone receipt (``got``), stand equally far apart
+    within WHOLE_REACH, whichever comes first: one book's clock is then off by that time, and both transfers are read crosswise."""
+    def apart(payment, receipt):
+        (low, high), (other_low, other_high) = _reach(payment, dated), _reach(receipt, dated)
+        return other_low - high, other_high - low
+    theirs = [apart(row, payee) for row in paid if _within(row, payee, dated, WHOLE_REACH)]
+    ours = [apart(payer, row) for row in got if _within(payer, row, dated, WHOLE_REACH)] if theirs else ()
+    return any(low <= other_high + TOLERANCE and other_low <= high + TOLERANCE for low, high in theirs for other_low, other_high in ours)
 
 
 def _within(row, other, dated, reach):
