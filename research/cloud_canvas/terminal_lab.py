@@ -437,7 +437,7 @@ def browse(page, kind, account, expected, selected):
         kind
     )
     order = sorted(target, key=int)
-    assert first['ids'] == order and '按来源编号升序' in first['status']
+    assert first['ids'] == order and '按来源编号升序' in first['notice']
     assert first['rows'] == min(len(target), 50)
     for mode in ['observations', 'events']:
         seen = set()

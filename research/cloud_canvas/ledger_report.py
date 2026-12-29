@@ -80,6 +80,25 @@ def validate_actions(setup, result):
         last = e['end']
 
 
+def validate_transport(rows, n):
+    """The opening stream and a JSON response using prior rows are distinct."""
+    assert [r['stage'] for r in rows] == ['open', 'remove', 'restore']
+    for i, stage in enumerate(rows):
+        large = n >= 8000
+        assert stage['framed'] == large
+        reads = stage['reads']
+        assert len(reads) == 1 and reads[0]['status'] == 200 and reads[0]['versioned'], reads
+        (reply,) = reads
+        assert reply['base'] == (large and i > 0), stage
+        media = 'application/x-ndjson' if large and i == 0 else 'application/json'
+        assert reply['media'] == media, stage
+        assert stage['streams'] == int(large), stage
+        if i and large:
+            assert 0 < stage['nodeRefs'] <= n and 0 < stage['edgeRefs'] <= n, stage
+        else:
+            assert stage['nodeRefs'] == stage['edgeRefs'] == 0, stage
+
+
 def load(path):
     data = []
     with path.open() as stream:
@@ -98,6 +117,8 @@ def load(path):
     assert {r['summary'] for r in data if 'summary' in r} == set(arms)
     for result in profiles:
         validate_actions(setup, result)
+        if 'transport' in result:
+            validate_transport(result['transport'], setup['fixture'])
         assert len(result['walks']) == setup['rounds']
         assert result['opening']['nodes'] == result['opening']['edges'] == setup['fixture']
         for k in ('content', 'nodes', 'edges', 'ids', 'models'):
@@ -194,6 +215,22 @@ def report(runs):
                 change('documents'),
                 change('jsEventListeners'),
             )
+    print('\n## Graph transport before input measurement\n')
+    table('N Block Arm Stage Response PriorFrame ReusedNodes ReusedEdges')
+    for n, profiles, _ in runs:
+        for p in profiles:
+            for event in p.get('transport', []):
+                (read,) = event['reads']
+                row(
+                    n,
+                    p['block'],
+                    p['measured'],
+                    event['stage'],
+                    read['media'],
+                    read['base'],
+                    event['nodeRefs'],
+                    event['edgeRefs'],
+                )
     print('\n## Active rounds only (MiB and milliseconds)\n')
     table('N Block Arm Frame StreamReads BrowserGroup Runner Combined Samples MaxGap')
     for n, profiles, _ in runs:

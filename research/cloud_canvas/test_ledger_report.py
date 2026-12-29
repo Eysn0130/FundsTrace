@@ -3,9 +3,42 @@
 from copy import deepcopy
 import unittest
 
-from ledger_report import planned, summary, validate_actions
+from ledger_report import planned, summary, validate_actions, validate_transport
 from ledger_perf_lab import compare
 from memory_probe import Peak
+
+
+class Transport(unittest.TestCase):
+    def test_open_then_references(self):
+        for n in (7999, 8000, 8001):
+            large = n >= 8000
+            rows = []
+            for phase in ('open', 'remove', 'restore'):
+                reference = large and phase != 'open'
+                media = 'application/x-ndjson' if large and not reference else 'application/json'
+                rows.append(
+                    dict(
+                        stage=phase,
+                        framed=large,
+                        streams=int(large),
+                        nodeRefs=n - 1 if reference else 0,
+                        edgeRefs=n if reference else 0,
+                        reads=[dict(status=200, versioned=True, media=media, base=reference)],
+                    )
+                )
+            validate_transport(rows, n)
+            for stage, key, value in [
+                (1, 'streams', 2),
+                (2, 'nodeRefs', 0 if large else 1),
+                (0, 'framed', not large),
+            ]:
+                invalid = deepcopy(rows)
+                invalid[stage][key] = value
+                with self.assertRaises(AssertionError):
+                    validate_transport(invalid, n)
+            rows[1]['reads'][0]['media'] = 'application/x-ndjson'
+            with self.assertRaises(AssertionError):
+                validate_transport(rows, n)
 
 
 class SampleWindows(unittest.TestCase):

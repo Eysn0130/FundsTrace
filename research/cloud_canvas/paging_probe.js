@@ -39,6 +39,17 @@ window.pagingProbe=(()=>{
     g.paint();
     return a.leaf;
   }
+  // Observe actual reuse without wrapping or rewriting any response. Keep
+  // only weak references to the prior backing rows up to the next edit.
+  let previous;
+  function transfer(last) {
+    const next=graphFrames.get(state.lastGraph);
+    const reuse=(rows,set)=>rows?.reduce((sum,row)=>sum+Number(!!set?.has(row)),0)||0;
+    const proof={framed:!!next,streams:canvasExact.streams,
+      nodeRefs:reuse(next?.nodes,previous?.nodes),edgeRefs:reuse(next?.edges,previous?.edges)};
+    previous=last || !next?null:{nodes:new WeakSet(next.nodes),edges:new WeakSet(next.edges)};
+    return proof;
+  }
   function inventory() {
     const g=state.graph,v=state.graphView,data=state.lastGraph;
     const same=(a,b)=>a===b || !!a && !!b && typeof a==='object' && typeof b==='object' &&
@@ -214,5 +225,5 @@ window.pagingProbe=(()=>{
     return {rows,members:p.members,page:p.page,status:p.root.querySelector('p').textContent,
       last:p.root.querySelector('[data-next]').disabled,first:p.root.querySelector('[data-prev]').disabled};
   }
-  return {setup,inventory,focus,arm,finish,capture,coordinates};
+  return {setup,transfer,inventory,focus,arm,finish,capture,coordinates};
 })();

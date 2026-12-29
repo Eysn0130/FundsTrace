@@ -12,12 +12,14 @@ from pathlib import Path
 from statistics import median
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
 from interaction_lab import idle
 from lab import HERE, Peak, serve, stop_service
 from ledger_input import install, prepare, oracle
+from ledger_report import validate_transport
 
 
 def emit(**row):
@@ -60,7 +62,7 @@ def full(page, expected, nodes, edges, base):
     assert not data['fallbacks']
     framed = len(nodes) >= 8000
     assert data['frame'] == framed
-    assert data['streams'] >= 2 if framed else data['streams'] == 0
+    assert data['streams'] >= 1 if framed else data['streams'] == 0, data['streams']
     if base:
         assert data['updates'] == 0
     else:
@@ -247,6 +249,26 @@ def profile(pw, url, args, setup, base, block):
             page = browser.new_page(viewport={'width': 1600, 'height': 1000})
             page.set_default_timeout(180000)
             page.on('pageerror', lambda error: errors.append(str(error)))
+            transport, responses = [], []
+
+            def observe(response):
+                if urlsplit(response.url).path == '/api/graph':
+                    request = response.request.headers.get('x-fundstrace-graph', '')
+                    responses.append(
+                        dict(
+                            status=response.status,
+                            media=response.headers.get('content-type', '').split(';')[0],
+                            versioned=request.startswith('rows-v1'),
+                            base=request.startswith('rows-v1:'),
+                        )
+                    )
+
+            def note(stage):
+                summary = page.evaluate('last=>pagingProbe.transfer(last)', stage == 'restore')
+                transport.append(dict(stage=stage, reads=list(responses), **summary))
+                responses.clear()
+
+            page.on('response', observe)
             start = time.monotonic()
             page.goto(url + ('/lab/ledger-control' if base else '/lab/'))
             page.wait_for_function(
@@ -260,6 +282,7 @@ def profile(pw, url, args, setup, base, block):
             cold = (time.monotonic() - start) * 1000
             for name in ['check.js', 'paging_probe.js']:
                 page.add_script_tag(path=HERE / name)
+            note('open')
             leaf = page.evaluate(
                 'o=>pagingProbe.setup(o)', dict(accounts=accounts, peers=peers, number=number)
             )
@@ -276,6 +299,10 @@ def profile(pw, url, args, setup, base, block):
                 assert changed['ok'] and changed['status'] == 'confirmed'
                 idle(page)
                 assert page.evaluate('k=>state.lastGraph.tracked_ids.map(String).includes(k)', key) == flag
+                note('restore' if flag else 'remove')
+            page.remove_listener('response', observe)
+            emit(transportTrace=arm, block=block, observations=transport)
+            validate_transport(transport, args.n)
             graph = full(page, records, nodes, edges, base)
             emit(opened=arm, block=block, coldMs=round(cold, 2), inventory=graph)
             client = page.context.new_cdp_session(page)
@@ -321,6 +348,7 @@ def profile(pw, url, args, setup, base, block):
         active=peak.window(interactions_start, interactions_end),
         start=begin,
         firstUse=first_use,
+        transport=transport,
         end=after,
         opening=graph,
         final=final,

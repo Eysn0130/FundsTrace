@@ -53,3 +53,11 @@ The adapter asks the native service for each proposed posting before displaying 
 All four schedule, timing, comparison and sampling tests passed, including the original M58 failure report. The independent observer's busy-run and interrupted-run checks passed. M48–M60 are archived verbatim in [the source checkpoint record](SOURCE_CHECKPOINTS.md).
 
 Three separate equal-order controls at 80, 600 and 8000 and the updated adverse, history, 499–513 paired cases, cancellation, hub, wide-ID and binding checks are queued in one serial run. Next retain those results, run repeated complete natural page profiles at 7999, 8000 and 8001 and continue the full offline sweep, edit, interaction, retention and regression runs. Check access to the clipped and obstructed captions separately.
+
+## M64 · 2026-12-29 UTC · ordered comparisons and a transport assumption
+
+[The separate ordered controls](PAGING.md#ordered-controls-and-the-first-8000-account-failure) at 80 and 600 passed strict comparison across 12 paired views. The clipped text and covered centers remained. The 8000 control failed before timing. Its harness expected two streams even though a request with a valid prior frame gets JSON references. The new setup check records the actual response type and reuse for all three graph requests. Five unit tests and the four previous log checks passed. Live validation of this new check is pending.
+
+The 51-terminal repeat reached all 21 account faults, 11 registration refusals, 29 altered replies and nine delays. Its next assertion stopped on a harness KeyError. The browser returns the sort message in `notice`, while the diagnostic log calls it `status`. Corrected that field before the queued history run. This attempt does not count as a completed terminal replay.
+
+The independent serial queue is continuing with rivals, history, paired, cancellation, hub, precision and binding tests. Next rerun the 51-terminal check and the corrected 8000 setup, then verify the obstructed captions and run the repeated large profiles, offline sweep, edit comparisons and remaining gesture, memory and regression checks.
