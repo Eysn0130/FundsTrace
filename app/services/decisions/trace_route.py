@@ -1220,7 +1220,13 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
 def rule_result(case_id, window):
     """A unique destination needs its ends proved, or originals which name no one there. A bound alone draws no row."""
     with ledger_navigation.one_reading():
-        return _proof(case_id, window) or _proof(case_id, window, share_only=True)
+        result = _proof(case_id, window) or _proof(case_id, window, share_only=True)
+        anchor, *paid = window.rows
+        if result and result["result"] == "destination" and ledger_navigation.may_be_returned(case_id, anchor["self_account"], paid):
+            return None
+        if result and (note := ledger_navigation.return_note(case_id, anchor["self_account"], paid)):
+            result["proof"]["sentence"] += note
+        return result
 
 
 def settled_range(receipt):

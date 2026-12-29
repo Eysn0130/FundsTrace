@@ -431,16 +431,43 @@ def _returned(case_id, account, payments):
 def _past_returns(case_id, account, anchor, decision):
     """The decision past a payment that was sent back whole: that of the return, ``_from`` which it is read. The money of
     the receipt is then the money of the return, so only a payment that is the whole receipt is passed. Any other
-    payment sent back, or one that only may have been, leaves the step open."""
+    payment sent back leaves the step open. So does one that only may have been, where a line would be drawn to it. What the
+    balances say of its share is so either way: it left the account, whatever came back later."""
     considered = decision["rows"] or decision["candidates"]
     back = _returned(case_id, account, considered) if considered and returns(case_id, account) else {}
     if not back:
+        return decision
+    if decision["status"] == "pending" and not any(back.values()):
         return decision
     [first, *more] = considered
     again = back.get(int(first["id"]))
     if decision["status"] == "proven" and not more and again and Decimal(str(first["amount"])) == Decimal(str(anchor["amount"])):
         return {"_from": again, **proven(case_id, account, again, "target")}
     return {"status": "pending", "rule": RETURNED, "rows": [], "candidates": considered}
+
+
+def may_be_returned(case_id, account, payments):
+    """Whether a payment of these was sent back or may have been: no line is drawn to it then."""
+    return bool(returns(case_id, account) and _returned(case_id, account, payments))
+
+
+def return_note(case_id, account, payments):
+    """What a range says beside it where money of a payment may have come back: a return without a number, of the same
+    party and amount, with no other payment of that amount to that party before it that it could belong to."""
+    if not (later := returns(case_id, account)):
+        return ""
+    paid = db.q_raw("select * from effective_flows_among(?,?) order by trade_time,id", [case_id, sorted({int(row["id"]) for row in payments})])
+    found = 0
+    for row in paid:
+        if row["trade_time"] is None or not row["payee_account"]:
+            continue
+        back = next((back for back in later if back["trade_time"] > row["trade_time"] and back["payer_account"] == row["payee_account"]
+                     and back["amount"] == row["amount"] and back["currency"] == row["currency"]
+                     and not any(len(text) >= 6 for text in _NUMBER_IN_TEXT.findall(back["summary"]))), None)
+        found += bool(back) and db.q_raw(f"""select count(*) n from {_flows(case_id, account)} where case_id=? and self_account=? and payer_account=?
+            and payee_account=? and amount=? and currency=? and trade_time<=?""",
+            [case_id, account, account, row["payee_account"], row["amount"], row["currency"], back["trade_time"]])[0]["n"] == 1
+    return f"其中{found}笔支出之后有同一对方的同额退款入账，可能是退回，待核。" if found else ""
 
 
 def _by_balances(case_id, account, anchor, decision, direction):
@@ -1110,7 +1137,7 @@ def later_shares(case_id, account, anchor):
     """What the balances prove of the payments after a receipt that was still there whole (``RETAINED``): for each, up to
     the one that empties the account, the least and most of it that can be the receipt's. A reading for the detail, made
     when it is shown: it draws nothing, decides nothing and is never stored. None where the ledger does not close over
-    the whole stretch, a payment in it may have been sent back, or anything else may have moved money there unseen."""
+    the whole stretch, a payment in it was sent back, or anything else may have moved money there unseen."""
     with one_reading():
         return _later_shares(case_id, account, anchor)
 
@@ -1151,7 +1178,7 @@ def _later_shares(case_id, account, anchor):
     if any((row["payee_account"] == account) == (row["payer_account"] == account) for row in rows):
         return None
     paid = [row for row in rows if row["payer_account"] == account]
-    if not paid or returns(case_id, account) and _returned(case_id, account, paid):
+    if not paid or returns(case_id, account) and any(_returned(case_id, account, paid).values()):
         return None
     try:
         entries = [{"id": str(row["id"]), "direction": "in" if row["payee_account"] == account else "out",
@@ -1172,8 +1199,8 @@ def _later_shares(case_id, account, anchor):
         "grade": grade, "score": GRADE_SCORES.get(grade, 0), "certain": money(least) if least else None, "basis": "balance_range",
         "lower": money(least), "upper": money(min(amount, sum(share["amount"] for share in shares["targets"]))),
         "total": money(sum(share["amount"] for share in shares["targets"])), "currency": currency,
-        "sentence": f"按账面余额，之后的{len(paid)}笔支出中，合计至少{_figure(least, currency)}来自本笔入账。" if least else
-                    "原有余额或其他入账也够支付之后的支出，本笔没有可确定的最低份额。",
+        "sentence": (f"按账面余额，之后的{len(paid)}笔支出中，合计至少{_figure(least, currency)}来自本笔入账。" if least else
+                    "原有余额或其他入账也够支付之后的支出，本笔没有可确定的最低份额。") + return_note(case_id, account, paid),
         "allocations": [{"flow_id": share["id"], "lower": money(share["min"]), "upper": money(share["max"]),
                          "source_row": printed.get(int(share["id"]))} for share in shares["targets"]]}}
 

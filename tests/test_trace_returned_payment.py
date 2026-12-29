@@ -29,7 +29,7 @@ def on(amount="100.00", balance="0.00", clock="12:00:00"):
 
 
 def step(client, make_case, *rows):
-    cid = make_case("SYN returned")
+    cid = make_case(f"SYN returned {len(rows)} {rows[-2]}")
     imported(client, cid, book(*rows), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     found = rows_by(client, cid)
@@ -79,3 +79,49 @@ def test_a_payment_imported_later_past_the_return_is_followed(client, make_case)
     settled(client, cid)
     found = rows_by(client, cid)
     assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), int(found[A, D, "100.00"])}
+
+
+def test_a_return_that_only_may_fit_does_not_hide_what_the_balances_prove(client, make_case):
+    """Older money lay there too: a range, no line. The payment left the account whatever came back later."""
+    from test_proven_destinations import graph
+    from test_trace_retained_balance import _step
+    cid, found, detail = step(client, make_case, START[0], ("09:00:00", B, "进", "100.00", "202509070000000003", "投资款", "103.00"),
+                              ("10:00:00", C, "出", "60.00", SENT, "转账", "43.00"), back("退货", amount="60.00", balance="103.00"), END[:-1] + ("108.00",))
+    assert detail["picked_ids"] == [] and graph(client, cid)["trace_pending"] == []
+    shown = _step(client, cid, found[B, A, "100.00"])
+    assert [(share["lower"], share["upper"]) for share in shown["proof"]["allocations"]] == [("57.00", "60.00")]
+    assert "可能是退回" in shown["proof"]["sentence"]
+
+
+@pytest.mark.parametrize("rows", [
+    # Another party sends as much back.
+    [("10:00:00", C, "出", "60.00", SENT, "转账", "43.00"), back("退货", party=D, amount="60.00", balance="103.00"), END[:-1] + ("108.00",)],
+    # It may as well belong to the other payment of that amount.
+    [("10:00:00", C, "出", "60.00", SENT, "转账", "43.00"), ("10:30:00", E, "进", "60.00", "202509070000000007", "转账", "103.00"),
+     ("10:40:00", C, "出", "60.00", OTHER, "转账", "43.00"), back("退货", amount="60.00", balance="103.00"), END[:-1] + ("108.00",)],
+], ids=["another_party", "two_payments"])
+def test_the_range_says_nothing_of_a_return_that_fits_no_single_payment(client, make_case, rows):
+    from test_trace_retained_balance import _step
+    cid, found, _ = step(client, make_case, START[0], ("09:00:00", B, "进", "100.00", "202509070000000003", "投资款", "103.00"), *rows)
+    shown = _step(client, cid, found[B, A, "100.00"])
+    assert [(share["lower"], share["upper"]) for share in shown["proof"]["allocations"]] == [("57.00", "60.00")]
+    assert "退回" not in shown["proof"]["sentence"]
+
+
+def test_money_that_came_back_is_a_new_receipt_and_not_the_old_one_still_there(client, make_case):
+    from test_trace_retained_balance import _step
+    cid, found, _ = step(client, make_case, *START, CAME, ("09:30:00", E, "进", "0.21", "202509070000000007", "转账", "100.21"),
+                         ("10:00:00", C, "出", "100.00", SENT, "转账", "0.21"), back("退货", balance="100.21"), on("100.21"), END)
+    shown = _step(client, cid, found[B, A, "100.00"])
+    assert shown["rule"] == "retained_until"
+    assert [(share["lower"], share["upper"]) for share in shown["proof"]["allocations"]] == [("99.79", "100.00"), ("0.00", "0.21")]
+    assert "可能是退回" in shown["proof"]["sentence"]
+
+
+def test_no_line_is_drawn_by_the_balances_to_a_payment_that_may_have_come_back(client, make_case):
+    """The part paid is wholly the receipt's, which would draw it."""
+    rows = [*START, CAME, ("10:00:00", C, "出", "60.00", SENT, "转账", "40.00")]
+    _, _, drawn = step(client, make_case, *rows, back("转账", amount="60.00"), END[:-1] + ("105.00",))
+    assert len(drawn["picked_ids"]) == 1
+    _, _, asked = step(client, make_case, *rows, back("退货", amount="60.00"), END[:-1] + ("105.00",))
+    assert asked["picked_ids"] == [] and asked["decision"]["status"] == "pending"
