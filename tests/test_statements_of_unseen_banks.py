@@ -11,7 +11,7 @@ from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import table_structure_reading, table_unseen_headings
+from app import table_movement_units, table_structure_reading, table_unseen_headings
 from app.services import imports
 
 OWN, PARTY = "6200990000000000001", "6000990000000000011"
@@ -1184,6 +1184,45 @@ def test_a_span_of_days_written_with_a_dash_waits(upload, cell, waits):
     head, *rows = two_ways("摘要", "货款")
     counted, held, _records = upload(["交易时间", *head[1:]], *([cell, *row[1:]] for row in rows))
     assert bool(held) == waits and bool(counted) != waits
+
+
+def of_company(upload, caption, title="账户交易明细", heads=("支出金额", "收入金额")):
+    return upload(["交易日期", *heads, "余额", "对方户名", "对方账号", "摘要"], ["2025-03-01", "", "50.00", "1050.00", "合成乙", PARTY, "货款"],
+                  ["2025-03-02", "20.00", "", "1030.00", "合成乙", PARTY, "货款"], ["2025-03-03", "", "70.00", "1100.00", "合成乙", PARTY, "货款"],
+                  ["2025-03-04", "30.00", "", "1070.00", "合成乙", PARTY, "货款"], above=[[title], caption if isinstance(caption, list) else [caption], [f"账号：{OWN}"]])
+
+
+def test_a_company_named_as_the_unit_above_the_table_is_no_unit_of_measure(upload):
+    whole = {1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}
+    for caption in ("单位：云岭信息技术有限公司", "单位: 云岭（北屿）贸易有限公司", "單位：云岭实业集团", "单位：北屿县教育局", "单位：北屿县第一人民医院", "单位：北屿村村民委员会",
+                    "开户单位：云岭信息技术有限公司", "编制单位：云岭机械厂", "核算单位：云岭信息技术有限公司", "单位名称：云岭信息技术有限公司",
+                    "单位：云岭信息技术有限公司  2025年3月", "单位：云岭信息技术有限公司  日期：2025-03-01至2025-03-31", "单位：云岭信息技术有限公司 第1页",
+                    ["单位：云岭信息技术有限公司", "单位：元"], ["单位", "云岭信息技术有限公司"]):
+        counted, waits, _ = of_company(upload, caption)
+        assert (sums(counted), waits) == (whole, {}), caption
+
+
+def test_a_caption_that_may_speak_of_the_amounts_still_holds_the_table(upload):
+    for caption in ("单位：万元", "单位：万元科技有限公司", "单位：人民币万元", "单位：云岭公司（万元）", "单位：云岭公司 万元", "单位：云岭公司 金额单位：万元", "单位：云岭公司，万元",
+                    "单位：云岭万元公司", "单位：合成甲", "单位：美元中心", "单位：港币中心", "金额单位：云岭信息技术有限公司", "计量单位：云岭信息技术有限公司",
+                    ["单位：云岭信息技术有限公司", "单位：万元"], ["单位：云岭信息技术有限公司", "金额单位：万元"]):
+        counted, waits, _ = of_company(upload, caption)
+        # Where 单位：万元 above a table is read as its unit (PR 913), the sums are in 万元; never in plain yuan.
+        assert not counted and {*waits} == {1, 2, 3, 4} or not waits and all(abs(float(sum_)) >= 200000 for sum_ in sums(counted).values()), caption
+
+
+def test_an_earlier_reading_keeps_the_company_as_a_unit_it_does_not_know():
+    for version, known in ((True, True), (25, True), (24, False), (23, False)):
+        with table_structure_reading.reading(version):
+            assert (table_movement_units._statement("单位：云岭信息技术有限公司") is None) is known, version
+
+
+def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", "银行存款日记账", ("贷方金额", "借方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+    # A bank's own statement of the same company: its debit side is money out.
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
 
 
 @pytest.mark.parametrize("zone,utc", [("+08:00", "2025-03-01 01:30:05"), ("+0800", "2025-03-01 01:30:05"), ("Z", "2025-03-01 09:30:05"),
