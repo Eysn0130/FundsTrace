@@ -11200,7 +11200,8 @@ _DAY_PACKED = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1
 
 
 # What a clock nobody can read may be written with (11时7*分, 晚上8点左右), v25; a word of anything else is none.
-_UNREAD_CLOCK = re.compile(r"[\d:：.\s*?？时時分秒点點钟上下中正午凌清早晨晚夜间半许約约左右前后apmAPMTZhH+'’\"”-]{1,20}")
+# Two figures joined by a dash are a second day (2025-03-01 -03-05): a span of days waits.
+_UNREAD_CLOCK = re.compile(r"(?!\s*-?\s*\d{1,2}-\d{1,2}\s*$)[\d:：.\s*?？时時分秒点點钟上下中正午凌清早晨晚夜间半许約约左右前后apmAPMTZhH+'’\"”-]{1,20}")
 _SPOKEN_CLOCK = re.compile(r"(上午|早上|早晨|清晨|凌晨|中午|下午|傍晚|晚上|夜间|[ap]\.?m\.?)?\s*(\d{1,2})\s*(?:[:时時点點]\s*(\d{1,2})\s*(?:[:分]\s*(?:(\d{1,2})(?:\.\d+)?\s*秒?)?)?)\s*([ap]\.?m\.?)?", re.I)
 
 
@@ -11817,7 +11818,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             if moved and any(table_unseen_headings.fails(sys.modules[__name__], of(index), told[index]) for index in taken):
                 cells.append(("交易状态", "交易成功", "state"))  # The balance moved by the amount: the code does not take the payment out.
         # A legend that names no column of this table may still mean this one (现转标志 0, 1): what it calls failed counts and asks.
-        if any(index < len(row) and table_unseen_headings.fails(sys.modules[__name__], codes, _text(row[index])) for index in open_legend):
+        if any(index < len(row) and table_unseen_headings.fails(sys.modules[__name__], own_codes.get(index, codes), _text(row[index])) for index in open_legend):
             cells.append(("交易状态", table_unseen_headings.outcome({}, next(_text(row[index]) for index in open_legend if index < len(row))), "state"))
         # A few bare codes on every payment that nothing explains (核对码 1, 2) may say that some of them failed.
         bare_codes = {index: heading for index, heading in bare_codes.items() if index not in coded_outcomes and index not in open_legend}
@@ -18043,6 +18044,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         """The first header row of this member that reads as this one does: a header printed again heads one column."""
         own = document["header_rows"][-1] if document["header_rows"] else 0
         return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
+    asked_parts = set()  # Tables below whose heading rows wait that may be another table's.
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
@@ -18671,6 +18673,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     f"第 {above_it} 行可能是另一张表的表头，写法认不出；其下各行的余额、本方账号未能证明仍按第 {document['header_rows'][-1]} 行的表头排列，未计入资金统计。"
                     if above_it else
                     f"从本行所在的一段起，余额或本方账号与第 {document['header_rows'][-1]} 行表头的列对不上，可能是另一张没有写表头的表，未计入资金统计。"))
+                if (table := (sheet["path"], *document["header_rows"][-1:])) not in asked_parts:
+                    # What waits as another table is one question of the table, put at its first row.
+                    asked_parts.add(table)
+                    details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                        {"counted", "not_counted"}, _question_cells(row, candidates), table_status.ANOTHER_TABLE_REASON.format(
+                            head=document["header_rows"][-1]), field="status")
             elif index in printed_again:
                 disposition, reason = "non_transaction", "repeated_header"
             elif index not in sections and index not in stated_headers and _overlapping_header(row, candidates, profile):
