@@ -25,11 +25,32 @@ def check(files):
         return dict(scope=scope, pairs=[], reason=reason)
     if len(rows) < 2:
         return stop("no_second_observation")
-    if len(rows) != 2 or len(files) != 2:
+    # Admit another posting only under the independently stipulated
+    # one-event-per-reference issuer contract. Unknown keys never exclude.
+    payers = [i for i, (_, _, row) in enumerate(rows) if row.flag == "借"]
+    if len(payers) != 1 or any(row.flag not in ("借", "贷") for _, _, row in rows):
         return stop("additional_observation")
-    a, b = [p for _, _, p in rows]
-    if a.flag == "贷":
-        a, b = b, a
+    index, = payers
+    a = rows[index][2]
+    candidates, exclusions = [], []
+    for i, (member, n, row) in enumerate(rows):
+        if i == index:
+            continue
+        if row.ref == a.ref:
+            candidates.append(i)
+        elif (re.fullmatch(r"SYN-REF-[0-9]{6}", row.ref)
+              and mirror_pairs._evident_serial(row.serial) and row.serial != a.serial
+              and row.memo == "转账" and row.peer == a.owner and row.owner == a.peer
+              and row.currency == a.currency and row.amount == a.amount):
+            exclusions.append({"member": member, "row": n, "basis": "distinct_issuer_event", "column": 12})
+        else:
+            return stop("unexcluded_rival")
+    if len(candidates) != 1 or len({row.ref for i, (_, _, row) in enumerate(rows) if i != index}) != len(rows)-1:
+        return stop("nonunique_reference")
+    other, = candidates
+    if rows[index][0] == rows[other][0]:
+        return stop("one_book")
+    b = rows[other][2]
     if ((a.flag, b.flag) != ("借", "贷") or a.owner == b.owner or not a.owner or not b.owner
             or (a.peer, b.peer) != (b.owner, a.owner)):
         return stop("endpoints")
@@ -46,15 +67,45 @@ def check(files):
         return stop("precision")
     if any(x.time() == datetime.min.time() for x in (t, u)) or not 0 <= (u-t).total_seconds() <= 120:
         return stop("order")
-    return dict(scope=scope, pairs=[(0, 1)], reason="shared_scoped_reference")
+    return dict(scope=scope, pairs=[tuple(sorted((index, other)))], exclusions=exclusions,
+                reason="shared_scoped_reference")
 
 
 def project(files, pairs):
     """Fold only the amount projection. Keep every physical support."""
     rows = flatten(files)
-    folded = {right for left, right in pairs}
+    folded = {right for left, right in pairs} | cancellations(files)
     totals = {}
     for n, (_, _, row) in enumerate(rows):
         if n not in folded:
             totals[row.currency] = totals.get(row.currency, Decimal(0)) + Decimal(row.amount)
     return {k: format(v, ".2f") for k, v in totals.items()}
+
+
+def cancellations(files):
+    """Narrow D6 subcase. Only a unique earlier debit in the same complete
+    book with explicit reversal wording and an exact adjacent balance return.
+    Unknown patterns are outside this projection, never silently netted.
+    """
+    removed = set()
+    offset = 0
+    for file in files:
+        for i, back in enumerate(file):
+            if back.memo == "转账":
+                continue
+            previous = file[:i]
+            if (back.memo != "冲正" or back.flag != "贷" or not previous or not back.peer
+                    or not back.owner or back.currency not in {"CNY", "USD"}):
+                raise ValueError("unverified reversal")
+            original = previous[-1]
+            matching = [p for p in file if (p.owner, p.currency, p.amount, p.peer) ==
+                        (back.owner, back.currency, back.amount, back.peer) and p.flag == "借"
+                        and p.stamp <= back.stamp]
+            if (matching != [original] or original.memo != "转账" or not original.balance or not back.balance
+                    or len(original.stamp) != 19 or len(back.stamp) != 19
+                    or not original.stamp < back.stamp or original.stamp[:10] != back.stamp[:10]
+                    or Decimal(original.balance) + Decimal(back.amount) != Decimal(back.balance)):
+                raise ValueError("unverified reversal")
+            removed.update((offset+i-1, offset+i))
+        offset += len(file)
+    return removed

@@ -46,3 +46,36 @@ def test_no_silent_clipping():
     assert not inquiry.dossier.over and "未列出的列号" in inquiry.dossier.text
     assert card is None
     assert cards.pair(((replace(books.P, memo="x"*7000),), (books.Q,)))[0] is None
+
+
+def test_repayment_survives():
+    import pytest
+    (paid, back, again), other = books.pairs()["p04"]
+    assert pairing.cancellations(((paid, back, again), other)) == {0, 1}
+    plain = ((paid, replace(back, memo="转账"), again), other)
+    assert pairing.project(plain, []) == {"CNY": "49.36"}
+    for mutation in (dict(peer=books.C), dict(balance="99.99"), dict(currency="USD"), dict(flag="借")):
+        with pytest.raises(ValueError):
+            pairing.project(((paid, replace(back, **mutation), again), other), [])
+
+
+def test_equal_total_different_identity():
+    files = books.pairs()["p02"]
+    assert pairing.project(files, [(0, 1)]) == pairing.project(files, [(0, 2)]) == {"CNY": "24.68"}
+    for order in (files[1], files[1][::-1]):
+        assert pairing.check((files[0], order))["pairs"] == []
+
+
+def test_scoped_rival_order_and_missing_support():
+    rival = replace(books.Q, ref="SYN-REF-000002", serial="SYN-TX-000002")
+    for first in (True, False):
+        receipts = (rival, books.Q) if first else (books.Q, rival)
+        files = ((books.P,), receipts)
+        result = pairing.check(files)
+        assert result["pairs"] == [(0, 2 if first else 1)]
+        assert result["exclusions"] == [dict(member="book1.csv", row=2 if first else 3,
+                                             basis="distinct_issuer_event", column=12)]
+        assert pairing.project(files, result["pairs"]) == {"CNY": "24.68"}
+    for row in (replace(rival, ref=""), replace(rival, serial=books.Q.serial),
+                replace(rival, memo="冲正"), replace(rival, ref=books.Q.ref), replace(rival, peer="")):
+        assert not pairing.check(((books.P,), (books.Q, row)))["pairs"]
