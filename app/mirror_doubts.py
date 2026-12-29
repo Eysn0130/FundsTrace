@@ -28,11 +28,12 @@ def doubted(case_id, groups, classes, numbers=None):
         return set()
     books, names, joint = _books(case_id, pairs, classes, numbers)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair}, numbers)
+    claims = _claims(case_id, books, numbers or {})
     found = set()
     for group in foreground.steps(groups):
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
-                          (min(clocks), max(clocks))) for pair in group)
+                          (min(clocks), max(clocks)), claims) for pair in group)
         if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
@@ -79,6 +80,16 @@ def _books(case_id, pairs, classes, numbers):
     return books, {own: written - {None, ""} for own, written in names.items()}, joint
 
 
+def _claims(case_id, books, numbers):
+    """{number the rows name: the accounts it is stated for}: a card stated for several stays a number of its own, and
+    may be the one or the other of them (evidence_resolution._card_accounts)."""
+    named, claims = sorted({number for rows in books.values() for row in rows if (number := _other(row)[0])}), defaultdict(set)
+    for row in db.q_raw("""select card,account from card_accounts where case_id=? and card<>account
+            and card in (select unnest(?::varchar[]))""", [case_id, named]) if named else ():
+        claims[row["card"]].add(numbers.get(row["account"], row["account"]))
+    return dict(claims)
+
+
 def _paying(row):
     return row["self_account"] == row["payer_account"]
 
@@ -97,8 +108,8 @@ def _meet(row, other):
 class _Around:
     """The rows of the pair's amount and currency in its two books, and in others that name one of the two."""
 
-    def __init__(self, payer, payee, books, names, joint, span):
-        self.payer, self.payee, self.names = payer, payee, names
+    def __init__(self, payer, payee, books, names, joint, span, claims):
+        self.payer, self.payee, self.names, self.claims = payer, payee, names, claims
         self.ends = payer["self_account"], payee["self_account"]
         self.low, self.high = span  # of every record of the pair's group
         keys = [(account, payer["amount"], payer["currency"], payer["basis"]) for account in self.ends]
@@ -149,9 +160,9 @@ class _Around:
                 if row["balance"] is not None else None)
 
     def _may_be(self, row, account):
-        """Whether the row's other end may be this account: its number, no usable number, or a name its book bears."""
+        """Whether the row's other end may be this account: its number, a card stated for it, no usable number, or a name its book bears."""
         number, name = _other(row)
-        return (number == account or account_keys.unusable_identifier(number) or counterparty.is_placeholder(number)
+        return (number == account or account in self.claims.get(number, ()) or account_keys.unusable_identifier(number) or counterparty.is_placeholder(number)
                 or name in self.names.get(account, ()))
 
     def out_of_step(self):

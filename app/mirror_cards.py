@@ -72,11 +72,12 @@ class _Links:
     def __init__(self, case_id):
         printed = db.q_raw("select distinct own_card,own_account from flow_source_cards where case_id=? and own_card<>own_account",
                            [case_id])
-        stated = db.q_raw("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as name,said->>'$.role' as role
+        stated = db.q_raw("""select distinct said->>'$.card' card,said->>'$.account' account,trim(said->>'$.name') as name,said->>'$.role' as role,said->>'$.scope_eligible'=? as alone
             from (select json_extract_string(f.details_json,'$.resolution_evidence')::json said from import_records f
                   join evidence_sources b on b.case_id=f.case_id and b.source_id=f.source_id and b.active
                   where f.case_id=? and f.disposition='auxiliary' and contains(f.details_json,'"resolution_evidence"'))
-            where said->>'$.role' in ('account',?) and coalesce(said->>'$.account','')<>''""", [case_id, evidence_resolution.MENTION])
+            where said->>'$.role' in ('account',?) and coalesce(said->>'$.account','')<>''""",
+                          [evidence_resolution.LISTED, case_id, evidence_resolution.MENTION])
         more = [row for row in stated if row["role"] == evidence_resolution.MENTION]
         stated = [row for row in stated if row["role"] != evidence_resolution.MENTION]
         self.case_id, self._held = case_id, None
@@ -85,11 +86,7 @@ class _Links:
         self.names = defaultdict(set)
         listed = listed_cards(case_id)
         self.listed = defaultdict(set)
-        # Every number something here says whose it is, with a book here or without: a card of an account, an account of
-        # the account table. A card listed as its own account is not among them: that does not say whose it is.
-        self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
-                                         + [row["card"] for row in stated if _whole(row["card"]) != _whole(row["account"])]
-                                         + [row["account"] for row in stated if account_keys.identifier_shape(row["account"]) != "card"]) if key}
+        self.known, self.by_list = set(), set()
         if not printed and not stated and not listed:
             return
         self.books = _books(case_id)
@@ -98,6 +95,15 @@ class _Links:
         for raw, accounts in self.books.items():
             if key := _whole(raw):
                 self.keyed[key] |= accounts
+        # Every number something here says whose it is, with a book here or without: a card of an account, an account of
+        # the account table. A card listed as its own account is not among them: that does not say whose it is. A list
+        # that stands for itself may lack other accounts of the card: it explains a number only where the book is here.
+        told = [row for row in stated if not row["alone"] or row["account"] in self.books or _whole(row["account"]) in self.keyed]
+        self.known = {key for key in map(_whole, [row["own_card"] for row in printed]
+                                         + [row["card"] for row in told if _whole(row["card"]) != _whole(row["account"])]
+                                         + [row["account"] for row in told if account_keys.identifier_shape(row["account"]) != "card"]) if key}
+        # Cards that only such a list gives an account: a row that prints the card itself says more (stating).
+        self.by_list = {_whole(row["card"]) for row in stated if row["alone"]} - {_whole(row["card"]) for row in stated if not row["alone"]}
         for row in printed:
             if card := _whole(row["own_card"]):
                 self.printed[card] |= self.books.get(row["own_account"], set())
@@ -115,6 +121,11 @@ class _Links:
                 self.declared[card] |= self.books.get(row["account"]) or self.keyed.get(_whole(row["account"])) or {row["account"]}
         for account, card in listed:
             self.listed[card] |= self.books.get(account, set()) - self.of(card)
+
+    def stating(self, card, shown):
+        """The accounts the account tables give a card, seen from a row whose own cards are ``shown``: a list that stands
+        for itself never outweighs a row that prints the card."""
+        return set() if card in shown and card in self.by_list else self.declared.get(card, set())
 
     def of(self, card):
         """The accounts with a book here that may be the card's."""
@@ -550,7 +561,7 @@ def _printed(links, names, row, other):
     if row["other"] == account:
         return True
     shown = {one for one in map(_whole, other["own_cards"] or ()) if one and one != _whole(other["raw_self_account"])}
-    stated = links.declared.get(card, set()) - {account}
+    stated = links.stating(card, shown) - {account}
     return (card is not None and links.printed.get(card) == {account} and links.listed.get(card, set()) <= {account}
             and not (shown and card not in shown)
             and stated.isdisjoint(links.own)
@@ -777,8 +788,8 @@ class _Step:
             return None
         if row["other"] == account or self._one_card(row, other):
             return True
-        stated = self.links.declared.get(row["card"], set())
         shown = {card for card in map(_whole, other["own_cards"] or ()) if card and card != _whole(other["raw_self_account"])}
+        stated = self.links.stating(row["card"], shown)
         if stated and account not in stated or row["other"] in self.links.own or shown and row["card"] not in shown:
             return None
         if shown:

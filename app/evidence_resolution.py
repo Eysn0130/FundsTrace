@@ -1195,7 +1195,9 @@ def _project(evidence, collect_endpoints, staging):
         for parent in values:
             children_by_parent[bank, parent].add(child)
     # The bank texts of a node in the registers and its own ledger, and those other ledgers write beside it.
-    entities, banks, other_banks = {}, defaultdict(set), defaultdict(set)
+    # ``listed_banks``: what a list that stands for itself prints. It may write the branch, so it settles no bank text
+    # that is stated otherwise, and parts two numbers only where it names two banks for certain (account_identity).
+    entities, banks, other_banks, listed_banks = {}, defaultdict(set), defaultdict(set), defaultdict(set)
     # A declared subaccount is one, too, whatever bank text stands beside it, where its declarations
     # agree on its parent.
     child_parent = defaultdict(set)
@@ -1229,7 +1231,7 @@ def _project(evidence, collect_endpoints, staging):
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
-    def entity(bank, kind, number, others=False):
+    def entity(bank, kind, number, others=False, listed=False):
         if not number:
             raise ValueError("empty typed entity identifier")
         # One number is one account, whichever file, column or bank text states it
@@ -1249,7 +1251,7 @@ def _project(evidence, collect_endpoints, staging):
             declared = "resolved" if stated else "unscoped"
             target["status"] = min(target["status"] or declared, declared, key=_STATE_RANK.__getitem__)
         if stated and (numbered or child):
-            (other_banks if others else banks)[key].add(stated)
+            (listed_banks if listed else other_banks if others else banks)[key].add(stated)
         if numbered:
             if _KIND_RANK[kind] < _KIND_RANK[target["kind"]]:
                 target["kind"] = kind
@@ -1259,7 +1261,8 @@ def _project(evidence, collect_endpoints, staging):
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         bank = next(iter(possible)) if len(possible) == 1 else "unscoped:" + scope
         if item["account"]:
-            target = entity(bank, "subaccount" if (bank, item["account"]) in subaccounts else "account", item["account"])
+            target = entity(bank, "subaccount" if (bank, item["account"]) in subaccounts else "account", item["account"],
+                            listed=item["scope_eligible"] == LISTED)
             if item["card"]:
                 target["cards"].add(item["card"])
                 if (not bank.startswith("unscoped:") and not item.get("_source_scope_conflict")
@@ -1432,13 +1435,15 @@ def _project(evidence, collect_endpoints, staging):
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-    for key in banks.keys() | other_banks.keys():
+    for key in banks.keys() | other_banks.keys() | listed_banks.keys():
         # Bank texts that differ are kept with their records, never chosen between; what another ledger writes
         # beside the number does not take away the one the account's own register or ledger states.
-        stated = banks[key] or other_banks[key]
+        stated = banks[key] or other_banks[key] or listed_banks[key]
         entities[key]["bank"] = next(iter(stated)) if len(stated) == 1 else ""
-        if len(every := banks[key] | other_banks[key]) > 1:
+        if len(every := banks[key] | other_banks[key] | listed_banks[key]) > 1:
             entities[key]["banks"] = sorted(every)
+        if listed_banks[key] and not (banks[key] or other_banks[key]):
+            entities[key]["bank_listed"] = sorted(listed_banks[key])
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         number = target["account_number"]
@@ -1857,6 +1862,7 @@ def registry(case_id):
         for item in items:
             item.pop("reliable_cards", None)
             item.pop("banks", None)
+            item.pop("bank_listed", None)
             item.pop("held_cards", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 

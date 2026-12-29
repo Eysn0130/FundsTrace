@@ -238,3 +238,73 @@ def test_two_lists_of_two_files_that_disagree_prove_nothing_and_ask(client, data
     cid = entered(client, database, make_case, "alone")
     register(client, cid, ("other.csv", written(known("account", 45), listed(THREE, CARD_ONE, "合成丙"), listed(FOUR, CARD_TWO, "合成丙"))))
     assert counted(client, database, cid) == ASKED
+
+
+NEXT = "880010000000000505"
+
+
+def chain(gap, rows, prints):
+    """ONE pays TWO, and ``gap`` seconds later TWO pays the same sum on to NEXT. TWO writes the money that came by CARD_ONE,
+    the card that ONE's own rows print (``prints``) or do not."""
+    def at(seconds):
+        return f"2026-01-06 10:{seconds // 60:02d}:{seconds % 60:02d}"
+
+    def book(own, end, *moves, card=""):
+        first = ("2026-01-05 09:00:00", "进", "900.00", "900.00", OTHER, "合成丁", f"S{end}")
+        last = ("2026-01-08 09:00:00", "出", "10.00", f"{float(moves[-1][3]) - 10:.2f}", OTHER, "合成丁", f"T{end}")
+        return postings(32, own, first, *moves, last, card=card)
+
+    return [("一.csv", book(ONE, 1, (at(60), "出", "250.00", "650.00", TWO, "", "R1"), card=CARD_ONE if prints else "")),
+            ("二.csv", book(TWO, 2, (at(61), "进", "250.00", "1150.00", CARD_ONE, "", "A1"),
+                           (at(60 + gap), "出", "250.00", "900.00", NEXT, "", "A2"))),
+            ("三.csv", book(NEXT, 3, (at(62 + gap), "进", "250.00", "1150.00", TWO, "", "P1"))),
+            *([("账户.csv", written(known("account", 43), *rows))] if rows else [])]
+
+
+def outcome(database, cid):
+    """(the pairs counted once, the groups that wait), each by its serials."""
+    pairs = database.q_raw("""select a.trade_no one,b.trade_no other from mirror_pairs p join flows a on a.id=p.flow_id
+        join flows b on b.id=p.kept_id where p.case_id=? and p.flow_id<>p.kept_id""", [cid])
+    waiting = database.q_raw("""select list(f.trade_no) serials from mirror_groups g join mirror_group_members m on m.case_id=g.case_id
+        and m.group_key=g.group_key join flows f on f.id=m.flow_id where g.case_id=? and g.verdict is null group by g.group_key""", [cid])
+    return (sorted("+".join(sorted((row["one"], row["other"]))) for row in pairs),
+            sorted("+".join(sorted(row["serials"])) for row in waiting))
+
+
+HELD = [listed(ONE, CARD_ONE), listed(FOUR, CARD_ONE)]
+
+
+@pytest.mark.parametrize("gap", [70, 115])
+@pytest.mark.parametrize("rows", [(), HELD[:1], HELD, HELD[1:]], ids=["no list", "its account", "two accounts", "another account"])
+def test_a_card_a_book_prints_outweighs_the_list_and_costs_the_next_pair_nothing(client, database, make_case, gap, rows):
+    cid = taken(client, make_case, chain(gap, rows, True))
+    assert outcome(database, cid) == (["A1+R1", "A2+P1"], [])
+    # Nor is the card ONE's for the rows of others: they still write it as it stands, unless the list gives it to ONE alone.
+    alone = rows in ((), HELD[:1])
+    assert database.q_raw("select payer_account from ledger_key_flows where case_id=? and trade_no='A1'", [cid]) == [{"payer_account": ONE if alone else CARD_ONE}]
+
+
+@pytest.mark.parametrize("rows", [(), HELD[1:]], ids=["no list", "another account"])
+def test_a_list_that_gives_the_card_to_an_account_without_a_book_takes_no_question_away(client, database, make_case, rows):
+    cid = taken(client, make_case, chain(70, rows, False))
+    pairs, waiting = outcome(database, cid)
+    assert pairs == [] and "A1+R1" in waiting
+
+
+SPELT = {"the same": (BANK, BANK, True), "a branch of it": (BANK, BANK + "北城支行", True), "another": ("合成甲银行", "丙丁银行", False)}
+
+
+@pytest.mark.parametrize("texts", SPELT)
+def test_the_bank_a_list_prints_parts_two_numbers_of_one_book_only_where_it_is_another(client, make_case, texts):
+    """B's statement stands under two numbers and the list has a row for each, the card written as the account."""
+    from app import mirror_relations
+    from test_ledger_identity import _read
+    from test_one_book_proof import NUMBERS, _found, _import, _moves
+
+    one, other, joined = SPELT[texts]
+    cid = _import(client, make_case, NUMBERS[:2], *_moves(paid_to=NUMBERS[:2]))
+    assert _found(cid) == ({"120s": 30}, 0)
+    rows = [listed(number, number, "李四", bank) for number, bank in zip(NUMBERS, (one, other))]
+    register(client, cid, ("list.csv", written(known("account", 45), *rows)), timeout=120)
+    _read(cid)
+    assert (len(mirror_relations.one_book(cid)), _found(cid)) == ((2, ({"120s": 30}, 0)) if joined else (0, ({}, 30)))

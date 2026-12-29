@@ -15,7 +15,6 @@ the other book's account on that one record (``mirror_card_ends``), as after the
 from __future__ import annotations
 
 import json
-import unicodedata
 from collections import defaultdict
 
 from . import account_identity, account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_relations, mirror_same_number
@@ -194,7 +193,7 @@ def _names(row, other, links):
     side = row["far"]
     if account is None and written in (other["self_account"], other["raw_self_account"]):
         account = other["self_account"]  # A merged row keeps the number as it writes it.
-    if any(_two_banks(row[side + "_bank"], one[side + "_bank"]) for one in other["prints"]):
+    if any(account_identity.two_banks(row[side + "_bank"], one[side + "_bank"]) for one in other["prints"]):
         return False
     known = {mirror_cards._unmarked(one) for one in {*links.holders(other["self_account"]), other["self_name"], other[side + "_name"]}
              if counterparty.given(one, name=True)}
@@ -204,16 +203,6 @@ def _names(row, other, links):
     if written and not counterparty.is_placeholder(written):
         return False  # A number the case cannot read whole.
     return not named or mirror_cards._unmarked(name) in known
-
-
-def _two_banks(one, other):
-    """Whether the two name two banks for certain: neither name, up to 银行, is the other with characters left out."""
-    one, other = ("".join(unicodedata.normalize("NFKC", text or "").split()).partition("银行") for text in (one, other))
-    if not (one[1] and other[1]):
-        return False
-    one, other = sorted((one[0], other[0]), key=len)
-    # 中国银行 is one bank, and no short form of 中国工商银行; nor is 农业银行 one of 农业发展银行, as 浦发银行 is of 浦东发展银行.
-    return one != other and ("中国" in (one, other) or not one or "发展" in other and "发" not in one or ("村镇" in one) != ("村镇" in other) or not account_identity._abridges(one, other))
 
 
 def _ends(pairs):
