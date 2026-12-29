@@ -134,3 +134,19 @@ Both cases use distinct d1 and d3 process identities for the pair. The separate 
 | issuer | 7 chats, 5 deliveries. Schema, 2 summaries, 2 drills. Zero source reads, citations or SQL original reads. | 510.53 s. Final request 20,421 bytes took 63.50 s and returned 93 text and 6 tool deltas. | `native_stream_rejected`, second CLI exit 1. Incomplete, no correction credit. Mixed stream counts cannot establish the exact rejection branch. |
 
 These are cross-checks on peer observations. Both gates stayed closed. No ranking by speed, local replay, verified semantic gain or adoption at this checkpoint. The original timeout record and separate failed v1 controls remain unchanged.
+
+## V2 build identity · no candidate accepted yet
+
+Cloud 2 `6e6b976776629b9092f8607c93e6f9be262b4267`. The [local build receipt](peer_build.json) lists the complete reviewed dependency closure by public ref, Git blob and SHA-256. The controller sources are pinned at `1ca23a13bce20336ff3c7f56d62d7bd08aabb55b`. The two host adapters are pinned at `c03aec8838c32b4bc706a906ea11d2dff41778a3`. All files came from the named FT25 package through read-only GitHub access. No checkout or invocation on the peer machine. Stage only the listed objects, checking each Git blob and digest, under separate private source directories. Use [peer_package.py](peer_package.py) for the expected layout and offline recheck.
+
+```bash
+# From the private engine staging root with the locked dependencies cached
+CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_JOBS=1 cargo build --release --locked --offline --manifest-path source/ft25/engine/Cargo.toml
+sha256sum target/release/ft25-runtime
+# From the repository with the dedicated Linux toolchain
+python -B -m research.cloud_2p1.phase2.know_v1.peer_package
+```
+
+The independent 1.97.0 Linux build SHA-256 is `47f7347597a0af008ffb6533d6f8b7f2316af820aa142578033293a7bb9acbe2`. The peer advertises `2f4194751c8ae261f007314c2690cb1cf4a13582d257da90c301057d763b9f81`. The executable embeds local Cargo registry and dependency source paths. This could explain different builds, but the cause is unproved. Exact binary acceptance requires matching bytes or an agreed reproducible build record. A run on this source pin must report its own binary separately. No production authority and no changes to the optimizations.
+
+The separate public [registration receipt](registration.json) records a first 240 s application import timeout, two durable receipts and an isolated recovery with no repeated upload. Four eligible questions, one proved range and one unavailable window. No model calls. The [additional counter checks](outcomes_spec.py) exercise both archived timeout paths under every possible target category, without selecting a label. They reject changed role replies, wrong requests and changed disclosure state. A blind-only reply cannot count as a correction. Distinguish a verifier-bound accepted submission with a gateway close from an actual model POST.
