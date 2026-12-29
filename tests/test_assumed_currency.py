@@ -374,3 +374,14 @@ def test_the_answer_stands_when_the_file_that_raised_the_question_is_withdrawn(c
     assert stats["currency_files"] == {"waiting": 0, "answered": 1}
     withdraw(client, case, jobs, True)
     assert two_books(case) == ({"USD": 5}, 0) and not source_ledger.open_questions(case)
+
+
+def test_a_file_asks_for_its_rows_that_another_silent_book_lists_too(client, make_case):
+    """The two books are one payment each way; neither states a currency, so the refuted file still asks."""
+    case, says = int(make_case("two silent books")), ("number", "balance")
+    payer, payee, found = account(0), account(1), rows(7)
+    paid = [{**row, "peer": payee} for row in found]
+    brought(client, case, {payer: written(payer, paid[:1], "USD", says)}, {payer: written(payer, paid, NONE, says)},
+            {payee: mirrored(payee, payer, found[1:], NONE, says)})
+    assert two_books(case)[0] == {"USD": 1, "CNY": 6}
+    assert len(source_ledger.open_questions(case)) == 6
