@@ -1113,6 +1113,10 @@ to {
   margin-top: 6px
 }
 
+:where(.funds-trace) .files-unread {
+  color: var(--state-warning)
+}
+
 :where(.funds-trace) .history-refused {
   margin: 6px 0 0;
   padding: 0;
