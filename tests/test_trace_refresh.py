@@ -11,7 +11,7 @@ import pytest
 
 from app import foreground
 from app.services import tracing
-from test_proven_destinations import A, B, C, D, E, closed, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, closed, drawn_by_amount, graph, imported, rows_by, statement, trace
 
 
 def traced_case(client, make_case, name):
@@ -348,24 +348,26 @@ def settled(client, cid, seconds=120):
         time.sleep(.2)
 
 
-def test_a_batch_past_the_step_limit_is_drawn_in_the_background_as_small_imports_would(client, database, make_case):
+def test_a_batch_past_the_step_limit_is_drawn_in_the_background_as_small_imports_would(client, database, make_case, monkeypatch):
     """Ruling on 88545dc: eleven steps exceed the import's limit of ten; the receipt says so, and without
-    any refresh asked for, the background draws the canvas that the same rows imported a few at a time draw."""
+    any refresh asked for, the background draws the canvas that the same rows imported a few at a time draw.
+    By the amount, as before v38: what the balances prove across several files is another question."""
     pairs = [(f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2):02d}:00", f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00",
               f"{100 + index}.00") for index in range(11)]
     rows = [row for paid, sent, amount in pairs for row in ((paid, A, "进", amount), (sent, C, "出", amount))]
-    small = make_case("SYN a few at a time")
-    seed_c(client, small)
-    for start in range(0, len(rows), 6):
-        job = imported(client, small, closed(B, *rows[start:start + 6]), f"b{start}.csv", mark_own=True)
-        assert "trace_skipped" not in job["result"]
-    large = make_case("SYN all at once")
-    seed_c(client, large)
-    job = imported(client, large, closed(B, *rows), "b.csv", mark_own=True)
-    assert job["result"]["trace_skipped"] == {"steps": 11, "limit": tracing.BATCH_STEP_LIMIT} == {"steps": 11, "limit": 10}
-    settled(client, large)
-    assert canvas(client, database, large) == canvas(client, database, small)
-    assert len(canvas(client, database, large)[0]) == 22
+    with drawn_by_amount(monkeypatch):
+        small = make_case("SYN a few at a time")
+        seed_c(client, small)
+        for start in range(0, len(rows), 6):
+            job = imported(client, small, statement(B, *rows[start:start + 6]), f"b{start}.csv", mark_own=True)
+            assert "trace_skipped" not in job["result"]
+        large = make_case("SYN all at once")
+        seed_c(client, large)
+        job = imported(client, large, statement(B, *rows), "b.csv", mark_own=True)
+        assert job["result"]["trace_skipped"] == {"steps": 11, "limit": tracing.BATCH_STEP_LIMIT} == {"steps": 11, "limit": 10}
+        settled(client, large)
+        assert canvas(client, database, large) == canvas(client, database, small)
+        assert len(canvas(client, database, large)[0]) == 22
 
 
 def test_an_automatic_step_taken_off_by_new_data_is_reported_and_keeps_why(client, database, make_case):
@@ -931,7 +933,8 @@ def test_answers_beside_an_import_still_draw_the_first_steps_of_a_large_case(cli
 
 @pytest.mark.parametrize("kept", [2000, 6])
 def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client, database, make_case, monkeypatch, kept):
-    """The canvas is the one of a drawing that finds its steps anew for every chunk, also where the ledger changes between two."""
+    """The canvas is the one of a drawing that finds its steps anew for every chunk, also where the ledger changes between two.
+    By the amount, as before v38: the payment that comes later stands in a file of its own."""
     rows = [row for index in range(17) for row in (
         (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2):02d}:00", A, "进", f"{100 + index}.00"),
         (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00", C, "出", f"{100 + index}.00"))]
@@ -943,7 +946,7 @@ def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client,
     def drawn(title, *, anew):
         cid = make_case(title)
         seed_c(client, cid)
-        imported(client, cid, closed(B, *rows), "b.csv", mark_own=True)
+        imported(client, cid, statement(B, *rows), "b.csv", mark_own=True)
         found.clear()
         chunks = 0
         while True:
@@ -956,13 +959,14 @@ def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client,
             if chunks == 2:
                 searches = len(found)
                 # A payment that makes a drawn step ambiguous arrives, and brings a step of its own.
-                imported(client, cid, closed(B, ("2026-06-23 20:00:00", A, "进", "900.00"), ("2026-06-23 20:10:00", C, "出", "900.00")),
+                imported(client, cid, statement(B, ("2026-06-23 20:00:00", A, "进", "900.00"), ("2026-06-23 20:10:00", C, "出", "900.00")),
                          "later.csv", mark_own=True)
         assert chunks >= 3 and cid not in tracing._found
         return canvas(client, database, cid), searches
 
-    once, early = drawn("SYN found once", anew=False)
-    anew, early_anew = drawn("SYN found anew", anew=True)
+    with drawn_by_amount(monkeypatch):
+        once, early = drawn("SYN found once", anew=False)
+        anew, early_anew = drawn("SYN found anew", anew=True)
     assert once == anew and len(once[0]) == 36
     assert early == 1 and early_anew == 2
 
