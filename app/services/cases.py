@@ -50,7 +50,8 @@ def case_json(row):
 
 # A currency filter's value for flows whose source marks none (listed as "").
 UNMARKED_CURRENCY = "__none__"
-# Last counts read for each case, by database, case and committed revision.
+# Last counts read for each case, by database, case and committed revision, with the case's own sum and, once the
+# comparison of the books stood, its split into confirmed and open.
 _COUNTS = {}
 
 
@@ -89,14 +90,33 @@ def _case_counts(cid):
             revision = analysis_snapshot.revision(cid)
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
-                                             "undecided_groups": undecided_groups(cid)}, fields
+                                             "undecided_groups": undecided_groups(cid)}, fields, {}
         return _with_certainty(cid, held)
 
 
 def _with_certainty(cid, held):
-    # Whether the comparison of the books stands is not part of a revision.
+    # Whether the comparison of the books stands is not part of a revision. Once it does, the questions are.
     from app import confirmed_totals
-    return {**held[1], "certainty": confirmed_totals.whole_case(cid, held[2])}
+    found = confirmed_totals.whole_case(cid, held[2])
+    if found["state"] == "settled":
+        held[3]["certainty"] = found
+    return {**held[1], "certainty": found}
+
+
+def _kept_counts(cid, held):
+    """Counts kept for this revision, without waiting for a writer or for the pages' reads: a few rows tell whether the
+    comparison stands. What only the case's questions tell is read as any page's, and not called confirmed until then."""
+    from app import confirmed_totals
+    with db.brief_snapshot():
+        state = confirmed_totals.state(cid)
+    if state != "settled":
+        return {**held[1], "certainty": confirmed_totals.split(state, held[2], {})}
+    if "certainty" in held[3]:
+        return {**held[1], **held[3]}
+    try:
+        return _case_counts(cid)
+    except foreground.KeptWaiting:
+        return {**held[1], "certainty": confirmed_totals.split("pending", held[2], {})}
 
 
 def list_cases(with_counts=False):
@@ -108,7 +128,7 @@ def list_cases(with_counts=False):
     if with_counts:
         def counts_of(cid):
             held = _COUNTS.get((str(db.DB_PATH), cid))
-            return _with_certainty(cid, held) if held is not None and held[0] == current.get(cid) else _case_counts(cid)
+            return _kept_counts(cid, held) if held is not None and held[0] == current.get(cid) else _case_counts(cid)
 
         def counts_now(cid):
             try:
