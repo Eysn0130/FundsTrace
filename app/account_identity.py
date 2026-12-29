@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v11``).
+"""Which identifiers name one ledger (``ledger-identity-v12``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -54,7 +54,8 @@ from . import account_keys, balance_chain, counterparty
 #     not explain (``_own_book``), or where the case writes the two as card and account.
 # v11 (the same day): where the rows are the whole proof of one book, no number of the bank's is needed (``_whole_listing``);
 #     payments made prove one book only beside balances both listings write alike.
-POLICY = "ledger-identity-v11"
+# v12 (the same day): one book pays at many hours of the day, and what is paid in one run is left out (``_own_book``, ``_singly``).
+POLICY = "ledger-identity-v12"
 
 
 class Bar(NamedTuple):
