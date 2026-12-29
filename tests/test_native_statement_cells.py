@@ -197,3 +197,112 @@ def test_strict_wallet_csv_runs_native_and_checks_through_the_last_row(monkeypat
         feedback._validate_csv_quotes(prefix + 'last,bad"quote')
     assert error.value.code == "invalid_csv"
     assert len(calls) == 2 and calls[0] == (256 * 1024, False) and calls[1][1]
+
+
+def test_ordinary_rows_are_screened_before_checking_every_total(monkeypatch):
+    from app import table_structure_reading
+    from test_wallet_statement import csv_file
+
+    # Written-cell counts govern closing notes and sign evidence. The
+    # row that is folded into a total must still have all of its evidence.
+    rows = [
+        ["", None, "  ", "\x1c\x1d", "\u3000", "\t"],
+        [" ", "\x1eY\x1f", "XY", "\u200b", None, ""],
+        ["打印时间", "备注", "", "附属", "123"],
+        ["2029-05-07", "合计：", "1.00"], ["", "本頁小計", "2.00"],
+        ["", "收　入 合 计"], ["零售交易共计", "12.35"],
+        ["", "累计"], ["", "總計金額："], ["合\u00a0計", "11"],
+        ["", "😀"], ["\u00a0", "SYN", "2029-05-06"],
+    ]
+    for row in rows:
+        cells = [i for i, value in enumerate(row) if table_import._cell_present(value)]
+        scan = native.core.statement_row(row)
+        assert scan[:2] == (len(cells), cells[0] if cells else 0)
+        assert table_import._closing_note(row, scan) == table_import._closing_note(row)
+        if any(says(table_import._text(value)) for value in row for says in (
+                table_structure_reading.total_cell, table_structure_reading.kind_total_cell,
+                table_structure_reading.running_total_cell, table_structure_reading.plain_total_cell)):
+            assert scan[2]
+    for unusual in (1, dt.date(2031, 1, 1), table_import._XlsxError("合计"), "\ud800"):
+        assert native.core.statement_row(["X", unusual]) is None
+    observed = []
+    scan_row = native.core.statement_row
+
+    def observe(row):
+        scan = scan_row(row)
+        if row in (WX_OUT, ALI_OUT):
+            observed.append(scan)
+        return scan
+
+    monkeypatch.setattr(native.core, "statement_row", observe)
+    for header, posting in ((WX, WX_OUT), (ALI, ALI_OUT)):
+        raw(header, posting)
+        assert observed.pop() == (len(header), 0, False)
+    headers = ["交易时间", "本方账号", "收付标志", "交易金额", "摘要"]
+    data = csv_file([headers, ["2042-03-01 10:00:00", "SYN-001", "出", "11.00", "消费"],
+                     ["2042-03-02 10:00:00", "SYN-001", "出", "12.00", "转出"],
+                     ["2042-03-02 10:00:00", "", "出", "23.00", "本页合计"],
+                     ["2042-03-02 10:00:00", "SYN-001", "出", "24.00", "总计"]])
+
+    def read():
+        plan = table_import.parse(data, suffix=".csv", _structure_reading=True, _amount_sign=True)
+        return plan["rows"], plan["records"]
+
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "core", None)
+        expected = read()
+    assert read() == expected
+    assert expected[1][2]["disposition"] == "non_transaction"
+
+
+def test_sheet_language_flags_leave_every_note_and_party_to_the_reader(monkeypatch):
+    from app import table_amount_sign, table_sign_declarations, table_status
+    from test_wallet_statement import csv_file
+
+    assert table_import._statement_language([WX, WX_OUT, ALI, ALI_OUT]) == (False, False, False)
+    rows = [["SYN"]] * 4096
+    for word in ("正值为收入", "负数表示支出", "负数  收入", "正负号口径", "相反符號", "回执", "不作为本次到账依据",
+                 "負號按对方视角", "不作为" + "行" * 12 + "到账依据"):
+        flags = table_import._statement_language([*rows, [word]])
+        for result, expected in zip(flags, (table_sign_declarations.looks_like(word),
+                                            table_amount_sign.perspective_note([word]), table_status.receipt_material([word]))):
+            assert result or not expected
+    for unusual in (["SYN", "\ud800"], (None,), [table_import._XlsxError("回执")], [Decimal("4.00")]):
+        assert table_import._statement_language([["SYN"], unusual]) is None
+    observed = []
+    scan = native.core.statement_language
+
+    def observe(page):
+        observed.append(len(page))
+        return scan(page)
+
+    monkeypatch.setattr(native.core, "statement_language", observe)
+    for word in ("合成回执", "负数代表支出", "视角相反，负号为支出", "不作为任何到账依据"):
+        data = csv_file([WX, [*WX_OUT[:-1], word]])
+
+        def read():
+            plan = table_import.parse(data, suffix=".csv", _structure_reading=True, _amount_sign=True)
+            return plan["rows"], plan["records"]
+
+        with monkeypatch.context() as ref:
+            ref.setattr(native, "core", None)
+            expected = read()
+        assert read() == expected
+    assert observed and max(observed) <= 4096
+
+
+def test_the_total_prefilter_cannot_hide_a_normalized_total():
+    import unicodedata
+
+    # Basic text, punctuation, currency and full-width characters that
+    # may take the shortcut. Other Unicode is deliberately conservative.
+    for start, stop in ((0, 128), (165, 166), (0x3000, 0x3040), (0x4E00, 0xA000), (0xFF01, 0xFFF0)):
+        for ordinal in range(start, stop):
+            value = chr(ordinal)
+            present, first, possible = native.core.statement_row(["", value])
+            assert present == int(bool(value.strip()))
+            assert first == int(bool(present))
+            if not possible:
+                assert not {"计", "計"}.intersection(unicodedata.normalize("NFKC", value))
+    for word in ("合计", "总计", "累計", "本頁小計", "共 计", "合\u3000計"):
+        assert native.core.statement_row(["SYN", word])[2]

@@ -2913,7 +2913,7 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
     return None, {}, None
 
 
-def _closing_note(row):
+def _closing_note(row, scan=None):
     """(kind, worded) of a footer line, else None.
 
     A line whose first written cell opens with a footer word (合计, 本页合计,
@@ -2922,12 +2922,13 @@ def _closing_note(row):
     amount, are a "note" only where they close the table (F2): a printed time
     or a page note, never a damaged transaction.
     """
-    cells = [cell for cell in row or () if _cell_present(cell)]
+    many = scan is not None and scan[0] > 2
+    cells = [row[scan[1]]] if many else [cell for cell in row or () if _cell_present(cell)]
     if not cells:
         return None
     if word := table_structure_reading.footer_word(_text(cells[0])):
         return ("total" if table_structure_reading.total_word(word) else "note"), True
-    if len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
+    if many or len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
         return None
     return "note", False
 
@@ -2935,7 +2936,7 @@ def _closing_note(row):
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
 
 
-def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=None):
+def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=None, scan=None):
     """The footer kind of a line below a header, else None.
 
     A worded total carries no transaction time in its region's time columns;
@@ -2945,11 +2946,13 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
-    found = _closing_note(row)
+    found = _closing_note(row, scan)
     timed = any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()))
     if found is None or found == ("total", True) and timed:
         # A total word in any text column, the first included, is judged
-        # alike (X23 ruling).
+        # alike (X23 ruling). A scan can rule it out, never rule it in.
+        if scan is not None and not scan[2]:
+            return None
         return _summary_total(row, candidates, sums, timed, previous, lambda: _closes_page(rows, index, candidates),
                               bound.get("order"), lambda: _row_below(rows, index, candidates))
     kind, worded = found
@@ -11048,6 +11051,27 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
     return events, bank or workbook, workbook, direction_recheck, tiered, trial_profile
 
 
+def _statement_language(rows):
+    """Possible sign declaration, perspective note and receipt, in that order.
+
+    Scan a page at a time so other Python threads regain control. Leave
+    workbook cells, streamed rows and unsupported spellings to the reader.
+    """
+    if native.core is None or type(rows) is not list:
+        return None
+    declaration = perspective = receipt = False
+    for start in range(0, len(rows), 4096):
+        flags = native.core.statement_language(rows[start:start + 4096])
+        if flags is None:
+            return None
+        declaration |= flags[0]
+        perspective |= flags[1]
+        receipt |= flags[2]
+        if declaration and perspective and receipt:
+            break
+    return declaration, perspective, receipt
+
+
 def _needs_sign_layouts(sheets):
     if type(sheets) is not list:
         return True
@@ -11055,6 +11079,9 @@ def _needs_sign_layouts(sheets):
         if (type(sheet) is not dict or type(sheet.get("path")) is not str
                 or type(sheet.get("rows")) is not list):
             return True
+        possible = _statement_language(sheet["rows"])
+        if possible is not None and not possible[0]:
+            continue
         for row in sheet["rows"]:
             if type(row) is not list:
                 return True
@@ -12969,9 +12996,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if mapping is not None:
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
-            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1))
-            _partition_endpoint_columns(native, header)
-            if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
+            inferred = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1))
+            _partition_endpoint_columns(inferred, header)
+            if any(column not in {original_columns[item["index"]] for item in inferred.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
     if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
@@ -13042,7 +13069,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             def of_the_sheet(tells):
                 return any(tells((_text(cell),)) and not spoken(number, column) for number, row in enumerate(raw_rows, 1)
                            for column, cell in enumerate(row or (), 1) if isinstance(_raw(cell), str))
-            sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
+            possible = _statement_language(raw_rows)
+            if possible is None or possible[1]:
+                sign_off = of_the_sheet(table_amount_sign.perspective_note)
+            if possible is None or possible[2]:
+                sign_receipt = of_the_sheet(table_status.receipt_material)
         layout = None
         kept_notes = note_rows.setdefault(sheet["path"], {})
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
@@ -13392,6 +13423,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     {"merged_column": column + 1} if merged else {"text": misaligned_rows[index]["text"]})}
                 if merged:
                     row = merged
+            # Use the final row, including reconstructed cells. Test the
+            # actual transaction words and balances whenever a total is possible.
+            scan = native.core.statement_row(row) if structure and native.core is not None else None
+            possible_total = scan is None or scan[2]
             if verified_reference is not None:
                 details[VERIFIED_REFERENCE_DETAIL] = VERIFIED_REFERENCE_POLICY
             tier_boundary = (_tier_boundary(raw_rows, index, tiers, candidates)
@@ -13475,7 +13510,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     details["validation_issues"] = reason
             elif (structure and index > header_no + 1
                   and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums,
-                                            previous_entry))):
+                                            previous_entry, scan))):
                 disposition, reason = "non_transaction", (
                     table_structure_reading.TOTAL_REASON if footer in {"total", "total_row"}
                     else table_structure_reading.FOOTER_REASON)
@@ -13778,7 +13813,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The row waits for the order to be decided at its original position (F10).
                     parsed_details["reason"] = f"原表第 {column} 列日期的日、月顺序不能由整列确定，待决。"
                 summable = structure
-                if structure and result is not None and disposition == "accepted":
+                if structure and possible_total and result is not None and disposition == "accepted":
                     # A counted row with a time that reads like a total its
                     # rows do not make is counted and marked (F75).
                     if question := _total_question(row, candidates, page_sums, previous_entry, last_entry.get("order"),
@@ -14194,7 +14229,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan["records"].append(record)
             if one_code in asked_codes and asked_codes[one_code] is None:
                 asked_codes[one_code] = record
-            if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
+            if sign_reading and (not interpreted or
+                                 (scan[0] if scan is not None else sum(map(_cell_present, row or ()))) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
             if inherits and header_no is not None and index not in document["header_rows"]:
                 if any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())):
@@ -14235,7 +14271,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  (result.get("currency") or "CNY") if counted and result is not None
                                  else _written_currency(row, candidates) or "CNY", index, counted,
                                  # A later total may hold the row or leave it out, one that names a kind too (F90).
-                                 running=of_kind or counted and _total_candidate(
+                                 running=of_kind or counted and possible_total and _total_candidate(
                                      row, candidates, table_structure_reading.running_total_cell),
                                  booked=_booked_money(result) if counted and result is not None else None)
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))

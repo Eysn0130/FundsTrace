@@ -1,6 +1,7 @@
 //! Bounded fast paths for ordinary statement cells. Declining leaves the
 //! versioned spelling, unit, precision and error rules to the original reader.
 use pyo3::prelude::*;
+use pyo3::types::{PyList, PyString};
 
 /// At most 16 integral places and two fractional places in base units.
 /// Preserve negative zero and the exponent of the Python cent quantizer.
@@ -143,7 +144,77 @@ fn wallet_identifier(value: &str) -> bool {
     true
 }
 
+/// A page of decoded CSV rows. Negative results only exclude wordings
+/// that cannot occur: the Python declaration and status grammars still
+/// decide every hit, including negations, scope and party-written cells.
+#[pyfunction]
+fn statement_language(rows: &Bound<'_, PyAny>) -> Option<(bool, bool, bool)> {
+    let mut declaration = false;
+    let mut perspective = false;
+    let mut receipt = false;
+    for row in rows.cast_exact::<PyList>().ok()?.iter() {
+        for cell in row.cast_exact::<PyList>().ok()?.iter() {
+            if cell.is_none() {
+                continue;
+            }
+            let text = cell.cast_exact::<PyString>().ok()?.to_str().ok()?;
+            if text.is_ascii() {
+                continue;
+            }
+            // Every word of _SIGN_WORDS starts with one of these.
+            if text.contains(['正', '负', '負', '符']) {
+                perspective = true;
+                // looks_like requires a literal sign and a direction in
+                // the same cell, even at the boundary of two pages.
+                declaration |= text.contains("收入") || text.contains("支出");
+            }
+            receipt |= text.contains("回执") || text.contains("不作为");
+            if declaration && perspective && receipt {
+                return Some((true, true, true));
+            }
+        }
+    }
+    Some((declaration, perspective, receipt))
+}
+
+/// Ordinary strings only, after row merges. Unrecognized cells including
+/// typed workbook errors keep the reader's original presence semantics.
+#[pyfunction]
+fn statement_row(row: &Bound<'_, PyAny>) -> Option<(usize, usize, bool)> {
+    let mut written = 0;
+    let mut first = 0;
+    let mut possible_total = false;
+    for (index, cell) in row.cast_exact::<PyList>().ok()?.iter().enumerate() {
+        if cell.is_none() {
+            continue;
+        }
+        let text = cell.cast_exact::<PyString>().ok()?.to_str().ok()?;
+        // Python str.strip also treats the four information separators
+        // as whitespace. Keep the first cell's physical column.
+        if !text
+            .chars()
+            .any(|ch| !ch.is_whitespace() && !matches!(ch, '\u{1c}'..='\u{1f}'))
+        {
+            continue;
+        }
+        if written == 0 {
+            first = index;
+        }
+        written += 1;
+        // All four total grammars require 计/計. Within this subset NFKC
+        // cannot introduce either. Other ranges require full normalization.
+        possible_total |= text.chars().any(|ch| {
+            matches!(ch, '计' | '計')
+                || !matches!(ch, '\0'..='\u{7f}' | '¥' | '\u{3000}'..='\u{303f}' |
+                          '\u{4e00}'..='\u{9fff}' | '\u{ff01}'..='\u{ffef}')
+        });
+    }
+    Some((written, first, possible_total))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(statement_language, m)?)?;
+    m.add_function(wrap_pyfunction!(statement_row, m)?)?;
     m.add_function(wrap_pyfunction!(ascii_placeholder, m)?)?;
     m.add_function(wrap_pyfunction!(wallet_identifier, m)?)?;
     m.add_function(wrap_pyfunction!(statement_amount, m)?)?;
