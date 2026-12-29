@@ -3718,19 +3718,26 @@ IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFI
 _UNSORTED_RANK = 10 ** 9
 
 
+_TELLS_A_PAYMENT = re.compile("对方|对手|对端|借贷|收付|收支|进出|标志|标识|方向")
+
+
 def _main_account_place(names, own, times, region_rows):
     """How 主账号 beside other own account columns is read: "fill" where they lead and it is their number wherever both
     are written, "asked" where they lead and it differs, so that a row it fills is marked, None where they are no full numbers of their own (001) or one of
     them stands beside two main accounts: then the main account is what tells the customers apart."""
     main, beside, differs = names.index("主账号"), defaultdict(set), False
     rows, first = region_rows[:2] if region_rows is not None else ((), 0)
+    moves = [index for index, name in enumerate(names) if index != main and index not in own and _TELLS_A_PAYMENT.search(name)]
     for row in rows[first:]:
-        # Only a payment says how its accounts are numbered: no total, and no cell that states nothing (-, 无).
-        if not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times):
+        # Only a payment says how its accounts are numbered: it has a day and, where the table has a column for them, a
+        # direction or another party. A total has neither (合计, 共2笔), and a cell that states nothing (-, 无) names none.
+        if (not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times)
+                or moves and not any(_states_someone(_text(row[index])) for index in moves)
+                or any(table_structure_reading.total_cell(text) or table_structure_reading.running_total_cell(text) for text in map(_text, row) if text)):
             continue
         whole = _full_number(_text(row[main])) if _states_someone(_text(row[main])) else ""
-        # A total line, whatever it says, writes no main account; a payment that does tells whether 001 is a number of its own.
-        for number in {_full_number(text) for index in own if _text(row[main]) and _states_someone(text := _text(row[index]))}:
+        # A payment that writes a main account tells whether 001 is a number of its own.
+        for number in {_full_number(text) for index in own if any(map(str.isdigit, whole)) and _states_someone(text := _text(row[index]))}:
             if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
                 return None
             if whole:
@@ -10508,6 +10515,15 @@ def _short_day(text):
     return False
 
 
+def _spells_day(text, posted):
+    """Whether bare figures write a posting day or one of the three days before it: 1109, 091124, 241109, 11092322."""
+    if not re.fullmatch(r"\d{4}|\d{6}|\d{8}", text):
+        return False
+    days = [posted - dt.timedelta(days=back) for back in range(4)]
+    return any(text in (f"{day:%m%d}", f"{day:%d%m%y}", f"{day:%y%m%d}") or len(text) == 8 and text[:4] == f"{day:%m%d}" and _packed_clock(text[4:] + "00")
+               for day in days)
+
+
 def _day_beside_clock(row, candidates):
     """(the posting day, the clock) of a row whose transaction time writes a clock without a day, else (None, "").
 
@@ -10524,8 +10540,8 @@ def _day_beside_clock(row, candidates):
                 continue
             if item.get("time_role") == "transaction":
                 plain = _plain_stamp(text)
-                # 240104 or 45295 may be a day, and so may any figures under a heading that names one (交易日期).
-                if re.fullmatch(r"\d{1,6}(?:\.0+)?", text) and (
+                # 240104 or 45295 may be a day, 45605.974190 a day with its time, and so may any figures under a heading that names one (交易日期).
+                if re.fullmatch(r"[2-7]\d{4}\.\d*[1-9]\d*", text) or re.fullmatch(r"\d{1,6}(?:\.\d+)?", text) and (
                         re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(text.partition(".")[0]) is None and _short_day(text)):
                     return None, ""
                 if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
@@ -10539,6 +10555,8 @@ def _day_beside_clock(row, candidates):
                 return None, ""
     if not clocks or len({day["source_component"] for day in days}) != 1:
         return None, ""
+    if any(_spells_day(text, dt.datetime.fromisoformat(days[0]["source_component"])) for text in clocks):
+        return None, ""  # A day of its own, not a clock: the user says which.
     return days[0], clocks[0]
 
 

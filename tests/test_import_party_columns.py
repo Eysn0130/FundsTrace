@@ -267,7 +267,7 @@ def test_figures_under_a_transaction_date_never_take_the_posting_day(cell):
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] in ([], ["2024-01-04"])
 
 
-@pytest.mark.parametrize("cell, counted", [("240104", 0), ("45295", 0), ("45230.0", 0), ("5", 1), ("25:61", 1), ("不详", 1), ("233000", 1)])
+@pytest.mark.parametrize("cell, counted", [("240104", 0), ("45295", 0), ("45230.0", 0), ("45605.974190", 0), ("45605.974", 0), ("5", 1), ("25:61", 1), ("不详", 1), ("233000", 1)])
 def test_only_what_can_be_no_day_takes_the_posting_day(cell, counted):
     plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], "记账日期,交易时间,交易金额,借贷标志,账号,对方账号")
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] == ["2024-01-05"] * counted
@@ -303,3 +303,22 @@ def test_a_day_in_front_of_a_clock_never_takes_the_posting_day(heading, cell):
 def test_a_clock_alone_takes_the_posting_day(cell):
     plan = packed([f"2024-01-05,{cell},10.25,贷,{OWN},{A}"], "记账日期,交易时间,交易金额,借贷标志,账号,对方账号")
     assert [str(row["trade_time"])[:10] for row in plan["rows"]] == ["2024-01-05"]
+
+
+@pytest.mark.parametrize("last", ["-,合计,-,2024-03-31,140.25,-", "1100990000000000077,小计,,2024-03-31,140.25,", "合计,合计,,2024-03-31,140.25,",
+                                  *(f"1100990000000000077,{text},,2024-03-31,140.25," for text in ("共2笔", "Total", "期末余额", "承前页", "截至2024-03-31"))])
+def test_a_dated_total_beside_the_main_account_changes_no_own_account(client, make_case, last):
+    raw = ("主账号,账号,对方账号,交易时间,交易金额,借贷标志\n1100990000000000077,6200990000000000001,6000990000000000011,2024-03-01 09:30:05,100.00,借\n"
+           f"1100990000000000077,6200990000000000001,6000990000000000012,2024-03-02 10:30:05,40.25,借\n{last}\n")
+    from test_import_balance_rule import preview
+
+    view = preview(client, make_case(), raw.encode())
+    assert {item["self_account"] for item in view["preview"] if item["amount"] in ("100.00", "40.25")} == {"6200990000000000001"}
+
+
+@pytest.mark.parametrize("text, spells", [("1109", True), ("1107", True), ("1106", False), ("1110", False), ("091124", True), ("241109", True),
+                                          ("11092322", True), ("11099999", False), ("093005", False), ("09:30", False)])
+def test_figures_that_write_the_posting_day_are_no_clock(text, spells):
+    from datetime import datetime
+
+    assert bool(table_import._spells_day(text, datetime(2024, 11, 10))) is spells
