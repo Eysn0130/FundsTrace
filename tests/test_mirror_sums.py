@@ -91,8 +91,14 @@ def test_a_book_that_leaves_out_a_transfer_others_name_proves_nothing(client, ma
     members = [one for one in _members() if A[-3:] not in one[0]]
     cid = _case(client, make_case, _balanced(A, moves), *members, _book(D, "", SAID))
     rules, _, waiting = _state(client, cid)
-    # What A and D write of each other is a question of its own where A's row may be it.
-    assert len(rules) == folded and waiting >= 4 - folded
+    assert rules.count("number") == folded and waiting >= 4 - folded
+    # What D writes of A is a question of its own: A's whole book has that one row a second later, and D's holder, whom nobody
+    # knows, is no contradiction (v74). Two days later, or another amount, joins nothing.
+    named = db.q_raw("""select f.self_account own,p.self_account other,f.amount from mirror_pairs m join flows f on f.id=m.flow_id
+        join flows p on p.id=m.peer_id where m.case_id=? and m.rule='named'""", [cid])
+    pairs = {(frozenset((row["own"], row["other"])), Decimal(row["amount"])) for row in named}
+    assert pairs == ({(frozenset((A, D)), Decimal("77.00"))} if own and own[0][0] == "2041-02-15 10:00:01" and own[0][3] == "77.00" else set())
+    assert len(rules) == folded + len(pairs)
 
 
 def test_a_book_whose_balances_do_not_tell_is_not_said_to_leave_out(client, make_case):
