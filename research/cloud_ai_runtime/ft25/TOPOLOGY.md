@@ -1,0 +1,108 @@
+# Equal-width CPU placement follow-up
+
+This is a new experiment, after v2 and the mixed trials. The v2 profile
+narrows only a new Qwen worker to the first four CPUs. The placement
+executable in [placement](placement) sets a mask on a child **before**
+the issuer and any model worker start. It leaves the launcher’s parent
+process and the rest of the machine unchanged. Both arms use the M27
+Rust reference controller. Keep v2 results and this comparison separate.
+
+## Hypothesis and controls
+
+This VM reports five allowed logical CPUs and a four-vCPU cgroup quota
+on a single NUMA node. Linux reports shared L2 lists `0-1`, `2-3`, `4`
+in the sysfs index2 cache records. Physical host cores are unknown. Compare four
+eligible CPUs from two reported L2 groups with four from three. Use
+the initial mask at process creation only. Broader distribution might help
+prefill or reduce contention. Equal thread count, slot count, context,
+controller, evidence, clocks, tool budget and model serving arguments are
+required throughout. No speed or cache assumption is used in admission.
+
+| Order | Rust policy | Allowed CPUs | Diagnostic order |
+|---:|---|---|---|
+| 1 | packed | 0,1,2,3 | window, issuer |
+| 2 | spread | 0,1,2,4 | window, issuer |
+| 3 | spread | 0,1,2,4 | issuer, window |
+| 4 | packed | 0,1,2,3 | issuer, window |
+
+Use exact user-space and kernel receipts. The launcher validates the
+controller and issuer bytes twice, checks live memory and quota, parses
+mutually consistent CPU membership and tests the mask in a separate child.
+The v2 controller checks the actual worker's effective affinity, birth,
+listener, executable and arguments around requests. Reconcile these against
+the v4 readback's exact policy, the issuer observation, each dispatch and
+response, grants, revocations and wire data. Report any drift. The v4 proof
+has its own fixed expected masks. The two profiles use different
+machine layouts and require separate reports. Keep the controls, failures
+and denominators even when answers or tool paths differ.
+
+The same read-only observer on both arms records where the original
+chat stream reader returns or raises. Save only a response digest, bound
+source line, class and duration. Record the gateway's own closing
+serialization separately by digest and duration. It has no native turn,
+model tokens or first-token credit. Match any terminal's actual writer
+and ordered investigation requests after the blind turn. Re-raise the
+identical exception or return the identical object. Do not parse a second
+time, retain prose, transform a mixed reply, resubmit an action or create a grant. The
+[source](../../../app/services/official_review_wire.py#L714) and
+[gateway](../../../app/services/official_review_gateway.py#L444) still
+decide what happens next. Protocol unit tests can establish reader behavior
+but cannot retrospectively locate the branch in an earlier run.
+
+## Verification and stop conditions
+
+```sh
+export CARGO_TARGET_DIR="$R/ft25/placement-target" CARGO_BUILD_JOBS=1
+m="$P/ft25/placement/Cargo.toml"
+cargo test --offline --locked --release --manifest-path "$m"
+cargo clippy --offline --locked --release --manifest-path "$m" --all-targets -- -D warnings
+cargo build --offline --locked --release --manifest-path "$m"
+"$R/ft25/venv/bin/python" -B -m unittest discover -s "$P/ft25"
+python3 -B "$P/ft25/topology.py" "$R" probe
+```
+
+Use Rust 1.91.1, x86-64 Linux, release defaults and the local lockfile.
+Before dispatch, publish `evidence/ft25_placement.json`. It binds the child
+CPU lists, launcher identity, observer revisions, controller, worker policy,
+wire reader and gateway. Preserve all four positions in this order. When
+reproducing with a different binary hash, make a new commitment. Never
+rewrite the existing one. The authorized Linux setup must be available.
+
+```sh
+set -eC
+set -o pipefail
+for pair in packed_ab spread_ab spread_ba packed_ba
+do
+  name=topo_$pair
+  python3 -B "$P/ft25/topology.py" "$R" probe | cmp - "$P/evidence/ft25_placement.json"
+  "$CARGO_TARGET_DIR/release/ft25-placement" "${pair%_*}" "${pair#*_}" "$R" > "$R/ft25/$name.placement"
+  python3 -B "$P/ft25/topology.py" "$R" "$name" > "$R/ft25/$name.json"
+done
+```
+
+The CPU-stat differences include other cgroup activity. Use per-namespace
+CPU seconds for task cost. Report independent review wall time, synthetic worker aliases
+and reloads, first-judge latency and byte equality, terminal completion,
+tool delivery order and first divergence, uncached prefill and decode
+separately, rejected replies and pressure. Do not estimate a population
+P95 from two repetitions. Keep shorter failed attempts in the failure denominator.
+Any interrupted, over-budget, unauthorized or failed observation is
+unusable. Submit no write. To roll back, discard the trial and use the
+stock registered control. Do not switch placement after a first input.
+
+## Checks before collection
+
+The initial local probe verified both mask choices with launcher
+`662d25ba8009f1d3b83e1806e43fae5c0eb9b0663b1e525c4b4bbab1c07d51fd`.
+A new synthetic control then added coverage for a locally
+generated closing stream after a submission. A first negative test exposed
+a Python type issue. An exit value of false compared equal to integer zero.
+The observer now checks the types, exact quota and both child masks. It
+refuses a changed closing origin, unmatched body, reordered response,
+duplicate reader or extra CPU. The frozen M27 worker and original readers
+are unchanged. Five placement tests, formatting, Clippy and the 83-test
+FT25 suite passed before collection. These controls have no economic
+interpretation. An attempted probe refresh during the mixed trial was
+refused for contention risk before execution. Recheck the same launcher
+and freeze the final observer hashes after that workload exits and before
+any placement trial.

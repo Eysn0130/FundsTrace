@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M43 Fix equal-width placement and distinguish native from gateway frames
+Verified parent 6f64d47882cd1e8b23bd7d85c0b8b6575ac104a3.
+M27 unchanged. Rust launcher 662d25ba8009f1d3b83e1806e43fae5c0eb9b0663b1e525c4b4bbab1c07d51fd
+and five placement tests passed. The first child checks found the two
+expected four-CPU masks. A boolean exit test failed before stricter type
+checks. 83 FT25 tests now pass. The observer joins local closing frames
+separately. M38 cut remains ineligible. See ft25/TOPOLOGY.md.
+M28 mixed series active, serial AB window terminal in 631.51 s, vote
+unmeasured. Final prefill 214.198 s for 4806 uncached tokens. Issuer
+under way, then resident AB, resident BA, serial BA. Keep all first
+failures. Only inspect receipts. Peer 236f839c4d81bdf0a6a2bf98a0471327c283b4bb
+unchanged handoff. Concurrent probe refused by automatic review. Wait
+for mixed process exit, then refresh placement probe and publish hashes
+before V4 launch. Meanwhile reconcile V3, including wave_public.py.
+V5, KB staging, M22 comparisons, pilot and blind panel remain.
+
 ### M42 Bind the public semantic profile to an opt-in Rust reader
 Verified parent e279b27e3ba6130d26d71e36fc9c2cf3cbedd801.
 M27 unchanged. ft25/INTEROP.md documents both public revisions and

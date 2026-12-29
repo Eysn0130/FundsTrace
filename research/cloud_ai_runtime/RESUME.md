@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M42 Bind the public semantic profile to an opt-in Rust reader
-Verified parent e279b27e3ba6130d26d71e36fc9c2cf3cbedd801.
-M27 unchanged. ft25/INTEROP.md documents both public revisions and
-the M40 attempt receipt. Two empty targets on Rust 1.91.1 matched.
-Reader e785e9bba9ff589f89d625ff9549235b4f708a9bc1ab8a8f6d0984756bb18fb2.
-First compile and lint failures retained. Fifteen Rust tests passed.
-All 18 public controls, 33 profile and six offer checks matched.
-Fourteen corrupt digests failed closed. Byte readback only. No adoption.
-Peer fee2116c1b25c258bee9db7a4ad5498ed21fe8f5 documents a separate
-application exercise. No new authority or change to the attempt join.
-V4 probe and five placement tests passed. M28 mixed V3 active from
-serial AB, then resident AB, resident BA, serial BA. Preserve any
-observer refusal and the M38 incomplete reply. Keep CPU runs serial.
-Next verify and publish V4 masks and plan before dispatch. Read back
-mixed V3, run V4, V5, KB staging, M22 profiles, pilot and blind panel.
+### M43 Fix equal-width placement and distinguish native from gateway frames
+Verified parent 6f64d47882cd1e8b23bd7d85c0b8b6575ac104a3.
+M27 unchanged. Rust launcher 662d25ba8009f1d3b83e1806e43fae5c0eb9b0663b1e525c4b4bbab1c07d51fd
+and five placement tests passed. The first child checks found the two
+expected four-CPU masks. A boolean exit test failed before stricter type
+checks. 83 FT25 tests now pass. The observer joins local closing frames
+separately. M38 cut remains ineligible. See ft25/TOPOLOGY.md.
+M28 mixed series active, serial AB window terminal in 631.51 s, vote
+unmeasured. Final prefill 214.198 s for 4806 uncached tokens. Issuer
+under way, then resident AB, resident BA, serial BA. Keep all first
+failures. Only inspect receipts. Peer 236f839c4d81bdf0a6a2bf98a0471327c283b4bb
+unchanged handoff. Concurrent probe refused by automatic review. Wait
+for mixed process exit, then refresh placement probe and publish hashes
+before V4 launch. Meanwhile reconcile V3, including wave_public.py.
+V5, KB staging, M22 comparisons, pilot and blind panel remain.
 
 ## Permanent priority · ordinary Windows laptops
 

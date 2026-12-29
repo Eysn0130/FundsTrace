@@ -799,3 +799,13 @@ the measured DSH requests was made. Preserve the partial reply and both
 sets of producer observations in the [attempt receipt](evidence/ft25_interop_alias.json).
 The [matrix trial](ft25/KNOWLEDGE.md#measured-m27-matrix-reuse--linux-cpu)
 measures the isolated embedding path only.
+
+### Equal-width CPU placement and wire observation
+
+The [predeclared comparison](ft25/TOPOLOGY.md) follows both mixed
+orders. Before collection, require a published probe receipt
+binding both four-CPU masks, the original M27 reference controller,
+the new launcher and the gateway observer. Compare the same complete decision protocol
+in both directions. Only the inherited CPU set differs. Record the
+original parser's branch, including any separate gateway closing stream.
+The probe establishes child placement only. Keep the serial default.
