@@ -16,7 +16,11 @@
 
 `FundsPanelHostV1` 持有版本和可为空的 session。session 包含 `{context: {caseId, name}, scopeKey, generation, signal, client, actions?}`；`client.binding` 的 `caseId/scopeKey/generation` 必须与其一致。每次重新绑定或权限撤销后的新授权，要更换 `scopeKey` 或增加 `generation`，不能用相同三元组复活旧闭包。
 
-案件 client 只暴露统计、流水分页、上传预览、重新预览、提交、任务查询、导入会话列表、流水来源和清理这几个用例。可选动作是 `openGraph`、`openLegacyImport`、`downloadSource({sourceId, filename})`、`downloadImportReport`、`downloadFundsReport` 和 `sourceCopy(sourceId, 'open' | 'reveal')`。缺少动作时禁用或省略对应命令，不在面板内部拼接备用 URL。它不包含任意 SQL、文件路径、命令、Provider 或通用 IPC 入口。[完整类型](../frontend/src/panel/host.ts)
+案件 client 只暴露统计、同账核对状态、流水分页、上传预览、重新预览、提交、任务查询、导入会话列表、流水来源和清理这几个用例。可选动作是 `openGraph`、`openLegacyImport`、`downloadSource({sourceId, filename})`、`downloadImportReport`、`downloadFundsReport` 和 `sourceCopy(sourceId, 'open' | 'reveal')`。缺少动作时禁用或省略对应命令，不在面板内部拼接备用 URL。它不包含任意 SQL、文件路径、命令、Provider 或通用 IPC 入口。[完整类型](../frontend/src/panel/host.ts)
+
+案件汇总的 `ledgers_unread` 与金额同一快照读取。已给出该字段时，`pending` 表示仍在核对，`memory` 或 `failed` 表示本次未完成。任一状态下笔数和金额都先暂列。即使该字段为空，仍要看 `undecided_groups`。有待认定组时，按币种显示待认定组数，并把列示的笔数和金额标为暂列。旧宿主可省略新字段。普通交易汇总沿用当前列示值。全案事件核对单列 `funds` 给出的已确认事件数，展开才显示事件笔数及按币种的金额上下界。下方筛选只影响明细和筛选合计。明细行数和交易笔数不同时，明细按条显示。`folded_observation_count` 也会包括同一账本的多份列示，不能据此推断另有对侧账本。
+
+可选的 `ledgerStatus(signal)` 只取当前案件标识、分析修订和核对状态，对应 `GET /api/v1/cases/{case_id}/ledger-status`。仅在当前可见面板有 `pending` 时串行查询。状态或修订变化时，按已提交条件重读汇总和流水页，保留未提交草稿。宿主未提供此读取或状态请求失败时可手工刷新。恢复历史页面、换案、切画布和同案重绑都要核实绑定，旧请求不得发布到新会话。
 
 可选读取 `importReview(sourceId, memberPath, {view,page,issueIndex}, signal)` 提供已完成来源的同表筛选与问题定位；HTTP adapter与其它读取共用案件/会话撤销，面板再次核对响应案件、来源、成员和查看范围，换文件/案件立即撤下旧值。宿主缺少该能力时保留已有预览，不在面板拼接替代HTTP路径。原始单元格是独立应用内数据，不可据此授予Provider或受保护宿主显示权限。
 

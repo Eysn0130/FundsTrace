@@ -441,7 +441,7 @@ def _result(aggregates, *, meta=None):
             "status": "unknown" if unknown_currency or unknown_amount else "bounded" if unresolved else "exact",
             "observation_count": observations, "confirmed_event_count": confirmed,
             "unresolved_observation_count": unresolved,
-            # Present only when a two-ledger mirror fold is in the selection.
+            # Mirrors and same-side folds retain their observations.
             **({"folded_observation_count": folded} if folded else {}),
             "count": {"lower": confirmed, "upper": confirmed + unresolved - folded}, "totals": totals}
 

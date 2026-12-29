@@ -32,8 +32,18 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+LedgerReading = Literal["pending", "memory", "failed"]
+
+
+class LedgerStatus(ContractModel):
+    case_id: Identifier
+    analysis_revision: str
+    ledgers_unread: LedgerReading | None
+
+
 class CaseListItem(Case):
     # Present only when asked for (with_counts).
+    ledgers_unread: LedgerReading | None = None
     flow_count: int | None = None
     account_count: int | None = None
     undecided_groups: list[CurrencyCount] | None = None
@@ -81,7 +91,7 @@ class FundsProjection(ContractModel):
     observation_count: int
     confirmed_event_count: int
     unresolved_observation_count: int
-    # Later records of two-ledger mirror pairs: listed, not counted again.
+    # Additional same-side or mirror observations listed with one counted position.
     # Omitted when zero, like every other funds producer of this policy.
     folded_observation_count: int = 0
     count: FundsCount
@@ -163,6 +173,7 @@ class SourceLedgerSummary(ContractModel):
 
 
 class CaseStats(ContractModel):
+    ledgers_unread: LedgerReading | None = None
     source_ledger: SourceLedgerSummary | None = None
     funds: FundsProjection | None = None
     analysis_revision: str | None = None

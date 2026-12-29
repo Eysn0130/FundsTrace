@@ -117,7 +117,8 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(stats.pop("analysis_revision")) == 32
     assert stats.pop("event_summary") is None
-    assert stats == {"source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
+    assert stats == {"ledgers_unread": "pending",
+                     "source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
                      "case_id": str(cid), "flows": 3, "accounts": 5, "batches": 1,
                      "amount_total": "10000000000000001.00", "currency": "CNY",
                      "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00"}],
@@ -384,7 +385,12 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 70
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 71
+    status = schema["paths"]["/api/v1/cases/{case_id}/ledger-status"]["get"]
+    assert status["operationId"] == "v1_ledger_status"
+    assert status["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/LedgerStatus"}
+    assert set(schema["components"]["schemas"]["LedgerStatus"]["required"]) == {
+        "case_id", "analysis_revision", "ledgers_unread"}
     review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
     assert review["operationId"] == "v1_reread_review_preview"
     assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}

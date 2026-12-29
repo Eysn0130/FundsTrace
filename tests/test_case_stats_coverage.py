@@ -38,7 +38,7 @@ def coverage_value(*, unresolved=0, non_monetary=0, cancelled=0, excluded=0):
 
 
 def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resolution=None, ordinary=(),
-                counts=None, span=(None, None)):
+                counts=None, span=(None, None), ledgers_unread=None):
     # Each fixture supplies literal observation counts and independent bounds;
     # neither an order number nor a source row establishes a confirmed event.
     funds = unresolved_funds(observations, *bounds)
@@ -49,7 +49,8 @@ def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resol
     # One currency holds every observation; several state their own literal counts.
     assert counts is not None or len(totals) < 2
     counts = [(totals[0]['currency'], observations)] if counts is None and totals else counts or []
-    return {"currency_counts": [{"currency": code, "count": count} for code, count in counts], "undecided_groups": [],
+    return {"ledgers_unread": ledgers_unread, "undecided_groups": [],
+            "currency_counts": [{"currency": code, "count": count} for code, count in counts],
             "tmin": span[0], "tmax": span[1], "time_basis": "unqualified",
             "source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
             "case_id": str(cid), "flows": observations, "accounts": accounts, "batches": batches,
@@ -83,7 +84,8 @@ def assert_stats(client, cid, **arguments):
     legacy = client.get("/api/stats", params={"case_id": cid})
     assert legacy.status_code == 200, legacy.text
     assert legacy.json() == {**{key: expected[key] for key in (
-        "flows", "accounts", "batches", "funds", "amount_totals", "statistics_policy", "import_coverage", "source_ledger")},
+        "flows", "accounts", "batches", "funds", "amount_totals", "statistics_policy", "import_coverage", "source_ledger",
+        "ledgers_unread", "undecided_groups")},
         **({key: expected[key] for key in ('resolution', 'resolution_revision')} if expected['resolution'] is not None else {}),
         "analysis_revision": revision, "event_summary": None}
     return expected
@@ -175,7 +177,7 @@ def test_stats_keeps_each_currency_group_and_unknown_legacy_amount_explicit(
         previous = grouped.get(currency, Decimal(0))
         grouped[currency] = previous + value if previous is not None and value is not None else None
     ordinary = [(currency, format(amount, '.2f') if amount is not None else None) for currency, amount in sorted(grouped.items())]
-    assert_stats(client, cid, observations=len(rows), accounts=0, batches=0, bounds=bounds, coverage=expected, ordinary=ordinary,
+    assert_stats(client, cid, ledgers_unread="pending", observations=len(rows), accounts=0, batches=0, bounds=bounds, coverage=expected, ordinary=ordinary,
                  counts=sorted(Counter(currency or '' for _, currency in rows).items()))
     assert_coverage_branches(database, cid, expected)
 
@@ -193,7 +195,7 @@ def test_stats_preserves_decimal_sum_and_exact_distinct_account_meaning(client, 
             (cid, " SYN-A ", "syn-a", Decimal("0.02")),
         ])
     expected = coverage_value()
-    assert_stats(client, cid, observations=6, accounts=4, batches=1,
+    assert_stats(client, cid, ledgers_unread="pending", observations=6, accounts=4, batches=1,
                  bounds=[("CNY", "10000000000000001.27")], coverage=expected, ordinary=[('CNY', '10000000000000001.27')])
     assert_coverage_branches(database, cid, expected)
 
@@ -211,7 +213,7 @@ def test_interleaved_case_stats_do_not_reuse_another_cases_subset_or_currency(cl
         (first, 2, 3, 1, "3.03", "CNY"), (second, 1, 2, 2, "999.99", "USD"),
         (first, 2, 3, 1, "3.03", "CNY"),
     ]:
-        assert_stats(client, cid, observations=flows, accounts=accounts, batches=batches,
+        assert_stats(client, cid, ledgers_unread="pending", observations=flows, accounts=accounts, batches=batches,
                      bounds=[(currency, amount)], coverage=coverage_value(), ordinary=[(currency, amount)])
 
 
@@ -443,7 +445,7 @@ def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
         value = response.json()
         assert len(value.pop("analysis_revision")) == 32
         assert value.pop("event_summary") is None
-        assert value == stats_value(case_id, observations=count, accounts=2, batches=batches,
+        assert value == stats_value(case_id, ledgers_unread="pending", observations=count, accounts=2, batches=batches,
                                     bounds=[(currency, amount)], coverage=expected_coverage, ordinary=[(currency, amount)])
     assert len(captured) == 2
     sql, params = captured[0]
@@ -515,7 +517,7 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
     value = response.json()
     assert len(value.pop("analysis_revision")) == 32
     assert value.pop("event_summary") is None
-    assert value == stats_value(cid, observations=size, accounts=2, batches=0,
+    assert value == stats_value(cid, ledgers_unread="pending", observations=size, accounts=2, batches=0,
                                 bounds=[("CNY", "5248.00")], coverage=coverage_value(), ordinary=[('CNY', '5248.00')])
     assert len(captured) == 1
     sql, params = captured[0]
@@ -628,7 +630,7 @@ def test_public_stats_keeps_money_and_resolution_in_one_committed_snapshot(
         assert first.status_code == second.status_code == 200, (first.text, second.text)
 
         def expected(amount, summary):
-            return stats_value(cid, observations=1, accounts=2, batches=0,
+            return stats_value(cid, ledgers_unread="pending", observations=1, accounts=2, batches=0,
                                bounds=[("CNY", amount)], coverage=coverage_value(), resolution=summary, ordinary=[('CNY', amount)])
 
         values = [first.json(), second.json()]

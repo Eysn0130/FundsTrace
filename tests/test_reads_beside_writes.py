@@ -36,6 +36,7 @@ def shown(client, make_case, database):
     [source] = [row["source_id"] for row in database.q_raw("select source_id from import_sources where case_id=?", [cid])]
     [flow, *_] = [row["id"] for row in database.q_raw("select id from flows where case_id=? order by id", [cid])]
     reads = {
+        "ledger": (case + "/ledger-status", {}), "canvas ledger": ("/api/graph/ledgers-unread", legacy),
         "cases": ("/api/v1/cases", {"with_counts": True}), "stats": (case + "/stats", {}), "flows": (case + "/flows", {}),
         "sources": (f"{case}/flows/{flow}/sources", {}), "resolution": (case + "/resolution", {}),
         "imports": (case + "/imports", {}), "records": (f"{case}/imports/{source}/records", {}),
@@ -90,7 +91,7 @@ def test_pages_open_while_a_write_is_running_and_show_what_was_committed(shown, 
     assert not waiting, f"waited for the writer: {[name for name in reads if name not in results][:1]}"
     assert results == before
     after = {name: read() for name, read in reads.items()}
-    for name in ("stats", "flows", "registry", "registry profile", "profile", "selected"):
+    for name in ("stats", "flows", "registry", "registry profile", "profile", "selected", "ledger", "canvas ledger"):
         assert after[name] != before[name], name  # The committed write is seen at once.
     with monkeypatch.context() as patch:  # What the readers kept of the state before the commit is not shown again.
         uncached(patch)
@@ -162,7 +163,7 @@ def test_a_page_of_a_large_case_leaves_the_borrowed_memory_to_the_write(shown, d
     cid, reads = shown
     monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
     whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile", "sources", "resolution", "records")
-    light = ("imports", "batches", "identities")
+    light = ("imports", "batches", "identities", "ledger", "canvas ledger")
     before = {name: reads[name]() for name in whole + light}
     writing, written, results = threading.Event(), threading.Event(), {}
 

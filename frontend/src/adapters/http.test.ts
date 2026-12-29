@@ -366,3 +366,28 @@ it('does not credit a late failed withdrawal with the other writer’s successfu
     expect(post.mock.calls.map(([message]) => message.kind)).toEqual(['withdrawal-pending','withdrawal-not-applied']);
   } finally { a.revoke(); b.revoke(); vi.unstubAllGlobals(); }
 });
+
+
+it('binds optional ledger checks to their case and revokes an outstanding read', async () => {
+  const context = { caseId: '1', name: 'Synthetic' };
+  const options = { context, scopeKey: 'SYN', generation: 1, canWrite: () => false };
+  const legacy = createHttpFundsSession({ ...options, transport: transport() });
+  expect(legacy.session.client.ledgerStatus).toBeUndefined();
+  legacy.revoke();
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.fn(async (case_id: string, signal?: AbortSignal) => {
+    await waiting;
+    return { case_id, ledgers_unread: null, analysis_revision: 'after' };
+  });
+  const bound = createHttpFundsSession({ ...options, transport: transport({ ledgerStatus: read }) });
+  const check = bound.session.client.ledgerStatus!;
+  const request = check();
+  expect(read).toHaveBeenCalledWith('1', expect.any(AbortSignal));
+  bound.revoke();
+  expect(read.mock.calls[0][1]?.aborted).toBe(true);
+  release();
+  await expect(request).rejects.toMatchObject({ code: 'session_revoked' });
+  await expect(check()).rejects.toMatchObject({ code: 'session_revoked' });
+  expect(read).toHaveBeenCalledTimes(1);
+});

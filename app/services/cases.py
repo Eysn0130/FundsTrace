@@ -75,7 +75,9 @@ def _case_counts(cid):
             _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
             held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
                                              "undecided_groups": undecided_groups(cid)}
-        return held[1]
+        # A recheck can finish without changing the analysis revision.
+        from app import account_identity
+        return {**held[1], "ledgers_unread": account_identity.unread(cid)}
 
 
 def list_cases(with_counts=False):
@@ -123,9 +125,18 @@ def account_count(case_id):
         return len(accounts)
 
 
+@analysis_snapshot.beside_writes("ledger_status", whole_case=False)
+def ledger_status(case_id):
+    """The same snapshot as the canvas indicator, without reading a page or recalculating totals."""
+    from app import account_identity
+    cid = require_case(case_id)
+    return {"case_id": str(cid), "analysis_revision": analysis_snapshot.revision(cid),
+            "ledgers_unread": account_identity.unread(cid)}
+
+
 @analysis_snapshot.beside_writes("case_stats")
 def stats(case_id):
-    from app import evidence_resolution, event_resolution, funds_projection
+    from app import account_identity, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
@@ -143,6 +154,7 @@ def stats(case_id):
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
         resolution = evidence_resolution.summary(cid)
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
+                "ledgers_unread": account_identity.unread(cid),
                 "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],

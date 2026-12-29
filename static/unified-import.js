@@ -206,6 +206,80 @@
   function pendingWithdrawal(context = caseContext()) {
     return withdrawals.get(String(context.caseId))?.values().next().value;
   }
+  // Keep provisional amounts visible. A check can finish without a new
+  // revision. One outstanding read belongs to the entire canvas binding.
+  let ledgerWatch, ledgerBinding;
+  function ledgerNotice(message) {
+    const node = document.getElementById?.('graphLedgerStatus');
+    if (node && node.textContent !== message) node.textContent = message;
+  }
+  function stopLedger() {
+    if (ledgerWatch) {
+      clearTimeout(ledgerWatch.timer);
+      ledgerWatch.controller.abort();
+      ledgerWatch = null;
+    }
+    ledgerBinding = null;
+    ledgerNotice('');
+  }
+  function watchLedger(context, stats, graph) {
+    if (!isCurrentCase(context)) return;
+    const values = [stats?.ledgers_unread, graph?.ledgers_unread];
+    const pending = values.includes('pending');
+    const revision = stats?.analysis_revision || graph?.analysis_revision;
+    if (ledgerWatch && isCurrentCase(ledgerWatch.context) && pending && ledgerWatch.revision === revision) return;
+    stopLedger();
+    const reason = pending ? '正在核对同一账本的重复记录。'
+      : values.includes('memory') ? '内存不足，未完成同账核对。'
+      : values.includes('failed') ? '未完成同账核对。'
+      : stats?.undecided_groups?.length || graph?.same_side_pending?.length || graph?.mirror_pending?.length
+        ? '还有记录待认定。' : '';
+    if (!reason) return;
+    ledgerBinding = context;
+    const warning = '当前笔数和金额可能包含重复记录。';
+    ledgerNotice(reason + warning);
+    if (!pending) return;
+    const controller = new AbortController();
+    const owner = ledgerWatch = { context, revision, controller };
+    const live = () => ledgerWatch === owner && isCurrentCase(context);
+    const busy = () => state.firstScreen || state.graphLoading || pendingWithdrawal(context);
+    const schedule = delay => { if (live()) owner.timer = setTimeout(check, delay); };
+    async function check() {
+      if (!live()) return;
+      if (state.screenFailed) {
+        ledgerWatch = null;
+        ledgerNotice('未完成同账核对，请重新打开。' + warning);
+        return;
+      }
+      if (busy()) { schedule(2000); return; }
+      try {
+        const response = await fetch('/api/graph/ledgers-unread?case_id=' + encodeURIComponent(context.caseId),
+          { signal: controller.signal, cache: 'no-store', priority: 'low' });
+        if (!live()) return;
+        if ([401, 403, 404, 405, 410].includes(response.status)) {
+          ledgerNotice('当前无法读取核对状态。' + warning);
+          return;
+        }
+        if (!response.ok) throw new Error('未取得核对状态');
+        const next = await response.json();
+        if (!live()) return;
+        if (!next.analysis_revision || ![null, 'pending', 'memory', 'failed'].includes(next.ledgers_unread))
+          throw new Error('核对状态不完整');
+        if (!state.screenFailed && !busy() && (next.analysis_revision !== revision || next.ledgers_unread !== 'pending')) {
+          window.FundsAppNavigation?.invalidateCaseData?.();
+          await refreshChangedScreen({ retry: true });
+        }
+        if (!live()) return;
+        ledgerNotice(reason + warning);
+        schedule(2000);
+      } catch {
+        if (!live()) return;
+        ledgerNotice('未取得最新核对状态，稍后重试。' + warning);
+        schedule(5000);
+      }
+    }
+    schedule(1000);
+  }
   function receiveChange(data) {
     const check = data?.withdrawal;
     if (check && typeof data.caseId === 'string' && typeof check.id === 'string' && check.id
@@ -307,8 +381,13 @@
     if (context.caseId == null) { toast('请先选择案件，再导入流水。', 'err'); return; }
     return display(context);
   }
-  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal, pendingWithdrawal, retryWithdrawal });
-  window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); void caseEntered(); });
+  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, watchLedger, notifyChange, notifyCanvasDeleted, notifyWithdrawal, pendingWithdrawal, retryWithdrawal });
+  window.addEventListener('funds:feedback-binding', () => {
+    if (ledgerBinding && !isCurrentCase(ledgerBinding)) stopLedger();
+    if (view && !current(view.context)) revoke();
+    void caseEntered();
+  });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
-  window.addEventListener('pagehide', revoke);
+  window.addEventListener('pagehide', () => { stopLedger(); revoke(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) watchLedger(caseContext(), state.stats, state.lastGraph); });
 })();

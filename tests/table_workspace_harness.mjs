@@ -125,23 +125,35 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     contains(node) { return node === this || this.children.some(child => child.contains(node)); }
     matches(selector) { return matches(this, selector); }
     closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) || null; }
-    querySelectorAll(selector) {
+    querySelectorAll(selector, firstOnly = false) {
       if (!selector) throw new SyntaxError('Empty CSS selector');
-      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
-      if (selector === '*') return all;
-      const tokens = selector.split(/\s+/), leaf = tokens.pop();
-      return all.filter(node => {
+      const found = [];
+      const [leaf, ...ancestors] = selector.split(/\s+/).reverse();
+      const select = node => {
+        if (selector === '*') return true;
         if (!matches(node, leaf)) return false;
         let parent = node.parentElement;
-        for (const token of [...tokens].reverse()) {
+        for (const token of ancestors) {
           while (parent && !matches(parent, token)) parent = parent.parentElement;
           if (!parent) return false;
           parent = parent.parentElement;
         }
         return true;
-      });
+      };
+      const visit = node => {
+        for (const child of node.children) {
+          if (select(child)) {
+            found.push(child);
+            if (firstOnly) return true;
+          }
+          if (visit(child)) return true;
+        }
+        return false;
+      };
+      visit(this);
+      return found;
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    querySelector(selector) { return this.querySelectorAll(selector, true)[0] || null; }
     setAttribute(key, value) { this.attributes.set(key, String(value)); }
     getAttribute(key) { return this.attributes.get(key) ?? null; }
     removeAttribute(key) { this.attributes.delete(key); }

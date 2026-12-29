@@ -6,7 +6,7 @@ import { ImportDialog } from '../features/ImportDialog';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
 import { FlowSources } from '../features/FlowSources';
 import { FUNDS_PANEL_VERSION, type FundsPanelHostV1, type FundsPanelSessionV1 } from './host';
-import { linkAbortSignal, runUnlessAborted } from './cancellation';
+import { linkAbortSignal, runUnlessAborted, waitForNextPoll } from './cancellation';
 import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 
@@ -121,6 +121,30 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       .finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
     return () => { live = false; unlink(); controller.abort(); };
   }, [client, context.caseId, filters, reload, session.signal, active, revision]);
+  // The initial page is useful before ledger identity has settled. Only a
+  // committed revision and its reading state may end that waiting period.
+  const [lostStatus, setLostStatus] = useState(false);
+  useEffect(() => {
+    if (!active || !client.ledgerStatus || stats?.ledgers_unread !== 'pending') return;
+    setLostStatus(false);
+    const controller = new AbortController();
+    const unlink = linkAbortSignal(session.signal, controller);
+    const check = async () => {
+      for (let delay = 1000; !controller.signal.aborted; delay = 2000) {
+        await waitForNextPoll(delay, controller.signal);
+        const current = await runUnlessAborted(controller.signal, () => client.ledgerStatus!(controller.signal));
+        if (controller.signal.aborted) return;
+        if (current.case_id !== context.caseId || !current.analysis_revision ||
+            ![null, 'pending', 'memory', 'failed'].includes(current.ledgers_unread)) throw new Error('案件核对状态不完整');
+        if (current.analysis_revision !== stats.analysis_revision || current.ledgers_unread !== 'pending') {
+          setReload(value => value + 1);
+          return;
+        }
+      }
+    };
+    void check().catch(() => { if (!controller.signal.aborted) setLostStatus(true); });
+    return () => { unlink(); controller.abort(); };
+  }, [client, context.caseId, stats, session.signal, active]);
   useEffect(() => {
     if (ledger.current) ledger.current.scrollTop = 0;
   }, [filters]);
@@ -169,6 +193,14 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     catch (reason) { if (!signal.aborted) setGraphError((reason as Error).message); }
     finally { if (!signal.aborted) setGraphBusy(false); }
   };
+  const reading = stats?.ledgers_unread;
+  const uncertain = stats?.undecided_groups?.some(item => item.count > 0);
+  const provisional = !!reading || uncertain;
+  const waiting = reading === 'pending' && client.ledgerStatus && !lostStatus;
+  const notice = reading === 'pending' ? (lostStatus ? '暂时无法取得最新核对状态。' : '正在核对同一账本的重复记录。')
+    : reading === 'memory' ? '内存不足，未完成同账核对。'
+    : reading === 'failed' ? '未完成同账核对。'
+    : uncertain ? '还有记录待认定。' : '';
   const totals = stats?.amount_totals || [];
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
@@ -236,22 +268,37 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {!actions?.openGraph && <p className="muted">宿主未提供图谱导航能力。</p>}
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重新加载</button></div>}
       {graphError && <div role="alert" className="error-banner">{graphError}</div>}
-      <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
-        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(stats.flows)} 笔` : '—'}</strong>
-          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
+      {notice && <div className="ledger-notice" role="status">
+        <span>{notice}当前笔数和金额可能包含重复记录。{waiting ? '核对完成后自动更新。' : ''}</span>
+        {reading && !waiting && <button className="text-button" type="button" disabled={loading || !active}
+          onClick={() => setReload(value => value + 1)}>重新读取汇总</button>}
+      </div>}
+      <section className="case-facts" aria-label="案件汇总" aria-busy={loading} title={!stats ? undefined : provisional ? '待核记录暂分别列示，笔数和金额可能偏高。' : stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '按当前账本依据列示交易。折计保留全部来源行和各自余额，确认事件另列。'}>
+        <div><span>{!stats ? '交易笔数' : stats.flows === null ? '来源观察' : provisional ? '暂列交易笔数' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(stats.flows)} 笔` : '—'}</strong>
+          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.folded_observation_count ? ` · 折计减少 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
         <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
-        {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong></div>}
+        {stats?.undecided_groups && <div><span>{reading ? '已知待认定组数' : '待认定组数'}</span><strong className="pending-groups">{!stats.undecided_groups.length ? (reading ? '待核对' : '0') : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
-        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
+        <div className="money-fact"><span>{!stats ? '金额合计' : provisional ? '暂列金额合计' : '交易金额合计'}</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
       </section>
+      {stats?.funds && stats.funds.observation_count > 0 && <details className="event-bounds">
+        <summary>全案事件核对 · 已确认事件 {count(stats.funds.confirmed_event_count)} 笔</summary>
+        <p>{stats.funds.count.lower === stats.funds.count.upper
+          ? `事件笔数 ${count(stats.funds.count.upper)} 笔`
+          : `事件笔数范围 ${count(stats.funds.count.lower)} 至 ${count(stats.funds.count.upper)} 笔`}。账本折计保留原记录。下限只计已确认事件，上限还包括未确认部分。下方筛选不改变全案统计。</p>
+        {stats.funds.totals.length > 0 && <div>事件金额范围{stats.funds.totals.map(item =>
+          <span key={item.currency || ''}>{item.currency || '未标注币种'} {item.upper == null
+            ? `下限 ${formatMoney(item.lower)}，上限未知` : item.lower === item.upper ? formatMoney(item.lower)
+              : `${formatMoney(item.lower)} 至 ${formatMoney(item.upper)}`}</span>)}</div>}
+      </details>}
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}
       <section className="transactions" aria-label="流水明细" data-columns={fullColumns ? 'all' : 'compact'}>
         <div className="table-heading">
-          <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}</span></h2>
-          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(page.cnt)} 笔</span>{(page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</p>}
+          <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}{page?.cnt != null && page.total !== page.cnt && ' 条'}</span></h2>
+          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{provisional && '暂列 '}{count(page.cnt)} 笔</span>{(page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</p>}
           {ranged.current && columnsButton}
           <form className={ranged.current ? "filters ranged" : "filters"} role="search" aria-label="筛选流水" onSubmit={search}>
             <label><span className="sr-only">账号筛选</span><input ref={accountInput} aria-label="账号筛选" placeholder="付款或收款账号" value={accountDraft} onChange={event => setAccountDraft(event.target.value)} /></label>

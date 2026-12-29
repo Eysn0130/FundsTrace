@@ -326,7 +326,9 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     api.caseCounts(controller.signal).then(result => {
       const items: unknown = result?.items;
       if (controller.signal.aborted || !Array.isArray(items)) return;
-      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
+      const current = items.filter(item => typeof item?.id === 'string' && !item.ledgers_unread &&
+        !item.undecided_groups?.length && Number.isSafeInteger(item.flow_count));
+      setCaseCounts(Object.fromEntries(current.map(item => [item.id, item.flow_count])));
     }).catch(() => { /* The list stays as drawn, without counts. */ });
     return () => controller.abort();
   }, [api, cases, dataRevision, selectedId, generation]);

@@ -168,6 +168,19 @@ describe('FundsTrace case workspace', () => {
     expect(container.querySelector('.case-count')).toBeNull();
   });
 
+  it('does not label a provisional count in the case list as settled', async () => {
+    const api = fakeApi();
+    api.caseCounts = vi.fn(async () => ({ items: [
+      { id: '1', flow_count: 88, ledgers_unread: 'pending' as const },
+      { id: '2', flow_count: 88, undecided_groups: [{ currency: 'CNY', count: 44 }] },
+    ] }));
+    const { container } = render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    await waitFor(() => expect(api.caseCounts).toHaveBeenCalled());
+    await act(async () => {});
+    expect(container.querySelector('.case-count')).toBeNull();
+  });
+
   it('draws the case list without counts on a service that does not offer them', async () => {
     const api = fakeApi(); api.caseCounts = vi.fn(async () => ({ items: [{ id: '1' }, { id: '2' }] }));
     const { container } = render(<App api={api} />);

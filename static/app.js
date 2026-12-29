@@ -728,6 +728,7 @@ async function refreshStats() {
 }
 function updateHeader() {
   const s = state.stats || {};
+  window.FundsUnifiedImport?.watchLedger?.(caseContext(), s, state.lastGraph);
   const countLabel = s.flows == null && s.funds?.observation_count != null ? `来源观察 <b>${fmtCount(s.funds.observation_count)} 条</b>` : `流水 <b>${esc(fundsCount(s.funds, s.flows))}</b>`;
   const trackedLabel = state.lastGraph?.transaction_count === null && state.lastGraph?.funds ? `${fmtCount(state.lastGraph.funds.observation_count)} 条来源观察` : fundsCount(state.lastGraph?.funds, state.lastGraph?.transaction_count ?? state.tracked.size);
   $('#statLine').hidden = true;
@@ -6383,7 +6384,7 @@ async function relayout(fit = true, reserveLabels = false, previousLayout = stat
       try {
         // One task at a time. A completed view keeps one warm pure-kernel
         // Worker; cancellation/invalid input always retires its active owner.
-        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=clear-amounts-1');job.worker=worker;
+        const worker=job.worker||new Worker('/static/graph-layout-worker.js?v=force-cells-1');job.worker=worker;
         const response=await new Promise(resolve=>{
           let settled=false;
           const stop=value=>{
@@ -10465,6 +10466,7 @@ function installCaseWorkspace() {
     document, context: caseContext, isCurrent: isCurrentCase, autoOpenCreated: true, onState: operationFeedbackChanged,
     readSummary: () => ({ name: state.cases.find(item => item.id === state.caseId)?.name || String(state.caseId || '未选择'),
       canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds,
+      provisional: !!(state.stats.ledgers_unread || state.stats.undecided_groups?.length),
       accounts: state.stats.accounts || 0, defaultCase: state.caseId === 1 }),
     listCases: refreshManagedCases,
     listCanvases: async context => {

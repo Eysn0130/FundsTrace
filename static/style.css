@@ -734,6 +734,13 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   #editorToolbar .ribbon-action[aria-pressed=true], #ribbonTabs [aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
+/* Keep the reading notice outside the camera and the table's viewport. */
+#graphLedgerStatus:not(:empty) {
+  flex: none; padding: 4px 12px; border-inline-start: 3px solid var(--state-warning);
+  border-block-end: 1px solid var(--border); background: var(--surface-raised);
+  color: var(--text-primary); font-size: var(--font-size-meta); overflow-wrap: anywhere;
+}
+
 /* ---------- Query and graph regions ---------- */
 main { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; overflow: hidden; }
 #workspace {

@@ -585,6 +585,9 @@ describe('selected transaction summaries in existing panel', () => {
     expect(summary.textContent).toContain(`${total} CNY`);
     expect(summary.textContent).not.toMatch(/待核/);
     expect(screen.queryByLabelText('事件关联口径')).toBeNull();
+    const proof = screen.getByText(exact ? '全案事件核对 · 已确认事件 1 笔' : '全案事件核对 · 已确认事件 0 笔');
+    expect(proof.textContent).not.toMatch(/范围|至/);
+    expect(proof.closest('details')!.textContent).toContain(exact ? '事件笔数 1 笔' : '事件笔数范围 0 至 2 笔');
     expect(within(screen.getByLabelText('流水明细')).getByRole('heading', {level:2}).textContent).toBe('交易明细 1');
     expect(statistics).toHaveBeenCalledTimes(1); expect(flows).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', {name:/本金|来源份额/})).toBeNull();
@@ -731,4 +734,163 @@ describe('one revision per ledger query', () => {
     fireEvent.click(retry);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
   });
+});
+
+describe('statement publication', () => {
+  it('keeps provisional amounts labelled and reads the submitted page once after settlement', async () => {
+    let ready = false;
+    const check = vi.fn(async () => ({
+      case_id: '1', analysis_revision: ready ? 'published' : 'reading',
+      ledgers_unread: ready ? null : 'pending' as const,
+    }));
+    const summary = vi.fn(async (): Promise<CaseStats> => ({
+      ...stats('1'), undecided_groups: [], flows: ready ? 44 : 88, analysis_revision: ready ? 'published' : 'reading',
+      ledgers_unread: ready ? null : 'pending', amount_totals: [{ currency: 'CNY', amount: ready ? '12813.00' : '25626.00' }],
+    }));
+    const delayed = deferred<void>();
+    const flows = vi.fn(async () => {
+      if (ready) await delayed.promise;
+      return { ...page('1'), analysis_revision: ready ? 'published' : 'reading' };
+    });
+    const bound = session('1', 'SYN-read', 1, { stats: summary, flows, ledgerStatus: check });
+    vi.useFakeTimers();
+    try {
+      const view = render(<FundsPanel host={host(bound.value)} />);
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText('暂列交易笔数').nextElementSibling?.textContent).toBe('88 笔');
+      expect(screen.getByText('已知待认定组数').nextElementSibling?.textContent).toBe('待核对');
+      expect(screen.getByText('暂列金额合计').nextElementSibling?.textContent).toContain('25,626.00');
+      expect(screen.getByText(/正在核对同一账本/).textContent).toContain('可能包含重复记录');
+      fireEvent.change(screen.getByLabelText('账号筛选'), { target: { value: 'SYN-edited' } });
+      await act(async () => vi.advanceTimersByTimeAsync(1500));
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(flows).toHaveBeenCalledTimes(1);
+      ready = true;
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      // Status can be current while the replacement page is still in flight.
+      expect(flows).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('有效交易笔数')).toBeNull();
+      expect(screen.queryByText('交易金额合计')).toBeNull();
+      expect(screen.queryByText('88 笔')).toBeNull();
+      await act(async () => delayed.resolve());
+      expect(screen.getByText('有效交易笔数').nextElementSibling?.textContent).toBe('44 笔');
+      expect(screen.getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+      expect(screen.getByText('交易金额合计').nextElementSibling?.textContent).toContain('12,813.00');
+      expect((screen.getByLabelText('账号筛选') as HTMLInputElement).value).toBe('SYN-edited');
+      await act(async () => vi.advanceTimersByTimeAsync(10000));
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(flows).toHaveBeenCalledTimes(2);
+      expect(flows).toHaveBeenLastCalledWith({ account: '', kw: '', page: 1 }, expect.any(AbortSignal));
+      expect(summary).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('never refreshes another binding after a delayed result or abort', async () => {
+    const reply = deferred<{ case_id: string; analysis_revision: string; ledgers_unread: null }>();
+    let signal: AbortSignal | undefined;
+    const original = session('1', 'SYN-switch', 2, {
+      stats: async () => ({ ...stats('1'), ledgers_unread: 'pending' }),
+      ledgerStatus: (value) => { signal = value; return reply.promise; },
+    });
+    const read = vi.fn(async () => stats('1'));
+    const again = session('1', 'SYN-switch', 4, { stats: read });
+    vi.useFakeTimers();
+    try {
+      const view = render(<FundsPanel host={host(original.value)} />);
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      await act(async () => vi.advanceTimersByTimeAsync(1200));
+      expect(signal?.aborted).toBe(false);
+      view.rerender(<FundsPanel host={host(session('2', 'SYN-switch', 3).value)} />);
+      expect(signal?.aborted).toBe(true);
+      view.rerender(<FundsPanel host={host(again.value)} />);
+      await act(async () => reply.resolve({ case_id: '1', analysis_revision: 'SYN-late', ledgers_unread: null }));
+      await act(async () => vi.advanceTimersByTimeAsync(10000));
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/正在核对同一账本/)).toBeNull();
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['memory', 'failed', 'pending'] as const)('keeps the amount provisional for %s without an optional reader', async reason => {
+    const summary = vi.fn(async (): Promise<CaseStats> => ({ ...stats('1'), ledgers_unread: reason }));
+    const bound = session('1', 'SYN-incomplete', 1, { stats: summary });
+    render(<FundsPanel host={host(bound.value)} />);
+    const retry = await screen.findByRole('button', { name: '重新读取汇总' });
+    expect(screen.queryByText('有效交易笔数')).toBeNull();
+    expect(screen.queryByText('交易金额合计')).toBeNull();
+    fireEvent.click(retry);
+    await waitFor(() => expect(summary).toHaveBeenCalledTimes(2));
+  });
+});
+
+
+it.each(['different scope', 'unavailable'] as const)('keeps the last page provisional after a status reply is %s', async fault => {
+  const pending: CaseStats = { ...stats('1'), ledgers_unread: 'pending' };
+  const summary = vi.fn(async () => pending);
+  const check = vi.fn(async () => {
+    if (fault === 'unavailable') throw new Error('SYN unavailable');
+    return { case_id: '2', analysis_revision: 'other', ledgers_unread: null };
+  });
+  const bound = session('1', 'SYN-lost', 1, { stats: summary, ledgerStatus: check });
+  vi.useFakeTimers();
+  try {
+    const view = render(<FundsPanel host={host(bound.value)} />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(8000));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/暂时无法取得最新核对状态/)).toBeTruthy();
+    expect(screen.queryByText('有效交易笔数')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取汇总' }));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(summary).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/正在核对同一账本/)).toBeTruthy();
+    view.unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+it('distinguishes a completed read with open questions from settled facts', async () => {
+  const check = vi.fn();
+  const bound = session('1', 'SYN-questions', 1, {
+    stats: async () => ({ ...stats('1'), ledgers_unread: null, undecided_groups: [{ currency: 'CNY', count: 44 }] }),
+    ledgerStatus: check,
+  });
+  render(<FundsPanel host={host(bound.value)} />);
+  await screen.findByText(/还有记录待认定/);
+  expect(screen.getByText('暂列金额合计')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重新读取汇总' })).toBeNull();
+  expect(check).not.toHaveBeenCalled();
+});
+
+it('distinguishes folded observations, confirmed events and exact per-currency bounds', async () => {
+  const funds: FundsProjection = {
+    policy: 'evidence-bounded-funds-v1', status: 'unknown',
+    observation_count: 92, confirmed_event_count: 1, folded_observation_count: 44,
+    unresolved_observation_count: 90, count: { lower: 1, upper: 47 },
+    totals: [
+      { currency: 'CNY', lower: '1.20', upper: '12814.20', amount: null },
+      { currency: 'USD', lower: '0.00', upper: '9999999999999999.99', amount: null },
+      { currency: 'EUR', lower: '0.00', upper: null, amount: null },
+    ],
+  };
+  const bound = session('1', 'SYN-bounds', 1, {
+    flows: async () => ({ ...page('1'), total: 91, cnt: 47, amount_totals: [{ currency: 'CNY', amount: '1.20' }] }),
+    stats: async () => ({ ...stats('1'), funds, flows: 47, amount_total: null, currency: null,
+      amount_totals: funds.totals.map(item => ({ currency: item.currency, amount: item.upper })) }),
+  });
+  render(<FundsPanel host={host(bound.value)} />);
+  await screen.findByRole('button', { name: '核对流水 HOST-1' });
+  const summary = screen.getByLabelText('案件汇总');
+  expect(summary.textContent).toContain('来源记录 92 条 · 折计减少 44 条');
+  expect(summary.textContent).not.toContain('对侧');
+  expect(screen.getByRole('heading', { name: '交易明细 91 条' })).toBeTruthy();
+  const details = screen.getByText('全案事件核对 · 已确认事件 1 笔').closest('details')!;
+  expect(details.open).toBe(false);
+  fireEvent.click(details.querySelector('summary')!);
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain('事件笔数范围 1 至 47 笔');
+  expect(details.textContent).toContain('CNY 1.20 至 12,814.20');
+  expect(details.textContent).toContain('USD 0.00 至 9,999,999,999,999,999.99');
+  expect(details.textContent).toContain('EUR 下限 0.00，上限未知');
 });

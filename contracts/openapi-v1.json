@@ -488,6 +488,22 @@
             "title": "Id",
             "type": "string"
           },
+          "ledgers_unread": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "memory",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledgers Unread"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -619,6 +635,22 @@
                 "type": "null"
               }
             ]
+          },
+          "ledgers_unread": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "memory",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledgers Unread"
           },
           "resolution": {
             "anyOf": [
@@ -10314,6 +10346,43 @@
           "items"
         ],
         "title": "IntakeReceipt",
+        "type": "object"
+      },
+      "LedgerStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "ledgers_unread": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "memory",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledgers Unread"
+          }
+        },
+        "required": [
+          "case_id",
+          "analysis_revision",
+          "ledgers_unread"
+        ],
+        "title": "LedgerStatus",
         "type": "object"
       },
       "MainAccountBasis": {
@@ -20293,6 +20362,109 @@
           }
         },
         "summary": "Import Review Signed Amounts",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/ledger-status": {
+      "get": {
+        "operationId": "v1_ledger_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Ledger Status",
         "tags": [
           "v1"
         ]

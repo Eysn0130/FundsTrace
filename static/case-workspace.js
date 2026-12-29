@@ -33,7 +33,7 @@
       else dialog.removeAttribute('data-capture-locked');
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
-      const flows = summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
+      const flows = summary.flows == null ? '流水笔数待定' : `${summary.provisional ? '暂列' : ''}流水 ${count(summary.flows)} 笔`;
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -138,7 +138,7 @@
           }
           job.mutationSent = true;
           refresh();
-          const flowsBefore = summary.flows;
+          const flowsBefore = summary.provisional ? null : summary.flows;
           await options.deleteCase(job.context.caseId);
           job.committed = true;
           phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水`}`;
@@ -155,7 +155,7 @@
           if (job.view === 'import') {
             const imported = result;
             Promise.resolve(options.caseStats(imported.id)).then(stats => {
-              if (result === imported) { imported.flows = stats.flows; refresh(); }
+              if (result === imported) { imported.flows = stats.ledgers_unread || stats.undecided_groups?.length ? null : stats.flows; refresh(); }
             }).catch(() => { /* The opened case shows it. */ });
           }
           phase = 'done'; feedback = '打开案件后开始工作。当前编辑内容继续保留。';

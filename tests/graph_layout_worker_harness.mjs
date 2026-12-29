@@ -85,7 +85,7 @@ test('layout-only Worker loads layout and quality once without loading routing',
     assert.equal(response.quality.valid, true);
     assert.equal(worker.context.onmessage, handler, 'lazy import cannot leave the legacy layout-only handler installed');
   }
-  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=clear-amounts-1',
+  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=force-cells-1',
     '/static/graph-layout-quality.js?v=directed-1']);
   assert.deepEqual(worker.importBatches, [worker.imports]);
 });
@@ -101,7 +101,7 @@ test('layout can preload routing in one import batch for an equivalent later rou
   const again = worker.send({ protocol: 1, requestId: 'preloaded', taskId: 3, task: 'layout', input, prepareRoutes: true });
   assert.deepEqual(again.result, layout.result);
   assert.deepEqual(again.quality, layout.quality);
-  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=clear-amounts-1',
+  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=force-cells-1',
     '/static/graph-layout-quality.js?v=directed-1', '/static/graph-routing.js?v=even-arcs-1']);
   assert.deepEqual(worker.importBatches, [worker.imports]);
   assert.equal(worker.context.onmessage, handler);
@@ -147,7 +147,7 @@ test('one Worker accepts serial mixed tasks without stale results or shared inpu
   assert.deepEqual(last.result, first.result);
   assert.deepEqual(last.quality, first.quality);
   assert.equal(worker.context.onmessage, handler);
-  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=clear-amounts-1',
+  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=force-cells-1',
     '/static/graph-layout-quality.js?v=directed-1', '/static/graph-routing.js?v=even-arcs-1']);
 });
 
@@ -162,7 +162,7 @@ test('failed lazy import restores the protocol handler and retries only the miss
   const recovered = worker.send({ ...request, taskId: 3 });
   assert.deepEqual({ result: recovered.result, quality: recovered.quality }, layoutDirect(request.input));
   assert.equal(worker.context.onmessage, handler);
-  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=clear-amounts-1',
+  assert.deepEqual(worker.imports, ['/static/graph-layout.js?v=force-cells-1',
     '/static/graph-layout-quality.js?v=directed-1', '/static/graph-routing.js?v=even-arcs-1',
     '/static/graph-layout-quality.js?v=directed-1']);
 });
@@ -185,4 +185,27 @@ test('malformed protocols, tasks, inputs and kernel exceptions always receive a 
     }
   }
   assert.equal(worker.send(base).quality.valid, true, 'a failed task does not poison subsequent jobs');
+});
+
+
+test('crowded force cells retain all members and their positions through a reordered worker call', () => {
+  const worker = createWorker();
+  const input = layoutInput('force', 'chain');
+  input.nodes = Array.from({ length: 97 }, (_, i) => ({
+    ...input.nodes[i % input.nodes.length], id: 'SYN-large-' + i, x: 480, y: 270,
+  }));
+  input.edges = input.nodes.slice(1).map((node, i) => ({
+    ...input.edges[i % input.edges.length], id: 'SYN-link-' + i, source: input.nodes[i].id, target: node.id,
+  }));
+  const before = JSON.stringify(input);
+  const expected = layoutDirect(input);
+  const result = worker.send({ protocol: 1, requestId: 'crowded', taskId: 1, task: 'layout', input });
+  assert.deepEqual(result, { protocol: 1, requestId: 'crowded', taskId: 1, task: 'layout', ...expected });
+  assert.equal(before, JSON.stringify(input));
+  const reversed = { ...input, nodes: [...input.nodes].reverse(), edges: [...input.edges].reverse() };
+  const again = worker.send({ protocol: 1, requestId: 'crowded', taskId: 2, task: 'layout', input: reversed });
+  assert.deepEqual(again.result.nodes, [...result.result.nodes].reverse());
+  assert.equal(again.result.interactions, result.result.interactions);
+  assert.equal(new Set(result.result.nodes.map(item => item.id)).size, 97);
+  assert.ok(result.result.nodes.every(item => Number.isFinite(item.x) && Number.isFinite(item.y)));
 });

@@ -1,5 +1,5 @@
 import type { ImportIntakeBinding, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored } from '../../../contracts/api-v1';
-import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
+import type { CaseStats, LedgerStatus, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { RereadStatus } from '../../../contracts/api-v1';
@@ -22,6 +22,8 @@ export type ImportModelTrialRequest = ImportAssistanceRequest | ImportPostingRol
 export interface FundsCaseClientV1 {
   readonly binding: FundsScopeBindingV1;
   stats(signal?: AbortSignal): Promise<CaseStats>;
+  /** Optional, scoped check of the revision while statement matching runs. */
+  ledgerStatus?(signal?: AbortSignal): Promise<LedgerStatus>;
   flows(filters: FundsFlowFiltersV1, signal?: AbortSignal): Promise<FlowPage>;
   /** When true, a previewId (32 hex) passed to preview or repreview lets job(previewId) report rows read while it runs. */
   readonly reportsPreviewProgress?: boolean;

@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException
 from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
-from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
+from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest, LedgerStatus,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
@@ -115,6 +115,11 @@ def create_case(body: CaseCreate):
 @router.get("/cases/{case_id}/stats", response_model=CaseStats, response_model_exclude_unset=True, operation_id="v1_case_stats")
 def stats(case_id: CaseId):
     return cases.stats(case_id)
+
+
+@router.get("/cases/{case_id}/ledger-status", response_model=LedgerStatus, operation_id="v1_ledger_status")
+def ledger_status(case_id: CaseId):
+    return cases.ledger_status(case_id)
 
 
 @router.get("/cases/{case_id}/flows", response_model=FlowPage, operation_id="v1_list_flows")

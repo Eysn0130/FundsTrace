@@ -101,17 +101,33 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     contains(node) { return node === this || this.children.some(child => child.contains(node)); }
     matches(selector) { return selector.split(',').some(part => matches(this, part.trim())); }
     closest(selector) { for (let node = this; node; node = node.parentElement) if (node.matches(selector)) return node; return null; }
-    querySelectorAll(selector) {
-      const all = this.children.flatMap(child => [child, ...child.querySelectorAll('*')]);
-      return all.filter(node => selector.split(',').some(part => {
-        const tokens = part.trim().split(/\s+/), leaf = tokens.pop();
+    querySelectorAll(selector, firstOnly = false) {
+      const paths = selector.split(',').map(part => part.trim().split(/\s+/).reverse());
+      const found = [];
+      const select = node => paths.some(([leaf, ...ancestors]) => {
         if (!matches(node, leaf)) return false;
         let parent = node.parentElement;
-        for (const token of tokens.reverse()) { while (parent && !matches(parent, token)) parent = parent.parentElement; if (!parent) return false; parent = parent.parentElement; }
+        for (const token of ancestors) {
+          while (parent && !matches(parent, token)) parent = parent.parentElement;
+          if (!parent) return false;
+          parent = parent.parentElement;
+        }
         return true;
-      }));
+      });
+      const visit = node => {
+        for (const child of node.children) {
+          if (select(child)) {
+            found.push(child);
+            if (firstOnly) return true;
+          }
+          if (visit(child)) return true;
+        }
+        return false;
+      };
+      visit(this);
+      return found;
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    querySelector(selector) { return this.querySelectorAll(selector, true)[0] || null; }
     addEventListener(type, handler, options = false) {
       const list = this.listeners.get(type) || []; list.push({ handler, capture: options === true || !!options.capture }); this.listeners.set(type, list);
     }
@@ -283,6 +299,8 @@ test('a pending package import shows the time spent and stops counting when it s
 
 test('an imported or deleted case is counted as the case itself counts, not by stored rows', async () => {
   for (const [stats, text] of [[async () => ({ flows: 16 }), '「合成导入案件」已导入 · 16 笔流水'],
+    [async () => ({ flows: 88, ledgers_unread: 'pending' }), '「合成导入案件」已导入'],
+    [async () => ({ flows: 88, undecided_groups: [{ count: 44 }] }), '「合成导入案件」已导入'],
     [async () => { throw new Error('合成读取失败'); }, '「合成导入案件」已导入']]) {
     const h = harness(); h.io('stats', stats); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
     await h.submit(); assert.equal(h.element('caseResultText').textContent, text); assert.deepEqual(h.calls.stats, [[4]]);
@@ -619,3 +637,13 @@ for (const [action, io] of [['new', 'create'], ['delete', 'delete']]) {
     assert.equal(h.controller.status().phase, 'done');
   });
 }
+
+
+test('provisional transaction counts stay labelled through delete confirmation', async () => {
+  const h = harness();
+  Object.assign(h.summary, { flows: 88, provisional: true });
+  await h.open();
+  assert.match(h.element('caseCounts').textContent, /暂列流水 88 笔/);
+  await h.view('delete');
+  assert.match(h.element('caseDeleteScope').textContent, /暂列流水 88 笔/);
+});

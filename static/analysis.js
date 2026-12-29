@@ -6,7 +6,9 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const money = (value, currency) => esc(FundsMoney.currency(value, currency));
 const count = value => FundsMoney.count(value);
 // One count and one amount per currency, as currently decided: the same as the case page, canvas and Excel.
-const sourceSummary = stats => [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
+const sourceSummary = stats => [
+  ...(stats?.ledgers_unread || stats?.undecided_groups?.length ? ['暂列，可能包含重复记录'] : []),
+  stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
   ...(stats?.amount_totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency))].join(' · ');
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);

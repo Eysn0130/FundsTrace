@@ -311,3 +311,138 @@ test('going on waits for the case to be editable, and a case left meanwhile is g
   assert.deepEqual(h.warnings, ['上次没有导完的 1 项正在接着导入。']);
   assert.equal(h.mounted.length, 1);
 });
+
+
+function ledgerCanvas() {
+  let binding = { caseId: 1, canvasId: 2, generation: 3, canvasGeneration: 4 };
+  const listeners = new Map(), queue = new Map(), reads = [], refreshes = [], notice = { textContent: '' };
+  const window = {
+    location: { href: 'https://synthetic.test/' },
+    addEventListener: (name, callback) => listeners.set(name, callback),
+  };
+  const state = { cases: [], stats: {}, lastGraph: {} };
+  const sandbox = { state, window, URL, AbortController, caseContext: () => ({ ...binding }),
+    isCurrentCase: (context, canvas = true) => context.caseId === binding.caseId && context.generation === binding.generation &&
+      (!canvas || (context.canvasId === binding.canvasId && context.canvasGeneration === binding.canvasGeneration)),
+    document: { getElementById(id) { assert.equal(id, 'graphLedgerStatus'); return notice; } },
+    setTimeout(callback, delay) { queue.set(callback, delay); return callback; },
+    clearTimeout(callback) { queue.delete(callback); },
+    fetch(path, { signal } = {}) {
+      if (path.includes('/imports/selections')) return { ok: true, json: async () => ({ case_id: String(binding.caseId), items: [] }) };
+      assert.equal(path, '/api/graph/ledgers-unread?case_id=1');
+      const wait = deferred(); reads.push({ ...wait, signal }); return wait.promise;
+    },
+    refreshChangedScreen: async ({ retry }) => {
+      assert.equal(retry, true); refreshes.push({ ...binding });
+      show(null);
+    },
+  };
+  vm.runInNewContext(source, sandbox);
+  function show(reason, next = reason, questions = 0) {
+    state.stats = { ledgers_unread: reason, analysis_revision: 'r1', undecided_groups: questions ? [{ count: questions }] : [] };
+    state.lastGraph = { ledgers_unread: next, analysis_revision: 'r1' };
+    window.FundsUnifiedImport.watchLedger({ ...binding }, state.stats, state.lastGraph);
+  }
+  return { state, reads, refreshes, show, notice, queue, listeners,
+    switchCanvas(value) { binding = { ...binding, ...value }; listeners.get('funds:feedback-binding')(); },
+    tick(ms) {
+      assert.equal(queue.size, 1);
+      const [[callback, delay]] = queue;
+      assert.equal(delay, ms);
+      queue.delete(callback);
+      return callback();
+    } };
+}
+
+const ledgerReply = (ledgers_unread, analysis_revision = 'r1') => ({
+  ok: true, json: async () => ({ ledgers_unread, analysis_revision }),
+});
+
+test('one ledger read settles a canvas once even without a revision change', async () => {
+  for (const [reason, stamp] of [[null, 'r1'], ['failed', 'r1'], ['memory', 'r1'], ['pending', 'r2']]) {
+    const h = ledgerCanvas();
+    h.show('pending');
+    h.show('pending');
+    assert.match(h.notice.textContent, /正在核对.*可能包含重复记录/);
+    h.state.firstScreen = {};
+    await h.tick(1000);
+    assert.equal(h.reads.length, 0);
+    delete h.state.firstScreen;
+    const read = h.tick(2000);
+    h.show('pending', null);
+    assert.equal(h.queue.size, 0);
+    h.reads[0].resolve(ledgerReply('pending')); await read;
+    assert.equal(h.refreshes.length, 0);
+    const final = h.tick(2000);
+    h.reads[1].resolve(ledgerReply(reason, stamp)); await final;
+    assert.equal(h.reads.length, 2);
+    assert.equal(h.refreshes.length, 1);
+    assert.equal(h.notice.textContent, '');
+    assert.equal(h.queue.size, 0);
+  }
+});
+
+test('a late ledger answer may not refresh a different binding even after a return', async () => {
+  const h = ledgerCanvas();
+  h.show(null, 'pending');
+  const previous = h.tick(1000);
+  h.switchCanvas({ canvasId: 7, canvasGeneration: 5 });
+  assert.equal(h.reads[0].signal.aborted, true);
+  assert.equal(h.notice.textContent, '');
+  h.switchCanvas({ canvasId: 2, canvasGeneration: 6 });
+  h.show('failed');
+  h.reads[0].resolve(ledgerReply(null, 'r2')); await previous;
+  assert.equal(h.refreshes.length, 0);
+  assert.match(h.notice.textContent, /未完成/);
+  h.show('memory');
+  assert.match(h.notice.textContent, /内存不足/);
+  h.show(null, null, 44);
+  assert.match(h.notice.textContent, /待认定/);
+  assert.equal(h.queue.size, 0);
+});
+
+test('incomplete answers keep the warning, wait to retry and stop on leaving', async () => {
+  const h = ledgerCanvas();
+  h.show('pending');
+  const read = h.tick(1000);
+  h.reads[0].resolve(ledgerReply(undefined)); await read;
+  assert.match(h.notice.textContent, /稍后重试/);
+  const late = h.tick(5000);
+  h.listeners.get('pagehide')();
+  assert.equal(h.reads[1].signal.aborted, true);
+  h.reads[1].resolve(ledgerReply(null, 'r2')); await late;
+  assert.equal(h.refreshes.length, 0);
+  assert.equal(h.queue.size, 0);
+  h.listeners.get('pageshow')({ persisted: true });
+  const retry = h.tick(1000);
+  h.reads[2].resolve(ledgerReply(null)); await retry;
+  assert.equal(h.refreshes.length, 1);
+});
+
+
+test('a denied status read keeps the warning without retrying or granting access', async () => {
+  const h = ledgerCanvas();
+  h.show('pending');
+  const read = h.tick(1000);
+  h.reads[0].resolve({ status: 403, ok: false });
+  await read;
+  h.show('pending');
+  assert.equal(h.queue.size, 0);
+  assert.match(h.notice.textContent, /无法读取.*可能包含重复记录/);
+  assert.equal(h.refreshes.length, 0);
+  h.switchCanvas({ caseId: 2, generation: 4 });
+  assert.equal(h.notice.textContent, '');
+});
+
+test('completed or failed checks do not leave another canvas a warning', () => {
+  for (const status of ['memory', 'failed', null]) {
+    const h = ledgerCanvas();
+    h.show(status, status, 44);
+    assert.match(h.notice.textContent, /可能包含重复记录/);
+    h.switchCanvas({});
+    assert.match(h.notice.textContent, /可能包含重复记录/);
+    h.switchCanvas({ canvasId: 7, canvasGeneration: 5 });
+    assert.equal(h.notice.textContent, '');
+    assert.equal(h.queue.size, 0);
+  }
+});

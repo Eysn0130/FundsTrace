@@ -259,7 +259,7 @@ def stats(case_id: int = 1):
 
 
 def _stats(case_id):
-    from . import analysis_snapshot, event_resolution, funds_projection
+    from . import account_identity, analysis_snapshot, event_resolution, funds_projection
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(case_id)
@@ -273,6 +273,7 @@ def _stats(case_id):
     if revision is None:
         return result  # Preserve the legacy empty response for a missing case.
     result["event_summary"] = event_resolution.summary(case_id)
+    result["ledgers_unread"] = account_identity.unread(case_id)
     result["analysis_revision"] = revision
     current_resolution = evidence_resolution.summary(case_id)
     if current_resolution:
@@ -283,8 +284,9 @@ def _stats(case_id):
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
-    from .services.cases import account_count
+    from .services.cases import account_count, undecided_groups
     result["accounts"] = account_count(case_id)
+    result["undecided_groups"] = undecided_groups(case_id)
     return result
 
 
@@ -2791,7 +2793,7 @@ class GraphPdfIn(BaseModel):
     case_id: Optional[int] = Field(default=None, gt=0)
     expected_revision: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     # The exported canvas and the records its picture shows: the scope of the
-    # same-pair note. Without them the description is kept as sent.
+    # same-pair note. The case's reading status still applies without them.
     canvas_id: Optional[int] = Field(default=None, ge=0)
     flow_ids: Optional[list[Annotated[int, Field(ge=1, le=2**63 - 1)]]] = None
     membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -3015,6 +3017,16 @@ def _check_tracing_current(case_id, canvas_id):
         raise HTTPException(409, "追踪结果待更新，请稍后再导出", headers={"X-FundsTrace-Canvas-Error": "revision"})
 
 
+def _ledger_note(case_id):
+    """Keep the reason as read alongside the exported numbers, even with zero open groups."""
+    from . import account_identity
+    status = account_identity.unread(case_id)
+    if not status:
+        return ""
+    message = {"pending": "正在核对同一账本的重复记录", "memory": "内存不足，未完成同账核对"}
+    return message.get(status, "未完成同账核对") + "。暂列笔数和金额可能包含重复记录。"
+
+
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
     """Check the export's revision and read its same-pair note in one view.
 
@@ -3031,12 +3043,13 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
         _check_tracing_current(case_id, canvas_id)
+        reading = _ledger_note(case_id)
         if not note:
-            return ""
+            return reading
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
-            mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
+            reading, mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
             source_ledger.direction_question_export_note(
@@ -3179,6 +3192,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
         undecided = funds_projection.undecided_by_currency(
             case_id, [group["group_key"] for group in two_sided], [group["group_key"] for group in same_side])
+        reading = _ledger_note(case_id)
         mirror_note = mirror_pairs.least_count_note(len(two_sided))
         same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
@@ -3194,7 +3208,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": undecided}
+                "transactions": transactions, "undecided": undecided, "ledger_note": reading}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
 
@@ -3283,12 +3297,14 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with TableWorkbook(buf) as w:
         df.pipe(w.add, "追踪流水")
         if snapshot and "funds" in snapshot:
-            pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
-                           "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
-                           "修订": snapshot["analysis_revision"]}
-                          for item in snapshot["transactions"]],
-                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
-                         ).pipe(w.add, "资金统计")
+            totals = pd.DataFrame(
+                [{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
+                  "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
+                  "修订": snapshot["analysis_revision"]} for item in snapshot["transactions"]],
+                columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"])
+            if snapshot.get("ledger_note"):
+                totals["同账核对"] = snapshot["ledger_note"]
+            totals.pipe(w.add, "资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
@@ -3341,6 +3357,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             events = snapshot.get("case_event_summary")
             pd.DataFrame([
                 ("分析修订", snapshot["analysis_revision"]),
+                *([("同账核对", snapshot["ledger_note"])] if snapshot.get("ledger_note") else []),
                 ("金额含义", "有效交易按已确认事件计一次；来源记账保留原值和标注方向，不直接相加认定资金总额。零额贡献为零；只有完整抵销依据才认定已匹配抵销。客观余额差不是跨账户资金流量或本金。"),
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
                 ("统一资金投影", json.dumps(snapshot.get("funds"), ensure_ascii=False)),

@@ -98,6 +98,9 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   const client: FundsPanelSessionV1['client'] = {
     binding,
     stats: signal => run(signal, combined => transport.stats(caseId, combined)),
+    ...(transport.ledgerStatus ? {
+      ledgerStatus: (signal?: AbortSignal) => run(signal, combined => transport.ledgerStatus!(caseId, combined)),
+    } : {}),
     flows: (filters, signal) => run(signal, combined => transport.flows(caseId, filters, combined)),
     reportsPreviewProgress: true,
     preview: (file, signal, previewId) => write(signal, combined => previewId ? transport.preview(caseId, file, combined, previewId)

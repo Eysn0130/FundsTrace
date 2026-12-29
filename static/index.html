@@ -340,6 +340,7 @@
   <button type="button" id="workspaceViewFocus" class="toolbar-menu-item workspace-view-option" role="menuitemradio" aria-checked="false" tabindex="-1" data-workspace-view="focus"><span class="workspace-view-copy"><strong>专业</strong><span>收起查询和功能区，扩大画布</span></span><img class="ui-icon workspace-view-check" src="/static/ui-icons/check.svg" alt=""></button>
   <button type="button" id="workspaceViewSplit" class="toolbar-menu-item workspace-view-option" role="menuitemradio" aria-checked="false" tabindex="-1" data-workspace-view="split"><span class="workspace-view-copy"><strong>上下分栏</strong><span>画布在上，查询和流水在下</span></span><img class="ui-icon workspace-view-check" src="/static/ui-icons/check.svg" alt=""></button>
 </div>
+<div id="graphLedgerStatus" role="status" aria-live="polite"></div>
 <main id="workspace" data-workspace-view="standard">
   <div id="workspaceSidebarEdge" class="sidebar-edge">
     <div id="workspaceSidebarResize" role="separator" aria-label="调整查询区宽度" aria-controls="left" aria-orientation="vertical" aria-valuemin="300" aria-valuemax="760" aria-valuenow="400" aria-description="方向键调整，Shift 加大步长，Home 和 End 到达两端。拖过最小尺寸后继续拖动可收起，Esc 取消。" tabindex="0"></div>
@@ -829,7 +830,7 @@
   <button type="button" class="btn small" id="investigationStop">结束预览</button>
 </section>
 <script src="/static/money.js?v=1"></script>
-<script src="/static/graph-layout.js?v=clear-amounts-1"></script>
+<script src="/static/graph-layout.js?v=force-cells-1"></script>
 <script src="/static/graph-layout-quality.js?v=directed-1"></script>
 <script src="/static/graph-layout-motion.js?v=directed-1"></script>
 <script src="/static/graph-routing.js?v=even-arcs-1"></script>

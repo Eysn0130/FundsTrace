@@ -1475,19 +1475,22 @@
     },result:()=>result||model.result()};
   }
   function largeForceSimulation(input) {
-    const width = Math.max(180, input.width || 900), height = Math.max(180, input.height || 600);
+    // Every point in a cell sees the same ordered sample in this step.
+    // Keep that sample and the two grid coordinates alongside the centroid.
+    const { abs, min, max, floor, hypot, cos, sin } = Math;
+    const width = max(180, input.width || 900), height = max(180, input.height || 600);
     const source = input.nodes || [], order = source.map(node => node.id), sorted = [...source].sort((a, b) => compareId(a.id, b.id));
     const dim = sorted.map(dimensions), nodes = sorted.map(node => ({ id: node.id, ...seed(node.id, width, height),
       ...(Number.isFinite(node.x) && Number.isFinite(node.y) ? { x: node.x, y: node.y } : {}) }));
     const index = new Map();
     nodes.forEach((node, i) => { if (typeof node.id !== 'string' || index.has(node.id)) throw new Error('layout requires unique string node IDs'); index.set(node.id, i); });
-    const k = Math.sqrt(width * height / Math.max(1, nodes.length)) * 0.62, k2 = k * k, gap = 18;
+    const k = Math.sqrt(width * height / max(1, nodes.length)) * 0.62, k2 = k * k, gap = 18;
     const edges = (input.edges || []).map(edge => {
       const a = index.get(edge.source), b = index.get(edge.target);
       if (a === undefined || b === undefined || a === b) return null;
       const labelWidth = Number.isFinite(edge.labelWidth) && edge.labelWidth > 0 ? edge.labelWidth : 0;
-      const orderLength = Math.max(k, labelWidth + dim[a].width / 2 + dim[b].width / 2 + 24);
-      return { a, b, orderLength, length: Math.max(orderLength, multilineRestLength(edge, dim[a], dim[b])) };
+      const orderLength = max(k, labelWidth + dim[a].width / 2 + dim[b].width / 2 + 24);
+      return { a, b, orderLength, length: max(orderLength, multilineRestLength(edge, dim[a], dim[b])) };
     }).filter(Boolean).sort((a, b) => a.a - b.a || a.b - b.b || a.orderLength - b.orderLength || a.length - b.length);
     const iterations = nodes.length > 1000 ? 70 : 110;
     let iteration = 0, interactions = 0, separator = null, separated = false;
@@ -1539,50 +1542,55 @@
       // Keep at most 13x13 occupied cells even when the world grows beyond the
       // viewport. Near cells use bounded exact samples; far cells a centroid.
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (let i = 0; i < n; i++) { const x = nodes[i].x + dim[i].offsetX, y = nodes[i].y + dim[i].offsetY; minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
-      const cellSize = Math.max(width, height, maxX - minX, maxY - minY) / 12, cells = new Map();
+      for (let i = 0; i < n; i++) { const x = nodes[i].x + dim[i].offsetX, y = nodes[i].y + dim[i].offsetY; minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y); }
+      const cellSize = max(width, height, maxX - minX, maxY - minY) / 12, cells = new Map(), home = new Array(n);
       for (let i = 0; i < n; i++) {
         const x = nodes[i].x + dim[i].offsetX, y = nodes[i].y + dim[i].offsetY;
-        const gx = Math.floor((x - minX) / cellSize), gy = Math.floor((y - minY) / cellSize), key = `${gx},${gy}`;
+        const gx = floor((x - minX) / cellSize), gy = floor((y - minY) / cellSize), key = `${gx},${gy}`;
         let c = cells.get(key); if (!c) { c = { gx, gy, x: 0, y: 0, items: [] }; cells.set(key, c); }
+        home[i] = c;
         c.items.push(i); c.x += x; c.y += y;
       }
-      for (const c of cells.values()) { c.x /= c.items.length; c.y /= c.items.length; }
+      const occupied = Array.from(cells.values());
+      for (const c of occupied) {
+        c.x /= c.items.length; c.y /= c.items.length;
+        c.sample = c.items.length <= 24 ? c.items : c.items.slice(0, 24);
+      }
       const dx = new Float64Array(n), dy = new Float64Array(n);
       for (let i = 0; i < n; i++) {
         const p = nodes[i], px = p.x + dim[i].offsetX, py = p.y + dim[i].offsetY;
-        const gx = Math.floor((px - minX) / cellSize), gy = Math.floor((py - minY) / cellSize);
-        for (const c of cells.values()) {
-          if (Math.abs(gx - c.gx) <= 1 && Math.abs(gy - c.gy) <= 1) {
-            const sample = c.items.slice(0, 24);
+        const { gx, gy } = home[i];
+        for (const c of occupied) {
+          if (abs(gx - c.gx) <= 1 && abs(gy - c.gy) <= 1) {
+            const sample = c.sample;
             for (const j of sample) {
               if (j === i) continue;
               let x = px - nodes[j].x - dim[j].offsetX, y = py - nodes[j].y - dim[j].offsetY;
-              if (x * x + y * y < 0.01) { const angle = (hash(`${p.id}|${nodes[j].id}`) % 6283) / 1000; x = Math.cos(angle); y = Math.sin(angle); }
-              const distance = Math.max(0.1, Math.hypot(x, y)), ux = x / distance, uy = y / distance;
-              const extent = Math.abs(ux) * (dim[i].width + dim[j].width) / 2 + Math.abs(uy) * (dim[i].height + dim[j].height) / 2 + gap;
-              const repulsion = k2 / distance + Math.max(0, extent - distance) * 2;
+              if (x * x + y * y < 0.01) { const angle = (hash(`${p.id}|${nodes[j].id}`) % 6283) / 1000; x = cos(angle); y = sin(angle); }
+              const distance = max(0.1, hypot(x, y)), ux = x / distance, uy = y / distance;
+              const extent = abs(ux) * (dim[i].width + dim[j].width) / 2 + abs(uy) * (dim[i].height + dim[j].height) / 2 + gap;
+              const repulsion = k2 / distance + max(0, extent - distance) * 2;
               dx[i] += ux * repulsion; dy[i] += uy * repulsion; interactions++;
             }
             if (c.items.length > sample.length) {
-              const x = px - c.x || ((hash(p.id) % 23) - 11) / 100 || 0.1, y = py - c.y || 0.1, d2 = Math.max(0.01, x * x + y * y);
+              const x = px - c.x || ((hash(p.id) % 23) - 11) / 100 || 0.1, y = py - c.y || 0.1, d2 = max(0.01, x * x + y * y);
               dx[i] += x * k2 * (c.items.length - sample.length) / d2; dy[i] += y * k2 * (c.items.length - sample.length) / d2; interactions++;
             }
           } else {
-            const x = px - c.x, y = py - c.y, d2 = Math.max(0.01, x * x + y * y);
+            const x = px - c.x, y = py - c.y, d2 = max(0.01, x * x + y * y);
             dx[i] += x * k2 * c.items.length / d2; dy[i] += y * k2 * c.items.length / d2; interactions++;
           }
         }
       }
       for (const edge of edges) {
-        const x = nodes[edge.a].x - nodes[edge.b].x, y = nodes[edge.a].y - nodes[edge.b].y, distance = Math.max(1, Math.hypot(x, y));
-        const factor = Math.max(0, distance - edge.length) / Math.max(1, k);
+        const x = nodes[edge.a].x - nodes[edge.b].x, y = nodes[edge.a].y - nodes[edge.b].y, distance = max(1, hypot(x, y));
+        const factor = max(0, distance - edge.length) / max(1, k);
         dx[edge.a] -= x * factor; dy[edge.a] -= y * factor; dx[edge.b] += x * factor; dy[edge.b] += y * factor;
       }
-      const temperature = (1 - iteration / iterations) * Math.min(width, height) * 0.1 + 2;
+      const temperature = (1 - iteration / iterations) * min(width, height) * 0.1 + 2;
       for (let i = 0; i < n; i++) {
         const p = nodes[i]; dx[i] += (width / 2 - p.x) * 0.06; dy[i] += (height / 2 - p.y) * 0.06;
-        const distance = Math.hypot(dx[i], dy[i]) || 1, limit = Math.min(distance, temperature);
+        const distance = hypot(dx[i], dy[i]) || 1, limit = min(distance, temperature);
         p.x += dx[i] / distance * limit; p.y += dy[i] / distance * limit;
       }
       iteration++; return true;

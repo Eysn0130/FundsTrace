@@ -1193,6 +1193,38 @@ to {
   min-width: 0
 }
 
+:where(.funds-trace) .event-bounds {
+  flex: none;
+  margin-block-end: 10px;
+  font-size: var(--font-size-meta);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  overflow-wrap: anywhere
+}
+
+:where(.funds-trace) .event-bounds summary {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--accent-link);
+  cursor: pointer
+}
+
+:where(.funds-trace) .event-bounds p { margin-block: 4px }
+:where(.funds-trace) .event-bounds span { display: inline-block; margin-inline-start: 12px }
+
+:where(.funds-trace) .ledger-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-block-end: 12px;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--accent-link);
+  background: var(--surface);
+  font-size: var(--font-size-meta);
+  line-height: 1.6
+}
+
 :where(.funds-trace) .source-note {
   font-size: var(--font-size-meta)!important;
   color: var(--muted)!important
