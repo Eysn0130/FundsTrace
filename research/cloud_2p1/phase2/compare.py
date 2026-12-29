@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from . import fresh
+from . import fresh, last_reopen
 from .composition import RUNS, application, check, create
 from .engine import require
 
@@ -104,6 +104,8 @@ def completed(folder):
     check(folder)
     plan = fresh.read(folder / "cohort.json")
     tasks = prefix(plan["trial"], plan["kind"])
+    after = last_reopen.saved(folder)
+    require(after["positions"] == after["cases"] == len(tasks), "missing final read")
     results = {}
     for stage in STAGES:
         checked = fresh.read(folder / (stage + ".complete"))
@@ -115,7 +117,7 @@ def completed(folder):
             data = dict(sources=item["sources"], answer=item["answer"], authority=item["authority"])
             require(results.setdefault(key, data) == data, "inconsistent lifecycles")
             if stage == "revoked":
-                data["checks"] = item["audit"].get("checks", [])
+                data["checks"] = [*item["audit"].get("checks", []), "cold_after_final_withdrawal"]
                 results[key] = data
     return results
 
@@ -138,6 +140,8 @@ def campaign(name, kind, arm):
             continue
         subprocess.run([sys.executable, "-B", "-u", "-m", __spec__.name, "--worker", folder.name, stage],
                        check=True)
+    if not (folder / "withdrawn.complete").exists():
+        subprocess.run([sys.executable, "-B", "-u", "-m", last_reopen.__name__, folder.name], check=True)
     return completed(folder)
 
 
