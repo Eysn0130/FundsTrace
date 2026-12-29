@@ -35,6 +35,13 @@ def test_a_row_of_the_same_second_or_day_leaves_open_which_came_before():
         assert found[BACK][0] == "进"
 
 
+@pytest.mark.parametrize("at", ["2026-03-03 09:00:00", "2026-03-05 10:00:10"], ids=["the row above", "the reversal"])
+def test_a_payment_at_the_time_of_either_confirms_the_word(at):
+    """Nothing stands between the two, but a payment of the same second leaves what the reversal started from."""
+    paid = (at, "100.00", "400.00", "出", "")
+    assert _ways([FIRST, BACK, paid])[BACK][0] == "进"
+
+
 def test_a_reversal_without_a_word_is_still_read_from_the_row_before_it():
     before, back = ("2026-03-05 10:00:09", "11.00", "89.00", "出", ""), ("2026-03-05 10:00:10", "10.00", "99.00", "", NAMED)
     assert _ways([("2026-03-05 09:00:00", "1.00", "100.00", "进", ""), before, back])[back][0] == "进"
