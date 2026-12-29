@@ -109,3 +109,9 @@ Next verify provenance, menu and history at 499, 500, 501 and 513 events. The se
 Both [V6 boundary cases](INTERACTION.md#confirmed-pairs-at-the-500-event-boundary) passed all 998 and 1000 source observations. The representative original rows matched every field. Page-10 pair removal, undo, redo and final undo passed. The 501-event aggregate run has verified the first 350 original records. The 513-event refusal and the fan-out DOM visits are queued in the same isolated sequence.
 
 Rechecked the pinned modern-web-guidance@1.0.2 native dialog, accessibility, scrolling, responsive table and long-task guidance and desktop/package.json Electron 44.7.2. Next test an explicit, camera-preserving way to choose a particular live caption when G6 gives one owner at a coincident point. Verify both its account and its relationship actions against the native drawers and full source IDs. The draft is excluded from this checkpoint. Continue the combined large sweep, timing and regression plan after provenance.
+
+## M47 · 2026-12-29 UTC · records beyond 500
+
+The 501-event and 513-event [edge runs](INTERACTION.md#one-beyond-the-boundary-and-one-beyond-the-native-review-limit) completed 11 event pages and 21 observation pages each. The former verified every source cell and position for all 1002 IDs under the native aggregate review. The latter showed the native 1024-member cap, made no partial aggregate request and still paged all 1026 observations. Both final-pair history sequences passed.
+
+The 501-counterparty browser case started at 14:15 UTC. All 1002 observations were represented by 501 events on 11 pages. Actual original-article visits have begun and are recorded per observation in the isolated temporary log. Keep this measured sequence alone until it finishes. Then exercise the new coincident-label checks, large reader sweep, paired timing, gestures, endurance and regression controls. This checkpoint only updates the verified edge evidence.

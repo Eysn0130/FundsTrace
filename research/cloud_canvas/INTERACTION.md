@@ -90,3 +90,16 @@ The V6 repeat used each new temporary case's own generated UTF-8 source archive.
 | 500 | 1000 | 10 | 20 | 417.50 | 835.00 | 1000 | 10 |
 
 The two edge runs each checked the last source on the first and last observation pages using the native context and original article. ID 50 corresponded to physical row 51. IDs 998 and 1000 corresponded to rows 999 and 1001 in their respective archives. All aggregate and page memberships and four article checks passed. Both page-10 menu and history sequences completed.
+
+### One beyond the boundary and one beyond the native review limit
+
+| Events | Observations | Event pages | Observation pages | CNY | EUR | Aggregate review | Removal page |
+|---:|---:|---:|---:|---:|---:|---|---:|
+| 501 | 1002 | 11 | 21 | 417.50 | 840.01 | All 1002 | 11 |
+| 513 | 1026 | 11 | 21 | 437.76 | 880.65 | Refused before request | 11 |
+
+For 501, the aggregate review contained the exact forward set and no reverse IDs. Its original-record action was then exercised separately for every one of the 1002 IDs. Every physical row number, archive name, member path, ordered header and value matched the synthetic generator. These requests were made through the browser under that active review. The first and final page checks also opened individual visible original articles for IDs 50 and 1002. The source data occupied CSV rows 51 and 1003 respectively.
+
+The native review limit is 1024 members. At 513 events the interface displayed its refusal and sent zero aggregate review requests. The served paged drawer remained complete, including the observation whose physical row was 1027. The two page-11 actions each removed just the selected pair. The compare-and-set membership and geometry checks passed after remove, undo, redo and final undo. The tests preserved the original exact CNY and EUR totals independently, including the direction and same-valued lower and upper bounds.
+
+Reproduce these four edge checks with `source_lab.py --wasm "$W" --events N --history --align-menu`, using 499, 500, 501, and 513. Add `--all-originals` only to the 501 run in this comparison. The separate node experiment uses `--fan --visit-originals` to activate and verify each visible article.
