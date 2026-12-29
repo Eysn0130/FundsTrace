@@ -1808,21 +1808,28 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(case_id, canvas_id, flow_id)
-        if review:
-            _require_canvas(case_id, canvas_id)
-        value = _context(flow_id, x, side, case_id, for_review=review)
+        from . import ledger_navigation
         if not review:
-            return value
-        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=decisions.product_cards(app.state))
+            with ledger_navigation.one_reading():
+                return _context(flow_id, x, side, case_id)
+        _require_canvas(case_id, canvas_id)
+
+        def read_card(product):
+            # The two sides, their neighbours and the proof read the same
+            # accounts. Release their bounded copies before a settlement
+            # rule can change the revision, even while still under _lock.
+            with ledger_navigation.one_reading():
+                value = _context(flow_id, x, side, case_id, for_review=True)
+                return trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=product)
+
+        card = read_card(decisions.product_cards(app.state))
         # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
         from .services import tracing
         if decisions.runtime_present(app.state):
             from .services.decisions import card_queue
             if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
                 trace_review.revoke(card["review"]["token"], case_id, canvas_id)
-                value = _context(flow_id, x, side, case_id, for_review=True)
-                card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
+                card = read_card(True)
         card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
         if previous_review is not None:
             # Only a receipt of this very review can bridge a revision change.
@@ -1944,7 +1951,8 @@ def close_context_review(case_id: int, canvas_id: int = 0,
 
 def _context(flow_id, x, side, case_id, *, for_review=False):
     """某笔流水的交易对手在该账户流水中、位于本笔前后各 X 笔的流水（限当前案件）"""
-    f = db.q("select *,cast(trade_time as varchar) _precise_time from effective_visible_flows where id = ? and case_id = ?", [flow_id, case_id])
+    f = db.q("""select *,cast(trade_time as varchar) _precise_time
+                from effective_visible_flows_among(?,[try_cast(? as bigint)])""", [case_id, flow_id])
     if not f:
         raise HTTPException(404, "流水不存在")
     f = f[0]

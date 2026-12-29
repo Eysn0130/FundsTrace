@@ -107,6 +107,34 @@ def update(client, case, token, desired, *, canvas=0, expected=()):
     })
 
 
+def test_card_in_one_reading_matches_the_uncopied_accounts_and_releases_on_error(client, make_case, monkeypatch):
+    from app import db, ledger_navigation
+    from app.services import trace_review
+    case = make_case("SYN two sides")
+    rows = imported(client, case, pair("SYN-ANCHOR", "37.41") + pair("SYN-LATER", "38.42", day="03"))
+    anchor = next(row["id"] for row in rows if row["raw_self_account"] == "SYN-A" and row["amount"] == "37.41")
+
+    def both_ways():
+        result = review(client, case, anchor)
+        assert result["review"].pop("token")
+        ordinary = client.get(f"/api/context/{anchor}", params={"case_id": case, "x": 1}).raise_for_status().json()
+        return result, ordinary
+
+    kept = both_ways()
+    with monkeypatch.context() as bounded:
+        bounded.setattr(ledger_navigation, "_copy_room", lambda: 0)
+        assert both_ways() == kept
+
+    def fail(*args, **kwargs):
+        assert ledger_navigation._reading.tables
+        raise RuntimeError("synthetic interrupted card")
+
+    monkeypatch.setattr(trace_review, "read", fail)
+    with pytest.raises(RuntimeError, match="synthetic interrupted card"):
+        review(client, case, anchor)
+    assert not db.q_raw("select 1 from duckdb_tables() where temporary and starts_with(table_name,'trace_read_')")
+
+
 def test_review_rechecks_reference_competitors_outside_window_and_preserves_bounds(client, make_case):
     cid = make_case("SYN trace review proof")
     rows = imported(client, cid, pair("SYN-ANCHOR", "37.41"))

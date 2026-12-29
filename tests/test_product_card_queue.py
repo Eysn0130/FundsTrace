@@ -292,8 +292,28 @@ def test_explicit_settlement_precedes_models(client, make_case, monkeypatch, loc
     cid, body, _, _, _ = create_scope(client, make_case, monkeypatch, note())
     runtime = local()
     runtime.response = "DEFER"
+    from app import ledger_navigation
+    read, apply = trace_review.read, card_queue.apply_pair_rule
+    states = []
+
+    def observe(*args, **kwargs):
+        result = read(*args, **kwargs)
+        assert ledger_navigation._reading.tables
+        states.append((ledger_navigation._reading.kept, result["analysis_revision"]))
+        return result
+
+    def settle(*args, **kwargs):
+        assert ledger_navigation._reading.kept is None
+        assert not db.q_raw("select 1 from duckdb_tables() where temporary and starts_with(table_name,'trace_read_')")
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(trace_review, "read", observe)
+    monkeypatch.setattr(card_queue, "apply_pair_rule", settle)
     opened = review(client, cid, body.anchor_id, x=30)
     assert opened["review"]["pair"]["status"] == "confirmed"
+    first, second = states
+    assert first[0] is not second[0] and first[1] != second[1] == opened["analysis_revision"]
+    assert not db.q_raw("select 1 from duckdb_tables() where temporary and starts_with(table_name,'trace_read_')")
     assert "model_check" not in opened["review"]
     assert not runtime.seen
     assert not db.q_raw("select 1 from model_attempts where case_id=? and domain='pair'", [cid])
