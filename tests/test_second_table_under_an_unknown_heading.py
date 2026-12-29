@@ -634,8 +634,8 @@ def test_a_block_that_states_the_second_account_in_full_starts_its_rows():
     for rest in (("户名", "虚构甲"), ("户名", "虚构甲", "币种", "人民币"), ("户名", "虚构甲", "账户类型", "活期")):
         found = read(["账号", OWN, *rest], head, *bare(OWN), ["账号", LATER, *rest], *bare(LATER))[0]
         assert len(found) == 2 * len(ledger(OWN)), rest
-    # A unit in the block is not passed over.
-    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == len(ledger(OWN))
+    # A unit in the block is not passed over: it may speak for the whole table, so all rows ask.
+    assert len(read(["账号", OWN], head, *bare(OWN), ["账号", LATER, "户名", "虚构甲", "单位", "万元"], *bare(LATER))[0]) == 0
 
 
 @pytest.mark.parametrize("figure,clock", [("090000", "09:00:00"), ("90000", "09:00:00"), ("000000", "00:00:00"), ("990000", "00:00:00")])
