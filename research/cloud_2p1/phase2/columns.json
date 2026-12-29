@@ -1,0 +1,443 @@
+{
+  "direction": {
+    "019e4f5206d4d94d": {
+      "sha256": "22bb911dd9411debb5e13d2f1ef4ab50f461ccc6983bd482edc452e392fd13a1",
+      "status": "withheld"
+    },
+    "0ba1e5092e21cfb9": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "386f75b3b9537a0863dca37c50c999f95b3b41e959790a600f2620dc9f812c06",
+      "status": "supported",
+      "totals": {
+        "CNY": "132.10",
+        "USD": "130.97"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "144f03e9c2ed6dd3": {
+      "sha256": "2e0abefc927c1b8a4a01b9db3632cef11635e1ee4ed0366c7c83b3110b9a3537",
+      "status": "withheld"
+    },
+    "1e1768dd0c88e39f": {
+      "sha256": "4589b4dd3ad164ec4776eef1323b17bf87f10a690348b09b05f7f45b00ec35ba",
+      "status": "withheld"
+    },
+    "364c44db12d0b7c5": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "62559dc1f4d033afd03bb85004d80fc6ead9e28a7c4939c28ef8b22fa8621368",
+      "status": "supported",
+      "totals": {
+        "CNY": "121.64",
+        "USD": "121.09"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "3dccc89226e5a293": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "4863400791375370b446441fd7b0d454eb7e85f8d7b030e6c6478414261be547",
+      "status": "supported",
+      "totals": {
+        "CNY": "122.31",
+        "USD": "133.13"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "44f174aef66944fb": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "89d3dd94712b8e2096e47be9bac23ff255d67fbc2f50563721580f8061192eaf",
+      "status": "supported",
+      "totals": {
+        "CNY": "133.51",
+        "USD": "125.65"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "472de37203cd05da": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "c7c7b3de5920f616457a1919f771701a6f9971093756db6e3b9129dab0f44b54",
+      "status": "supported",
+      "totals": {
+        "CNY": "135.64",
+        "USD": "125.58"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "49a7d5917c6e8152": {
+      "sha256": "0da94566bc01946dd8a71a1fcf724500625589f77fe4d8a287749c294fa346a1",
+      "status": "withheld"
+    },
+    "5f41ba862bd9a6e6": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "8a337e18f8de75cbe03c52c0cc8792dba6deb4520b02bc52e60c29f771584e4a",
+      "status": "supported",
+      "totals": {
+        "CNY": "126.12",
+        "USD": "128.64"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "7554c51a6ce53ca6": {
+      "sha256": "b6c64ab85fc905ceb4f315e063544a54c09a2f9e4a491b48ca9ad881c646a005",
+      "status": "withheld"
+    },
+    "7a9c0208415d6951": {
+      "sha256": "39fa51a040d3366571e2fadf71413c43923c69dc03c21f0435b7f79e4c791529",
+      "status": "withheld"
+    },
+    "85cd99499c02ffcd": {
+      "sha256": "c4535b4fadefb1513f959688cf2a43f4e0b977011d623c111cb93ec1b425299e",
+      "status": "withheld"
+    },
+    "9ad723c0573b3edc": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "a3cf10050980fd848a8e52d0199a53894dac0a588508c0d98f5b123fa118c388",
+      "status": "supported",
+      "totals": {
+        "CNY": "120.03",
+        "USD": "127.64"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "9bcf1416c90a5a40": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "45f915be49cf3a45397240ac4e68e6aaaefda24c31de10a9f04cbe65e88882a0",
+      "status": "supported",
+      "totals": {
+        "CNY": "110.15",
+        "USD": "128.79"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "9c75b4d363caabc5": {
+      "sha256": "34d252f7e8f1310327319f6bcb7e1df42de76386cdd54a134210b9c1057c057e",
+      "status": "withheld"
+    },
+    "ad178ae28dfc2976": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "54c7a0362eae6dc14f20ed79d05946186ea7d0299d2202369ad9fca04e58a686",
+      "status": "supported",
+      "totals": {
+        "CNY": "117.84",
+        "USD": "126.44"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "c40d3686fb9d82d5": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "7faa0c86176ea9e51e12d935a9d1ac70d428c0b7e83aa6b14840447bd95d7792",
+      "status": "supported",
+      "totals": {
+        "CNY": "120.76",
+        "USD": "120.75"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "cf0148d57cd4ed4f": {
+      "sha256": "b0cbe80f82c5aeb81aae509111b113dbff819667e224a34ad6c69a520036020e",
+      "status": "withheld"
+    },
+    "d07128a641ab7a51": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "f361ace43855a37d9634d42cd8f3d355a853dba90ff1777058d77d1ef351042c",
+      "status": "supported",
+      "totals": {
+        "CNY": "130.02",
+        "USD": "130.89"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "d07fc944d1723c38": {
+      "sha256": "0e6befadcc386ce01c745e7ef29ba9ba691e115f6700e533b07913156ad4496a",
+      "status": "withheld"
+    },
+    "d6449a63daeef639": {
+      "sha256": "320760a1cf364c69f1e361bdef0ce64f127c24734f2366ccbe37cbcd8c3e3a62",
+      "status": "withheld"
+    },
+    "f6860542993ddd28": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 10,
+      "sha256": "9e6795ee23d87f270f0254782007033be2e234a49f70e84b3207469c347e712e",
+      "status": "supported",
+      "totals": {
+        "CNY": "122.43",
+        "USD": "125.62"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "ff0fffce4a5e5751": {
+      "sha256": "2278816c27c0ab4e6f959c0d2cc63439f13e74cdff5a0d9544df7b7dc6bc7a2e",
+      "status": "withheld"
+    }
+  },
+  "import": {
+    "i01": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 3,
+      "sha256": "f5342cd32bbc077a20503a0bddac21f15d5de4e104d9df4e974645ffa8e32acf",
+      "status": "supported",
+      "totals": {
+        "CNY": "1.06"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "i02": {
+      "actor": "rule",
+      "checks": [
+        "rollback",
+        "case",
+        "source",
+        "region",
+        "stale",
+        "commit",
+        "repeat",
+        "cold",
+        "cold_repeat",
+        "stale_withdraw",
+        "withdraw",
+        "cold_empty"
+      ],
+      "rows": 6,
+      "sha256": "aca7026a3833ef2276fdc91f961e4b1a246709772e38ce426165d5a13e9f2d09",
+      "status": "supported",
+      "totals": {
+        "CNY": "1.06",
+        "USD": "12.46"
+      },
+      "version": "explicit_before_by_ledger_v1"
+    },
+    "i03": {
+      "sha256": "2f46282af7c2cd9d7d949005c494fd0bc625f7d6faca8059ac05ed8d5eecf2db",
+      "status": "withheld"
+    },
+    "i04": {
+      "sha256": "f6e83bed6efcd278a965a9089b7ea95a533af3f320ab259b53c2b5b689225fd5",
+      "status": "withheld"
+    },
+    "i05": {
+      "sha256": "9fec73aac8d28d04b27cfbc5302d5dffb5b5f5355f62afbcc7bf6761f5df2b0d",
+      "status": "withheld"
+    },
+    "i06": {
+      "sha256": "315ca035096e230cadd47cc0b12ac2c32e4df6c6b60d6895581a3a65e70d38dc",
+      "status": "withheld"
+    },
+    "i07": {
+      "sha256": "fcdcd822bea4637812f97722809bb21e14ba02eec45400c8658e9003ea8a35b3",
+      "status": "withheld"
+    },
+    "i08": {
+      "sha256": "30b291227e563ed5d0309f55447787d5460ec0b870da2f839a70e8e21374c544",
+      "status": "withheld"
+    },
+    "i09": {
+      "sha256": "c8fd3c5ddb6d56432829520a99392f4106d1af85edb1114f7dd0484f89805412",
+      "status": "withheld"
+    },
+    "i10": {
+      "sha256": "2bcab87dab6441976d1231349803fce1b213ff5a26613bc243de411396fb4402",
+      "status": "withheld"
+    },
+    "i11": {
+      "sha256": "fc22c25985cbcee451f7a24b76fa1dc5f67b21bc317e167f519c7d9eb37f87f2",
+      "status": "withheld"
+    },
+    "i12": {
+      "sha256": "40f3e3e8c861f79dc6083fe3c72f40da76fd08767f257a61aac62346d6853269",
+      "status": "withheld"
+    }
+  }
+}

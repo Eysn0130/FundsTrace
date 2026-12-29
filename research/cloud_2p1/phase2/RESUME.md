@@ -4,7 +4,7 @@ Read this, PROGRESS.md and Git state first on every restart. Continue without wa
 
 Only /workspace/FundsTrace on codex/cloud-2p1-evidence. Exclusive writes in research/cloud_2p1/phase2, independent research/cloud_2p1/rust, PROGRESS.md and ignored .local/phase2. No edits to frozen code, evidence, other checkouts or shared paths. No personal machines, private inputs, sealed tests, CI, PR, merge, cleanup, reset, rebase, force or release. Save and verify each fast-forward only on this branch. Preserve all logs.
 
-Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `99dd94e5afe4d490fcd07e4ba824a23ac8e92c89`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
+Preserve all 48 prior commits through 53e757aacd565097c9736a8427621f932a6ffa74, including the replay. Latest verified source before this save `7ecac0ab905a4f31f1bda98120d20a40a818a199`. Run git status -sb and git rev-parse HEAD. Compare the exact origin ref.
 
 Goal: settle all 33 prior supported gaps through real product writes with cold, repeat, stale, rollback and withdrawal checks and zero financial errors. Keep all 127 denominators. Withheld is not a confirmed negative. t08 and t15 were untested through CSV. Use the signed-off pins for real local product inference only. Separate blind synthetic truth, no training, no manual, scripted or shadow credit, no lowering calibration. No Windows or business claims.
 
@@ -15,12 +15,12 @@ Goal: settle all 33 prior supported gaps through real product writes with cold, 
 - issuer: 08ffd84ec4e9dc97, 1a981573a1414f79, 21459069eb3b896a, 308d3adae136e09f, 4c14811e589fbbb5, 587f0293d305b0de, 5ccc8ee9d1c3aabc, 769b06475e940b66, a0ce502b5d2ba7ab, a2862f207121b1cd, b0099f5658bb67c1, b1792c60b9c42ec7, c0902bb1ba5effaa, cf6f5c0ff487a179, d86951118f20d3a5, e6a4beff65bbfc1b
 - window: 4bf0d890d201f81f, 63ef25d4d40a8d13, 829254119139f8ae
 
-**Pending** Finish and validate every cold campaign, add full-window trace in composition, run actual Linux inference on blinded new 24, verify every grant/receipt, repeat frozen-suite integrity and publish limitations.
+**Pending** 14 priority column gaps completed. Remaining 16 issuer and 3 trace priorities, regressions including 20 baseline completions and all withheld, blind 24, model and DSH diagnostics, frozen replay and reproducible handoff.
 
-**Evidence** Remote 99dd94e5 freeze, all three weight hashes and Ubuntu b12548. Node 24.22.3 official and Harness Linux inventory ec7a6f6499262e10e5b0358bb5e3d44a60c9ba446a55ef6e723e06967271bd17. 127 differential matching. All 14 direction writes passed so far, 22 withheld. Issuer pilot wrote and rolled back two mirror rows. No model requests yet.
+**Evidence** Columns verified f70cf0bdea22b8c0832bc43a8316d3161ea0a4cf14977ebdb86531c91bd10301. All 14 supported through native readback and two new processes, 22 withheld, zero observed errors. Commit 7ecac0ab adapters; 99dd94e5 blind commitment. Linux b12548, three model files and Node and Harness full tree verified. No inference yet.
 
-**First failures** Repeated case name in columns-all1 fixed. dsh-stage1 unexpected .bin fixed by reviewed locked offline install. Standard application models for macOS and Windows only. Keep Linux diagnostic separate, use real CLI and model_runtime with genuine listener proof.
+**First failures** Initial column campaign repeated case name fixed, earlier .bin inventory fixed with reviewed offline lock. Role CPU verification on Linux is diagnostic only. Use actual Linux listener proof; no fabricated ready, model, host or gates.
 
-**Active jobs** 27547 columns-all2.log run isolated-4uh0s0e_ (36 applied, cold underway). 60966 issuer-all1.log isolated-_fzdcv2k (44). 43788 desktop verify.cjs full inventory runtime-full1.log. Poll all. Preserve every attempt.
+**Active jobs** 60966 issuer-all1.log isolated-_fzdcv2k (44). 58587 window-policy1.log real trace pilot. 41514 pins-linux1.log and .json full pin check. Preserve all attempts.
 
-**Next** Inspect live logs and verify cold column and issuer results. Build full-window policy requiring the native original-backed range. Stage runtime pins and diagnostic Linux launcher for the three real models. No training or key inspection.
+**Next** Finish private trace extension. For mixed money preserve all target bounds and avoid drawing an amount match as certainty. Run all remaining regressions and backed cold scoring. Use actual ModelRuntime, /v1/systemone and reviewed CLI via loopback after verifying pins. No label access until blind run is locked.
