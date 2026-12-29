@@ -77,7 +77,11 @@ from .services.import_posting_overlap import vector_relation
 # (``_one_number_written_two_ways``).
 # v24 (the same day): their digits tell which two cells may write one number, not a list of spellings (``account_keys.one_by_writing``).
 # v25 (the same day): two files that print one payment at different times, up to a day apart (``near_times``).
-POLICY = "same-side-pending-v25"
+# v26 (the same day): equal rows of two own numbers that no rule joins are asked in every form (``_copied_rows``), and so are
+# two rows of one moment of which one names the number and the other the counterparty.
+# v27 (the same day): a counter, a batch or another short number proves no two payments (``_BankNumbers``); two own numbers
+# that bear the bank's own number, or the same moving balances, less than a day apart are asked (``_run_alike``).
+POLICY = "same-side-pending-v27"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -572,11 +576,52 @@ def _number_text(left, right):
     return "same" if left == right else None if _padded(left, right) else "distinct"
 
 
+class _BankNumbers:
+    """Which of the stated transaction numbers the bank issued (``account_identity.issued_numbers``), told from all that a
+    file lists under one own number. Two rows that write two numbers are two payments only where both are such numbers: a
+    counter, a batch or a short number says nothing, neither for nor against (ruling of 2026-12-29)."""
+
+    def __init__(self, case_id):
+        self.case_id, self.lists = case_id, {}
+
+    def read(self, owns):
+        """Take in what these own numbers list."""
+        from .near_times import _FILES
+        if not (owns := sorted(set(owns) - self.lists.keys())):
+            return
+        listed = defaultdict(lambda: defaultdict(list))
+        for row in db.q_raw(f"""
+                with wanted as materialized (
+                  select id,self_account own,payer_account=self_account paid,coalesce(trade_time_utc,trade_time) moment,trim(trade_no) number
+                  from {_spelled(self.case_id, _book(self.case_id))} where case_id=? and self_account in (select unnest(?::varchar[]))
+                    and coalesce(trim(trade_no),'')<>'' and trade_time is not null
+                    and id in (select id from {_standing_flows(self.case_id)} where case_id=?)
+                ), filed as materialized ({_FILES})
+                select distinct w.own,f.file,w.moment,w.paid,w.number from filed f join wanted w using(id)""",
+                            [self.case_id, owns, self.case_id, self.case_id]):
+            listed[row["own"]][row["file"]].append((row["moment"], row["paid"], row["number"]))
+        from .account_identity import issued_numbers
+        for own in owns:
+            self.lists[own] = [({number for _, _, number in rows}, issued_numbers(rows)) for rows in listed[own].values()]
+
+    def issued(self, own, number, moment=None):
+        """Whether the bank issued it, in every file that lists it. A cell only a second print fills is told by itself."""
+        from .account_identity import issued_numbers
+        self.read([own])
+        found = [number in issued for stated, issued in self.lists[own] if number in stated]
+        return all(found) if found else number in issued_numbers([(moment, True, number)])
+
+    def two(self, one, other):
+        """Whether two rows (``own``, ``number``, ``moment``) state two numbers of the bank's own."""
+        return _number_text(one["number"], other["number"]) == "distinct" and all(
+            self.issued(row["own"], row["number"], row.get("moment")) for row in (one, other))
+
+
 # One export of an account that writes the day alone beside another, with the time or without (coordinator ruling 2026-12-24):
 # this share of the shorter one's rows, over the days both cover, stands in the other with day, direction, amount and
 # balance alike, and they leave so many balances (``account_identity.LISTED_SHARE``, ``LISTED_BALANCES``): one number
 # is one account, which leaves no balance twice in a day but where money returns.
-def _dated(case_id):
+def _dated(case_id, bank=None):
     """``(full, partial, rows, undated)``: one posting of one own account that a file dates and another dates or times.
 
     A cell one of the two leaves blank contradicts nothing; another number or counterparty account written on both
@@ -594,12 +639,20 @@ def _dated(case_id):
                                and trade_time=date_trunc('day',trade_time))""", [case_id, case_id])
     _filled(case_id, lacking)
     lacking = [row for row in lacking if row["number"] or row["balance"] is not None]
+    # Numbers the bank did not issue say nothing against a row that writes another.
+    bank = bank or _BankNumbers(case_id)
+    bank.read(row["own"] for row in db.q_raw(f"""select distinct own from (
+            select self_account own from {_book(case_id)}
+            where case_id=? and trade_time_utc is null and trade_time is not null and amount<>0 and coalesce(self_account,'')<>''
+            group by self_account,currency,trade_time::date,payer_account=self_account,amount
+            having count(distinct nullif(trim(trade_no),''))>1 and bool_or(trade_time=date_trunc('day',trade_time)))""", [case_id]))
+    counters = sorted({(own, number) for own, lists in bank.lists.items() for stated, issued in lists for number in stated - issued})
     # A book may write one day and amount thousands of times: rows that state a balance meet by it, and only those that
     # state none, one of a file at most, meet every other. The few stand on the right, where the join keeps them.
     silent = "(select * from once where balance is null)"
     met = " union all ".join(f"""
                 select a.own,a.currency,a.file dated_file,b.file timed_file,a.id dated_id,b.id timed_id,a.day,
-                       a.other dated_other,b.other timed_other,a.number dated_number,b.number timed_number,
+                       a.other dated_other,b.other timed_other,a.stated dated_number,b.stated timed_number,
                        case when not b.undated then b.at end timed_at,{balance}::decimal(38,2) balance
                 from {tables} on a.own=b.own and a.currency=b.currency and a.day=b.day and a.paid=b.paid and a.amount=b.amount
                   and a.file<>b.file{alike}
@@ -611,6 +664,8 @@ def _dated(case_id):
     found = db.q_raw(f"""
             with told as (
               select unnest(?::bigint[]) id,unnest(?::varchar[]) number,unnest(?::decimal(38,2)[]) balance
+            ), counters as (
+              select unnest(?::varchar[]) own,unnest(?::varchar[]) stated
             ), dated as materialized (
               select distinct own,currency from (
                 select self_account own,currency from {_book(case_id)}
@@ -636,7 +691,8 @@ def _dated(case_id):
                 where r.case_id=? and r.disposition in ('imported','duplicate')) r
               join import_members m on m.case_id=? and m.source_id=r.source_id and m.member_path=r.member_path
             ), filed as (
-              select l.*,f.file from flow_files f join legs l on l.id=f.id
+              select l.* exclude(number),l.number stated,case when c.own is null then l.number else '' end number,f.file
+              from flow_files f join legs l on l.id=f.id left join counters c on c.own=l.own and c.stated=l.number
             ), once as materialized (
               select * from filed qualify count(*) over (partition by file,own,currency,day,paid,amount,balance)=1
             ), pairs as materialized (
@@ -667,7 +723,7 @@ def _dated(case_id):
             select p.dated_id,p.timed_id,p.dated_other,p.timed_other,p.dated_number,p.timed_number,p.timed_at,p.balance,s.balances,s.held,s.weighed,s.needed from pairs p
             join shares s using(own,currency,dated_file,timed_file)""",
                       [[row["id"] for row in lacking], [row["number"] for row in lacking], [row["balance"] for row in lacking],
-                       *[case_id] * 6])
+                       [own for own, _ in counters], [number for _, number in counters], *[case_id] * 6])
     if not found:
         return set(), set(), {}, set()
     flows = sorted({row[side] for row in found for side in ("dated_id", "timed_id")})
@@ -676,20 +732,23 @@ def _dated(case_id):
     for row in found:
         dated, timed = row["dated_id"], row["timed_id"]
         both = rows.get(dated, []), rows.get(timed, [])
+        counted = _number_text(row["dated_number"], row["timed_number"]) == "distinct"
         if (dated in confirmed or timed in confirmed or not all(both)
                 or any(not item["kind"] or item["verified"] for side in both for item in side)
-                or any(None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
-                       for left in both[0] for right in both[1])):
+                or (_numbers_differ(*both, counted=True) if counted else any(
+                    None not in (left["issued"], right["issued"]) and vector_relation(left["issued"], right["issued"]) == "distinct"
+                    for left in both[0] for right in both[1]))):
             continue
         whole = row["held"] >= LISTED_SHARE * row["needed"]
         pair = (min(dated, timed), max(dated, timed))
-        if whole and row["balance"] is not None and row["balances"] >= LISTED_BALANCES:
+        if whole and not counted and row["balance"] is not None and row["balances"] >= LISTED_BALANCES:
             full.add(pair)
         elif row["balance"] or whole and row["held"] >= FAINTLY_COMPARED:
             partial.add(pair)
     # Several exports of one book meet in one payment: never two rows of one file, nor what two of them write otherwise.
     others = {row[side + "_id"]: row[side + "_other"] for row in found for side in ("dated", "timed")}
     numbers = {row[side + "_id"]: row[side + "_number"] for row in found for side in ("dated", "timed")}
+    unlike = {frozenset((row["dated_id"], row["timed_id"])) for row in found if _number_text(row["dated_number"], row["timed_number"]) == "distinct"}
     clocks = {row["timed_id"]: row["timed_at"] for row in found if row["timed_at"] is not None}
     joined = _Classes()
 
@@ -698,7 +757,8 @@ def _dated(case_id):
         return left is right or _files(rows, left).isdisjoint(_files(rows, right)) and len(
             {clocks[flow_id] for flow_id in (*left, *right) if flow_id in clocks}) < 2 and len(
             {others[flow_id] for flow_id in (*left, *right)} - {""}) < 2 and not any(
-            _numbers_differ(rows[first], rows[second]) or _number_text(numbers[first], numbers[second]) == "distinct"
+            frozenset((first, second)) not in unlike and (
+                _numbers_differ(rows[first], rows[second]) or _number_text(numbers[first], numbers[second]) == "distinct")
             for first in left for second in right)
 
     settled = set()
@@ -887,7 +947,7 @@ def _marked_otherwise(case_id):
     return full, partial, {flow_id: rows[flow_id] for pair in full | partial for flow_id in pair}, turned
 
 
-def _half_timed(case_id):
+def _half_timed(case_id, bank=None):
     """``(pairs, rows)``: rows of one own account, side and amount of which one writes the day alone and another a time of
     that day, or one the minute alone and another a second of that minute, in one file or two. They may be one
     payment printed twice or two: where they write one transaction number or one balance that is not zero, or one of
@@ -938,7 +998,8 @@ def _half_timed(case_id):
             if row[field]:
                 yield field, row[field]
 
-    near = set()
+    near, counted, bank = set(), set(), bank or _BankNumbers(case_id)
+    bank.read(row["own"] for vague, timed in slots.values() if len({row["number"] for row in (*vague, *timed)} - {""}) > 1 for row in vague[:1])
     for vague, timed in slots.values():
         looked = defaultdict(list)
         for row in timed if vague else ():
@@ -947,13 +1008,16 @@ def _half_timed(case_id):
         for row in vague:
             for kind, value in traits(row):
                 for peer in looked.get((kind, value), ())[:CROWD_LIMIT]:
-                    if (row["number"] and peer["number"] and row["number"].lstrip("0") != peer["number"].lstrip("0")
+                    unlike = row["number"] and peer["number"] and row["number"].lstrip("0") != peer["number"].lstrip("0")
+                    if (unlike and all(bank.issued(entry["own"], entry["number"], entry["at"]) for entry in (row, peer))
                             or None not in (row["left"], peer["left"]) and row["left"] != peer["left"]):
                         continue
-                    neither = any(not entry["number"] and entry["left"] is None for entry in (row, peer))
+                    neither = any((unlike or not entry["number"]) and entry["left"] is None for entry in (row, peer))
                     apart = row["other"] and peer["other"] and row["other"] != peer["other"]
                     if kind == "number" or not apart and (kind == "balance" or neither):
                         near.add((row["id"], peer["id"]))
+                        if unlike:
+                            counted.add((row["id"], peer["id"]))
     if not near:
         return set(), {}
     by_id = {row["id"]: row for row in found}
@@ -974,7 +1038,8 @@ def _half_timed(case_id):
         if confirmed & set(pair) or one in clocked and one not in minutes or any(
                 not row["kind"] or row["verified"] for flow_id in pair for row in rows[flow_id]):
             continue
-        if not (by_id[one]["number"] and by_id[other]["number"]) and _numbers_differ(rows[one], rows[other]):
+        if (pair in counted or not (by_id[one]["number"] and by_id[other]["number"])) and _numbers_differ(
+                rows[one], rows[other], counted=pair in counted):
             continue
         if asked.parent.keys() & set(pair):
             over.append(pair)
@@ -1242,8 +1307,18 @@ def _two_numbers(case_id):
     return full, partial - full - once, rows
 
 
-def _numbers_differ(left_rows, right_rows):
-    """Whether two flows' rows both write a number and write it otherwise."""
+def _numbers_differ(left_rows, right_rows, counted=False):
+    """Whether two flows' rows both write a number and write it otherwise. ``counted``: the transaction number of one of
+    them is a counter's or a short one and says nothing (``_BankNumbers``), nor does another column's short number."""
+    if counted:
+        from .account_identity import ISSUED_DIGITS
+
+        def told(row):
+            return {name: reading for name, reading in (row["issued"] or {}).items() if name != TRADE_KEY and sum(
+                len(text.lstrip("0")) for kind, text in reading if kind == "9") >= ISSUED_DIGITS}
+        return any(vector_relation({name: left[name] for name in left.keys() & right.keys()},
+                                   {name: right[name] for name in left.keys() & right.keys()}) == "distinct"
+                   for left in map(told, left_rows) for right in map(told, right_rows))
     return any(left.get("trade") and right.get("trade") and left["trade"] != right["trade"] and not _padded(left["trade"], right["trade"])
                or None not in (left["issued"], right["issued"]) and vector_relation(_vector(left), _vector(right)) == "distinct"
                for left in left_rows for right in right_rows)
@@ -2242,12 +2317,13 @@ def _groups(case_id, printed=None):
     named, renumbered, numbered_rows = _numbers_apart(case_id)
     shared, shared_rows = shared | renumbered, {**shared_rows, **numbered_rows}
     halves, unproved, half_rows = _halves(case_id)
-    dates, undecided, dated_rows, undated = _dated(case_id)
+    bank = _BankNumbers(case_id)
+    dates, undecided, dated_rows, undated = _dated(case_id, bank)
     unproved = unproved | undecided
     listed, near, listed_rows, repeats = _two_ended(case_id)
     carded, open_cards, carded_rows = _two_numbers(case_id)
     copies, loose, account_rows = _one_account(case_id, named)
-    vague, vague_rows = _half_timed(case_id)
+    vague, vague_rows = _half_timed(case_id, bank)
     opposed, opposed_open, opposed_rows, turned = _marked_otherwise(case_id)
     # A row whose direction another file disproves tells no second number which way the money went, nor do the rows the
     # same table lists with it: they are asked, unless the rows of the file that proves it join them, and none of them
@@ -2330,12 +2406,21 @@ def _groups(case_id, printed=None):
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
     asked, held_rows = _held_apart(case_id, groups, full, links)
-    alike, alike_rows = _alike_in_two_books(case_id)
+    alike, alike_rows = _alike_in_two_books(case_id, bank)
     written, written_rows = _one_number_written_two_ways(case_id)
-    alike, alike_rows = alike | written, {**written_rows, **alike_rows}
+    copied, copied_rows = _copied_rows(case_id, bank)
+    shared, shared_rows = _one_number_under_two(case_id, bank)
+    alike, alike_rows = alike | written | copied | shared, {**shared_rows, **copied_rows, **written_rows, **alike_rows}
+    told = alike | full | links.keys()
+    beside, own = defaultdict(set), _owns(case_id, {flow_id for pair in told for flow_id in pair})
+    for one, other in told:
+        beside[one].add(own.get(other))
+        beside[other].add(own.get(one))
+    running, running_rows = _run_alike(case_id, bank, beside)
+    alike, alike_rows = alike | running, {**running_rows, **alike_rows}
     asked, held_rows = asked | alike - full - links.keys(), {**alike_rows, **held_rows}
     links.update(dict.fromkeys(asked, "unproved"))
-    once, open_near, near_rows = _nearly_timed(case_id, groups, full, links.keys(), {**held_rows, **rows})
+    once, open_near, near_rows = _nearly_timed(case_id, groups, full, links.keys(), {**held_rows, **rows}, bank)
     full, held_rows = full | once, {**near_rows, **held_rows}
     links.update(dict.fromkeys(open_near, "unproved"))
     if added := {flow_id: found for flow_id, found in held_rows.items() if flow_id not in rows}:
@@ -2343,19 +2428,21 @@ def _groups(case_id, printed=None):
         rows.update(added)
     if full or links:
         groups = _with_links(groups, full, links, rows)
-        copied = answered - (halves | dates | listed | carded | named | _links_full)
+        taken_over = answered - (halves | dates | listed | carded | named | _links_full)
         for group in groups:
-            group["copied"] = group["rule"] & copied
+            group["copied"] = group["rule"] & taken_over
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
-def _nearly_timed(case_id, groups, one_payment, linked, rows):
-    """``(full, partial, rows)`` of ``near_times.compared``, but for a row that is joined (``one_payment``) or asked
-    (``linked``, ``groups``) already beside a row of the same file, and a payment of several files asked beside one of them,
+def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
+    """``(full, partial, rows)`` of ``near_times.compared`` and ``_number_or_party``, but for a row that is joined
+    (``one_payment``) or asked (``linked``, ``groups``) already beside a row of the same file, and a payment of several files asked beside one of them,
     not beside each. Two rows of one file that are asked beside each other may be two: each may still have its second print."""
     from . import near_times
-    once, asked, found = near_times.compared(case_id)
+    once, asked, found = near_times.compared(case_id, bank)
+    torn, torn_rows = _number_or_party(case_id)
+    asked, found = asked | torn - once, {**torn_rows, **found}
     if not found:
         return set(), set(), {}
     beside, joined = defaultdict(set), _Classes()
@@ -2380,10 +2467,55 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows):
     return full, partial, {flow_id: found[flow_id] for pair in full | partial for flow_id in pair}
 
 
-def _alike_in_two_books(case_id):
+def _number_or_party(case_id):
+    """``(pairs, rows)``: rows of two files of one own account, moment, side, amount and currency without a balance, of which
+    one alone names a transaction number and one alone, the same or the other, a counterparty: nothing both write tells them
+    apart, and nothing proves them one (row 10 of the table in docs/money-contract.md). Each counts, and is asked."""
+    slots = defaultdict(lambda: defaultdict(list))
+    for row in db.q_raw(f"""
+            with legs as materialized (
+              select id,self_account own,coalesce(currency,'') currency,amount,payer_account=self_account paid,trim(coalesce(trade_no,'')) trade_no,
+                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other,
+                     coalesce(case when payer_account=self_account then payee_name else payer_name end,'') called
+              from {_book(case_id)} where case_id=? and coalesce(self_account,'')<>'' and amount<>0 and balance is null and trade_time is not null
+                and coalesce(payer_account,'')<>coalesce(payee_account,'') and self_account in (payer_account,payee_account)
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            )
+            select id,trade_no,other,called,dense_rank() over (order by own,moment,utc,amount,currency,paid) slot from legs
+            window same as (partition by own,moment,utc,amount,currency,paid)
+            qualify min(trade_no) over same='' and max(trade_no) over same<>''""", [case_id, case_id]):
+        number = bool(import_posting_overlap.stated_trade_no(row).strip("0"))
+        party = counterparty.given(row["other"]) or counterparty.given(row["called"], name=True)
+        slots[row["slot"]][number, bool(party)].append(row["id"])
+    slots = [(held[False, party], held[True, not party]) for held in slots.values() for party in (True, False)
+             if held.get((False, party)) and held.get((True, not party))]
+    flows = {flow_id for sides in slots for side in sides for flow_id in side}
+    if not flows:
+        return set(), {}
+    rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+    fit = {flow_id for flow_id in flows - confirmed if rows.get(flow_id) and all(row["kind"] and not row["verified"] for row in rows[flow_id])}
+    pairs = set()
+    for sides in slots:
+        free, named = ([*sorted(fit.intersection(side), key=lambda flow_id: (_stable(rows[flow_id]), flow_id))] for side in sides)
+        for one in named:
+            files = _files(rows, [one])
+            if (other := next((other for other in free if files.isdisjoint(_files(rows, [other]))), None)) is not None:
+                free.remove(other)
+                pairs.add((min(one, other), max(one, other)))
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
+
+
+def _owns(case_id, flow_ids):
+    """``{flow: own number}`` as the case reads it."""
+    return {row["id"]: row["own"] for row in db.q_raw(f"""select id,self_account own from {_spelled(case_id, _book(case_id))}
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])} if flow_ids else {}
+
+
+def _alike_in_two_books(case_id, bank):
     """``(pairs, rows)``: rows of two own numbers in two files that write one side, amount and balance, one time as far as
     both state it, and no two transaction numbers, where the two exports are not shown to be one book and nothing speaks
-    against it (``account_identity.speaks_against``). Each counts, and is asked. A balance of zero stands on many accounts:
+    against it (``account_identity.speaks_against``). Each counts, and is asked. A balance of zero, or none, stands on many accounts:
     there one second, one number that stands on no other row of either, and one other end have to say the same. Rows that
     one book writes several times meet those of the other one to one, those of one second first."""
     if not db.q_raw("""select 1 from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_')
@@ -2398,22 +2530,23 @@ def _alike_in_two_books(case_id):
                      trade_time_utc is null and trade_time=trade_time::date dated,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
                      count(*) over (partition by self_account,trim(coalesce(trade_no,'')))=1 lone
-              from {_spelled(case_id, _book(case_id))} where case_id=? and balance is not null and amount<>0 and trade_time is not null
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null
                 and self_account in (select left_key from near union select right_key from near)
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
               qualify row_number() over (partition by own,currency,amount,balance,paid,utc,day order by moment,number,id)<={GROUP_LIMIT}
             )
-            select a.id one,b.id other,a.number,b.number number2,a.balance=0 zero,a.moment<>b.moment coarse,a.dated or b.dated dated,a.own,b.own own2
+            select a.id one,b.id other,a.number,b.number number2,coalesce(a.balance,0)=0 zero,a.moment<>b.moment coarse,a.dated or b.dated dated,a.own,b.own own2,
+                   a.peer,b.peer peer2,a.paid,a.amount,a.moment,b.moment moment2
             from near join legs a on a.own=near.left_key join legs b on b.own=near.right_key and b.day=a.day and b.utc=a.utc
-              and b.amount=a.amount and b.balance=a.balance and b.paid=a.paid and b.currency=a.currency
-            where case when a.balance=0 then a.moment=b.moment and not a.dated and a.number=b.number and a.lone and b.lone and a.peer=b.peer
+              and b.amount=a.amount and b.balance is not distinct from a.balance and b.paid=a.paid and b.currency=a.currency
+            where case when coalesce(a.balance,0)=0 then a.moment=b.moment and not a.dated and a.number=b.number and a.lone and b.lone and a.peer=b.peer
                        else a.moment=b.moment or a.dated or b.dated or date_trunc('minute',a.moment)=date_trunc('minute',b.moment)
                          and (second(a.moment)=0 or second(b.moment)=0) end
             order by coarse,dated,a.moment,b.moment,a.number<>b.number,a.number,b.number,a.id,b.id""", [case_id] * 3)
     found, met = [], set()
-    for row in near:
+    for row in _read_ends(bank, _not_passed_on(case_id, near)):
         numbers = [import_posting_overlap.stated_trade_no({"trade_no": row[side]}) for side in ("number", "number2")]
-        if (all(numbers) and numbers[0] != numbers[1]) or row["zero"] and not all(numbers):
+        if bank.two(*_ends(row)) or row["zero"] and not all(numbers):
             continue
         # One row may be asked beside each further book, and beside one row of it.
         ends = (row["one"], row["own2"]), (row["other"], row["own"])
@@ -2424,7 +2557,96 @@ def _alike_in_two_books(case_id):
     rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
     pairs = {(min(pair), max(pair)) for row in found if not confirmed.intersection(pair := (row["one"], row["other"]))
              and all(rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
-             and _files(rows, pair[:1]).isdisjoint(_files(rows, pair[1:])) and not _numbers_differ(*(rows[flow_id] for flow_id in pair))}
+             and _files(rows, pair[:1]).isdisjoint(_files(rows, pair[1:]))
+             and not _numbers_differ(*(rows[flow_id] for flow_id in pair), counted=_number_text(row["number"], row["number2"]) == "distinct")}
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
+
+
+def _read_ends(bank, found):
+    """Take in at once what the own numbers of ``found`` list where two numbers have to be weighed."""
+    bank.read(own for row in found if row["number"] and row["number2"] and row["number"] != row["number2"] for own in (row["own"], row["own2"]))
+    return found
+
+
+def _ends(row):
+    """The two rows of a found pair as ``_BankNumbers.two`` takes them."""
+    return ({"own": row["own"], "number": row["number"], "moment": row["moment"]},
+            {"own": row["own2"], "number": row["number2"], "moment": row["moment2"]})
+
+
+def _not_passed_on(case_id, found):
+    """``found`` (pairs of rows of two own numbers on one side) without those that are two payments because the money went
+    from the one number to the other: one of the two rows is that transfer. It names the other's own number beside a row that
+    names somebody else; where one of the two names nobody, the other book states the transfer too, for that amount on the
+    other side, less than a day away. (Where one book under two numbers names one of them, the other shows nobody there: an
+    account is never its own party.) What comes to one account of a holder and goes on to the next in one second leaves two
+    receipts alike in all but that (ruling of 2026-12-29). Two rows that both name one party, be it one of the two numbers,
+    are prints of one payment as far as that tells. Nor are the rows of two own numbers that name two currencies one payment."""
+    units = {own: (account_keys.written_number(own) or ("", ()))[1] for own in {row[side] for row in found for side in ("own", "own2")}}
+    found = [row for row in found if not units[row["own"]] or not units[row["own2"]] or units[row["own"]] & units[row["own2"]]]
+    found = [row for row in found if row["peer"] == row["peer2"] or not row["peer"] or not row["peer2"]
+             or row["peer"] != row["own2"] and row["peer2"] != row["own"]]
+    owns = sorted({row[side] for row in found if not row["peer"] or not row["peer2"] for side in ("own", "own2")})
+    if not owns:
+        return found
+    dealt = defaultdict(list)
+    for row in db.q_raw(f"""select distinct self_account own,case when payer_account=self_account then payee_account else payer_account end peer,
+                payer_account=self_account paid,amount,coalesce(trade_time_utc,trade_time) moment
+            from {_spelled(case_id, _book(case_id))} where case_id=? and trade_time is not null and self_account in (payer_account,payee_account)
+              and self_account in (select unnest(?::varchar[]))
+              and case when payer_account=self_account then payee_account else payer_account end in (select unnest(?::varchar[]))
+              and payer_account<>payee_account""", [case_id, owns, owns]):
+        dealt[row["own"], row["peer"], row["paid"], row["amount"]].append(row["moment"])
+    day = datetime.timedelta(days=1)
+
+    def passed(row, own, peer, moment, other, others):
+        """Whether the row of ``own`` is the transfer with ``other``, as the other book states it."""
+        return (row[peer] == row[other] and not row[others] or not row[peer] and row[others] not in ("", row[own])) and any(
+            abs(at - row[moment]) < day for at in dealt.get((row[other], row[own], not row["paid"], row["amount"]), ()))
+
+    return [row for row in found if not passed(row, "own", "peer", "moment", "own2", "peer2")
+            and not passed(row, "own2", "peer2", "moment2", "own", "peer")]
+
+
+def _copied_rows(case_id, bank):
+    """``(pairs, rows)``: the equal rows of two own numbers whose books state a stretch of rows alike
+    (``account_identity.RUN``), or could not be compared (``BROKEN``, ``UNREAD_CELLS``), and are not shown to be one book, in
+    two files or under both numbers of one table, whatever they write of a number, a balance or a counterparty as long as
+    both do not write two. Each counts, and is asked."""
+    from . import account_identity
+    near = db.q_raw(f"""
+            with near as materialized (
+              select left_key,right_key from standing_ledger_identity_pairs where case_id=? and regexp_matches(verdict,'^(class_)?copy_')
+                and (ends_with(detail,?) or verdict in (?,?))
+            ), legs as materialized (
+              select id,self_account own,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,trim(coalesce(trade_no,'')) number,
+                     trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
+                     coalesce(case when payer_account=self_account then payee_name else payer_name end,'') called
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null
+                and self_account in (select left_key from near union select right_key from near)
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+              qualify row_number() over (partition by own,currency,amount,balance,paid,utc,moment order by number,id)<={GROUP_LIMIT}
+            )
+            select a.id one,b.id other,a.own,b.own own2,a.number,b.number number2,a.peer,a.called,b.peer peer2,b.called called2,
+                   a.paid,a.amount,a.moment,b.moment moment2
+            from near join legs a on a.own=near.left_key join legs b on b.own=near.right_key and b.moment=a.moment and b.utc=a.utc
+              and b.amount=a.amount and b.paid=a.paid
+            where (a.currency=b.currency or a.currency='' or b.currency='') and (a.balance=b.balance or a.balance is null or b.balance is null)
+            order by a.moment,a.number<>b.number,a.peer<>b.peer,a.balance is distinct from b.balance,a.number,b.number,a.id,b.id""",
+                    [case_id, account_identity.RUN, account_identity.BROKEN, account_identity.UNREAD_CELLS, case_id, case_id])
+    found, met = [], set()
+    for row in _read_ends(bank, _not_passed_on(case_id, near)):
+        ends = (row["one"], row["own2"]), (row["other"], row["own"])
+        if (not met.isdisjoint(ends) or bank.two(*_ends(row))
+                or account_identity.same_party((row["peer"], row["called"]), (row["peer2"], row["called2"])) == "apart"):
+            continue
+        met.update(ends)
+        found.append((min(row["one"], row["other"]), max(row["one"], row["other"])))
+    flows = sorted({flow_id for pair in found for flow_id in pair})
+    rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
+    pairs = {pair for pair in found if not confirmed.intersection(pair) and all(
+        rows.get(flow_id) and not any(item["verified"] for item in rows[flow_id]) for flow_id in pair)}
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
@@ -2458,7 +2680,139 @@ def _one_number_written_two_ways(case_id):
               and b.moment::date=a.moment::date and coalesce(b.currency=a.currency,true) and coalesce(b.balance=a.balance,true)
             order by a.peer<>b.peer,a.moment<>b.moment,a.moment,b.moment,a.id,b.id""",
                       [[one for one, _ in near], [other for _, other in near], case_id, case_id]) if near else []
-    found = [row for row in found if import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
+    return _of_two_tables(case_id, found)
+
+
+def _settled_books(case_id):
+    """Whether the ledger comparison shows two own numbers to be one ledger, or two: ``(one, other) -> bool``."""
+    from . import account_identity
+    told = {frozenset((row["left_key"], row["right_key"])) for row in db.q_raw("""select left_key,right_key from standing_ledger_identity_pairs
+        where case_id=? and verdict in (select unnest(?::varchar[]))""", [case_id, ["same", account_identity.ONCE, *account_identity._TWO_LEDGERS]])}
+    ledger = {row["member"]: row["ledger"] for row in db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])}
+    return lambda one, other: frozenset((one, other)) in told or ledger.get(one, one) == ledger.get(other, other)
+
+
+def _one_number_under_two(case_id, bank):
+    """``(pairs, rows)``: rows of two tables, or of two times, that bear one transaction number, amount, side and currency
+    under two own numbers however unlike, less than a day apart, where that number stands under no third (then it may be a batch), and
+    neither the holders, the counterparties nor two balances tell them apart. Where their times differ, the number has to be
+    one the bank issued on both (``_BankNumbers``). Two rows are enough: nothing is joined, each counts and is asked (2026-12-29)."""
+    from . import account_identity
+    found = db.q_raw(f"""
+            with legs as materialized (
+              select id,self_account own,coalesce(self_name,'') holder,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,
+                     trim(trade_no) number,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
+                     coalesce(case when payer_account=self_account then payee_name else payer_name end,'') called
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null
+                and coalesce(self_account,'')<>'' and length(regexp_replace(trim(trade_no),'[^0-9]','','g'))>=?
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), shared as (
+              select number,paid from legs group by number,paid
+              having count(distinct own)=2 and max(moment)-min(moment)<interval 1 day and min(amount)=max(amount) and min(utc)=max(utc)
+                and count(*)<={GROUP_LIMIT}
+            )
+            select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,b.called called2,
+                   a.paid,a.amount,a.moment,b.moment moment2
+            from shared join legs a using (number,paid) join legs b on b.number=a.number and b.paid=a.paid and b.own>a.own
+              and (a.currency=b.currency or a.currency='' or b.currency='') and coalesce(b.balance=a.balance,true)
+            order by a.moment<>b.moment,a.peer<>b.peer,a.id,b.id""", [case_id, account_identity.ISSUED_DIGITS, case_id])
+    settled = _settled_books(case_id)
+    bank.read(own for row in found if row["moment"] != row["moment2"] for own in (row["own"], row["own2"]))
+    return _of_two_tables(case_id, [row for row in _not_passed_on(case_id, found) if not settled(row["own"], row["own2"]) and account_identity.same_party(
+        (row["peer"], row["called"]), (row["peer2"], row["called2"])) != "apart"
+        and (row["moment"] == row["moment2"] or all(bank.issued(**end) for end in _ends(row)))])
+
+
+# Rows of two own numbers are asked about by their balances alone where the two write so many alike, each less than a day apart.
+RUN_BALANCES = 3
+
+
+class _Stated(NamedTuple):
+    """A row as ``account_identity._alike_stretch`` takes it."""
+    clock: tuple
+    direction: bool
+    amount: Decimal
+
+
+def _run_alike(case_id, bank, asked):
+    """``(pairs, rows)``: rows of two own numbers, in two files or under both in one table, that no other rule asks about
+    (``asked``: {flow: the own numbers beside which it is asked or joined already}), where the two books run alike and nothing tells them apart: they share
+    ``RUN_BALANCES`` moving balances with side, amount and currency, less than a day apart, or a stretch of rows with time, side
+    and amount (``account_identity._alike_stretch``), to the minute where one of the two writes no seconds. A balance of
+    zero or of the amount itself (money that comes to an empty account) says nothing. Two numbers of the bank's own, two
+    counterparties, two holders, or money that went from the one number to the other make two payments. Each row counts, and is asked."""
+    from . import account_identity
+    base = f"""
+            with legs as materialized (
+              select id,self_account own,coalesce(self_name,'') holder,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,
+                     trim(coalesce(trade_no,'')) number,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') peer,
+                     coalesce(case when payer_account=self_account then payee_name else payer_name end,'') called
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and trade_time is not null and coalesce(self_account,'')<>''
+                and self_account in (payer_account,payee_account) and coalesce(payer_account,'')<>coalesce(payee_account,'')
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            )"""
+    pair = f"""select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,
+                   b.called called2,a.paid,a.amount,a.balance,a.moment,b.moment moment2
+            from shared join legs a using ({{keys}}) join legs b using ({{keys}})
+            where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}}
+            qualify count(distinct {{told}}) over (partition by a.own,b.own)>={{least}}"""
+    settled = _settled_books(case_id)
+    by_balance = db.q_raw(base + f""", shared as (
+              select paid,utc,amount,balance from legs where balance<>0 and balance<>amount group by all
+              having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
+            ) """ + pair.format(keys="paid,utc,amount,balance", near="abs(epoch(a.moment)-epoch(b.moment))<86400", told="a.balance", least=RUN_BALANCES),
+                          [case_id, case_id])
+    by_time = db.q_raw(base.replace("with legs", "with clocked").rstrip() + f""", legs as materialized (
+              select *,date_trunc('minute',moment) minute_of from clocked where utc or moment<>date_trunc('day',moment)
+            ), shared as (
+              select paid,utc,amount,minute_of from legs group by all
+              having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
+            ) """ + pair.format(keys="paid,utc,amount,minute_of", near="""(a.moment=b.moment or second(a.moment)=0 or second(b.moment)=0)
+              and coalesce(a.balance=b.balance,true)""", told="a.amount", least=account_identity.RUN_AMOUNTS), [case_id, case_id])
+    books = defaultdict(lambda: ([], []))
+    for kind, found in enumerate((by_balance, by_time)):
+        for row in _read_ends(bank, _not_passed_on(case_id, found)):
+            if (not settled(row["own"], row["own2"])
+                    and account_identity.same_party((row["peer"], row["called"]), (row["peer2"], row["called2"])) != "apart"
+                    and not account_identity._holder_conflict({row["holder"], row["holder2"]}) and not bank.two(*_ends(row))):
+                books[row["own"], row["own2"]][kind].append(row)
+    timed = {own for couple, (_, by_clock) in books.items() if by_clock for own in couple}
+    legs, whole = defaultdict(list), set()
+    for row in db.q_raw(f"""select self_account own,payer_account=self_account paid,amount,coalesce(trade_time_utc,trade_time) moment
+            from {_spelled(case_id, _book(case_id))} where case_id=? and self_account in (select unnest(?::varchar[])) and amount<>0
+              and trade_time is not null and self_account in (payer_account,payee_account) and coalesce(payer_account,'')<>coalesce(payee_account,'')
+              and id in (select id from {_standing_flows(case_id)} where case_id=?)""", [case_id, sorted(timed), case_id]) if timed else ():
+        legs[row["own"]].append(row)
+    for own, rows in legs.items():
+        if all(row["moment"].second == 0 for row in rows):
+            whole.add(own)
+
+    def stretch(couple):
+        minute = not whole.isdisjoint(couple)
+        return account_identity._alike_stretch(*([_Stated(
+            (None, row["moment"].replace(second=0, microsecond=0) if minute else row["moment"]), row["paid"], row["amount"])
+            for row in legs[own]] for own in couple))
+
+    taken = []
+    for couple, (by_held, by_clock) in books.items():
+        if len({row["balance"] for row in by_held}) >= RUN_BALANCES:
+            taken += by_held
+        if by_clock and stretch(couple):
+            taken += by_clock
+    taken = [row for row in taken if row["own2"] not in asked.get(row["one"], ()) and row["own"] not in asked.get(row["other"], ())]
+    taken.sort(key=lambda row: (row["own"], row["own2"], abs(row["moment"] - row["moment2"]), row["number"] != row["number2"],
+                                row["peer"] != row["peer2"], row["moment"], row["one"], row["other"]))
+    return _of_two_tables(case_id, taken, numbered=False)
+
+
+def _of_two_tables(case_id, found, numbered=True):
+    """``(pairs, rows)`` of the rows ``found`` that bear one transaction number under two own numbers (``numbered``: of two
+    tables, or at two times; the rows of one second in one table are ``_two_numbers``'), or run alike: of holders that may
+    be one, each beside one row of each further number."""
+    from . import account_identity
+    found = [row for row in found if (not numbered or import_posting_overlap.stated_trade_no({"trade_no": row["number"]}))
              and not account_identity._holder_conflict({row["holder"], row["holder2"]})]
     flows = sorted({row[side] for row in found for side in ("one", "other")})
     rows, confirmed = (_rows(case_id, flows), _confirmed(case_id, flows)) if flows else ({}, set())
@@ -2470,7 +2824,7 @@ def _one_number_written_two_ways(case_id):
         ends = (one, row["own2"]), (other, row["own"])
         if (met.isdisjoint(ends) and confirmed.isdisjoint(pair) and all(
                 rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
-                and table[one].isdisjoint(table[other])):
+                and (not numbered or table[one].isdisjoint(table[other]) or row.get("moment") != row.get("moment2"))):
             met.update(ends)
             pairs.add((min(pair), max(pair)))
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}

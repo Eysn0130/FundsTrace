@@ -306,13 +306,15 @@ def test_a_balance_of_zero_neither_proves_nor_refuses(client, make_case, change,
     assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (counted, asked)
 
 
-def test_two_accounts_with_like_numbers_and_empty_balances_stay_two(client, make_case):
-    """One payer pays both the same amounts in the same seconds under numbers of their own; both are emptied each time."""
+@pytest.mark.parametrize("serial,questions", [("SYN-Z-{:010d}", 0), ("SYN-Z-{}", 12)], ids=["the bank's own numbers", "a counter"])
+def test_two_accounts_with_like_numbers_and_empty_balances_stay_two(client, make_case, serial, questions):
+    """One payer pays both the same amounts in the same seconds under numbers of their own; both are emptied each time.
+    A counter is no number of its own: the rows may be one book's, and are asked (ruling of 2026-12-29)."""
     from test_ledger_identity import _book
     cid, rows = make_case(), _balances(_busy(15), lambda at, balance: Decimal(0))
     register(client, cid, _book("long.csv", "本方账号", MAIN, rows))
-    register(client, cid, _book("short.csv", "本方账号", MAIN + "001", [(*row[:5], f"SYN-Z-{at}") for at, row in enumerate(rows[3:])]))
-    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, 0)
+    register(client, cid, _book("short.csv", "本方账号", MAIN + "001", [(*row[:5], serial.format(at if questions else 4100300017 + 77919011 * at)) for at, row in enumerate(rows[3:])]))
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (27, questions)
 
 
 @pytest.mark.parametrize("serial,seconds", [("", 19), ("SYN-BATCH-7", 19), ("", 16), ("", 10)])
@@ -363,6 +365,8 @@ def test_two_unlike_numbers_are_asked_where_one_export_never_writes_the_second(c
     (lambda at, amount, balance: (amount, balance), "王五"),
 ], ids=["two balances", "empty account", "two holders"])
 def test_two_accounts_that_share_a_few_rows_by_chance_are_not_asked(client, make_case, seconds, change, holder):
+    """By the day alone six equal rows say nothing. Written to the minute they are six in a row with nothing between them, and
+    with no number on either file: each counts, and is asked (ruling of 2026-12-29), but for two holders."""
     from test_ledger_identity import _book
     cid = make_case()
     rows = [(START + timedelta(days=5 * at, hours=9, seconds=7), COUNTERS[at % 3], side, *change(at, amount, balance), "")
@@ -370,7 +374,7 @@ def test_two_accounts_that_share_a_few_rows_by_chance_are_not_asked(client, make
     other = [row if at < 6 else (*row[:3], row[3] + 7, row[4] + 1000, "") for at, row in enumerate(rows)]
     register(client, cid, _book("one.csv", "本方账号", MAIN, rows))
     register(client, cid, _coarse("other.csv", other, seconds, holder))
-    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (24, 0)
+    assert (_counted(client, cid), same_side_pairs.undecided_count(int(cid))) == (24, 6 if seconds == 16 and holder == "李四" else 0)
 
 
 def test_rows_of_their_own_on_the_same_days_do_not_silence_the_question(client, make_case):
