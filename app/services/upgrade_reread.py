@@ -816,7 +816,7 @@ def _capture(name, case_id, side, pair):
                   from source_number_cells where case_id=? and source_id in {here}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
                md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
-               f.id flow_id, e.id is not null counted,
+               f.id flow_id, e.id is not null counted, r.disposition in ('imported','duplicate') booked,
                case when f.id is not null then hash({fact}) end fact_digest,
                case when f.id is not null then md5_number_upper({facts}) end fact_hi,
                case when f.id is not null then md5_number_lower({facts}) end fact_lo,
@@ -1534,9 +1534,9 @@ def _counted_among(case_id, import_id, rows):
 def _loses_a_row(case_id, old_id, new_id):
     """Inside the write: whether a row the case counted by the former reading (``reread_before``) counts no longer by the
     new one. Row by row: a payment gained elsewhere in the original never hides one lost. A row that waits because
-    another file counts the same payment the other way is no loss. What a kept row says may change: that is a correction."""
+    another file counts the same payment the other way is no loss, nor is one that waited before and only stood on the canvas. What a kept row says may change: that is a correction."""
     from .import_posting_overlap import BALANCED_REASON
-    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.flow_id is not null and not exists (
+    return bool(db.q_raw("""select 1 from reread_before b where b.source_id=? and b.booked and not exists (
         select 1 from import_records r where r.case_id=? and r.source_id=? and r.member_path=b.member_path and r.source_row=b.source_row
           and (r.disposition in ('imported','duplicate') or r.reason_code=?)) limit 1""", [old_id, case_id, new_id, BALANCED_REASON]))
 
