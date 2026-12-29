@@ -1004,3 +1004,13 @@ reader plus the final archive pin reproduces the comparison. The peer
 handoff at `58725bf31394aabba552bc112a8415a52c972c62` supplied no new
 authority for these attempts. Keep all published observations separate
 from the owner's independent application checks.
+
+### FT25-INTEROP · real delivery and typed headers
+
+The [measured relay](ft25/KNOWLEDGE.md#v5--actual-cpu-relay-results)
+charged all ten b12548 embedding batches. All twelve eligible citations
+matched. The final query returned the same native bytes as earlier
+queries, but its grant had been withdrawn. The relay withheld the
+result. The [typed header results](ft25/INTEROP.md#typed-header-results)
+record 99 denials and three compatible synthetic negotiations against
+the original M42 library. These records grant no business authority.

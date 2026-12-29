@@ -277,3 +277,31 @@ examples at three independent offer positions against the unmodified
 M42 library. Its predeclared counts are 33 denials per position and
 three compatible offers. Build in a fresh target only after the serial
 measurement has exited.
+
+## Typed header results
+
+Two new offline release targets at source revision
+`68e90b19a557cbca8a54b96f2216dbcf17b79119` produced identical
+binaries and observations using rustc 1.91.1 on Linux x86-64. Both
+format and Clippy checks passed. All three compatible offers passed.
+Each of the required header, sender and receiver positions refused
+33 adverse offers. A successful negotiation conveys no authority.
+Reproduce in two empty targets with the same normalized paths.
+
+```sh
+m="$P/ft25/typed_headers/Cargo.toml"
+export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=1
+export RUSTFLAGS="--remap-path-prefix=$PWD=source --remap-path-prefix=$R=store"
+cargo fmt --manifest-path "$m" -- --check
+cargo build --locked --offline --release --manifest-path "$m"
+cargo clippy --locked --offline --release --all-targets --manifest-path "$m" -- -D warnings
+b="$CARGO_TARGET_DIR/release/ft25-typed-headers"
+sha256sum "$m" "$P/ft25/typed_headers/Cargo.lock" "$b"
+"$b" "$V/SEMANTICS.md" "$ALIAS" | sha256sum
+```
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Lock | `bd49a15a5b38af4492939f73e00e73da3bdcd2e1fc9cfc730717bceac1ec9dd0` |
+| Executable | `1566847ebb6fb806a07c5d68fe6b91907e66d14accfc9afa9e87e25041f05a11` |
+| Output with newline | `53169611a6cef4163e6dcf472ff7050d520f08e8029d9c2308fd56ba6b3317ed` |

@@ -469,3 +469,79 @@ producer waiting to the original arrival. The schedule is fixed in
 advance. Run this separate experiment only after V6. The planned
 one-outstanding-batch-per-owner limit is opt-in. No implementation,
 result, performance or promotion follows from this commitment alone.
+
+## V5 · actual CPU relay results
+
+[Public relay observation](../evidence/ft25_relay.json) SHA-256
+`aaa1a6771665c1a3db233e37ba32845a2a172313fe81e73e0049049b78d47d69`.
+M31 sources at `86a5bc5096dfd14b0c8f2bbf7f999e822e231e01`, capture
+checkout `7bedf6e36f7051146fe3e671551367242c12b5f6`. M22 serial,
+one b12548 CPU embedding worker, four threads, one 8,192-token slot,
+no reload. Verification took 1.964 s, load 4.323 s. The private
+reader checked live worker provenance before ordinal projection.
+
+Ten real batches ran in ten distinct scopes, 30 inputs and 690 prompt
+tokens. No vector cache. Each authorized retrieval produced the
+expected citation, 12 of 12 or 7.394 per wall minute including all
+negative tests. The rank of **every** rival agreed after translating
+the fourth step's source order back to the first edition. The ten
+requests have only three distinct body digests. An identical query
+and identical model response also occurred in the final withdrawn
+leg. A body hash cannot authorize release. After 590.883 ms of real
+native work, that leg returned 502 with no delivered vector, rank or
+citation. It remains in the measured totals.
+
+Separately, the deliberately unauthorized or invalid calls returned
+ten 401, twenty 403, ten 404 and twenty 502 statuses. Eight focused
+relay tests passed. No outstanding request, surviving process, OOM,
+business verification, publication or promotion.
+
+| Measured interval | n | Nearest-rank P50 ms | Maximum ms | Sum ms |
+| --- | ---: | ---: | ---: | ---: |
+| All queue waits | 10 | 0.180 | 20,002.227 | 78,479.638 |
+| Index queue after a lookup | 4 | 19,488.086 | 20,002.227 | 78,478.739 |
+| Lookup queue | 5 | 0.147 | 0.281 | 0.849 |
+| Native model | 10 | 674.408 | 850.761 | 6,818.004 |
+| Relay response including wait | 10 | 871.120 | 20,832.992 | 92,188.287 |
+
+The rows overlap. Wall 97.381 s, CPU 34.888 s, sampled tree peak
+1,663,992 KiB, three major faults. No P95 estimate at these sample
+sizes. Four source batches arrived after foreground lookups. Their
+waits were consistent with the unchanged [20-second grace](../src/main.rs#L531)
+and [priority queue](../src/scheduler.rs#L212). Do not remove the
+grace or subtract it from throughput. V5 measures a specific sequence
+of grants with the application relay. It does not compare engines.
+
+```sh
+PYTHONPATH=. "$R/ft25/venv/bin/python" -B "$P/ft25/relay_public.py" verify "$P/evidence/ft25_relay.json"
+python3 -B "$P/ft25/relay_cost.py" | sha256sum
+```
+
+[Offline cost readback](relay_cost.py), SHA-256 including newline
+`aed6b225ac15e46f03c7760feeefc42802a8ef8f2f97ed50236b07a5675293f8`.
+This checks the pinned observation and all recorded rival orders.
+It cannot regenerate private model vectors.
+
+## Linux Lite · module graph preparation
+
+Verified the original 120,756,924-byte source archive, SHA-256
+`1fc899e8388e905bbcbbeb5902ffadf1377aa3e23765c1b1a151bb02515b33a9`,
+all 6,441 blobs, toolchain and overlays. Fetch attempt 1 completed
+the locked package listing and its offline repeat. The original
+offline `go mod verify` then failed with module lookup disabled.
+The omitted metadata belonged to an indirect requirement. The Go
+1.26.12 verifier loads the module graph before checking module ZIPs.
+The earlier package listing covered a smaller dependency set.
+
+[Graph preparation](../kb_graph.py) requests only `go mod graph`
+from the locked sources using the official module proxy, with VCS
+and toolchain downloads disabled. The second pass has a private
+network and no proxy. Require byte equality, original source and
+lock hashes, then repeat the original offline module and license
+checks. Keep the first failure. Run between the original fetch
+attempt and the next build. Use separate unused labels.
+
+```sh
+python3 -B "$P/test_kb_graph.py"
+python3 -B "$P/kb_graph.py" "$R/kb" graph1
+```

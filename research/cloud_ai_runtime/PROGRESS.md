@@ -25,6 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M68 Verify actual relay withdrawal and typed headers
+Verified parent c0b38d56626bdfb8a743655de7a84b64f01fabd0.
+M31 86a5bc5096dfd14b0c8f2bbf7f999e822e231e01. Ten real batches,
+12 of 12 citations, 60 negative controls, one post-model withdrawal.
+All eight relay and twelve staging controls pass. M66 headers three
+compatible, 99 refusals, two identical builds. No payment authority.
+V4 sealed including both bounded cuts. Peer 58725bf31394aabba552bc112a8415a52c972c62.
+Linux Lite fetch1 failed offline verification on missing indirect
+module metadata. Graph1 active or recently closed. Keep first error.
+Next inspect graph, require original offline check and license
+before use. See ft25/KNOWLEDGE.md. Publish checked M57 batch and
+device build pairs before use, M60 simulation and Linux Lite.
+Then M22 reverse mixed, profiles, faults, pilot and public fresh
+commitment before blind runs. V6 then V7, with independent V7
+build and public reader pending. No live inference.
+
 ### M67 Close the four V4 placements
 Verified parent 68e90b19a557cbca8a54b96f2216dbcf17b79119.
 M43 593ed2b1009d2ccc1ba02519c80175523cc5c8f3 and M27 unchanged.
