@@ -28,3 +28,35 @@ can be claimed.
 
 See [retrieval](KNOWLEDGE.md), [replay and build](../DSH_RUNTIME.md) and
 the [unchanged comparison plan](PLAN.md).
+
+## Compatibility record · FT-AUDIT-5-1229
+
+This entry supersedes the opening snapshot's pending status. Preserve that
+historical note and all producer files. The canonical
+[SEMANTICS.md](https://github.com/Eysn0130/FundsTrace/blob/2ddc9b69273a8044fef76da60eebcf12917d9c4b/research/cloud_2p1/phase2/know_v1/SEMANTICS.md)
+is available. Its SHA-256 is
+`1c943627a3d5b0b2245c2e944a20a059f2b95af41380a75bf7742210d91cb859`.
+Use the owner's [v1 clarification](https://github.com/Eysn0130/FundsTrace/blob/3fb191d582963db176d321632a72c52b96eb6954/research/cloud_2p1/phase2/know_v1/COMPATIBILITY.md)
+and [attempt controls](https://github.com/Eysn0130/FundsTrace/blob/3fb191d582963db176d321632a72c52b96eb6954/research/cloud_2p1/phase2/know_v1/attempt_vectors.json).
+The optional join is `ft25-attempt/1`. Keep `ft25-semantic/1`,
+`synthetic-interchange-rule/1` and `settled-transfer.1` as agreed.
+
+| Public input | Exact version | Fields kept apart |
+| --- | --- | --- |
+| [Business observations](https://github.com/Eysn0130/FundsTrace/blob/2ddc9b69273a8044fef76da60eebcf12917d9c4b/research/cloud_2p1/phase2/know_v1/reference_readback.json) | `2ddc9b69273a8044fef76da60eebcf12917d9c4b` | `observations[order].cases` retains business `correlation_id` and `verified=false` |
+| [Runtime observations](../evidence/ft25_delivery_reference.json) | `b43dd0763fad026d248b213981d9e233587ad112` | `observations` retains runtime `correlation_id` and `verified=null` |
+| [AB](../evidence/ft25_reference_ab.json) and [BA](../evidence/ft25_reference_ba.json) | `9e08472a3ef4fde3678d97d568b40ffef2abcd27` | Use the paired `two` arm, original `order`, exact archive, source, presentation, input and ordered evidence |
+| [Partial window reply](../evidence/ft25_pinned_ab_cut.json) | `bf671882bfe05ed536364ad8b1a8793dc293a8b9` | Separate pinned run. No business counterpart or reference alias |
+
+The business array can be stored in another order. The experiment cannot.
+AB ran window then issuer. BA ran issuer then window. All four request and
+tool-chain digests match by attempt. All four local ID pairs differ. The
+business reader used the public revision, order and kind. The runtime
+reader used name, observation revision and kind. Keep each label opaque.
+Pair identities only after checking every delivery, next POST and exact
+binding. Never derive a missing alias. Each side retains its own
+`proposed`, `delivered`, `verified`, `adopted`, `answer`, `score`,
+`stage`, `terminal_match`, `gate_passed` and `reason`. Keep recorded
+adoptions at zero and measured financial write null. No observation
+grants a new permission. The [bounded reader tests](test_framing_boundary.py)
+cover ingress, cancellation and the original deadline independently.

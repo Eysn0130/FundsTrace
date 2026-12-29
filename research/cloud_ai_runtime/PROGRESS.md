@@ -25,6 +25,24 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M39 FT-AUDIT-5-1229 and the pinned reverse order
+Verified parent bf671882bfe05ed536364ad8b1a8793dc293a8b9.
+Unchanged M27. Pinned BA issuer rejected after 453.40 s, window
+terminal with failed proof at 582.83 s. One of four pinned investigations
+complete. No default change. DSH_RUNTIME.md and ft25/INTEROP.md retain
+the histories, pairing rules and independent framing checks. 75 Python
+checks including 11 new controls. First alias readback matched four
+attempts and kept one prefix separate. Preserve its 29 adverse checks.
+Use peer 3fb191d582963db176d321632a72c52b96eb6954 attempt profile and
+golden vectors to finish the compact publication. Opaque aliases only.
+Keep business false, runtime null, adoptions zero and measured write
+unknown distinct. Never infer authority. Preserve partial and first failures.
+Vector control A1 active in the four-arm M27 collector. Rust interop
+build four passed 15 tests then Clippy flagged a double negative.
+Simplified it. After vectors, retest in a fresh isolated target and run
+canonical controls. Then mixed V3, V4, V5, KB and remaining M22 work
+including a pilot and prior published commitment before fresh collection.
+
 ### M38 Preserve pinned AB rejection and separate bounded stream diagnostics
 Verified parent b43dd0763fad026d248b213981d9e233587ad112.
 Unchanged M27 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Both

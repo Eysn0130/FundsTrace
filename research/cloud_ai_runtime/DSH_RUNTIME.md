@@ -714,3 +714,68 @@ python3 -B "$P/ft25/cut_phases.py" "$R" pinned_ab
 python3 -B "$P/ft25/metrics.py" "$result"
 python3 -B "$P/ft25/prefix_times.py" "$result"
 ```
+
+## Pinned reverse order and framing controls
+
+[BA](evidence/ft25_pinned_ba.json) SHA-256
+`6e3c4646d7a98332058e1f420ccb33c5cac39e5c0b4f7dbad70cdd7e840338f0`.
+Launcher checkout `9e08472a3ef4fde3678d97d568b40ffef2abcd27`.
+Unchanged M27 build, registered CLI, four-thread Qwen placement and
+deadlines. Reproduce with the original launcher arguments
+`pinned_ba pinned issuer window`, then use the complete observer,
+`publish_replay.py` and `metrics.py`. The [compatibility record](ft25/INTEROP.md)
+concerns separate reference runs. Do not alias these pinned attempts to them.
+
+| Seconds unless indicated | Issuer | Window |
+| --- | ---: | ---: |
+| Case / preparation / post-lease readback | 477.421 / 11.727 / 0.033 | 595.468 / 4.689 / 0.026 |
+| Single HTTP / load | 6.566 / 3.904 | 4.332 / 1.985 |
+| Paired product / full arm | 453.40 / 455.016 | 582.83 / 584.067 |
+| Lease lock, microseconds | 3 | 5 |
+| Paired loads / Qwen alone | 12.989 / 11.433 | 15.947 / 14.763 |
+| d1 warm HTTP / d3 HTTP | 7.077 / 17.031 | 4.285 / 11.399 |
+| Tokenizer / tools excluding tokenizer | 0.088 / 1.712 | 0.096 / 2.136 |
+| Chat HTTP / serialization / unassigned | 411.557 / 0.061 / 4.501 | 544.096 / 0.058 / 6.049 |
+| Chats / tool deliveries | 7 / 5 | 10 / 8 |
+| Prefill tokens / cached / generated | 7096 / 26548 / 361 | 10660 / 28390 / 402 |
+| Prefill / decode | 302.669 / 108.756 | 428.500 / 115.462 |
+| Last first text / last HTTP | 20.378 / 53.796 | 190.776 / 194.310 |
+| Remaining at send / body / serialization | 1400.664 / 1346.868 / 1346.658 | 1412.841 / 1218.531 / 1218.117 |
+
+All six first responses matched. The first seven sends in each paired
+arm matched the archive. Compared with reference BA, issuer matched
+5/3/1 and window 8/4/2 tool names, argument digests and result digests
+at corresponding positions. Zero matching call IDs. Issuer ended at
+`native_stream_rejected` with 62 text and six tool events, a complete
+stream, no terminal match and `investigation_reply_invalid`. Window
+had a matched terminal with `proof_failed`. Its final constrained POST
+reused zero tokens and prefilling 4843 tokens took 190.763 s. The first
+chunk arrived at 30.068 s. A chunk does not establish first text.
+
+This order took 1104.114 wall and 3998.449 CPU seconds, six model starts,
+10869624 KiB sampled tree peak and 5181240 KiB sampled anonymous peak.
+No max event, OOM or survivor. The two pinned orders together had
+one terminal investigation out of four versus two of four in reference,
+zero qualifying adoptions and no independent financial score. Reject
+pinned placement as a default. Keep the predeclared comparisons separate.
+
+### Independent synthetic controls
+
+```sh
+"$R/ft25/venv/bin/python" -B -m unittest discover -s "$P/ft25" -p test_framing_boundary.py
+```
+
+The [11 controls](ft25/test_framing_boundary.py) check pinned gateway,
+wire and byte limit sources. A synthetic producer feeds the standard
+HTTP reader and product parser. Valid payloads at 131071 and 131072
+bytes pass both length and chunk framing. 131073 and 131329 bytes
+fail the size gate even if the producer emitted a syntactically
+complete answer. A physically interrupted HTTP response, a complete
+body lacking its SSE end marker, and mixed text with an ordinary call
+fail separately. Simulated time and a synthetic upstream exercise the
+original correction code. The approved correction keeps the same
+messages and goes from three seconds left to two. A partial body or
+timeout receives no retry. Preemption before retry, preemption in
+flight and reaching the exact deadline before or after correction all
+prevent delivery. No inference or retrospective parser-line attribution
+follows from these tests.
