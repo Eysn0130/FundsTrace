@@ -167,6 +167,7 @@ def _ordinary():
         "statement": ([["对账单"], [f"账号：{OWN}"]], head, PLAIN, {}),
         "current account": ([["往来账户对账单"], [f"账号：{OWN}"]], head, PLAIN, {}),
         "movements of money": ([["资金往来明细"], [f"账号：{OWN}"]], head, PLAIN, {"signed": True}),
+        "the other end under 往来账号": (account, ["日期", "往来账号", "金额", "余额"], [("9502344065548444", money) for _, money in PLAIN], {}),
         "wages": (account, head, [("工资", f"-{amount}.50") for amount in range(3000, 3010)], {}),
         "purchases, refunds and a loan repaid": (account, head, many, {}),
         "a debit card paid wages": ([["白金卡交易明细"], [f"卡号：{OWN}"]], head, [("工资" if Decimal(money) > 0 else word, money) for word, money in PLAIN], {}),
@@ -195,8 +196,9 @@ def test_an_ordinary_account_counts_as_before(client, make_case, name):
 
 def test_titles():
     party = ["往来对账单", "XX公司与YY公司往来账", "应付账款明细账", "科目：1122 应收账款", "货款对账单", "往来明细帐"]
-    other = ["往来账户对账单", "往来户对账单", "资金往来明细", "银行往来对账单", "张三往来明细", "对账单", "客户存款对账单", "单位往来账户明细"]
+    other = ["往来账户对账单", "往来户对账单", "资金往来明细", "银行往来对账单", "张三往来明细", "对账单", "客户存款对账单", "单位往来账户明细", "往来账号", "往来户名", "客户往来账号"]
     assert [owed_tables.title([text]) for text in party] == [owed_tables.PARTY] * len(party)
     assert [owed_tables.title([text]) for text in other] == [None] * len(other)
+    assert owed_tables.title(["往来款", "应收账款"], ["往来款", "应收账款"]) is None
     assert owed_tables.title(["借记白金卡明细"]) is None and owed_tables.title(["Platinum Card Statement"]) == owed_tables.CARD
     assert owed_tables.title(["银行存款日记账"]) == owed_tables.OWN

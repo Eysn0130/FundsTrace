@@ -41,10 +41,10 @@ _ACCOUNT = "[账帐]"
 # 往来户 and 往来账户 are a bank's current account, and 资金往来明细 or 银行往来 lists what a bank account did.
 _BETWEEN = re.compile(
     rf"(?<!资金)(?<!银行)(?<!{_ACCOUNT}户)(?<!交易)(?<!现金)(?<!存款)(?<!同业)往来(?:款项?|{_ACCOUNT}款)?"
-    rf"(?:对{_ACCOUNT}[单函表]?|明细{_ACCOUNT}|{_ACCOUNT}(?!户)|询证函)"
-    rf"|(?:客户|供应商|供货商|经销商|代理商|单位|购销|业务)往来(?!{_ACCOUNT}?户)"
+    rf"(?:对{_ACCOUNT}[单函表]?|明细{_ACCOUNT}(?![户号])|{_ACCOUNT}(?![户号卡])|询证函)"
+    rf"|(?:客户|供应商|供货商|经销商|代理商|购销)往来(?!{_ACCOUNT}?[户号卡])"
     rf"|(?:供应商|供货商?|经销商|代理商|购销|货款|应[收付]{_ACCOUNT}?款?|销售|采购)(?:明细)?对{_ACCOUNT}[单函]"
-    rf"|(?:其他)?(?:应[收付]|预[收付]){_ACCOUNT}?款(?!项?(?:专户|{_ACCOUNT}户))|应[收付](?:明细)?(?:{_ACCOUNT}|台{_ACCOUNT})(?!户)")
+    rf"|(?:其他)?(?:应[收付]|预[收付]){_ACCOUNT}?款(?!项?(?:专户|{_ACCOUNT}[户号]))|应[收付](?:明细)?(?:{_ACCOUNT}|台{_ACCOUNT})(?![户号])")
 _CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|金卡|普卡|贵宾卡|运通|银联卡|visa|master\s?card|\bjcb\b|amex|american express"
                     r"|(?:credit|platinum|gold|titanium|signature)\s?card", re.I)
 _HELD_CARDS = re.compile(r"借记|储蓄|存款|活期|工资|代发|社保|还款|\bdebit\b|\bsavings\b", re.I)
@@ -69,8 +69,10 @@ def _plain(text):
 
 def title(cells, headers=(), sheet_name=""):
     """PARTY, CARD, SHOPS, OWN (a company's own cash book, in which 借 is money held) or None."""
+    # The lines above may come with the header itself, whose names (往来账号) say whose the other end is, not what the table is.
+    named = {_plain(name) for name in headers}
     # A long line is a note about something, not the name of the table.
-    texts = [text for cell in (*cells, sheet_name) if (text := _plain(cell)) and len(text) <= 60]
+    texts = [text for cell in (*cells, sheet_name) if (text := _plain(cell)) and text not in named and len(text) <= 60]
     if any(_OWN_BOOK.search(text) for text in texts):
         return OWN
     if any(_BETWEEN.search(text.replace(" ", "")) for text in texts):
