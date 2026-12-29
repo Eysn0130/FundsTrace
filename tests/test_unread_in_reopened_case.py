@@ -59,9 +59,19 @@ def test_a_payment_beside_the_table_leaves_the_case_incomplete(client, make_case
 def test_a_long_list_keeps_what_fits_and_says_how_many():
     note = unread_note([[n, "说明" * 20] for n in range(1, 60)])
     columns, total = read_unread_note(note)
-    assert len(note) <= 1000 and total == 59 and 15 < len(columns) < 59 and columns[0] == (1, "说明" * 20)
+    assert len(note.encode("utf-8")) <= 1000 and total == 59 and 5 < len(columns) < 59 and columns[0] == (1, "说明" * 20)
     for wrong in ("", "[]", '{"columns":[],"total":-1}', '{"columns":[[1,2]],"total":1}', '{"columns":[[0,"甲"]],"total":1}', '{"columns":[]}'):
         assert read_unread_note(wrong) is None
+
+
+def test_a_case_with_long_headings_in_chinese_can_be_exported(client, make_case):
+    """A package keeps 1,024 bytes of a note: what does not fit is counted, and a heading that is cut shows it."""
+    headings = [f"第{turn}项{'原表备用说明' * 9}" for turn in range(1, 21)]
+    case = make_case("SYN long")
+    bring_in(client, case, "a.xlsx", workbook([*TITLES, *headings], *rows(4, 1, *(f"K{turn}" for turn in range(20)))))
+    before = said(client, case)
+    assert all(len(notes) == 1 and f"「{headings[0][:39]}…」" in notes[0] and "等 20 列" in notes[0] for notes in before[0].values())
+    assert said(client, after(client, case, "exported")) == before
 
 
 def test_a_table_read_whole_says_nothing(client, make_case):

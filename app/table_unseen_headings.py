@@ -833,13 +833,13 @@ def owner_above(parser, preamble, candidates, rows):
 
 
 UNREAD_COLUMNS = "unread_columns"
-_UNREAD_LIMIT = 1000  # A package keeps 1,024 characters of such a note.
+_UNREAD_LIMIT = 1000  # A package keeps 1,024 bytes of such a note, and a Chinese character takes three.
 
 
 def unread_note(columns):
     """The unread columns of one table, ``[(number, heading)]``, as its first payment keeps them: as many as fit, and how many there are."""
     kept, note = len(columns), ""
-    while len(note := json.dumps({"columns": columns[:kept], "total": len(columns)}, ensure_ascii=False, separators=(",", ":"))) > _UNREAD_LIMIT:
+    while len((note := json.dumps({"columns": columns[:kept], "total": len(columns)}, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")) > _UNREAD_LIMIT:
         kept -= 1
     return note
 
@@ -999,7 +999,7 @@ class Unsaid:
             if document is not None and left:
                 document.setdefault(UNREAD_COLUMNS, []).extend(
                     {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in sorted(left.items())[:64])
-                unread[region["path"], region["header"]] = [[index + 1, heading[:40]] for index, heading in sorted(left.items())]
+                unread[region["path"], region["header"]] = [[index + 1, heading if len(heading) <= 40 else heading[:39] + "…"] for index, heading in sorted(left.items())]
             if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
