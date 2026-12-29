@@ -354,3 +354,18 @@ def test_a_case_with_the_question_about_the_unit_opens_again_from_its_package(cl
         noted = [text for row in db.q_raw("select id from flows where case_id=? order by id", [number])
                  if (text := source_ledger._question_note(number, row["id"]))]
         assert len(noted) == 1 and "写明单位是万元" in noted[0] and "规则未能认定金额单位" in noted[0] and "已照常计入" in noted[0]
+
+
+@pytest.mark.parametrize("line", [
+    "金额单位：元，尾数三位省略", "单位：元（尾数三位省略）", "单位：元 尾数三位省略", "尾数三位省略", "单位：人民币元，本表金额非元",
+    "金额单位：分，余额单位：元", "单位：万元；余额单位：元", "单位：元，已乘1000", "单位：元；余额以万元计"])
+def test_a_caption_that_says_more_than_its_unit_is_asked_about(line):
+    """The wider run of 2026-12-29: 单位：元 at its head let the rest of the line pass, and the rows counted."""
+    assert _waits([[line]]) and _waits(between=[[line]])
+
+
+@pytest.mark.parametrize("line", [
+    "单位：元，余额单位：元", "单位：元（人民币）", "单位：元，合计：1,200.00元", "单位：元 户名：虚构万元店", "单位：元 第1页",
+    "单位：元 单位名称：虚构公司", "单位：元 保留两位小数"])
+def test_a_caption_beside_other_facts_asks_nothing(line):
+    assert _amounts([[line]]) == ["12.50"] * 6

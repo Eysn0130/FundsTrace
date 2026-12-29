@@ -68,3 +68,117 @@ def test_a_ledger_that_may_be_a_debt_and_writes_no_direction_asks_once(title):
     asked = [details for details in counted if details.get("amount_sign_question")]
     hangs_on = [details.get("direction_asked_by") for details in counted]
     assert len(asked) == 1 and hangs_on == [None, "3" if title else "2"]
+
+
+def days(*rows):
+    return [(f"2026-{day}", amount, balance) for day, amount, balance in rows]
+
+
+ONE_CODE = [(DAY, "100.00", "50000"), (DAY, "138.00", "49900"), (DAY, "182.00", "49762")]
+
+
+@pytest.mark.parametrize("raw, ways", [
+    (table(days(("03-06", "100", "4585"), ("03-06", "140", "4485"), ("03-06", "75", "4345"), ("03-05", "175", "5000"), ("03-05", "240", "4825"))),
+     ["in", "in", "", "in", ""]),
+    (table(days(("03-05", "240", "4825"), ("03-05", "175", "5000"), ("03-06", "75", "4345"), ("03-06", "140", "4485"), ("03-06", "100", "4585"))),
+     ["", "in", "", "in", "in"]),
+    (table([(DAY, "100", "5000"), (DAY, "0.00", "4900"), (DAY, "140", "4900"), (DAY, "175", "4760")]), ["in", "", "in", ""]),
+    (table([(DAY, "0.00", "5000"), (DAY, "100", "5000"), (DAY, "140", "4900"), (DAY, "175", "4760")]), ["", "in", "in", ""]),
+    *((table(ONE_CODE, head=HEAD + ",收付标志", more=(code,)), ["in", "in", "" if code == "转账" else "in"]) for code in ("2", "0", "1", "转账"))],
+    ids=["days fall, rows rise", "days rise, rows fall", "0.00 between", "0.00 first", "code 2", "code 0", "code 1", "an unread word"])
+def test_what_does_not_tell_the_order_asks_once(raw, ways):
+    """Truly all money out with the balance before each payment; read as money in, but never without the question."""
+    found, asked = read(raw)
+    assert found == ways and len(asked) == 1
+
+
+def coded(codes, words):
+    """One day of 100, 140, 175, 60 and 35, out where the code is 0 and in where it is 1, each balance before its payment."""
+    balance, lines = 5000, [HEAD + ",收付标志"]
+    for amount, code in zip((100, 140, 175, 60, 35), codes):
+        lines.append(f"{DAY},{amount},{OWN},{balance},{OTHER},{words[code]}")
+        balance += amount if code else -amount
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("words", [("2", "1"), ("甲类", "乙类"), ("X", "Y")])
+def test_two_codes_nobody_reads_tell_the_order_no_better(words):
+    """Turned round, the same balances fit the same codes with the opposite meaning."""
+    assert len(read(coded((0, 0, 1, 0, 1), words))[1]) == 1
+
+
+def test_a_code_another_book_of_the_file_explains_asks_nothing():
+    second, balance, more = "6200990000000000002", 9000, []
+    for day, (amount, code) in enumerate(((110, "2"), (130, "1"), (170, "2"), (90, "1")), 1):
+        balance += amount if code == "1" else -amount
+        more.append(f"2024-04-0{day},{amount},{second},{balance},{OTHER},{code}")
+    # Balances after the payments, oldest first: 2 is money out and 1 money in, and so they are in the first book.
+    one_day = [f"{DAY},{amount},{OWN},{held},{OTHER},{code}" for amount, held, code in ((100, 4900, "2"), (140, 4760, "2"), (175, 4935, "1"))]
+    assert read(("\n".join([HEAD + ",收付标志", *one_day, *more]) + "\n").encode())[1] == []
+
+
+@pytest.mark.parametrize("lines, edge", [
+    (days(("03-04", "100", "5000"), ("03-05", "100", "4900"), ("03-06", "100", "4800")), 4),
+    (days(("03-06", "100", "4800"), ("03-05", "100", "4900"), ("03-04", "100", "5000")), 2)], ids=["oldest first", "newest first"])
+def test_equal_sums_in_a_shown_order_ask_about_the_row_at_the_edge(lines, edge):
+    plan = table_import.parse(io.BytesIO(table(lines)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    asked = {number: json.loads(question)["reason"] for number, record in enumerate(plan["records"], 2)
+             if record["disposition"] == "accepted" and (question := record["details"].get("amount_sign_question"))}
+    assert list(asked) == [edge] and asked[edge].startswith(table_amount_sign.EDGE_REASON) and len(plan["rows"]) == 2
+
+
+@pytest.mark.parametrize("lines", [
+    days(("03-04", "100", "4900"), ("03-05", "140", "4760"), ("03-06", "175", "4585")),
+    [(f"{DAY} 09:0{n}:00", amount, balance) for n, (amount, balance) in enumerate((("100", "4900"), ("140", "4760"), ("175", "4585")))]],
+    ids=["days", "clocks"])
+def test_different_sums_in_a_shown_order_ask_nothing(lines):
+    plan = table_import.parse(io.BytesIO(table(lines)), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert not any(record["details"].get("amount_sign_question") for record in plan["records"] if record["disposition"] == "accepted")
+
+
+def test_the_answer_for_the_row_at_the_edge_turns_it_alone(client, make_case):
+    from test_row_direction_answer import settle
+    case = _booked(client, make_case("SYN edge"), table(days(("03-04", "100", "5000"), ("03-05", "100", "4900"), ("03-06", "100", "4800"))))["case_id"]
+    before = _ways(case)
+    settle(client, db, case, "in", row=4)
+    after = _ways(case)
+    assert (before, after) == ({3: "out", 4: "out"}, {3: "out", 4: "in"})
+    settle(client, db, case, None, row=4)
+    assert _ways(case) == before
+
+
+def test_the_answer_for_a_code_turns_the_rows_the_balances_tell(client, make_case):
+    from test_row_direction_answer import settle
+    case = _booked(client, make_case("SYN code"), table(ONE_CODE, head=HEAD + ",收付标志", more=("2",)))["case_id"]
+    before = _ways(case)
+    settle(client, db, case, "out", row=2)
+    # Read so, no balance reaches the last row, and one code on every row tells nothing of it: it waits in sight.
+    assert (before, _ways(case)) == ({2: "in", 3: "in", 4: "in"}, {2: "out", 3: "out"})
+    settle(client, db, case, None, row=2)
+    assert _ways(case) == before
+
+
+@pytest.mark.parametrize("lines, asked", [
+    # Truly out, out, in, each balance before its payment: the last row is told by no balance.
+    (days(("03-04", "100", "5000"), ("03-05", "100", "4900"), ("03-06", "100", "4800")), [4]),
+    # Unequal sums, each balance after its payment: the first row is told by its code alone.
+    (days(("03-04", "100", "4900"), ("03-05", "140", "4760"), ("03-06", "175", "4585")), [2])], ids=["equal sums", "the first row"])
+def test_one_code_on_every_row_tells_no_row_the_balances_do_not_reach(lines, asked):
+    plan = table_import.parse(io.BytesIO(table(lines, head=HEAD + ",收付标志", more=("2",))), suffix=".csv",
+                              _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    found = {number: json.loads(question)["reason"] for number, record in enumerate(plan["records"], 2)
+             if (question := record["details"].get("amount_sign_question"))}
+    assert len(plan["rows"]) == 3 and set(asked) <= set(found) and all(why.startswith(table_amount_sign.EDGE_REASON) for why in found.values())
+
+
+@pytest.mark.parametrize("title, words, asks", [
+    ("贷款账户明细", ("0", "1"), 1), ("贷款账户明细", ("3", "4"), 2), ("信用卡交易明细", ("0", "1"), None), ("信用卡交易明细", ("3", "4"), 1)])
+def test_codes_settle_nothing_where_the_table_may_be_a_debt(title, words, asks):
+    """1 on what raised the balance and 0 on what lowered it name the direction only of money held: a card's table waits,
+    one that names a loan asks about the debt. Codes nobody has read ask about the order as well."""
+    lines = [HEAD + ",收付标志"] + [f"{DAY},{amount},{OWN},{balance},{OTHER},{words[code]}" for amount, balance, code in (
+        (100, 5100, 1), (140, 4960, 0), (175, 4785, 0), (60, 4845, 1))]
+    plan = table_import.parse(io.BytesIO(("\n".join([title, *lines]) + "\n").encode()), suffix=".csv", _structure_reading=True, _amount_sign=True,
+                              _source_name="a.csv")
+    counted = [record["details"] for record in plan["records"] if record["disposition"] == "accepted"]
+    assert not counted if asks is None else sum(bool(details.get("amount_sign_question")) for details in counted) == asks

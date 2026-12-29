@@ -568,8 +568,11 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
                             headings = _row_numbers_named(headings, rows, first, [item["index"] for item in columns.get("trade_time", ())])
-                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
-                        headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
+                            times = [item["index"] for item in columns.get("trade_time", ())]
+                            counters = {index: ends for index, heading in enumerate(headings) if exclusivity and index not in recognized
+                                        and not _issued(table._norm(heading)) and (ends := table.line_counter(rows, first, index, times))}
+                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns, counters
+                        headings, alternatives, ref, has_text, card, counts, recognized, columns, counters = layouts[first]
                         # A formula the row adopts reads by the result the workbook
                         # stored, as the import read it (_adopted_cells); only one
                         # without a usable stored result cannot be compared
@@ -611,7 +614,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         (citations[first], ref, reference[1].strip()))
                         found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                             and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1])
+                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1]), counters
                     for region in citations.values():
                         region.settled()
                     if each is not None:
@@ -666,7 +669,7 @@ SHARED_NUMBER_NOTE = "与已登记来源同账户、同一时间、同金额、�
 SAME_FILE = "card"
 CARD_QUESTION_REASON = "同一账户的两行卡号写得不同（或只有一行写了卡号），时间、金额和对方都相同，但没有都写明流水号和交易后余额（整张表都写 0 的按没写看），不能证明是一笔印了两遍还是两笔；本行照计"
 SHEET_QUESTION_REASON = "同一工作簿的另一张表有一行时间、金额、方向都相同，两行都没有写流水号和交易后余额，不能证明是同一笔还是两笔；本行照计"
-COLUMN_QUESTION_REASON = ("另一份材料有同一时间、同金额、同方向的一笔，两行某个含义未明的列写得不同，而两份材料的其他共同行在该列写得一样："
+COLUMN_QUESTION_REASON = ("另一份材料有同一时间、同金额、同方向的一笔，两行某个含义未明的列写得不同，而两份材料另有共同行在该列写得一样："
                           "两行都计入，是否同一笔留待核对。")
 ROW_QUESTION_REASON = "同表另有一行时间、金额、方向和交易后余额都相同，没有编号能证明是同一笔还是两笔；本行照计"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
@@ -2052,10 +2055,11 @@ def _unread_columns(cells):
 class _OtherColumns:
     """Whether a column nobody has read tells two rows of the same facts in two files apart.
 
-    It does where the two files write the same under it for their other common rows, or for at least half of them (ruling
-    of 2026-12-29): the two rows then are two payments as far as anyone can tell, both count and are asked. A column that
-    differs on the common rows is a counter of the export and says nothing. A file is ``(source, member)``, the source
-    None for one of this upload."""
+    It may where the two files write the same under it for any other row they share (rulings of 2026-12-29). It settles
+    nothing: both rows count and are asked, and a balance on both or the bank's own number decides without it. A column
+    that differs on every shared row is a counter of the export and says nothing; so is one that numbers the lines of both
+    tables (``table_import.line_counter``) and gives one number to two different payments. A file is ``(source, member)``, the
+    source None for one of this upload."""
 
     def __init__(self, incoming, history, here, registered):
         self._incoming, self._history, self._here, self._registered = incoming, history, here, registered
@@ -2078,17 +2082,28 @@ class _OtherColumns:
         if None in named:
             return False
         left, right = (_unread_columns(cells) for cells, _ in named)
-        return any(not _same_number(name, left[name], right[name]) and self._steady(file, other_file, name, (left[name], right[name]))
-                   for name in left.keys() & right.keys())
+        lines = [{name: row[12][index] for name, (index, _) in cells.items() if index in row[12]} if len(row) > 12 else {}
+                 for row, (cells, _) in zip((original, other), named)]
 
-    def _steady(self, file, other_file, name, pair):
-        """Whether the other common rows agree under it, at least as many as differ; the pair judged is no witness."""
+        def counts_lines(name):
+            """Two rows of the same facts bear two numbers; where either stands in the other table too, on another
+            payment, it numbers the lines. Numbers that fit together may be the bank's own."""
+            if any(name not in ends for ends in lines):
+                return False
+            numbers = [table._bare_number(cells[name]) for cells in (left, right)]
+            return any(number is not None and number.isdigit() and ends[name][0] <= int(number) <= ends[name][1]
+                       for number, ends in zip(numbers, reversed(lines)))
+
+        return any(not _same_number(name, left[name], right[name]) and self._agrees_elsewhere(file, other_file, name, (left[name], right[name]))
+                   for name in left.keys() & right.keys() if not counts_lines(name))
+
+    def _agrees_elsewhere(self, file, other_file, name, pair):
+        """Whether any other row the two files share agrees under it; the pair judged is no witness."""
         if (file, other_file, name) not in self._read:
             here, there = self._rows(file), self._rows(other_file)
             self._read[file, other_file, name] = [
                 (here[key][name], there[key][name]) for key in here.keys() & there.keys() if name in here[key] and name in there[key]]
-        alike = [_same_number(name, *both) for both in self._read[file, other_file, name] if both != pair]
-        return any(alike) and sum(alike) * 2 >= len(alike)
+        return any(_same_number(name, *both) for both in self._read[file, other_file, name] if both != pair)
 
 
 def _shared_relation(left, right):

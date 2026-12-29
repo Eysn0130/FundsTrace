@@ -442,13 +442,20 @@ def moved(*moves, codes=("0", "1"), day="", up=False, own="SYN-OWN", start=1000)
     return rows[::-1] if up else rows
 
 
+@pytest.mark.parametrize("codes", [("1", "0"), ("3", "4")])
 @pytest.mark.parametrize("up", [False, True])
 @pytest.mark.parametrize("day", ["", "2024-01-01", "2024-01-01 10:00:00"])
 @pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, 5, -5, -5), (5, -5, 5, -5), (-5, 8, -7)])
-def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(moves, day, up):
+def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(codes, moves, day, up):
     """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only."""
     expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
-    assert read([*FLAGGED, "余额"], moved(*moves, day=day, up=up)) == (expected[::-1] if up else expected)
+    assert read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up)) == (expected[::-1] if up else expected)
+
+
+@pytest.mark.parametrize("moves", [(5, -3, -7, 9), (5, -5, 5, -5)])
+def test_1_and_0_that_say_the_opposite_of_every_balance_wait(moves):
+    """0 where the balance rises and 1 where it falls: other codes, or a balance that is money owed. Both fit every row."""
+    assert {way for way, *_ in read([*FLAGGED, "余额"], moved(*moves, codes=("0", "1")))} == {"balance_direction_conflict"}
 
 
 def test_two_codes_keep_their_meaning_where_the_days_run_up_the_page_and_a_day_runs_down():

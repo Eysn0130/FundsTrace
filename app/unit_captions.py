@@ -28,7 +28,7 @@ _TITLE = re.compile("明细|流水|[账帐]单|清单|记录|报表|交易|state
 _STATEMENT = re.compile("(?:[单單単]位|明细|流水|[账帐]单|清单|记录|报表|statement|transactions?)$", re.I)
 # What stands right before a word that is somebody's name: 户名：万元, 客户经理 | 万元.
 _WHOSE = re.compile(r"(?:(?:名|名称|经理|人|员|姓名|公司|商户|客户|机构|网点|地址|摘要|备注|用途|附言|商品|品名|机型)\s*[:：]|(?:户名|姓名|角色|经理|柜员|联系人|经办人?|操作员|制表人?)\s*)$")
-_MAY = re.compile(r"[单單単]位|unit|[十百千万亿萬億角分厘]|0{3}|thousand|million|billion|(?<![a-z])(?:k|mm|mn|bn)(?![a-z])|円", re.I)
+_MAY = re.compile(r"[单單単]位|unit|省略|略去|舍去|(?:非|不是)(?:人民[币幣])?[元圆圓]|[十百千万亿萬億角分厘]|0{3}|thousand|million|billion|(?<![a-z])(?:k|mm|mn|bn)(?![a-z])|円", re.I)
 # USD mm, CNY 10K, RMB 10,000, x1000: a scale beside a currency's letters. The figures alone are a sum where another cell stands beside.
 _FACTOR = re.compile(r"(?:[a-z]{3}(?:in)?(?:mm|mn|bn|k|\d+k|1,?0{3}|10,?0{3}|1,?0{3},?0{3})|[x×*]1,?0{3}(?:,?0{3})?|[百千万]+円)", re.I)
 _THOUSAND = re.compile(r"(?:in)?(?:(?:rmb|cny|yuan)(?:in)?thousands?|thousands?(?:of)?(?:rmb|cny|yuan|renminbi))", re.I)
@@ -42,6 +42,10 @@ _VAGUE = re.compile(r"(?:(?:(?<![\u4e00-\u9fff])|(?<=[:：]))" + _LEAD + r"\s*(?
                     + "|" + _SCALE[:-1] + r"|[十百千万亿萬億]+[元圆圓])\s*[为為][单單単]位|(?:expressed|stated|shown|amounts?)\s+in\s+(?:[a-z]{3}\s+)?(?:thousands|millions|billions)", re.I)
 # 数据单位均为万元, 单位“万元”, 单位（人民币）：万元, 金额均为万元: whatever stands between, the line ends in the unit.
 _AT_THE_END = re.compile(r"(?:[单單単]位|金[额額])(?:[^\d,;元圆圓]{0,10}[^\d,;元圆圓十百千万亿萬億一二三四五六七八九两兩几幾数壹贰叁肆伍陆柒捌玖拾])?([十百千万亿萬億]+[元圆圓])[整计計]?(?:\W*(?:人民[币幣]|rmb|cny))?\W*$", re.I)
+# Words that change what a figure is worth, or name a unit.
+_CUT = r"(?:尾数|末尾|后[一二两三四五六\d]+位).{0,6}?(?:省略|略去|舍去|不列|未列|不显示|未显示)|(?:非|不是|并非)(?:人民[币幣])?[元圆圓]"
+_OF_FIGURES = re.compile(_CUT + r"|[单單単]位(?!名|代码|编号)|[乘除]以?|倍|[百千万亿萬億]+[元圆圓]|0{3}$|^'0{3}|以[^:]{1,4}计|(?<![a-z])(?:thousand|million)", re.I)
+_ONE_VALUE = re.compile(r"(?:[^:]*:)?[¥￥]?[-+]?\d[\d,]*(?:\.\d+)?[元圆圓]?")
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
@@ -76,18 +80,29 @@ def _kind(unit, beside):
     return YUAN if source._UNIT.get(unit) == 1 else PLAIN if beside and unit in source._UNIT else ASK
 
 
+def _qualified(rest, unit):
+    """Whether what a cell writes beside its caption says more of the figures than the caption does: 单位：元，尾数三位省略,
+    金额单位：分，余额单位：元, 单位：人民币元，本表金额非元. The same unit once more says nothing new, nor does a sum or a name."""
+    for part in re.split(r"[\s;。()\[\]【】|、]+|(?<!\d),|,(?!\d)", rest):
+        if _OF_FIGURES.search(part) and not _ONE_VALUE.fullmatch(part) and not _WHOSE.search(part[:part.find(":") + 1]):
+            said = re.fullmatch(r".*[单單単]位" + _ALL + r"[:=为為是]*(.+)", part)
+            if word(said[1] if said else part, True) != unit:
+                return True
+    return False
+
+
 def _words_spoken(text, named=False):
     """What _spoken_in reads in the words this program knows."""
     for match in (*_IN_TEXT.finditer(text), *_IN_ENGLISH.finditer(text), *_FOR_UNIT.finditer(text)):
         if unit := word(match[1], True):
-            return _kind(unit, True), unit
+            return (ASK, text) if _qualified(text[:match.start()] + " " + text[match.end():], unit) else (_kind(unit, True), unit)
     for match in _BRACKET.finditer(text):
         before = text[:match.start()].rstrip()
         if (unit := word(match[1])) and not before[-1:].isdigit() and not _WHOSE.search(before):
             return _kind(unit, False), unit
     if (match := _TAIL.search(text)) and (unit := word(match[1])) and unit not in {"分", "角", "厘"} and not _WHOSE.search(text[:match.start(1)].rstrip(" :,-_—、/|")):
         return _kind(unit, False), unit
-    return (ASK, match[0].strip()) if (match := _VAGUE.search(text)) else None
+    return (ASK, match[0].strip()) if (match := _VAGUE.search(text) or re.search(_CUT, text)) else None
 
 
 def _spoken_in(text, named=False):

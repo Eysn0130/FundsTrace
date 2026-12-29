@@ -68,8 +68,10 @@ FIRST = [(0, "进", "A1"), (10, "出", "A2"), (20, "进", "A3"), (30, "出", "A4
     ([(30, "出", "B4"), (40, "进", "B5")], (5, 0)),  # No other common row tells what the column does.
     ([(0, "进", "A1"), (10, "出", "A2"), (20, "进", "A3"), (30, "出", ""), (40, "进", "A5")], (5, 0)),
     ([(20, "进", "A3"), (30, "出", "B4"), (40, "进", "A5")], (6, 1)),  # One other common row, and it agrees.
-    ([(0, "进", "A1"), (10, "出", "A2"), (20, "进", "B3"), (30, "出", "B4"), (40, "进", "A5")], (7, 2))],
-    ids=["one differs", "all differ", "all alike", "one common row", "a blank", "one other row agrees", "two differ"])
+    ([(0, "进", "A1"), (10, "出", "A2"), (20, "进", "B3"), (30, "出", "B4"), (40, "进", "A5")], (7, 2)),
+    # Most common rows differ and one agrees: nothing is proved either way, all three count and ask.
+    ([(0, "进", "A1"), (10, "出", "B2"), (20, "进", "B3"), (30, "出", "B4"), (40, "进", "A5")], (8, 3))],
+    ids=["one differs", "all differ", "all alike", "one common row", "a blank", "one other row agrees", "two differ", "most differ"])
 @pytest.mark.parametrize("together", [False, True], ids=["two uploads", "one archive"])
 @pytest.mark.parametrize("turned", [False, True], ids=["as listed", "the other way round"])
 def test_an_unknown_column_that_differs_between_two_files(client, make_case, second, expected, turned, together):
@@ -86,3 +88,39 @@ def test_an_unknown_column_that_differs_between_two_files(client, make_case, sec
 def test_two_balances_decide_before_an_unknown_column(client, make_case):
     second = [(0, "进", "A1"), (10, "出", "A2"), (20, "进", "A3"), (30, "出", "B4")]
     assert found(client, make_case("SYN balances"), file("one.csv", FIRST, "工单", True), file("two.csv", second, "工单", True)) == (4, 0)
+
+
+def test_the_banks_number_decides_before_an_unknown_column(client, make_case):
+    files = []
+    for name, cells in (("one.csv", "A1 A2 A3"), ("two.csv", "A1 A2 B3")):
+        title, raw = file(name, [(n * 10, "进", cell) for n, cell in enumerate(cells.split())], "工单")
+        lines = raw.decode().splitlines()
+        files.append((title, "\n".join([lines[0] + ",交易流水号", *(f"{line},SYN8881000{n}" for n, line in enumerate(lines[1:]))]).encode()))
+    assert found(client, make_case("SYN bank's number"), *files) == (3, 0)
+
+
+def listed(name, minutes, numbers, total=False):
+    """Payments of 20.00 at these minutes, each with the number the export or the bank gave it."""
+    title, raw = file(name, [(minute, "进", str(number)) for minute, number in zip(minutes, numbers)], "工单")
+    return title, raw + ("合计,,,,100.00,\n".encode() if total else b"")
+
+
+@pytest.mark.parametrize("numbers, more, expected", [
+    # One line more in the middle: the numbers of the lines below it move by one. They count the lines, nothing else.
+    ([1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6], (6, 0)),
+    ([101, 102, 103, 104, 105], [101, 102, 103, 104, 105, 106], (6, 0)),
+    # A gap, a repeat or a letter somewhere: the column may number the payments.
+    ([1, 2, 3, 4, 6], [1, 2, 3, 4, 5, 6], (8, 2)),
+    ([1, 2, 3, 4, 4], [1, 2, 3, 4, 5, 6], (9, 3)),
+    ([1, 1, 1, 1, 1], [1, 1, 1, 1, 2, 1], (7, 1))],
+    ids=["counter", "counter from 101", "jumps", "stands still", "ones"])
+def test_a_column_that_numbers_the_lines_says_nothing(client, make_case, numbers, more, expected):
+    # The second file prints one payment more, between the second and the third of the first.
+    first, second = listed("one.csv", [0, 10, 20, 30, 40], numbers, True), listed("two.csv", [0, 10, 15, 20, 30, 40], more, True)
+    assert found(client, make_case("SYN counter"), first, second) == expected
+
+
+def test_numbers_that_rise_by_one_and_fit_together_may_be_the_banks_own(client, make_case):
+    """One second holds both files' rows: 1001 and 1003 are two payments if the column is the bank's number."""
+    first, second = listed("one.csv", [10, 20], [1001, 1002]), listed("two.csv", [20, 10], [1002, 1003])
+    assert found(client, make_case("SYN fits together"), first, second) == (3, 1)
