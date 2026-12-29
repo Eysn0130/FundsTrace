@@ -6,6 +6,9 @@ import { linkAbortSignal } from '../panel/cancellation';
 const changes = { added: '新增', removed: '移除', changed: '内容变化', display: '显示信息变化', other: '其他变化' } as const;
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
+  reread_one_side_missing: '旧的合计缺少收入或支出一侧，请重新预览后导入',
+  reread_zero_rows_wait: '原先按零金额略过的行写有未认定的数，请重新预览后导入',
+  reread_loses_payments: '新的读法会漏掉已经计入的流水，仍按原读法保留，其中的金额可能有误',
   reread_held_at_write: '写入时出现预览时没有的待核行',
   evidence_context_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',
   historical_evidence_overlap: '其中有文件与本案另一来源是同一份原件，仍按原读法保留',

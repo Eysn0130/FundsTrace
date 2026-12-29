@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v23).
+"""Ordinary statement structures read by rule (table-structure-reading-v25).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -121,8 +121,8 @@ import re
 import unicodedata
 
 
-VERSION = 23
-POLICY = "table-structure-reading-v23"
+VERSION = 25
+POLICY = "table-structure-reading-v25"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -172,7 +172,7 @@ PLAN_FLAG = "_table_structure_read"
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 23))
+_REPLAYED = tuple(range(2, 25))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -182,7 +182,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -291,6 +291,17 @@ def plain_headings():
 def counted_rows():
     """Whether a number column that only counts the rows of its table is a row number, whatever it is headed."""
     return _since(22)
+
+
+def both_sides():
+    """Whether 存入金额 pairs with 转出金额 as well as with 支取金额, and a zero beside unread money is no zero amount."""
+    return _since(24)
+
+
+def clocks_and_parties():
+    """Whether a clock is read in the spellings statements write it, or named where it is no time of the payment, and
+    the cells tell a party's number from its name where the heading leaves that open."""
+    return _since(25)
 
 
 def bare_quotes():
@@ -425,6 +436,8 @@ TOTAL_REASON = "total_line"
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
 TOTAL_QUESTION_COUNT = "_total_line_questions"
+# [(member, line, first and last column)]: where another table may stand unread beside a row, counted or not.
+BESIDE = "_tables_beside"
 # A counted row whose two time columns of one name differ beyond the seconds (F86).
 TIME_QUESTION_FIELD = "time_columns_question"
 # The last record of a file ends early: held where nothing shows which cells it
@@ -1105,6 +1118,20 @@ def paired_sides(headings):
     return {column: side for column, (side, families) in found.items()
             if any(other_side != side and set(families) & set(other_families)
                    for other, (other_side, other_families) in found.items() if other != column)}
+
+
+# One side in plain words, whichever words the other side uses. 入账金额 is not among them: alone it may be the posted
+# amount of either side. Bare 收款, 付款, 存款 name a kind of business as well.
+_EACH_SIDE = {
+    "in": re.compile(r"(?:存入|转入|收入|贷方)(?:发生)?(?:金额|数额|额|数)?|(?:进账|存款|收款|汇入)(?:发生)?(?:金额|数额|额|数)"),
+    "out": re.compile(r"(?:支取|转出|支出|借方)(?:发生)?(?:金额|数额|额|数)?|(?:出账|取出|取款|付款|汇出)(?:发生)?(?:金额|数额|额|数)")}
+
+
+def crossed_sides(headings):
+    """{column: side} where exactly one heading names money in and exactly one names money out, in any words."""
+    named = {side: [column for column, heading in headings.items() if words.fullmatch(plain(heading))]
+             for side, words in _EACH_SIDE.items()}
+    return {columns[0]: side for side, columns in named.items()} if all(len(columns) == 1 for columns in named.values()) else {}
 
 
 def upper_row_candidates(rows, text):

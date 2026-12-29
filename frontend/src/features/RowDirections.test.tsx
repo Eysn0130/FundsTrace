@@ -39,6 +39,16 @@ it('takes a direction only on the rows of the review table whose original leaves
   expect(own.answerRowDirections).toHaveBeenCalledExactlyOnceWith('SYN-SOURCE',{rows:[{member_path:'table.csv',source_row:3,direction:'in'}]},expect.any(AbortSignal));
 });
 
+it('keeps what the original shows beside the direction the user gave',async()=>{
+  const proof='余额变动与原表写明的收付相反；由用户指定为收入';
+  const rows=[{...record(3,'imported',{direction:'in',answered:true}),details:{sign_convention:proof}}];
+  render(<ImportReview client={client({importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={vi.fn()}/>);
+  const answered=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
+  expect(screen.getByTitle(proof)).toBe(answered);
+  // The answer can still be taken back.
+  expect([answered.value,[...answered.options].map(item=>item.value)]).toEqual(['in',['','in','out']]);
+});
+
 it('offers no direction in a review nobody can write to',async()=>{
   render(<ImportReview client={client({answerRowDirections:undefined,importReview:vi.fn(async(source:string)=>review(source,[record(3,'unresolved',open)]))})}
     scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={vi.fn()}/>);

@@ -23,6 +23,7 @@ others, so a payment and a receipt written that way wait with a yellow dot.
 import re
 import unicodedata
 from collections import defaultdict
+from decimal import Decimal
 from functools import lru_cache
 from itertools import product
 
@@ -50,11 +51,32 @@ def _unwrapped(value):
     return (wrapped.group(1) if wrapped else text).strip().strip("'")
 
 
+_DECIMAL_TAIL = re.compile(r"([0-9]{6,})\.0+")
+
+
+def without_decimals(text):
+    """``(digits, whole)`` of an account number a program wrote as a decimal (6200990000000000001.0), else None.
+
+    ``whole`` says that no digit can have been lost on the way: up to 15 digits,
+    below 2**53 and not ending in 0 (long_number_reading), or a number that is
+    no way to write a floating point one: neither its exact figures nor its
+    first 15, 16 or 17 with noughts behind them."""
+    found = _DECIMAL_TAIL.fullmatch(text)
+    if found is None:
+        return None
+    digits, value = found[1], int(found[1])
+    return digits, len(digits) <= 15 or value < 2 ** 53 and value % 10 != 0 or not (
+        int(float(value)) == value or any(int(Decimal(form)) == value for form in (
+            repr(float(value)), *(format(float(value), f".{places}e") for places in (14, 15, 16)))))
+
+
 def spelling_key(value):
     """The letters-and-digits key of an account spelling, or None when it is not a plain number."""
     if not isinstance(value, str):
         return None
     text = _unwrapped(value)
+    if (decimal := without_decimals(text)) and decimal[1]:
+        text = decimal[0]
     key = _DECORATION.sub("", text.replace(".", "") if _DOTTED.fullmatch(text) else text)
     return key if key and _KEY.fullmatch(key) else None
 
@@ -433,10 +455,12 @@ def readings(case_id, flow_ids):
     """The sentences that say on what account these records' numbers are read, and why."""
     if not flow_ids:
         return []
+    # Asked for before, not joined: beside an import a join runs as written and would read every record of the case.
+    written = list({number for row in db.q_raw("""select payer_account,payee_account,self_account from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, flow_ids]) for number in row.values() if number})
     rows = db.q_raw("""select basis from account_partials where case_id=? and flow_id in (select unnest(?::bigint[]))
-        union select '写法“' || s.raw || '”按字母数字比较键读作账号 ' || s.account || '（规则）' from account_spellings s
-        join flows f on f.case_id=s.case_id and s.raw in (f.payer_account,f.payee_account,f.self_account)
-        where s.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, flow_ids, case_id, flow_ids])
+        union select '写法“' || raw || '”按字母数字比较键读作账号 ' || account || '（规则）' from account_spellings
+        where case_id=? and raw in (select unnest(?::varchar[]))""", [case_id, flow_ids, case_id, written])
     return sorted(row["basis"] for row in rows if row["basis"])
 
 

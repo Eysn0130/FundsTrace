@@ -915,7 +915,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v15", "table-structure-reading-v16", "table-structure-reading-v17",
                                             "table-structure-reading-v18", "table-structure-reading-v19",
                                             "table-structure-reading-v20", "table-structure-reading-v21",
-                                            "table-structure-reading-v22", "table-structure-reading-v23"}),
+                                            "table-structure-reading-v22", "table-structure-reading-v23",
+                                            "table-structure-reading-v24", "table-structure-reading-v25"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -946,7 +947,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v20",
                                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                                              "amount-sign-reading-v24", "amount-sign-reading-v25",
-                                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28"}),
+                                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
+                                             "amount-sign-reading-v29", "amount-sign-reading-v30"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

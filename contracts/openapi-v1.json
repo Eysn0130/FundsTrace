@@ -1720,6 +1720,21 @@
             "title": "Mode",
             "type": "string"
           },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
+          },
           "ready_revision": {
             "anyOf": [
               {
@@ -3405,6 +3420,70 @@
           "filenames"
         ],
         "title": "ImportAgain",
+        "type": "object"
+      },
+      "ImportAnswer": {
+        "additionalProperties": false,
+        "description": "What the user says of a table at the original row that asks for it; null takes it back.",
+        "properties": {
+          "field": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "field",
+          "value"
+        ],
+        "title": "ImportAnswer",
+        "type": "object"
+      },
+      "ImportAnswersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/ImportAnswer"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "ImportAnswersRequest",
         "type": "object"
       },
       "ImportAssistanceRequest": {
@@ -9408,6 +9487,21 @@
             "title": "Mode",
             "type": "string"
           },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
+          },
           "ready_revision": {
             "anyOf": [
               {
@@ -10467,6 +10561,38 @@
         "title": "ImportTrialColumnCheck",
         "type": "object"
       },
+      "ImportUnreadRegion": {
+        "additionalProperties": false,
+        "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "rows"
+        ],
+        "title": "ImportUnreadRegion",
+        "type": "object"
+      },
       "IntakeMaterial": {
         "additionalProperties": false,
         "properties": {
@@ -11232,6 +11358,48 @@
         "title": "OpeningReplyAction",
         "type": "object"
       },
+      "PartyColumn": {
+        "additionalProperties": false,
+        "description": "What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.\nOnly a column the preview lists as open (`documents[].party_columns`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "use": {
+            "enum": [
+              "account",
+              "name",
+              "both",
+              "none"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "use"
+        ],
+        "title": "PartyColumn",
+        "type": "object"
+      },
       "PreviewFlow": {
         "additionalProperties": false,
         "properties": {
@@ -11669,6 +11837,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -13534,6 +13717,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "unread_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportUnreadRegion"
+            },
+            "title": "Unread Regions",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",
@@ -18989,6 +19179,130 @@
           }
         },
         "summary": "Verify Ready Import Role",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{source_id}/answers": {
+      "post": {
+        "description": "Answer what an import asks of a table, by field. A direction starts the import that replaces this one.",
+        "operationId": "v1_answer_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportAnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Answer Import",
         "tags": [
           "v1"
         ]

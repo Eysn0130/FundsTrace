@@ -125,11 +125,15 @@ from .table_import import _ISO_CURRENCIES
 # v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
 # by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
 # sum (mirror_sums). v65 and v66 belong to other changes.
+# v69: a pair only its day joins stands where no other row of the amount that may be either half is left over within
+# PENDING_DAYS (proved, without_lone); it waits otherwise, and no later rule takes it up. v68 belongs to another change.
+# v70: v69 joined with the comparison of whole books (PR 872, 878, 884); no rule of its own.
 # v71: one payment two books write in unlike amounts, or that only an order number or both remarks tie, is asked about
 # (mirror_unequal); before, both counted without a word. v68 to v70 belong to other changes.
 # v77: a pair of that kind that waits behind another open question is noted (mirror_waiting), marked and open with it.
 # v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
-POLICY = "ledger-mirror-pairs-v78"
+# v79: the two joined; no rule of its own.
+POLICY = "ledger-mirror-pairs-v79"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -2449,8 +2453,27 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     def independent(payer, payee):
         return payer["id"] in vouched or _shares(references, payer["id"], payee["id"])
 
-    same_day = {row["id"] for pair in daily for row in pair}
-    timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
+    beside = _not_elsewhere(case_id, [pair for pair in daily if not independent(*pair)], reversals)
+
+    def without_lone(timed, daily):
+        """The pairs nothing left over nearby speaks against. A pair let go leaves two rows more, so this runs until none goes."""
+        while True:
+            timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, {row["id"] for pair in daily for row in pair}, independent)
+            paired = {row["id"] for pair in (*timed, *daily) for row in pair}
+            crowded = [pair for pair in daily if not independent(*pair) and (any(
+                row["id"] not in paired and row["id"] not in reversals and any(
+                    row["basis"] != one["basis"] or _within(row, one, dated, PENDING_DAYS) for one in pair)
+                for row in by_key[key(pair[0])]) or not beside[pair[0]["id"]] <= paired | taken)]
+            if not crowded:
+                return timed, daily
+            for payer, payee in crowded:
+                wait("lone_nearby", (payer, payee))
+                # The day is all that joins them: no later rule may take it up again.
+                classes.retired.update((payer["cls"], payee["cls"]))
+            gone = {payer["id"] for payer, _ in crowded}
+            daily = [pair for pair in daily if pair[0]["id"] not in gone]
+
+    timed, daily = without_lone(timed, daily)
     asked, gone = [pair for pair in timed if not independent(*pair)], set()
     from . import mirror_doubts
     doubted = mirror_doubts.doubted(case_id, [[pair] for pair in asked], classes, classes.one_book)
@@ -2462,22 +2485,45 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             wait("counter_records" if pair[0]["id"] in doubted else "both_ledgers_broken", pair)
             gone.add(pair[0]["id"])
     if gone:  # A pair let go leaves two lone records.
-        timed = [pair for pair in timed if pair[0]["id"] not in gone]
-        timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
+        timed, daily = without_lone([pair for pair in timed if pair[0]["id"] not in gone], daily)
     shifted = _shifted(case_id, [pair for pair in (*timed, *daily) if not independent(*pair)], by_key, key,
-                       {row["id"] for pair in timed for row in pair} | same_day, dated, classes)
+                       {row["id"] for pair in (*timed, *daily) for row in pair}, dated, classes)
     if shifted:
         for pair in (*timed, *daily):
             if pair[0]["id"] in shifted:
                 wait("ledger_unclosed", pair)
-        timed, daily = ([pair for pair in found if pair[0]["id"] not in shifted] for found in (timed, daily))
-        same_day = {row["id"] for pair in daily for row in pair}
-        timed = _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day, independent)
+        timed, daily = without_lone(*([pair for pair in found if pair[0]["id"] not in shifted] for found in (timed, daily)))
     for payer, payee in daily:
         result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
     for payer, payee in timed:
         result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
+
+
+def _not_elsewhere(case_id, pairs, reversals):
+    """{payer record ID of a pair: the other rows of either book, within PENDING_DAYS, that may be the pair's payment or receipt
+    though they do not name the other book}: same amount, currency and way, and written to nobody or to a number the case has
+    no book for. That may be a go-between, whatever name stands beside it (v69)."""
+    found = {payer["id"]: set() for payer, _ in pairs}
+    if not pairs:
+        return found
+    from . import mirror_cards
+    rows = db.q_raw(f"""with {mirror_cards._SOME_MOVES},
+            asked as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee),
+            books as (select distinct coalesce(i.ledger,f.self_account) own from ledger_key_flows f
+                left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
+                where f.case_id=? and coalesce(f.self_account,'')<>'')
+        select a.payer pair,r.id from asked a join moves p on p.id in (a.payer,a.payee) join moves r
+            on r.own=p.own and r.paying=p.paying and r.amount=p.amount and r.currency=p.currency and r.id not in (a.payer,a.payee)
+                and r.clock between p.clock-interval {PENDING_DAYS.days + 1} day and p.clock+interval {PENDING_DAYS.days + 1} day
+        where not r.inside and coalesce(r.other,'') not in (select own from books)
+            and r.id not in (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id)""",
+                    [*mirror_cards._moves_of(case_id, sorted({str(payer["amount"]) for payer, _ in pairs})),
+                     [payer["id"] for payer, _ in pairs], [payee["id"] for _, payee in pairs], case_id, case_id])
+    for row in rows:
+        if row["id"] not in reversals:
+            found[row["pair"]].add(row["id"])
+    return found
 
 
 LONE_REACH = timedelta(minutes=10)

@@ -1,6 +1,7 @@
 """Case-scoped queries with lossless storage-to-JSON conversion."""
 import datetime
 import json
+import re
 from decimal import Decimal
 
 import duckdb
@@ -324,6 +325,26 @@ def first_page(case_id):
                  sort="time_desc")
 
 
+def _reading_notes(row):
+    """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
+    and another own number the row writes (identity_complement)."""
+    from app import identity_complement
+
+    details = json.loads(row["details_json"] or "{}")
+    place = f"原第 {row['member_row']} 行：" if row["member_row"] is not None else ""
+    notes = []
+    if clock := json.loads(details.get("table_structure_basis") or "{}").get("clock"):
+        notes.append(clock)
+    marks = json.loads(details.get(identity_complement.CONFLICT_FIELD) or "[]")
+    others = dict.fromkeys(mark["heading"] for mark in marks if mark.get("kind") == "differs" and mark.get("heading")
+                           and not re.search("对方|对手|对端|付款|收款|转出|转入", mark["heading"]))
+    taken = details.get("source_account_column")
+    if others:
+        notes.append("、".join(f"「{heading}」" for heading in others) + "写有另一个号码，本方账号取自"
+                     + (f"「{taken}」" if taken and taken != "mapped_self_account" else "另一列"))
+    return [f"{place}{note}。" for note in notes]
+
+
 @analysis_snapshot.beside_writes("flow_sources", whole_case=False)
 def flow_sources(case_id, flow_id, page=1, page_size=50):
     from app import bank_posting_pairs
@@ -406,6 +427,6 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                                     if row["current_event_reason"] == "time_basis_incomparable" else
                                     {"current_event_state": "conflict"} if row["current_event_state"] == "conflict" else {})})
         from .. import account_keys
-        readings = account_keys.readings(cid, observed)
+        readings = [*account_keys.readings(cid, observed), *dict.fromkeys(note for row in rows for note in _reading_notes(row))]
     return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size,
             "account_readings": readings}
