@@ -2605,7 +2605,10 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         notes = [path for _names, _result, found in done for path in found.get("notes", ())]
         for index, entry in enumerate(done, 1):
             names, result, found = entry
-            if found.get("defaulted") and set(notes) - set(found.get("notes", ())):
+            others = set(notes) - set(found.get("notes", ()))
+            letters = set(table_archive.LETTER_NOTES.values())
+            if (found.get("defaulted") and others - letters
+                    or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
@@ -2946,9 +2949,25 @@ def _unresolved_rows(plan):
     return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
+def _one_side_waits(summary):
+    """Whether a table reads money in or money out alone while rows of the file wait for their amount: the other side
+    may stand in a column nobody has read, so the file is not half imported on its own."""
+    if not (summary.get("reason_counts") or {}).get("missing_amount"):
+        return False
+    read = {}
+    for item in summary.get("mapping_evidence") or ():
+        if item.get("field") in ("amount", "income_amt", "expense_amt"):
+            read.setdefault((item.get("member_path"), item.get("header_row")), set()).add(item["field"])
+    return any(fields in ({"income_amt"}, {"expense_amt"}) for fields in read.values())
+
+
 def _words_wait(result):
-    """Whether a file of several tables has direction words only the user can explain: once imported it takes no answer."""
-    documents = (result.get("table_summary") or {}).get("documents") or ()
+    """Whether a file of several tables has direction words only the user can explain (once imported it takes no
+    answer), or one side of its money is still unread."""
+    summary = result.get("table_summary") or {}
+    if _one_side_waits(summary):
+        return True
+    documents = summary.get("documents") or ()
     return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
             and any(value["waiting"] for document in documents for column in document.get(table_import.OPEN_FLAGS, ())
                     for value in column["values"]))
@@ -2975,7 +2994,7 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", "conflicting_field", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(

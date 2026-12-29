@@ -14,7 +14,7 @@ function harness(groups) {
   const modal = { style: { display: 'none' } }, opened = [], dialogs = [];
   const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, graphLoading: false,
     lastGraph: { mirror_pending: groups }, ctx: null };
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, layoutJob: null, window: {}, setTimeout, console, edgeKey: m => m.source + '=>' + m.target,
     $: selector => selector === '#ctxModal' ? modal : null,
     document: { querySelectorAll: () => dialogs },
@@ -141,7 +141,7 @@ function submitHarness({ current = true } = {}) {
   const selection = { context: { caseId: 1 }, flowId: '10', data: { analysis_revision: 'r1',
     mirror_groups: [{ group_key: 'g1', member_ids: ['10', '13'] }] } };
   state.ctx = selection;
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, console, mirrorJudgment: { decided: new Set() },
     $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
     api: async (url, options) => { calls.push(['api', url, options.body.verdict]); return { group_key: 'g1' }; },
@@ -295,7 +295,7 @@ test('a queued dot group whose dot left the display opens at a member row still 
 // The real 同笔 column markup and the real api() error reading.
 function markup(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
-  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
@@ -362,7 +362,7 @@ test('the modal keeps an unavailable "same" disabled when it re-syncs its contro
 test('a refused request shows its message, never the raw error body', async () => {
   const from = app.indexOf('async function api('), to = app.indexOf('const jsonOpts', from);
   assert.ok(from > 0 && to > from);
-  const failing = body => { const context = vm.createContext({ caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
+  const failing = body => { const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
     vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
   assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
   assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
@@ -377,7 +377,7 @@ test('a refused request shows its message, never the raw error body', async () =
 // original records, and a pair can be answered on its own.
 function markupHtml(groups) {
   const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
-  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
     moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
   vm.runInContext(app.slice(from, to), context);
   const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
@@ -435,7 +435,7 @@ test('open PR review 7: naming a pair posts that pair only, within the request l
   const state = { caseId: 1, search: { page: 1 }, graphLoading: false, graphView: {}, lastGraph: {}, ctx: null };
   const selection = { context: { caseId: 1 }, flowId: '2', data: { analysis_revision: 'r1', mirror_groups: [voucherGroup] } };
   state.ctx = selection;
-  const context = vm.createContext({ state, console, mirrorJudgment: { decided: new Set() },
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '', state, console, mirrorJudgment: { decided: new Set() },
     $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
     api: async (url, options) => { sent.push(JSON.parse(JSON.stringify([url, options.body]))); return { group_key: 'v' }; },
     contextIsCurrent: () => true, isCurrentCase: () => true, loadGraph: async () => {}, doSearch: async () => {}, loadContext: async () => {} });
@@ -564,7 +564,7 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
     const calls = [], pending = [], refreshed = [];
     const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {}, lastGraph: { nodes: [], edges: [], tracked_ids: [] } };
     const mirrorJudgment = { decided: new Set() };
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       isCurrentCase: binding => binding.canvasGeneration === state.canvasGeneration,
       contextIsCurrent: (item, binding) => state.ctx === item && binding.canvasGeneration === state.canvasGeneration,
@@ -632,7 +632,7 @@ for (const side of ['mirror', 'same-side']) {
     const lastGraph = { analysis_revision: 'r1', nodes: [], edges: [], tracked_ids: [] };
     const state = { caseId: 1, canvasGeneration: 1, search: {}, lastGraph,
       ctx: { phase: 'ready', context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } } };
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => table, $$: () => [],
       caseContext: () => ({ caseId: 1, canvasGeneration: 1 }), isCurrentCase: () => true,
       contextIsCurrent: item => !!item && state.ctx === item && !item.closed, toast: message => assert.fail(message),
@@ -671,7 +671,7 @@ for (const side of ['mirror', 'same-side']) for (const verdict of ['same', 'sepa
     const state = { caseId: 1, canvasGeneration: 1, search: {}, graphView: drawing(before, 1),
       lastGraph: { analysis_revision: 'r1', membership_digest: 'm1', tracked_ids: [] } };
     let ready = true, closed = 0;
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       edgeKey: edge => `${edge.source}>${edge.target}`, isCurrentCase: () => true,
       contextIsCurrent: item => state.ctx === item, toast: text => said.push(text), syncContextSelection() {},
@@ -736,7 +736,7 @@ test('a dot on a subtotal line opens its group at that line\'s record, even afte
 
 test('an answer taken whose redrawing fails once its card is closed is not called unfinished', async () => {
   const state = { caseId: 1 };
-  const context = vm.createContext({
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
     isCurrentCase: () => true, contextIsCurrent: item => !!item && state.ctx === item, toast: text => assert.fail(text), syncContextSelection() {},
     loadGraph: async () => { state.ctx = null; throw new Error('synthetic'); }, api: async () => ({ group_key: 'g1' }) });
@@ -749,7 +749,7 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
   test(`${where}: a refused answer says so and is not kept as given`, async () => {
     const said = [], decided = new Set(), state = { caseId: 1 };
     let here = true;
-    const context = vm.createContext({
+    const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
       state, mirrorJudgment: { decided, round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
       isCurrentCase: () => here, contextIsCurrent: item => !!item && state.ctx === item && !item.closed,
       toast: (text, kind) => said.push([text, kind]), syncContextSelection() {},

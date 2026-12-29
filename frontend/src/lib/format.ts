@@ -23,6 +23,13 @@ export function displayTime(value: string | null): string {
   return value?.replace('T', ' ') || '—';
 }
 
+/** The time of one payment. A midnight without an offset proves the day alone: the original writes only a date, or its
+ *  clock was not read or is no clock of the payment (time_precision.day_only). */
+export function displayTradeTime(row: { trade_time?: string | null; trade_time_utc?: string | null }): string {
+  const day = row.trade_time_utc ? null : /^(\d{4}-\d{2}-\d{2})[ T]00:00(?::00(?:\.0+)?)?$/.exec(row.trade_time ?? '')?.[1];
+  return day ? `${day} 时刻未证` : displayTime(row.trade_time ?? null);
+}
+
 /** Operational timestamps that carry UTC explicitly are shown in this computer's time zone, to the second.
  *  A legacy time without a zone is left as written. */
 export function displayOperationalTime(value: string | null): string {
