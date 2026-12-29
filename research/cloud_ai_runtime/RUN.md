@@ -518,3 +518,52 @@ The cost includes every rejected submission in whole-arm time.
 Four [historical and negative controls](ft25/test_dialogue_public.py)
 pass, including byte identities, token accounting, scope withdrawal
 and missing acknowledgments. Sample P95 requires at least 20 turns.
+
+## M22 session and interruption verification
+
+Run after the native dialogue series. Preserve every existing arm.
+The [session observer](ft25/session_public.py) uses the original
+[one-shot session](session_report.py) and [in-memory](live_report.py)
+readers. Application Skill validation, the local MCP route and the
+actual complete evidence checks run inside the existing isolated
+collectors. The [interruption observer](ft25/interruption_public.py)
+uses the [original recovery checks](interaction_report.py). Run
+from the repository root. A changed report needs a new version.
+
+```sh
+set -eC
+d="$R/dev"
+python3 -B "$P/ft25/test_session_public.py"
+python3 -B "$P/ft25/test_interruption_public.py"
+for mode in serial resident
+do
+  python3 -B "$P/isolate.py" "$R" "$d/sessions_${mode}_m22" sessions "$mode"
+done
+python3 -B "$P/isolate.py" "$R" "$d/interaction_m22" interaction
+python3 -B "$P/isolate.py" "$R" "$d/live_memory_m22" live serial memory 0
+python3 -B "$P/isolate.py" "$R" "$d/live_grounded_m22" live resident grounded 4
+python3 -B "$P/ft25/session_public.py" "$d" > "$R/sessions.public"
+python3 -B "$P/ft25/interruption_public.py" "$d" > "$R/interruption.public"
+```
+
+The initial historical read stopped at the manifest when launched from
+the wrong directory. From the repository root it rejected the assumption
+that both Harness clients used an identical lookup. The shipment query
+in [sessions.py](sessions.py) includes a location qualifier absent in
+[live.py](live.py). The versioned observer now checks each client
+against its own **exact** input. No normalization or alternate prompt
+acceptance. The two requests for case one are 658 and 642 bytes.
+Do not compare their latency as an optimization. The retained CLI also
+has real session continuity and a different plan. Historical readback
+matched both live histories, all six one-shot offers and all four worker
+inventories. Six [binding controls](ft25/test_session_public.py) passed.
+
+Three [interruption controls](ft25/test_interruption_public.py) separate
+the valid page delivery, a tool executed under an active grant but
+withdrawn before delivery, and one explicit tool-free retry of the
+original preempted review. Its first attempt, foreground activity,
+withdrawal, startup and retry share one 360-second limit. This M22
+exercise never supplies an extra retry or a substitute budget for a
+registered 1,800-second FT25 investigation. A prior blind retry was
+incorrect. Keep all mismatches. No prompt, local process ID, raw
+application reply or tool body is needed in the projected receipts.

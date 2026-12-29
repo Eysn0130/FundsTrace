@@ -25,6 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M80 Separate the session clients and withdrawal observations
+Verified parent 4974cb53919e13ae3fffee7cc04399fb907ac768.
+Frozen M22 direct-dialogue a1 exited. Only b1 active, then b2 a2
+in the same series. No controller edits. Wait for closure, verify
+the four with both readers per RUN.md. Next use the five M22
+session and interruption positions there. Nine controls passed.
+The earlier offline read required the repository root, then caught
+distinct lookup bytes for the two clients. Histories now match under
+their own contracts. Peer 8e14dc70bba5a96cae52ebc60b7aa52a7db18787.
+Keep M79 late timeout notification, prior blind misses, unresolved
+evidence, ambiguous results, FT25 timeouts, cuts and mixed denials.
+Next controlled 2+1, pilot and fresh remote commitment before blind
+measurement. Then V6 and V7. No hardware or adoption claims.
+
 ### M79 Retain all seven M22 interruption suites
 Verified parent 885ad49b2b1f3ac077b6a8085de5616ec3063e85.
 Frozen M22 binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
