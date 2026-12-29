@@ -25,22 +25,22 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M44 Freeze placement masks and recover M28 readback separately
-Verified parent 593ed2b1009d2ccc1ba02519c80175523cc5c8f3.
-M43 launcher unchanged. Only after the mixed runner exited, two isolated
-probes matched. Commitment 7d8676ada7217ba0d123ae68bb4095d1ece530b4c80a0673b941e5120b78c26c.
-First serial AB capture intact. Frozen summary failed on missing
-hex_digest. Keep empty output and exception. Separate mixed_readback.py
-uses the same pinned code and imported check. Repeated v3.1 bytes equal.
-Three new tests pass, 93 including seven pending projection tests.
-Window terminal, vote unmeasured. Issuer rejected complete mixed stream,
-six delivered results with one refusal, five actual reads. No adoption.
-Remaining M28 runs active in order resident AB, resident BA, serial BA.
-Use only m31 outputs. M27 and M38 untouched. Peer
-1f3567adcedbe3bc7e72b5981d1c2a930252b951 unchanged handoff.
-Next finish wave_public.py and trial_public.py. Preserve both delivery
-counts, publish verified serial AB and compare all four. Then run V4 in
-order, V5, KB staging, M22 comparisons, pilot and blind panel.
+### M45 Reconcile mixed serial AB and verify the peer attempt audit
+Verified parent f4cff98a05c8434cf878d6cf9707382b30a266ba.
+M28 and M22 unchanged. See ft25/MIXED.md. Serial AB public receipt
+e0d696a88801310202d6ae3d5c54e98681d3a00c44762c402da87290fb9db682.
+First role allowlist failure and duplicate-result test failure retained.
+95 FT25 tests pass. Six original judge byte matches. One of two reviews
+terminal, no score. Issuer mixed stream rejected after six delivered
+results including one refusal. Two of two foreground citations correct.
+Peer 7821c4bc19193c7f4beb91ced63df52fb6e42b23 independently verified
+four reference joins, 26 deliveries and unmatched cut, 212 mutations
+denied. See ft25/INTEROP.md. No adoption.
+Resident AB active, resident BA and serial BA remain in order. Verify
+m31 outputs using trial_public.py from repository root. Keep missing
+import failure, preserve any other refusal separately. Then probe V4
+against the M44 commitment before each run, follow ft25/TOPOLOGY.md,
+V5, KB staging, M22 profiles, pilot and published blind commitment.
 
 ## Permanent priority · ordinary Windows laptops
 

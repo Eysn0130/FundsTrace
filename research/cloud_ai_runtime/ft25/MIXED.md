@@ -101,3 +101,93 @@ refusal. The application counted five executed and forwarded evidence
 reads. Preserve both counts. The final chat stream had a terminator
 and mixed text and tool deltas. Its stage was `native_stream_rejected`.
 V3 has no branch-specific parser observation.
+
+## Readback after the frozen observer
+
+The [mixed and placement reader](trial_public.py) first reruns the v3.1 or V4
+observer on its local receipt and requires the same bytes. Use the checkout
+root, M22 artifacts, the pinned public transport and a fresh output name
+outside Git. A rejected observer cannot enter this path. Do not overwrite
+a partial capture or restart an interrupted case.
+
+```sh
+python3 -B "$P/ft25/trial_public.py" "$R" "$name" > "$R/ft25/$name.public.json"
+python3 -B "$P/ft25/trial_public.py" verify "$R/ft25/v1/transport.json" "$R/ft25/$name.public.json"
+python3 -B "$P/ft25/prefix_times.py" "$R/ft25/$name.public.json"
+```
+
+To verify a published observation without the original machine, use
+`verify` and substitute the published file in both read-only commands.
+Compare the full SHA-256 with the publication. Only the original capture
+has private worker identities and timing edges. The verifier checks the
+version, recipe, model pins, application order, deployment references,
+ordered tool delivery digest, original first-judge bytes, stage and
+resource arithmetic, budget and terminal binding. The original observer
+retains responsibility for private process checks. Each public file uses
+its own synthetic ordering of workers and CLI processes. Do not join
+workers across runs or across the two namespaces by number.
+
+The [foreground reader](wave_public.py) uses the M22 session verifier
+and the original source range. It checks a real embedding batch, one
+tool request, its result in the next prompt and a final reply per turn.
+The public receipt includes hashes, counts, timings, every rival's
+position and exact citation checks. The first upstream frame is measured
+from turn start, including lookup and reload. A tool delta can arrive
+before text. The final answer request's first content time is relative
+to that HTTP exchange. There is no measured client paint time here.
+Never add the two first-frame timings to estimate it.
+
+Each decision keeps its own original timer. The `between_arms_s` gap
+belongs to full case time. The paired stage excludes it. Chat times
+are measured HTTP intervals. Separately report internal native counters.
+Tokenizer calls inside a tool are counted once. Time outside the recorded
+edges is unassigned. CPU seconds are per process tree. Pressure counters
+are cgroup-wide and may include ordinary file operations and small observer
+tests in this workspace. No other model, compiler or download runs alongside
+the mixed trial. No CPU mask changes after dispatch.
+
+### Serial AB · first comparison position
+
+The [public observation](../evidence/ft25_mix_serial_ab.json) has SHA-256
+`e0d696a88801310202d6ae3d5c54e98681d3a00c44762c402da87290fb9db682`.
+The capture checkout was `e279b27e3ba6130d26d71e36fc9c2cf3cbedd801`.
+The observer also binds all registered review inputs at M28
+`914880643fb1dcfe8786678d87a712ca79fc9f50` and the native foreground
+at M22. No M27 dispatch controller was in this mixed review tree.
+Both cases match the archived first seven paired POSTs. Both diverge
+at POST eight. All six first-judge response byte strings match their
+archived counterparts with zero output tokens.
+
+| Case | Case s | Paired s | Chat requests | Result deliveries | Accepted reads | Final status |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Window | 786.581 | 631.51 | 10 | 8 | 8 | Terminal matched, vote unmeasured |
+| Issuer | 537.560 | 511.39 | 8 | 6 | 5 | Stream rejected, invalid investigation reply |
+
+A refused result still has an argument digest, call digest, result
+digest, turn and next request. Its HTTP delivery cannot be counted as
+an accepted read. The ordered transport digest covers all six issuer
+messages. It grants no business alias. Preserve the original counters
+and the refused result. The observer does not guess which message was
+refused from timing. Every submitted result and call digest must be
+distinct for this publication profile. The first prepublication check
+rejected the model role key in the new weights table. A mutation test
+then exposed a missing check for duplicate result digests. The final
+reader verifies both the call and result digests and reproduces the same
+observation bytes. All 95 FT25 Python tests passed.
+
+Window's final uncacheable request processed 4,806 tokens in 214.198 s,
+generated 17 in 4.925 s and returned in 219.139 s. Issuer's last request
+reused 6,145 tokens, processed 444 in 20.059 s and generated 269 in
+86.293 s. It returned after 106.376 s with 1,288.908 s left. The 55,863
+bytes contained 219 text and six tool deltas plus a terminator. Keep the
+stream rejection separate from a timeout or missing terminator.
+
+The foreground waited 8.062 s. Both sessions settled in 147.912 s
+from arrival. Each used one tool and returned a correct original
+citation. Turn times were 65.812 and 64.969 s. First upstream deltas
+arrived at 40.073 and 39.217 s. Four foreground workers and seven
+registered workers launched. The two sampled RSS maxima were
+9,833,460 and 10,615,108 KiB respectively, at different points in time.
+Both trees exited without survivors or OOMs. The combined CPU cost was
+4,853.644 s across 1,369.228 s of trial wall time. No financial write
+was measured. Keep the full task denominator.

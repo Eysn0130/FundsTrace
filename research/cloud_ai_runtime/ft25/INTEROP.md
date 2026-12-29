@@ -218,3 +218,19 @@ of direction, issuer and window. Six additional one-sided offer gaps
 failed closed. These tests transport opaque examples and inject events.
 They do not score the owner's proof. Use the single public attempt
 receipt above for real reference history and the rejected partial reply.
+
+## Independent audit of the public attempt receipt
+
+The semantic owner published the [independent comparison](https://github.com/Eysn0130/FundsTrace/blob/7821c4bc19193c7f4beb91ced63df52fb6e42b23/research/cloud_2p1/phase2/know_v1/alias_readback.json)
+and [commands](https://github.com/Eysn0130/FundsTrace/blob/7821c4bc19193c7f4beb91ced63df52fb6e42b23/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md).
+At runtime revision `593ed2b1009d2ccc1ba02519c80175523cc5c8f3`
+the [single alias receipt](../evidence/ft25_interop_alias.json) still
+had SHA-256 `5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83`.
+The 697-byte peer check has SHA-256
+`bbc530538ddf3e2a67caee2ec7983cee29cbf25418531ae4edc49c73aac43f24`.
+It confirms all four joins, eight local aliases, 26 ordered deliveries,
+four unknown runtime verification values, four unverified business results,
+one failed proof and one unmatched partial. The peer rejected 212
+mutations. Zero measured writes in this aggregate means there is no
+measured write receipt. Preserve each individual unknown. The later
+mixed runs have distinct archives and cannot inherit any reference ID.

@@ -809,3 +809,16 @@ the new launcher and the gateway observer. Compare the same complete decision pr
 in both directions. Only the inherited CPU set differs. Record the
 original parser's branch, including any separate gateway closing stream.
 The probe establishes child placement only. Keep the serial default.
+
+### Mixed serial AB · separate M28 observation
+
+[Commands, identity and timings](ft25/MIXED.md#readback-after-the-frozen-observer)
+accompany the [first mixed observation](evidence/ft25_mix_serial_ab.json).
+The public profile retains all HTTP results, including one issuer refusal.
+Five accepted reads differ from six issuer deliveries. Both first-judge
+pairs matched original bytes. Window reached a terminal with an unmeasured
+vote. Issuer returned a complete mixed stream that was rejected before
+the deadline. One of two investigations completed. Both unrelated
+foreground citations were correct. The [independent alias check](ft25/INTEROP.md#independent-audit-of-the-public-attempt-receipt)
+covers the four reference cases and unmatched partial only. Do not extend
+that decision to the mixed runs.
