@@ -64,7 +64,8 @@ BATCH_STEP_LIMIT = 10
 # v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
 # v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
 # v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
-TRACE_POLICY = "trace-window-v37"
+# v38: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
+TRACE_POLICY = "trace-window-v38"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -163,7 +164,8 @@ def pending_on_canvas(case_id, canvas_id):
 def range_settled(decision):
     """Whether the step answers with a range that leaves nothing for the user to decide."""
     from .decisions import trace_route
-    return decision["status"] == "pending" and trace_route.settled_range(decision.get("_route"))
+    return (decision["status"], decision.get("rule")) == ("none", ledger_navigation.SHARED) or (
+        decision["status"] == "pending" and trace_route.settled_range(decision.get("_route")))
 
 
 def reconsider(case_id, canvas_id, flow_ids, skip=(), back=(), direction=None):
@@ -1046,7 +1048,7 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     High 2 of the re-review) drew its inflow too, and takes it back with the
     rest; a step the user traced stays the user's. An automatic step that
     drew and no longer does because its decision changed keeps why
-    (``withdrawn``, Mid 2 of the review of 2a9c0a7): returns True then. Call
+    (``withdrawn``, Mid 2 of the review of 2a9c0a7): returns True then, to be told to the user. Call
     it before drawing the decision's records."""
     _begin(case_id)
     before = db.q("""select drawn_ids,origin,withdrawn from trace_requests where case_id=? and canvas_id=? and anchor_id=?
@@ -1069,7 +1071,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     if retract:
         db.x("delete from tracked_flows where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))",
              [case_id, canvas_id, retract])
-    withdrew = origin == "auto" and bool(old) and not drawn and decision["status"] not in ("proven", "judged")
+    gone = bool(old) and not drawn and decision["status"] not in ("proven", "judged")
+    withdrew = origin == "auto" and gone
     withdrawn = (decision.get("rule") or decision["status"]) if withdrew else \
         before[0]["withdrawn"] if before and not drawn else None
     route = decision.get("_route")
@@ -1078,7 +1081,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
          [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn,
           json.dumps(route, ensure_ascii=False) if route else None])
     _current(case_id)
-    return withdrew
+    # What the rule drew for a step of the user's own is said too where an equal amount is no longer proof.
+    return withdrew or gone and decision.get("rule") in (ledger_navigation.SHARED, ledger_navigation.SUM_ALONE)
 
 
 def _generation(case_id):
@@ -2032,6 +2036,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none" and decision["rule"] == ledger_navigation.RETAINED:
             step.update(basis=decision["rule"], until=decision["until"])
+        elif decision["status"] == "none" and decision["rule"] == ledger_navigation.SHARED:
+            step.update(conditional_range=True, row_ids=decision["shared"], proof=decision["proof"])
         elif decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
             if end := _said_end(case_id, account, anchor, direction):
@@ -2432,13 +2438,14 @@ def _on_whole_ledgers(case_id):
 
 def _routed(case_id):
     """The steps the user traced that the account's whole ledger answers, or may (``trace_route``)."""
+    from .decisions import trace_route
     return db.q_raw(f"""select t.canvas_id,t.anchor_id,f.payee_account account from trace_requests t
             join {_anchors(case_id)} f on f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user'
-              and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
-            [case_id])
+              and (t.route_receipt_json is not null or p.reason in (select unnest(?::varchar[])))""",
+            [case_id, sorted(trace_route._PENDING)])
 
 
 def _of_changed_books(case_id, batch_id, gone):
