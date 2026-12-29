@@ -137,9 +137,11 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   const importColumnEvidence = transport.importColumnEvidence;
   if (importColumnEvidence) client.importColumnEvidence = (importId, body, signal) =>
     run(signal, combined => importColumnEvidence(caseId, importId, body, combined));
-  const { columnDecisions, askColumn, previewLateColumns } = transport;
+  const { columnDecisions, columnValues, askColumn, previewLateColumns } = transport;
   if (columnDecisions) client.columnDecisions = (importId, revision, signal) =>
     run(signal, combined => columnDecisions(caseId, importId, revision, combined));
+  if (columnValues) client.columnValues = (importId, revision, signal) =>
+    run(signal, combined => columnValues(caseId, importId, revision, combined));
   if (askColumn) client.askColumn = (importId, body, signal) =>
     write(signal, combined => askColumn(caseId, importId, body, combined));
   if (previewLateColumns) client.previewLateColumns = (importId, body, signal) =>

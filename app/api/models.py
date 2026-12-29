@@ -2376,6 +2376,25 @@ class ColumnUseDecision(ContractModel):
     status: Literal["suggested", "frozen", "superseded", "rejected"] = "suggested"
 
 
+class ColumnOriginalValue(ContractModel):
+    source_row: PhysicalPosition
+    value: str
+    # The cell is longer than what is shown.
+    excerpt: bool
+
+
+class ColumnOriginalValues(ContractModel):
+    position: str
+    values: Annotated[list[ColumnOriginalValue], Field(max_length=3)]
+
+
+class ColumnSuggestionValues(ContractModel):
+    """The first different values the original writes in each column still suggested for this revision.
+    Read from the retained original on request; kept in no table, log, receipt, export or case package."""
+    revision: str
+    columns: list[ColumnOriginalValues]
+
+
 class ColumnApplyRequest(ContractModel):
     """Re-read the imported source with confirmed late suggestions. Desktop clients
     send the committed ready_revision and preview_only=true, then explicitly

@@ -29,7 +29,7 @@ export function sourceIssueMessage(code) {
   return '原批次或预览已变化，请刷新导入记录后重新核对。';
 }
 const revisionFor = item => readyRevision(item.preview) ?? item.resume?.request?.ready_revision;
-const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnQuestions: undefined, columnsPending: 0,
+const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnValues: undefined, columnQuestions: undefined, columnsPending: 0,
   columnError: '', checkedColumns: [], autoHeld: false, autoSubmit: false };
 
 export function hasFixedPdfLayout(preview) {
@@ -136,6 +136,24 @@ export function createImportWorkflow(options) {
       mapping: {}, dirty: false, referenceReview: undefined,
       error: sourceIssueMessage(failure?.code) });
   }
+  // What the original writes in the suggested columns, for the user to see before confirming.
+  async function readColumnValues(item, watch, valid) {
+    const offered = () => item.columnDecisions?.filter(row => row.status === 'suggested').map(row => row.position) ?? [];
+    const unread = () => offered().some(position => !item.columnValues?.[position]);
+    if (!options.client.columnValues || watch.readingValues || !unread()) return;
+    watch.readingValues = true;
+    try {
+      while (valid() && unread()) {
+        const asked = offered(), revision = revisionFor(item);
+        const response = await options.client.columnValues(item.importId, revision, lifetime.signal);
+        if (!valid() || response.revision !== revision) return;
+        const read = new Map(response.columns.map(column => [column.position, column.values]));
+        update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(asked.map(position => [position, read.get(position) ?? []])) } });
+      }
+    } catch {
+      // The suggestion stays with its heading; the next read of the progress asks again.
+    } finally { watch.readingValues = false; }
+  }
   async function watchColumns(item, retry) {
     const revision = revisionFor(item), importId = item.importId;
     if (!options.client.columnDecisions || !revision || options.surface === 'legacy') return;
@@ -206,6 +224,7 @@ export function createImportWorkflow(options) {
         const unpublished = !!asked && response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
+        void readColumnValues(item, watch, valid);
         if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
