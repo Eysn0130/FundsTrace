@@ -120,10 +120,17 @@ def test_a_book_whose_balance_never_moves_is_not_shown_by_its_rows(client, make_
         assert undecided_count(cid) == 40
 
 
-@pytest.mark.parametrize("form", ["%Y-%m-%d", "%Y-%m-%d %H:%M"])
-def test_a_clock_without_seconds_is_no_reason_to_hold_a_listing(client, make_case, form):
-    rows = _busy(60)
+def test_a_clock_to_the_minute_is_no_reason_to_hold_a_listing(client, make_case):
+    rows, form = _busy(60), "%Y-%m-%d %H:%M"
     _once(client, make_case(), [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows)
+
+
+def test_a_date_alone_shows_no_hour_and_so_no_one_book(client, make_case):
+    """A company may pay a few people from two accounts funded alike, and a date does not tell that from a holder who pays
+    at every hour (2026-12-29): the rows both list count under each number and are asked about."""
+    cid, rows, form = make_case(), _busy(60), "%Y-%m-%d"
+    _apart(client, cid, [(ACCOUNT, _rows(rows, form=form)), (THIRD, _rows(rows, form=form)[10:40])], rows + rows[10:40])
+    assert undecided_count(cid) == 30
 
 
 def test_several_currencies_are_compared_in_one(client, make_case):
