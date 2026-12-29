@@ -14,7 +14,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `GET /cases/{case_id}/row-directions` | `page=1`，每页 50 | `RowDirectionPage`，收付方向未定或由用户指定的原行，未定的在前。照标志或按余额计入、同时出题的行已计入，不在此列，回答后才列出 |
 | `POST /cases/{case_id}/imports/{source_id}/row-directions` | `rows`，每项 `member_path`、`source_row`、`direction`（`in`、`out` 或 `null` 收回） | `CommitStarted`，`import_id` 是接替原登记的新导入，照普通导入轮询 |
 | `GET /cases/{case_id}/currency-questions` | — | `CurrencyQuestionList`，币种待定和已答的原件，一份原件的一个本方号码一项，各带提问的原行、本方号码 `account`、行数 `rows`、同一原件其他行已证明的币种 `proven` 和答复 `value`；`currencies` 是案件里已有的外币 |
-| `POST /cases/{case_id}/imports/{source_id}/answers` | `answers`，每项 `member_path`、`source_row`、`field`、`value`（`null` 收回）；一次只收一类 `field` | `CommitStarted`。`direction` 与上一行同一件事，值为 `in`、`out`；`currency` 的值为外币代码或 `as_counted`（照现在按人民币计），一次管该原件同一本方号码下没写币种的各行；其余类别由各自模块登记，回答只随导入保存，`started` 为 `false`。类别或值不对返回 422 `answer_invalid`；该行没有这一问题返回 409 `answer_settled` |
+| `POST /cases/{case_id}/imports/{source_id}/answers` | `answers`，每项 `member_path`、`source_row`、`field`、`value`（`null` 收回）；一次只收一类 `field` | `CommitStarted`。`direction` 与上一行同一件事，值为 `in`、`out`；`account` 说明表上方的账号是不是本方的，值为 `statement`、`dealings`，同样以新导入接替；`currency` 的值为外币代码或 `as_counted`（照现在按人民币计），一次管该原件同一本方号码下没写币种的各行；其余类别由各自模块登记，回答只随导入保存，`started` 为 `false`。类别或值不对返回 422 `answer_invalid`；该行没有这一问题返回 409 `answer_settled` |
 | `GET /cases/{case_id}/flows` | `account`、`kw`、`page=1`、`page_size=50`、`time_from/time_to`、`min_amount/max_amount`、`currency`、`sort=time_desc` | `FlowPage`，`items/total/page/page_size`，及筛选范围的 `cnt`、`amount_totals` |
 | `GET /cases/{case_id}/flows/{flow_id}/sources` | `page=1`、`page_size=50` | `FlowSourceList`，来源摘要、源行口径及首次／重复关联 |
 | `GET /cases/{case_id}/sources/{source_id}/file` | 无 | 本案已登记的原始上传文件；附件流，`Cache-Control: no-store` |

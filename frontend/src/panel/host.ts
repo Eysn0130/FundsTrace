@@ -53,9 +53,9 @@ export interface FundsCaseClientV1 {
   rowDirections?(page: number, signal?: AbortSignal): Promise<RowDirectionPage>;
   /** Files whose rows state no currency though others of the file are proven in a foreign one, the answered ones included. */
   currencyQuestions?(signal?: AbortSignal): Promise<CurrencyQuestionList>;
-  answerImport?(sourceId: string, body: ImportAnswersRequest, signal?: AbortSignal): Promise<CommitStarted>;
   /** Starts an import that replaces this source; it is followed with `job`. */
   answerRowDirections?(sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal): Promise<CommitStarted>;
+  answerImport?(sourceId: string, body: ImportAnswersRequest, signal?: AbortSignal): Promise<CommitStarted>;
   importSignedAmounts?(sourceId: string, memberPath: string, signal?: AbortSignal): Promise<ImportSignedAmountReview | null>;
   importFundsReport?(sourceId: string, query: FundsReportQueryV1, signal?: AbortSignal): Promise<ImportReport>;
   verifyImportSource?(sourceId: string, query: Readonly<{ memberPath: string; expectedRevision: string }>, signal?: AbortSignal): Promise<ImportReportIntegrity>;

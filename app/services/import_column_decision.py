@@ -48,6 +48,7 @@ PARTIES = "_party_columns_v1"
 # question [{member_path, source_row, field, value, at}].
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
+ACCOUNT = "account"  # the field of an answer in ROWS that says whose account stands above a table
 ANSWERING = "_row_directions_given_v1"
 # With it: the registration the first of these answers replaced.
 FIRST_READING = "_row_directions_first_v1"
@@ -89,6 +90,7 @@ def region_readings(request):
         found["party_uses"] = {_flag_place(item): item["use"] for item in stated}
     if answers := request.get(ROWS):
         found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
+        found["table_accounts"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ACCOUNT}
     return found or None
 
 
@@ -154,7 +156,7 @@ def kept_rows(import_id):
 
 def check_rows(request, plan):
     """An import that only gives rows a direction writes nothing where one of them does not read as given."""
-    given = {(path, row): way for path, row, way in request.get(ANSWERING, ())}
+    given = {(path, row): way for path, row, way in request.get(ANSWERING, ()) if way != ""}   # "": of another field
     if not given:
         return
     read = {}

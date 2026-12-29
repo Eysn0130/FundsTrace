@@ -115,7 +115,8 @@ def test_such_a_ledger_without_a_balance_and_with_two_columns(client, make_case,
         assert ways == {} and len(waits) == len(PLAIN)
     else:   # What the original writes as 借 or 贷 counts as written, with one question.
         assert waits == [] and ways == _truth(PLAIN)
-        assert sum(table_amount_sign.QUESTION in item["details"] for item in records.values()) == 1
+        assert sorted(json.loads(asked)["field"] for item in records.values() if (asked := item["details"].get(table_amount_sign.QUESTION))) == [
+            "account", "direction"]   # Which way it reads, and whose account stands above it.
 
 
 @pytest.mark.parametrize("heading,word", [("方向", "借"), ("借贷标志", "借")])
@@ -386,7 +387,8 @@ def test_a_debt_under_a_name_nobody_listed_is_never_silent(client, database, mak
     ([["明细"]], ["日期", "摘要", "本方账号", "对方账号", "金额", "余额"], None),
 ])
 def test_a_sign_of_money_held_leaves_nothing_to_ask(client, make_case, titles, headers, words):
-    rows = _rows([((words or {}).get(number, word), money) for number, (word, money) in enumerate(PLAIN)])
+    # An own number and the other party in each row are enough only where the table signs its amounts (2026-12-29).
+    rows = _rows([((words or {}).get(number, word), money) for number, (word, money) in enumerate(PLAIN)], signed=bool(headers))
     if headers:
         rows = [[*row[:2], OWN, f"95588012345678901{number:02d}" if "对方账号" in headers else "合成贸易有限公司", *row[2:]] for number, row in enumerate(rows)]
     ways, waits, _, records, _ = _read(client, make_case, titles, headers or ["日期", "摘要", "金额", "余额"], rows)
@@ -423,6 +425,24 @@ def test_words_against_the_signs_ask_where_each_row_has_a_number_and_a_party(cli
     _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
     questions = [json.loads(asked)["reason"] for item in records.values() if (asked := item["details"].get(table_amount_sign.QUESTION))]
     assert questions == [owed_tables.COUNTED[owed_tables.WAITS["held"]]] * asks or waits and asks, (questions, waits)
+
+
+@pytest.mark.parametrize("title,word,back", [
+    ("供应商对账单", "转账", "转账"), ("赊账本", "转账", "转账"), ("借据明细", "转账", "转账"), ("账单 花呗", "转账", "转账"),
+    ("", "进货", "付款"), ("", "计费", "回款"), ("", "应交租金", "交租")])
+def test_a_debt_named_above_or_charged_in_the_rows_asks_in_a_banks_columns(client, make_case, title, word, back):
+    moves = [(word if money[0] == "-" else back, money) for _, money in PLAIN]
+    headers, rows = _each_row(_rows(moves, DEBT, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [[title]] if title else [], headers, rows)
+    assert waits or any(table_amount_sign.QUESTION in item["details"] for item in records.values())
+
+
+def test_a_payers_word_for_what_is_due_among_other_receipts_asks_nothing(client, make_case):
+    came = iter(("应交物业费", "货款", "计费", "转账", "工程款", "货款") * 2)
+    moves = [("转账" if money[0] == "-" else next(came), money) for _, money in PLAIN]
+    headers, rows = _each_row(_rows(moves, HELD, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
+    assert waits == [] and _fields(records) == {}
 
 
 @pytest.mark.parametrize("balance", [True, False])
@@ -586,6 +606,130 @@ def test_the_names_of_a_companys_books_are_never_wrong_in_silence(client, make_c
     headers, rows = _split(PLAIN)
     ways, waits, _, records, _ = _read(client, make_case, [[title], [f"账号：{OWN}"]], headers, rows)
     truth, asked = _truth(PLAIN), any(table_amount_sign.QUESTION in item["details"] for item in records.values())
-    assert asked or waits or ways == truth
+    assert asked or ways.items() <= truth.items()
     if title not in {"总账", "台账"}:
         assert ways == truth and not waits
+
+
+def _fields(records):
+    return {row: json.loads(asked)["field"] for row, item in records.items() if (asked := item["details"].get(table_amount_sign.QUESTION))}
+
+
+@pytest.mark.parametrize("title,extra,asks", [
+    ("供应商往来明细账", None, True), ("往来对账单", None, True), ("明细账", None, True), ("台账", None, True),
+    ("", "凭证号", True), ("建设银行流水账", None, False), ("账户流水台账", None, False), ("建设银行流水账", "对方科目", True),
+    ("银行存款日记账", None, False), ("活期存款账户明细", None, False)])
+def test_a_number_above_a_ledger_may_be_the_other_partys(client, make_case, title, extra, asks):
+    """A supplier's ledger prints the supplier's bank account: one question of the table speaks of the account itself."""
+    headers, rows = _split(PLAIN, received="借方" if title == "银行存款日记账" else "贷方")
+    if extra:
+        headers, rows = [*headers, extra], [[*row, f"记-{number}"] for number, row in enumerate(rows, 1)]
+    _, waits, _, records, _ = _read(client, make_case, [[title], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    assert waits == [] and [field for field in _fields(records).values()].count("account") == asks, _fields(records)
+    if not asks:
+        assert _fields(records) == {}
+    # Every other row of the table names a row that asks: for its direction first, for the account where that is told.
+    askers = {field: str(row) for row, field in _fields(records).items()}
+    named = {item["details"].get(table_amount_sign.DIRECTION_ASKED_BY) for row, item in records.items()
+             if row >= 4 and str(row) not in askers.values()}
+    assert named == {askers.get("direction") or askers.get("account")}
+
+
+def test_a_case_package_keeps_the_question_whose_account_it_is(client, database, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    *_, records, case = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    package = client.get(f"/api/cases/{case}/export")
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+
+    def kept(at):
+        return [json.loads(row["details_json"]) for row in database.q_raw(
+            "select details_json from import_records where case_id=? order by source_row", [at])]
+    keys = table_amount_sign.QUESTION, table_amount_sign.DIRECTION_ASKED_BY
+    found, was = ([[details.get(key) for key in keys] for details in kept(at)] for at in (restored.json()["case_id"], case))
+    assert found == was and [json.loads(item[0])["field"] for item in found if item[0]] == ["direction", "account"]
+    database.x("update import_records set details_json=json_merge_patch(details_json,'{\"direction_asked_by\":\"x\"}') where case_id=? and source_row=6", [case])
+    broken = client.get(f"/api/cases/{case}/export")
+    assert broken.status_code != 200 or client.post("/api/cases/import", files={"file": ("b.fundcase", broken.content)}).status_code == 400
+
+
+def test_a_customers_word_for_paying_says_nothing_of_the_side(client, make_case):
+    moves = [("货款" if money[0] == "-" else ("付款 合同尾款", "支付6月货款", "支付货款")[number % 3], money) for number, (_, money) in enumerate(PLAIN)]
+    headers, rows = _each_row(_rows(moves, HELD, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
+    assert waits == [] and _fields(records) == {}
+
+
+def test_a_banks_own_title_with_a_ledgers_word_asks_nothing(client, make_case):
+    headers, rows = _split(PLAIN, received="贷方", balance=False)
+    ways, waits, _, records, _ = _read(client, make_case, [["建设银行流水账"], ["户名：合成贸易有限公司", f"账号：{OWN}"]], headers, rows)
+    assert waits == [] and _fields(records) == {} and ways == _truth(PLAIN)
+
+
+@pytest.mark.parametrize("received,asks", [("借方", True), ("贷方", False)])
+def test_a_receipt_named_so_and_read_as_paid_asks(client, make_case, received, asks):
+    """A company's cash book that prints like a bank's export and no balance."""
+    headers, rows = _split([("支付材料款" if money[0] == "-" else "销售收款", money) for _, money in PLAIN], received, balance=False)
+    headers, rows = _each_row(rows, BANK, headers)
+    _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
+    assert waits == [] and list(_fields(records).values()) == ["direction"] * asks
+
+
+@pytest.mark.parametrize("title,word,asks", [("", "转账", True), ("活期存款账户明细", "转账", False), ("", "消费", False)])
+def test_a_side_only_the_balance_gives_asks_in_a_banks_columns_too(client, make_case, title, word, asks):
+    """No sign and no 借 or 贷: a loan without a word of debt closes as well the other way round (ruling of 2026-12-29)."""
+    headers, rows = _each_row(_rows([(word if money[0] == "-" else "转账", money) for _, money in PLAIN], HELD), BANK, ["日期", "摘要", "金额", "余额"])
+    _, waits, _, records, _ = _read(client, make_case, [[title]] if title else [], headers, rows)
+    # The first row has no balance before it and waits by an older rule, whatever the table is.
+    assert len(waits) == 1 and _says_money(records) == (not asks)
+
+
+def test_the_rows_name_the_account_question_once_the_direction_is_told(client, database, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    *_, records, case = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    [asks] = [row for row, field in _fields(records).items() if field == "direction"]
+    settle(client, database, int(case), "in" if Decimal(PLAIN[asks - 4][1]) > 0 else "out", row=asks)
+    [current] = database.q_raw("select import_id from import_sessions where case_id=? order by created_at desc limit 1", [case])
+    details = {row["source_row"]: json.loads(row["details_json"]) for row in database.q_raw(
+        "select source_row,details_json from import_records where case_id=? and source_id=? and disposition='imported'", [case, current["import_id"]])}
+    fields = {row: json.loads(asked)["field"] for row, item in details.items() if (asked := item.get(table_amount_sign.QUESTION))}
+    [account] = [row for row, field in fields.items() if field == "account"]
+    assert "direction" not in fields.values() and {item.get(table_amount_sign.DIRECTION_ASKED_BY)
+                                                   for row, item in details.items() if row != account} == {str(account)}
+
+
+def test_a_banks_export_with_voucher_numbers_does_not_ask_whose_account_it_is(client, make_case):
+    """An online bank prints 凭证号 beside its own columns, holder, number and branch above them, and no other party for interest."""
+    headers, rows = _split(PLAIN, received="贷方")
+    headers = [*headers, "交易流水号", "凭证号", "对方账号", "对方户名"]
+    rows = [[*row, f"SYN{number}", f"0001{number:03d}", *(("", "") if number == 3 else (f"60008800000000000{number + 10}", f"虚构{number}公司"))]
+            for number, row in enumerate(rows, 1)]
+    _, waits, _, records, _ = _read(client, make_case, [["户名：合成贸易有限公司"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    assert waits == [] and _fields(records) == {}
+
+
+@pytest.mark.parametrize("paid,received,balance,asks", [
+    ("借方发生额_取", "贷方发生额_存", True, False), ("借方发生额_取", "贷方发生额_存", False, False),
+    # One heading alone says nothing for the table.
+    ("借方发生额", "贷方发生额_存", False, True), ("借方发生额_取", "贷方发生额", False, True)])
+def test_headings_that_say_put_in_and_taken_out_state_the_holders_side(client, make_case, paid, received, balance, asks):
+    headers, rows = _split(PLAIN, received="贷方", balance=balance)
+    headers = [{"借方": paid, "贷方": received}.get(name, name) for name in headers]
+    ways, waits, _, records, _ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert waits == [] and (_fields(records) != {}) == asks
+    assert asks or ways == _truth(PLAIN)
+
+
+def test_headings_that_put_in_what_their_side_takes_out_are_not_read(client, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    headers = [{"借方": "借方发生额_存", "贷方": "贷方发生额_取"}.get(name, name) for name in headers]
+    assert not owed_tables.says_sides("贷方发生额_取", "借方发生额_存")
+    ways, waits, *_ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert ways == {} and len(waits) >= len(rows)
+
+
+def test_a_balance_against_what_the_headings_say_asks(client, make_case):
+    headers, rows = _split(PLAIN, received="借方")
+    headers = [{"借方": "借方发生额_取", "贷方": "贷方发生额_存"}.get(name, name) for name in headers]
+    _, _, _, records, _ = _read(client, make_case, [[f"账号：{OWN}"]], headers, rows)
+    assert "direction" in _fields(records).values()

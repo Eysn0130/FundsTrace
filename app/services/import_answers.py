@@ -2,7 +2,8 @@
 
 One kind of thing with several fields: ``{member_path, source_row, field, value}``, value None taking the answer back.
 ``direction`` ("in", "out") is read with the original again and may turn the other rows of its table
-(``import_row_direction_answer``). Every other field is a ``Field`` that its own module registers: its answer changes
+(``import_row_direction_answer``). So is ``account``: whether the account printed above a table is the holder's own
+("statement") or another party's ("dealings"), whose rows then wait for want of an own account. Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -12,12 +13,14 @@ import json
 from typing import Callable, NamedTuple
 
 from app import db
-from app.table_amount_sign import USER_ANSWERS as FIELD
+from app.table_amount_sign import QUESTION, USER_ANSWERS as FIELD
 
-from . import import_column_decision, import_row_direction_answer
+from . import import_column_decision, import_row_direction_answer, imports
 from .cases import ServiceError
 
 DIRECTION = "direction"
+ACCOUNT = import_column_decision.ACCOUNT
+READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings")}
 
 
 class Field(NamedTuple):
@@ -26,7 +29,7 @@ class Field(NamedTuple):
     derive: Callable = None  # (case_id), in the same write once an answer is stored or taken back: what follows from it
 
 
-FIELDS = {}   # {field: Field} beside ``direction``
+FIELDS = {}   # {field: Field} beside those of READ_AGAIN
 
 
 def _currency(name):
@@ -53,17 +56,19 @@ def _write_of(case_id, field):
 
 
 def answer(case_id, source_id, items):
-    """Store or take back answers of one field for rows of one import; a direction starts the import that replaces it."""
+    """Store or take back answers of one field for rows of one import; one of READ_AGAIN starts the import that replaces it."""
     fields = {item["field"] for item in items}
     if len(fields) != 1 or len({(item["member_path"], item["source_row"]) for item in items}) != len(items):
         raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
     [field] = fields
-    if field != DIRECTION and field not in FIELDS or any(item["value"] is not None and not (
-            item["value"] in ("in", "out") if field == DIRECTION else FIELDS[field].valid(item["value"])) for item in items):
+    if field not in READ_AGAIN and field not in FIELDS or any(item["value"] is not None and not (
+            item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
         raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
     if field == DIRECTION:
         return import_row_direction_answer.answer(case_id, source_id, [
             {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items])
+    if field == ACCOUNT:
+        return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with _write_of(case_id, FIELDS[field]):
         _, request = import_row_direction_answer.original(case_id, source_id)
         given = {(item["member_path"], item["source_row"]): item["value"] for item in items}
@@ -84,6 +89,41 @@ def answer(case_id, source_id, items):
         from app import analysis_snapshot
         analysis_snapshot.invalidate(case_id)
     return {"case_id": str(case_id), "import_id": source_id, "started": False}
+
+
+def account_choice(details):
+    """What a row says of the account printed above its table: {"value"} as answered, None where it asks, or None."""
+    for item in json.loads(details.get(FIELD) or "[]"):
+        if item["field"] == ACCOUNT:
+            return {"value": item["value"]}
+    asked = json.loads(details.get(QUESTION) or "{}")
+    return {"value": None} if asked.get("field") == ACCOUNT and asked.get("table") else None
+
+
+def _answer_account(case_id, source_id, given):
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == ACCOUNT}
+        others = [item for item in rows if item.get("field") != ACCOUNT]
+        for (path, row), value in given.items():
+            before = kept.pop((path, row), None)
+            found = db.q_raw("""select details_json from import_records where case_id=? and source_id=? and member_path=?
+                and source_row=?""", [case_id, source_id, path, row])
+            asked = json.loads(json.loads(found[0]["details_json"]).get(QUESTION) or "{}") if found else {}
+            table = before["table"] if before else asked.get("table") if asked.get("field") == ACCOUNT else None
+            if table is None:
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            if value is not None:
+                kept[path, row] = {"member_path": path, "source_row": row, "field": ACCOUNT, "value": value,
+                                   "at": import_row_direction_answer.now(), "table": table}
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
+                                            [(path, row, "") for path, row in sorted(given)])
+    return import_row_direction_answer.started(case_id, new_id)
 
 
 def write(case_id, source_id, request, places=()):

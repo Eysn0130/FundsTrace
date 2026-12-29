@@ -8573,6 +8573,16 @@
           "source_row": {
             "title": "Source Row",
             "type": "integer"
+          },
+          "table_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableAccountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -13678,6 +13688,32 @@
           "source_row"
         ],
         "title": "SubaccountColumnAction",
+        "type": "object"
+      },
+      "TableAccountChoice": {
+        "additionalProperties": false,
+        "description": "Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks.",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "statement",
+                  "dealings"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "TableAccountChoice",
         "type": "object"
       },
       "TableSummary": {

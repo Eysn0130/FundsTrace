@@ -161,7 +161,7 @@ QUESTION = "amount_sign_question"
 OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
 USER_ANSWERS = "user_answers"     # on the row that asks: what the user said of its table beside a direction (services.import_answers)
-DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question its direction hangs on too
+DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question decides its direction or its account too
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
@@ -1334,15 +1334,16 @@ def overridden(sign, override):
 TWO_ENDED_REASON = "两端式表的负数没有本方一侧作参照，收付方向原据不足"
 
 
-def question(candidates, cells, reason, field="direction"):
+def question(candidates, cells, reason, field="direction", table=None):
     """The registered 2+1 question: the cells it needs and the directions it may choose.
 
     field "direction" chooses the own account's in/out; "orientation" chooses
     whether a two-ended row moved as listed (payer to payee) or reversed;
     "currency" whether the money is CNY; "account" whose the rows are, the
-    account's of the part above or the one stated between the two; "party" which
-    column's number is the other party's own."""
-    return json.dumps({"policy": QUESTION_POLICY, "field": field, "candidates": sorted(candidates),
+    account's of the part above or the one stated between the two, or whether the
+    table is a statement of the account above it or lists dealings with its holder
+    (``table``: its header row); "party" which column's number is the other party's own."""
+    return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1397,6 +1398,12 @@ def _doubted(reason):
     return bool(reason) and str(reason).startswith((ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON, *owed_tables.COUNTED.values()))
 
 
+def user_told(details):
+    """Whether a row counts as the user said, of itself or of another row of its table."""
+    told = details.get("sign_convention") or ""
+    return bool(details.get(ANSWER)) or told == FOLLOWED_CONVENTION or told.startswith(FOLLOWED_TABLE.split("{}")[0])
+
+
 def valid_answers(value):
     """Whether the details of a row hold such answers (a case package brings them from elsewhere)."""
     try:
@@ -1415,7 +1422,7 @@ def valid_question(value):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
                "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
-               "account": {"above", "stated"}}.get(
+               "account": {"above", "stated", "statement", "dealings"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
             and all(isinstance(cell, dict) for cell in item["cells"])):
@@ -5437,6 +5444,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 outcomes[key] = (*outcomes[key][:2], BOOK_BASIS, *(*outcomes[key][3:5], False, None)[:2], owed_tables.OWN_CONVENTION)
     for reason, rows, moved in waits:
         rows = [fact for fact in rows if (fact["path"], fact["row"]) not in paired]
+        # A card whose own classes prove its debt is read so already (_owed_by_kind): what counts stands against its balance.
+        if reason == owed_tables.WAITS[owed_tables.CARD] and owed_tables.classed(rows, moved):
+            read = {fact["row"]: ((fallback if watched(fact) else final).get((fact["path"], fact["row"])) or ("",))[:2] for fact in rows}
+            ways = {way == ("out" if moved[row] > 0 else "in") for row, (state, *way) in read.items() if state == "direction" and moved.get(row) for way in way}
+            if ways == {True}:
+                continue
         ways, owes = owed_tables.follow(rows, moved, answers or {})
         # The first row that nothing else holds back asks.
         first = next((fact for fact in sorted(rows, key=lambda fact: fact["row"]) if fact.get("countable") and fact["sign"] != "0"), None)
@@ -5469,28 +5482,31 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
                 speaks_for[key] = first["row"]
     apart = {(fact["path"], fact["header"]) for _, rows, _ in waits for fact in rows} | cards_read | {
         (fact["path"], fact["header"]) for fact in facts if fact.get("card_ledger")}
-    for rows, moved in owed_tables.unshown(
+    for table, books_without, moved in owed_tables.unshown(
             as_written, lambda fact: (fallback if watched(fact) else final).get((fact["path"], fact["row"])) or (
                 ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else None),
             {RUNNING_BASIS, SIGN_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
         reason = owed_tables.WAITS["held"]
-        told, (ways, _) = owed_tables.COUNTED[reason], owed_tables.follow(rows, moved, answers or {})
-        if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, TABLE_REASONS) for fact in rows):
+        told = owed_tables.COUNTED[reason]
+        if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, TABLE_REASONS) for fact in table):
             continue  # One question stands for the table already.
-        for fact in sorted(rows, key=lambda fact: fact["row"]):
-            key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
-            now = outcomes.get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
-            if now[0] != "direction" or key in paired or key in folded:
-                continue
-            if key in (answers or {}):
-                outcomes[key] = (*now[:3], False, told)  # Its answer is put in its place below.
-            elif ways:
-                if ways.get(fact["row"], now[1]) != now[1]:
-                    outcomes[key] = "direction", ways[fact["row"]], FOLLOWED_BASIS
-            elif fact.get("countable") and key not in asked and not any(now[4:5]):
-                outcomes[key] = (*now[:3], False, told)
-                break
-        asked_for.append(([(fact["path"], fact["row"]) for fact in rows], (told,), None))
+        # An answer says what the balance of its own account is, so each account without proof asks once.
+        for rows in books_without:
+            ways, _ = owed_tables.follow(rows, moved, answers or {})
+            for fact in sorted(rows, key=lambda fact: fact["row"]):
+                key, outcomes = (fact["path"], fact["row"]), fallback if watched(fact) else final
+                now = outcomes.get(key) or (("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else ("question",))
+                if now[0] != "direction" or key in paired or key in folded:
+                    continue
+                if key in (answers or {}):
+                    outcomes[key] = (*now[:3], False, told)  # Its answer is put in its place below.
+                elif ways:
+                    if ways.get(fact["row"], now[1]) != now[1]:
+                        outcomes[key] = "direction", ways[fact["row"]], FOLLOWED_BASIS
+                elif fact.get("countable") and key not in asked and not any(now[4:5]):
+                    outcomes[key] = (*now[:3], False, told)
+                    break
+            asked_for.append(([(fact["path"], fact["row"]) for fact in rows], (told,), None))
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
     # a flag the balances beside it contradict; what it settles does not. A row printed again follows.
     marked = {key for outcomes in (final, fallback) for key, outcome in outcomes.items() if any(map(_doubted, outcome[4:]))}

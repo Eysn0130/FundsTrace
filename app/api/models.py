@@ -2012,9 +2012,15 @@ class RowDirectionChoice(ContractModel):
     answered: bool
 
 
+class TableAccountChoice(ContractModel):
+    """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
+    value: Literal["statement", "dealings"] | None
+
+
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

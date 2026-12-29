@@ -13350,12 +13350,15 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
-        "bank": book.get("bank"), "money": book.get("money"), "received": owed_tables.received(text or book.get("words")), "drawn": owed_tables.drawn(text or book.get("words")),
+        "bank": book.get("bank"), "money": book.get("money"), "owed": book.get("owed"), "due": owed_tables.due(text or book.get("words")), "collected": owed_tables.collected(text or book.get("words")), "received": owed_tables.received(text or book.get("words")), "drawn": owed_tables.drawn(text or book.get("words")),
         "own_written": any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())), "subject": bool(book.get("subject")), "shop": book.get("shop") or owed_tables.shop(text), "exported": book.get("exported"), "parties": book.get("parties"), "company": book.get("company"),
         "ledger_side": bool(sign) and any(owed_tables.ledger_side(item.get("source_name") if sign["column"] else _text(_value(row, item)))
                                           for field in (("income_amt", "expense_amt") if sign["column"] else ("direction",))
                                           for item in candidates.get(field, ()) if "index" in item),
+        "says_sides": bool(sign and sign["column"]) and owed_tables.says_sides(*(next((
+            item.get("source_name") for item in candidates.get(field, ()) if "index" in item), "") for field in ("income_amt", "expense_amt"))),
         "says": owed_tables.says(text or book.get("words")) or ("out" if book.get("shop") else None),
+        "card_kind": owed_tables.word(*book.get("kinds", ())),
         "card_word": owed_tables.word(text, book.get("type")) or owed_tables.word(book.get("words")),
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0", "doubt": doubt, "state": state, "success": success,
@@ -13408,6 +13411,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     notes.update(_asked_currency(row, candidates))
 
 
+OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
+DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
 
 
@@ -14474,7 +14479,8 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None):
+        self.table_accounts = dict(table_accounts or {})
         self.party_uses = dict(party_uses or {})
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
         self.flag_values = {place: {_enum(text): way for text, way in words.items()} for place, words in (flag_values or {}).items()}
@@ -14597,7 +14603,8 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 
 @contextlib.contextmanager
-def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None):
+def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
+                    table_accounts=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -14609,12 +14616,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     original leaves open, after ``flag_values``.
     ``party_uses``: {(member_path, header_row, column): "account", "name", "both" or "none"}, what the user says a column
     left open as the other party's holds (PARTY_USES).
+    ``table_accounts``: {(member_path, header_row): "statement" or "dealings"}, the user's word on whether the account
+    printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts else None)
     try:
         yield
     finally:
@@ -14750,6 +14759,12 @@ def _row_answers(facts):
         return {}
     return {(fact["path"], fact["row"]): way for fact in facts
             if (way := readings.row_directions.get((_member_path(fact["path"]), fact["row"])))}
+
+
+def _table_account(path, header_rows):
+    """What the user said of the account printed above the table with this heading, or None."""
+    readings = _REGION_READINGS.get()
+    return readings.table_accounts.get((_member_path(path), header_rows[-1])) if readings and header_rows else None
 
 
 def _row_answered(path, row):
@@ -17877,6 +17892,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
+    open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
     asked_lines = set()  # The statements naming a foreign currency (F88) that one counted row asks about.
@@ -18777,13 +18793,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "kind": kind or (sign_book["kind"] if same else None),
                                  "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"],
                                  "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
-                                 "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["bank"],
+                                 "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"]), region_header) or same and sign_book["bank"],
                                  "subject": owed_tables.subject_column(region_header),
                                  "money": owed_tables.names_money((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["money"],
                                  "shop": owed_tables.shop_column(region_header), "exported": owed_tables.bank_columns(region_header), "parties": owed_tables.names_parties(region_header), "company": owed_tables.company_columns(region_header),
                                  "unread": owed_tables.unread_columns(region_header, {
                                      item["index"] for items in candidates.values() if isinstance(items, list)
                                      for item in items if isinstance(item, dict) and item.get("index") is not None}),
+                                 "branch": owed_tables.names_branch(sign_notes) or same and sign_book["branch"],
+                                 "owed": owed_tables.names_owed((*(cell for cell in sign_notes if cell not in region_header), sheet["name"])) or same and sign_book["owed"],
                                  "credit": owed_tables.names_credit((*sign_notes, sheet["name"])) or same and sign_book["credit"],
                                  "side": owed_tables.side_column(region_header, {
                                      item["index"] for item in candidates.get("balance", ()) if item.get("index") is not None}, {
@@ -19203,6 +19221,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     counter_column = headers.index("交易对手账卡号") + 1
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "reason": f"R{index}C{agent_column} 与 R{index}C{counter_column} 的收付端点未能同时核准，保留原行待核。"}
+                if (result is not None and result.get("self_account") and _table_account(sheet["path"], document["header_rows"]) == "dealings"
+                        and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                    result, disposition, reason = None, "unresolved", "missing_identity"
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": DEALINGS_REASON}
                 if result is not None and (conflict := withdrawal_conflicts.get(index)):
                     header, column, note_row, note_column = conflict
                     if header != document["header_rows"][-1] or actual_mode != "B":
@@ -19530,9 +19552,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
+            whose = None
+            if reason == "missing_identity" and _table_account(sheet["path"], document["header_rows"]) == "dealings":
+                details["reason"] = DEALINGS_REASON
+            if (disposition == "accepted" and sign_book and result.get("self_account")
+                    and not result.get("counter_account") and owed_tables.another_account(sign_book)
+                    and not _table_account(sheet["path"], document["header_rows"])
+                    and not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ()))):
+                account_table = sheet["path"], *document["header_rows"][-1:]
+                whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
+                    {"statement", "dealings"}, _question_cells(row, candidates), OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
+                    and not table_amount_sign.user_told(details)
                     and details.get("direction_basis") not in {None, *table_amount_sign.WRITTEN_BASES}
                     and (sheet["path"], *document["header_rows"][-1:]) not in (amount_sign_overrides or {}).get("answered_debts", ())):
                 debt_table = sheet["path"], *document["header_rows"][-1:]
@@ -19576,6 +19609,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["records"].append(record)
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
+            if whose is not None:
+                open_accounts[account_table].append((record, whose))
             if repeats:
                 currency_again.setdefault((sheet["path"], code), (record, repeats))
             if of_code and disposition == "accepted":
@@ -19914,6 +19949,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
+    for asking in open_accounts.values():
+        # Once a table, at the first row that asks nothing else; where each row asks, once one of them is answered. A row
+        # that names the row asking for its direction is open by that, and names this one when the answer has it read again.
+        if found := next(((record, whose) for record, whose in asking if whose and record["disposition"] == "accepted"
+                          and table_amount_sign.QUESTION not in record["details"]), None):
+            for record, _ in asking:
+                if record["disposition"] == "accepted" and (record is found[0] or table_amount_sign.QUESTION not in record["details"]):
+                    details = {**record["details"], table_amount_sign.QUESTION: found[1]} if record is found[0] else {
+                        table_amount_sign.DIRECTION_ASKED_BY: str(found[0]["source_row"]), **record["details"]}
+                    record["details"] = details_pool.pack(details) if details_pool is not None else details
     if posting_selection is not None:
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)

@@ -6,7 +6,7 @@ import pytest
 
 from app import owed_tables, table_amount_sign as sign
 from app.services import import_answers, upgrade_reread
-from test_owed_tables import OWN, PLAIN, _names_the_row_that_asks, _read, _rows, _truth
+from test_owed_tables import OWN, PLAIN, _names_the_row_that_asks, _read, _rows, _split, _truth
 from test_row_direction_answer import finished, settle, source
 
 HEAD = [f"账号：{OWN}"]
@@ -153,3 +153,97 @@ def test_a_case_package_holds_a_turned_table_and_the_other_answers(client, datab
     database.x("update import_records set details_json=json_merge_patch(details_json,'{\"user_answers\":\"red\"}') where case_id=? and source_row=5", [case])
     broken = client.get(f"/api/cases/{case}/export")
     assert broken.status_code != 200 or client.post("/api/cases/import", files={"file": ("b.fundcase", broken.content)}).status_code == 400
+
+
+def test_whose_account_stands_above_a_ledger_is_answered_and_taken_back(client, database, make_case):
+    headers, rows = _split(PLAIN, received="贷方")
+    *_, records, case = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], headers, rows)
+    case = int(case)
+
+    def asking(field):
+        return [row["source_row"] for row in database.q_raw("""select source_row,details_json from import_records where case_id=? and source_id=?
+            order by source_row""", [case, source(database, case)]) if json.loads(json.loads(row["details_json"]).get(sign.QUESTION) or "{}").get("field") == field]
+
+    def say(value, row, status=200):
+        answered = _say(client, database, case, row, "account", value)
+        assert answered.status_code == status, answered.text
+        if status == 200:
+            finished(client, database, case, answered.json()["import_id"])
+
+    def shown():
+        items = client.get(f"/api/v1/cases/{case}/imports/{source(database, case)}/review", params={"member_path": "table.csv"}).json()["items"]
+        return {item["source_row"]: item["table_account"]["value"] for item in items if "table_account" in item}
+    [way], [whose], was = asking("direction"), asking("account"), _state(database, case)
+    assert shown() == {whose: None}
+    say("dealings", way, 409)
+    say("dealings", whose)
+    held = {row["source_row"]: json.loads(row["details_json"]) for row in database.q_raw(
+        "select source_row,details_json from import_records where case_id=? and source_id=? and disposition='unresolved'", [case, source(database, case)])}
+    assert len(held) == len(PLAIN) and all("不是本方的" in item["reason"] and sign.QUESTION not in item for item in held.values())
+    assert client.get(f"/api/v1/cases/{case}/row-directions").json()["total"] == 0 and shown() == {whose: "dealings"}
+    say("dealings", whose, 409)
+    say(None, whose)
+    assert _state(database, case) == was and shown() == {whose: None}
+    # Beside an answer about the direction, whichever comes first; a new reading of the file keeps both.
+    say("statement", whose)
+    assert asking("account") == [] and asking("direction") == [way]
+    settle(client, database, case, _other(was[way][0]), row=way)
+    told = _state(database, case)
+    assert asking("account") == asking("direction") == [] and shown() == {whose: "statement"}
+    assert {row: item[0] for row, item in told.items()} == {row: _other(item[0]) for row, item in was.items()}
+    upgrade = upgrade_reread.REREAD_GENERATION
+    try:
+        upgrade_reread.REREAD_GENERATION = upgrade + 1
+        assert upgrade_reread.run_pending()["reread"] == 1
+    finally:
+        upgrade_reread.REREAD_GENERATION = upgrade
+    assert _state(database, case) == told and shown() == {whose: "statement"}
+    say(None, whose)
+    assert asking("account") and _state(database, case).keys() == told.keys()
+
+def _debt(own, month, start, owed=True, moves=PLAIN):
+    """Signed rows of one account; ``owed``: a balance that falls by what comes in."""
+    left, rows = Decimal(start), []
+    for day, (word, money) in enumerate(moves, 1):
+        money = -Decimal(money) if owed else Decimal(money)
+        left += money
+        rows.append([own, f"2026-{month:02d}-{day:02d} 10:00:00", word, f"{money:.2f}", f"{left:.2f}"])
+    return rows
+
+
+def _ways(database, case):
+    return {(row["self_account"], f"{Decimal(row['amount']):.2f}"): "in" if row["payee_account"] == row["self_account"] else "out"
+            for row in database.q_raw("select self_account,payee_account,amount from flows where case_id=?", [int(case)])}
+
+
+def test_an_answer_about_one_account_turns_no_other_account_of_its_table(client, database, make_case):
+    other = "6222000000000034"
+    *_, case = _read(client, make_case, [], ["账号", "交易时间", "摘要", "金额", "余额"], [*_debt(OWN, 3, "90000"), *_debt(other, 4, "9000", owed=False)])
+    before, truth = _ways(database, case), _truth(PLAIN)
+    asks = [row for row, item in sorted(_state(database, case).items()) if item[2]]
+    assert len(asks) == 2 and asks[0] <= len(PLAIN) + 1 < asks[1]  # Each account asks once, for its own rows.
+    settle(client, database, int(case), truth[f"{abs(Decimal(PLAIN[0][1])):.2f}"], row=2)
+    after = _ways(database, case)
+    assert all(way == truth[amount] for (own, amount), way in after.items())
+    assert {key: way for key, way in after.items() if key[0] == other} == {key: way for key, way in before.items() if key[0] == other}
+    assert any(item[2] for row, item in _state(database, case).items() if row > len(PLAIN) + 1)  # The other account still asks.
+
+
+def test_an_answered_row_of_a_loan_asks_nothing_again(client, database, make_case):
+    rows = [[*row[:3], ("支出" if Decimal(row[3]) > 0 else "收入") if at in (2, 5) else "", row[3].lstrip("-"), row[4]]
+            for at, row in enumerate(_debt(OWN, 3, "90000"))]
+    *_, case = _read(client, make_case, [["贷款账户明细"]], ["账号", "交易时间", "摘要", "收支标志", "金额", "余额"], rows)
+    before = _state(database, case)
+    asks = next(row for row, item in before.items() if item[2])
+    settle(client, database, int(case), before[asks][0], row=asks)
+    assert _state(database, case)[asks][2] is None
+
+
+def test_what_one_account_shows_proves_nothing_of_another(client, database, make_case):
+    """Wages show that the first account holds money; the second one's balance could as well be a debt, and asks."""
+    other = "6222000000000034"
+    paid = [("工资", "8000.10"), ("转账", "-120.40"), ("工资", "8000.35"), ("转账", "-45.00"), ("工资", "8000.70")]
+    *_, case = _read(client, make_case, [], ["账号", "交易时间", "摘要", "金额", "余额"],
+                     [*_debt(OWN, 3, "90000", owed=False, moves=paid), *_debt(other, 4, "9000")])
+    asks = [row for row, item in sorted(_state(database, case).items()) if item[2]]
+    assert len(asks) == 1 and asks[0] > len(paid) + 1
