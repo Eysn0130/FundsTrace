@@ -3729,9 +3729,8 @@ def _main_account_place(names, own, times, region_rows):
         if not row or len(row) != len(names) or not any(_posted_day(_value(row, item)) is not None for item in times):
             continue
         whole = _full_number(_text(row[main])) if _states_someone(_text(row[main])) else ""
-        # Words (合计, 共2笔) are no number, a short one (001) is.
-        for number in {_full_number(text) for index in own if _states_someone(text := _text(row[index]))
-                       and re.search(r"\d", text) and not re.search("[\u4e00-\u9fff]", text)}:
+        # A total line, whatever it says, writes no main account; a payment that does tells whether 001 is a number of its own.
+        for number in {_full_number(text) for index in own if _text(row[main]) and _states_someone(text := _text(row[index]))}:
             if not _masked_number(number) and (not number.isalnum() or sum(map(str.isdigit, number)) < 9):
                 return None
             if whole:
@@ -10520,7 +10519,7 @@ def _day_beside_clock(row, candidates):
                 plain = _plain_stamp(text)
                 # 240104 or 45295 may be a day, and so may any figures under a heading that names one (交易日期).
                 if re.fullmatch(r"\d{1,6}(?:\.0+)?", text) and (
-                        re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(plain) is None and _short_day(text)):
+                        re.search("日期|日$|date|day", _norm(item.get("source_name", "")), re.I) or table_financial.clock(text.partition(".")[0]) is None and _short_day(text)):
                     return None, ""
                 if (table_financial.clock(plain) is None and not (item.get("packed_clock") and _packed_clock(text))
                         and (_time(plain) is not None or not _DAYLESS.fullmatch(text) or re.match(r"\d{4}\.|\d{7}|\d+\.\d\d$", text))):
@@ -10615,8 +10614,8 @@ def _without_twins(row, candidates):
 # Any other word (小计, 已冲正) says what the row is.
 _NO_CLOCK = re.compile(r"[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 # A day written whole, then a clock not read.
-# What cannot hold a day either: six figures at most, figures with colons, or a word for none.
-_DAYLESS = re.compile(r"\d{1,6}(?:\.0+)?|(?=.*[:：])[\d:：.\s]{1,12}|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
+# What cannot hold a day either: six figures at most, one clock with colons, or a word for none.
+_DAYLESS = re.compile(r"\d{1,6}(?:\.0+)?|\d{1,2}\s*[:：]\s*\d{1,2}(?:\s*[:：]\s*\d{1,2}(?:\.\d+)?)?|[-—－/\\]{1,4}|不详|不明|未知|无|暂无|空|(?i:null|n/a|none)")
 _DAY_THEN = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8})(?:(?:[ T.]+|(?<=日))(?:[\d:：.]{1,8}|\d{1,2}[:：]\d{1,2}[:：]\d{1,2}\.\d+)"
                        r"|(?:[ T]+|(?<=日)|(?<=\d{8}))\d{1,2}[时時点點]\d{1,2}分(?:\d{1,2}秒?)?)")
 _MINUTE_CLOCK = re.compile(r"\d{1,2}:\d{2}")
@@ -11526,7 +11525,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 not all(told) or sum(map(str.isdigit, text)) > 8 and _PARTY_NUMBER.fullmatch(re.sub(r"[\s\-]", "", text))) and (_spelling_key(text) or text) not in set().union(*told):
             notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
                 {f"column_{index + 1}"}, [{"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]}],
-                table_amount_sign.BLANK_PARTY_REASON if places else table_amount_sign.OPEN_PARTY_REASON, field="party")
+                table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places else table_amount_sign.OPEN_PARTY_REASON, field="party")
     if asked := asked[:8]:
         notes[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
             {f"column_{cell['column']}" for cell in asked}, asked, table_amount_sign.PARTY_REASON, field="party")
