@@ -765,6 +765,7 @@ def test_a_name_column_of_the_same_word_that_names_somebody_else_ends_the_questi
 
 ALL = (0, 1, 2, 3, 4)
 SPLIT, AGREED = (("PARTY", .95), ("THIRD", .8)), (("THIRD", .95), ("THIRD", .95))
+NEARLY = (("PARTY", .99), ("PARTY", .94, {"PARTY": .94, "THIRD": .055}))
 
 
 @pytest.mark.parametrize("books,holder,judges,look,asks,reason", [
@@ -775,6 +776,8 @@ SPLIT, AGREED = (("PARTY", .95), ("THIRD", .8)), (("THIRD", .95), ("THIRD", .95)
     (ALL, None, SPLIT, "THIRD", True, "review_disagree"),
     # What both judges surely call something else is never proposed; what the review found stays with the attempt.
     (ALL, None, AGREED, "PARTY", True, "first_agree_other_meaning"),
+    # Both name the party's account and one gives somebody else a little too much: nobody is against it.
+    (ALL, None, NEARLY, "PARTY", True, None),
     # Where the books name no holder nothing carries the column without the judges, and they stop it as before.
     (ALL, "", SPLIT, "PARTY", False, "first_support_low"), (ALL, "", AGREED, "PARTY", False, "first_abstained"),
     # The same where two payees have no book: what stands in their rows is not checked.

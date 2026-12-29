@@ -964,7 +964,8 @@ class _ReviewExchange:
 
         Two hand-ins are given back besides, each once: one that came with text before any original was read, and
         one whose basis doesn't carry its answer by the question's own lines (`investigate.unsupported`). The
-        second time such a basis is taken as it is, and the domain refuses the answer."""
+        second time such a basis is taken as it is, and the domain refuses the answer. A basis that also breaks the
+        question's own structure still has its one ordinary correction after that."""
         from .decisions import investigate
 
         arguments = dict(self.call.target)

@@ -1034,7 +1034,7 @@ REFUSALS = {
 HANDED_BACK = {
     "read_first": "终答没有收下：还没有读到本题的原格。先用能写出原格的工具读你所依据的行，再单独一轮交终答，不夹带文字。",
     "basis_unsupported": "终答没有收下：依据撑不起这个答案。basis 只能写核对里在这个答案名下标“支持”的代码和 HEADING，"
-                         "必须写的要写全；“无从核对”和“反对”的行都不能写。这个答案名下没有够用的支持，就换一个答案或选待核项，再交一次。",
+                         "必须写的要写全；“无从核对”和“反对”的行都不能写。请对照核对行重新检查答案和依据，再交一次。",
 }
 # A submission in the same turn as another call is never read and never handed back: the gate serves one call a
 # turn and ends a review on a turn with two under its own stage (native_parallel_calls), read here as
