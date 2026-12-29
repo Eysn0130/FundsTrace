@@ -190,6 +190,18 @@ def test_a_day_without_its_hour_is_not_told_as_midnight(client, make_case, quest
     case_database.release(cid)
 
 
+@pytest.mark.parametrize("given", [{"order": "时间从早到晚"}, {"order": "金额从大到小"}, {"by": "同额往返"}])
+def test_no_table_writes_an_unknown_hour_as_midnight(client, make_case, given):
+    cid = make_case("Synthetic hours in tables")
+    accepted(client, cid, [("a.csv", csv_rows([
+        {"交易流水号": number, "交易时间": when, "本方账号": "SYN-A", "付款账号": payer, "收款账号": payee, "交易金额": "9.00", "交易币种": "CNY"}
+        for number, when, payer, payee in (("SYN-1", "2026-03-01 00:00:00", "SYN-A", "SYN-B"), ("SYN-2", "2026-03-04 08:30:00", "SYN-B", "SYN-A"),
+                                           ("SYN-3", "2026-03-05", "SYN-B", "SYN-A"))]))], scope_bank=None)
+    text = canvas_flows.Flows(canvas_flows.Facts(), print).read(case_database.snapshot(cid), given)
+    assert all(f"| {when} |" in text for when in ("2026-03-01", "2026-03-04 08:30:00", "2026-03-05")) and "00:00:00" not in text
+    case_database.release(cid)
+
+
 def test_the_largest_few_are_not_lost_in_a_longer_list_by_time(client, make_case):
     cid = make_case("Synthetic orders")
     snap = _taken(client, cid, {"a.csv": [(f"SYN-{n}", f"2026-03-{n:02} 09:00:00", f"{1000 + n if n in (3, 6) else n}.00") for n in range(1, 13)]})
