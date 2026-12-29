@@ -1502,6 +1502,7 @@ class _GivesWay(import_progress.Rows):
 
 
 ONE_SIDE = "reread_one_side_missing"
+ZERO_ROWS = "reread_zero_rows_wait"
 _SIDES = frozenset(("income_amt", "expense_amt"))
 
 
@@ -1566,8 +1567,10 @@ def _prepare(case_id, old, replacing, budget, gives_way):
                 [case_id, old["import_id"]])[0]["n"])
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
-            if other_side or unread:
+            if other_side:
                 raise lacking
+            if unread:
+                raise ServiceError(409, ZERO_ROWS, "原先按零金额略过的行写有未认定的数，请重新导入这份原件核对")
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
@@ -1914,7 +1917,7 @@ def _reread_pass(case_id, gives_way, left):
                     prepared.append((old, *_prepare(case_id, old, itself, budget, gives_way.asked)))
                 except ServiceError as error:
                     gives_way.check()
-                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE) or copies == itself:
+                    if error.code not in _REFUSALS and error.code not in ("reread_needs_review", ONE_SIDE, ZERO_ROWS) or copies == itself:
                         raise
                     # Registrations of one file, alone or in an archive, refuse or
                     # hold each other's former reading: they are replaced together.

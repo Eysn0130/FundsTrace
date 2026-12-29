@@ -165,3 +165,34 @@ def test_a_table_with_d_alone_waits_in_a_file_that_uses_d_both_ways(client, make
     view = preview(client, make_case(), raw.getvalue(), "letters.zip")
     assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "100.00"}}
     assert (view["table_summary"]["unresolved"], view["automatic"]) == (2, False)
+
+
+HEADINGS = ["借贷方向", "借贷标识", "收付方向", "收支类型", "借贷标记", "进出标志", "存取标志", "D/C", "借/贷", "资金流向"]
+
+
+@pytest.mark.parametrize("heading", HEADINGS)
+def test_a_lone_d_follows_the_pair_under_every_heading_that_names_the_direction(client, make_case, heading):
+    import zipfile
+
+    from test_automatic_table_import import preview
+
+    def named(flags):
+        return "\n".join(line.replace("借贷标志", heading) for line in flagged(flags, balances=False)) + "\n"
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as bundle:
+        bundle.writestr("a.csv", named(["D", "J"] * 2))
+        bundle.writestr("b.csv", named(["D"] * 3))
+    view = preview(client, make_case(), raw.getvalue(), "letters.zip")
+    if heading in ("D/C", "借/贷"):  # An archive does not know these headings: every row waits, none is turned.
+        assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 7)
+    else:
+        assert view["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "100.00", "out": "60.00"}}
+    book = io.BytesIO()
+    from openpyxl import Workbook
+    sheets = Workbook()
+    for sheet, flags in ((sheets.active, ["D", "J"] * 2), (sheets.create_sheet(), ["D"] * 3)):
+        for line in named(flags).splitlines():
+            sheet.append(line.split(","))
+    sheets.save(book)
+    plan = table_import.parse(io.BytesIO(book.getvalue()), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
+    assert _sides(plan) == ("100.00", "60.00", 0)
