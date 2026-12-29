@@ -1950,7 +1950,8 @@ def reversal_suspect_note(case_id, flow_id):
             return None
         question = json.loads(details[PARTY_FIELD])
         cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
-        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，对方号码待判定。"
+        open_part = "这几列的内容待判定" if any(cell.get("role") == "beside" for cell in question["cells"]) else "对方号码待判定"
+        return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，{open_part}。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     if reason.startswith(TAKEN_BACK):
         return f"原第 {rows[0]['source_row']} 行：{reason}。原表没有写冲正，请核对。"

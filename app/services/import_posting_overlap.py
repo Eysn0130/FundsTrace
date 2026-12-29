@@ -2502,8 +2502,10 @@ def _written_clock(details):
     notes = json.loads(notes) if isinstance(notes, str) else notes
     if not (match := _CLOCK_NOTE.match((notes or {}).get("clock") or "")):
         return ""
+    if re.fullmatch(r"\d{5}\.\d*[1-9]\d*|\d{6}\.\d{4,}", match[1].strip()):
+        return f"时刻 {match[1].strip()}"  # A workbook's day number, or a clock no rule can tell from one.
     text = table._plain_stamp(match[1])
-    figures = re.sub(r"\.0+$|[:：]|\.\d+$", "", text) if re.fullmatch(r"\d{5,6}(?:\.\d+)?|\d{1,2}[:：]\d\d[:：]\d\d(?:\.\d+)?", text) else ""
+    figures = re.sub(r"\.0+$|[:：]|\.\d+$", "", text) if re.fullmatch(r"\d{5,6}(?:\.0+)?|\d{1,2}[:：]\d\d[:：]\d\d(?:\.\d+)?", text) else ""
     clock = None
     if figures and (figures := figures.zfill(6)) < "240000" and figures[2:4] < "60" and figures[4:] < "60":
         clock = f"{figures[:2]}:{figures[2:4]}:{figures[4:]}"
@@ -3567,6 +3569,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def in_stable_order(fids):
         return sorted(fids, key=lambda fid: (fid not in stable, stable.get(fid, ()), fid))
 
+    states_clock = {}
+
+    def own_clock_first(fids, key, numbers):
+        """The flows that carry the row's own clock before those that carry none."""
+        if not (clock := (numbers or {}).get(WRITTEN_CLOCK)):
+            return list(fids)
+        by_flow, _ = registered_facts.flows(key)
+        same = {fid for fid in fids if any((found := registered_numbers(entry)) is not None
+                and (found[1] or {}).get(WRITTEN_CLOCK) == clock for entry in by_flow.get(fid, ()))}
+        return sorted(fids, key=lambda fid: fid not in same)
+
     def registered_numbers(entry):
         """``(header row, issued readings, ordinal readings, unnamed literals)`` of a registered row, None when unknown."""
         _, _, src, old_member, _, old_number, _ = entry
@@ -4555,7 +4568,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     found_flows.append(fid)
             if not found_flows and unknown:
                 return ("unknown", unknown)
-            return in_stable_order(found_flows)
+            return own_clock_first(in_stable_order(found_flows), key, numbers)
 
         # A member of an archive is a file (review of 4720ea7, item 3): inside
         # one table region its rows meet as a standalone table's do (ruling
@@ -5029,6 +5042,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # Its replayed flow, else a flow it reads as row for row, is
                 # chosen below for the whole file (the multiset alignment).
                 reading[pos] = (replay, joinable, len(flows))
+                states_clock[pos] = own_numbers
                 if replay is None and not joinable and (states or standing.beyond(places, own_bytes[0], replay)):
                     basis = "possible" if "possible" in states.values() else None
                     # Pending (the dot) only beside a registered row a pending
@@ -5323,11 +5337,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         joinable = reading[leader][1]
                         # What the file has taken stays taken: the search goes on where the last one of these flows ended.
                         flows_here = joinable.flows if isinstance(joinable, _Joinable) else joinable
+                        exact = next((fid for fid in own_clock_first(flows_here, key, states_clock.get(leader))
+                                      if ("flow", fid) not in used), None)
                         while (at := looked_at[id(flows_here)]) < len(flows_here) and ("flow", flows_here[at]) in used:
                             looked_at[id(flows_here)] += 1
                         while new_from < len(new_slots) and new_slots[new_from] in used:
                             new_from += 1
-                        slot = (("flow", flows_here[at]) if at < len(flows_here) else
+                        slot = (("flow", exact) if exact is not None else
                                 new_slots[new_from] if new_from < len(new_slots) else None)
                         if slot is None:
                             slot = ("new", leader)

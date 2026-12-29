@@ -134,3 +134,31 @@ def test_midnight_beside_another_clock_counts_both_and_asks(client, make_case, o
     count, total, asked, _times = booked(client, make_case, *files)
     assert (count, total) == (2, "2000.00") and asked
     assert booked(client, lambda: make_case("Synthetic midnight"), ("a.csv", beside(("00:00:00",))), ("b.csv", [*beside(("00:00:00",)), f"{OWN},2024-03-06,10:00:01,7.00,借,{PARTIES[2]}"]))[0] == 2
+
+
+@pytest.mark.parametrize("heads, first, second", [
+    ("账号,记账日期,记账时间,交易金额,借贷标志,对方账号", "45356.395891", "45356.604225"),  # A workbook's day numbers, 09:30:05 and 14:30:05.
+    ("账号,交易日期,记账时间,交易金额,借贷标志,对方账号", "09:30:05", "14:30:05")])
+def test_two_posting_clocks_count_both_and_ask_however_they_are_written(client, make_case, heads, first, second):
+    line = lambda clock, amount, party: f"{OWN},2024-03-05,{clock},{amount},借,{party}"
+    files = [(name, [heads, line(clock, "1000.00", PARTIES[0]), line(clock, amount, PARTIES[at])])
+             for name, clock, amount, at in (("a.csv", first, "7.00", 1), ("b.csv", second, "8.00", 2))]
+    count, total, asked, _times = booked(client, make_case, *files)
+    assert (count, total) == (4, "2015.00") and asked == 1
+
+
+@pytest.mark.parametrize("extra", range(4))
+def test_a_payment_printed_again_after_a_withdrawal_takes_the_one_with_its_own_clock(client, make_case, extra):
+    """Two rows without a clock, then one file per clock, the first of them withdrawn, then both clocks in one file: two
+    payments, whatever else the files write (the order among registered payments follows it)."""
+    heads = "账号,记账日期,交易时间,交易金额,借贷标志,对方账号"
+    line = lambda clock: f"{OWN},2024-03-05,{clock},1000.00,借,{PARTIES[0]}"
+    case, sources = make_case(), []
+    for name, clocks in (("day.csv", ("", "")), ("a.csv", ("09:30:05",)), ("b.csv", ("14:30:05",)), ("both.csv", ("14:30:05", "09:30:05"))):
+        if name == "both.csv":
+            batch_id = db.q("select batch_id from import_source_operations where case_id=? and source_id=? and active", [case, sources[1]])[0]["batch_id"]
+            client.delete(f"/api/v1/cases/{case}/sources/{sources[1]}/operation", params={"expected_batch_id": batch_id}).raise_for_status()
+        lines = [heads, *map(line, clocks), f"{OWN},2024-03-06,10:00:0{extra},{extra + 1}.00,借,{PARTIES[len(sources) + 1]}"]
+        register(client, case, (name, ("\n".join(lines) + "\n").encode()))
+        sources.append(db.q("select source_id from import_sources where case_id=? and filename=?", [case, name])[0]["source_id"])
+    assert db.q("select count(*) n from flows where case_id=? and amount=1000", [case])[0]["n"] == 2
