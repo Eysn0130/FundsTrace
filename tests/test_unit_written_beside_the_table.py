@@ -306,6 +306,13 @@ def test_yuan_said_of_another_figure_does_not_settle_the_payments(line):
         assert len(asked) == 1 and amounts.count("12.50") == 3
 
 
+def test_yuan_in_the_remark_of_one_payment_does_not_settle_the_others():
+    rows = _rows(3)
+    rows[1][-1] = "单位：元"
+    amounts, asked = _two_sheets([["单位：万元"], HEAD, *_rows()], [HEAD, *rows], False)
+    assert len(asked) == 1 and amounts.count("12.50") == 3
+
+
 @pytest.mark.parametrize("line", [["手续费（单位：元）", "5"], ["余额单位", "元"]])
 def test_payments_beside_a_unit_nobody_can_place_wait_in_sight(line):
     amounts, _asked = _two_sheets([["单位：万元"], HEAD, *_rows()], [line, HEAD, *_rows(3)], False)
