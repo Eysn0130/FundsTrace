@@ -178,6 +178,7 @@ class Facts:
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     orders: dict = field(default_factory=dict)  # {block: the order its records are listed in}
     books: tuple = ()  # The first and last day of the ledgers.
+    spoken: bool = False  # Whether an amount was named earlier in the session (canvas_limits).
     exact: set = field(default_factory=set)  # The limits searched by that some payment is exactly of.
     searches: list = field(default_factory=list)  # The days and hours of every search that was answered (canvas_hours).
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
@@ -922,6 +923,8 @@ class Flows:
         for limits in (canvas_hours, canvas_limits):
             if said := limits.told(self.facts, self.searched):
                 notes = [*notes, said.replace("以上结果", "本表")]
+        if self.facts.books and (said := canvas_dates.beyond(self.facts.question, *self.facts.books)):
+            notes = [*notes, said]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
@@ -936,8 +939,13 @@ class Flows:
                 self._called(db, given)
         self.answers = self.paired = self.unsure = self.named_alone = False
         self.order = None
+        given = canvas_limits.edges(facts, given)
+        if "when" in given and re.search("月中(?=[付转收支花])", re.sub(r"\s", "", facts.question)):
+            given = {**given, "when": re.sub("月中(?!旬)", "月中旬", re.sub(r"\s", "", given["when"]))}
         if self.export is None:
-            given = canvas_named.whole(db, facts, given, OWN_WORDS)
+            if not {"when", "trade_no", "file", "original"} & given.keys() and (year := canvas_limits.year(facts)):
+                given = {**given, "when": year}
+            given = self._one_way(canvas_named.whole(db, facts, given, OWN_WORDS))
         given = self._subject(_settled(self._own_side(db, self._asked(db, self._unsplit(db, given))), facts.own, facts.parties))
         if "file" in given:
             # The books name a file by the case's own label, a person by the name it came under.
@@ -1192,6 +1200,21 @@ class Flows:
         if doubts:
             # All at once: told one after another, the model takes the second for a reason to undo the first.
             raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查，没填错的保持不变。都没填错就照原条件再查一次。")
+
+    def _one_way(self, given):
+        """A search that names no side takes the one the question names, where it is read to its last word: receipts are
+        no answer to 有没有超过三万的付款."""
+        if {"money", "payer", "payee", "trade_no", "file", "original"} & given.keys() or given.get("by") == RETURNED or not (
+                side := canvas_limits.side(self.facts)):
+            return given
+        if "party" in given and given["party"] not in OWN_WORDS and not _ours(given["party"], self.facts.own, self.facts.parties) and (
+                given["party"] not in self.facts.question):
+            return given  # 付款有几笔 after a question about 周二 may be what 周二 paid.
+        given = dict(given)
+        given[side] = given.pop("party") if "party" in given and _ours(given["party"], self.facts.own, self.facts.parties) else OWN
+        if "party" in given:
+            given["payee" if side == "payer" else "payer"] = given.pop("party")
+        return given
 
     def _subject(self, given):
         """One of several own holders named in the question is whom every part of it is about: 收进多少 after 周测试付出多少
