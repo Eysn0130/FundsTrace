@@ -13,21 +13,33 @@
   </picture>
 </a>
 
-<p align="center"><sub>FundsTrace 0.2.1 workspace · Synthetic data · <a href="assets/workspace.webp">View full workspace</a> · <a href="assets/source.webp">Original record screenshot</a></sub></p>
+<p align="center"><sub>FundsTrace 0.2.1 workspace · Synthetic data<br><a href="assets/workspace.webp">View full workspace</a> · <a href="assets/source.webp">Original record screenshot</a></sub></p>
 
-Select a connection and press Enter to see the payments behind it. Open a transaction to check its source.
+Map statements from multiple accounts on one graph. Arrows point to the payee. Open a connection to check the payments behind its total.
 
 ## Match columns across statements
 
 Import bank and payment statements from Excel, CSV or supported PDFs. Check how the columns map to time, account, amount and payment direction. The import history separates imported, duplicate and pending rows so you can trace issues to the file they came from.
 
-<a href="assets/mapping.webp"><img src="assets/mapping.webp" width="620" alt="The import panel pairs each original column with its mapped field and status above a data preview."></a>
+<a href="assets/mapping.webp"><img src="assets/mapping.webp" width="620" alt="The import panel pairs each original column with its mapped field and recognition status."></a>
 
 [View column mapping](assets/mapping.webp) · [Imports and recovery](../../docs/import-lifecycle.md)
 
 **Reconcile both sides of a payment**
 
 A debit and a credit can describe the same transfer. Once confirmed, it counts once in the totals and both original entries remain available. Unresolved entries count separately and are flagged for review. Amounts are calculated separately by currency to two decimal places.
+
+<details>
+<summary>Payment direction and counting rules</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/payments-en-dark.svg">
+  <img src="assets/payments-en.svg" width="480" alt="The arrow runs from payer to payee. Count both entries separately until they are confirmed as one payment. Keep currencies separate.">
+</picture>
+
+Counting diagram · Both source entries are retained
+
+</details>
 
 ## Trace incoming and outgoing payments
 
@@ -53,7 +65,7 @@ Select a connection and press Enter to open the payment details (资金流向). 
 
 In the Agent panel, an authorised local model can query case transactions through read-only tools. Search the knowledge base or read Wiki entries, then follow citations to check the source material.
 
-When rules leave a decision open, 2+1 checks use two independent local assessments. Disagreement or low confidence triggers review. The software checks the source again before accepting a result. Unresolved items remain for manual review. 2+1 review depends on the OS build, local models and configuration.
+When rules leave a decision open, 2+1 checks use two independent local assessments. DeepSeek Harness coordinates a review if the assessments disagree or confidence is low. The software checks the source again before accepting a result. Unresolved items remain for manual review. 2+1 review depends on the OS build, local models and configuration.
 
 [Case review tools](../../docs/case-database-tools.md) · [Knowledge base citations](../../docs/knowledge/background-lookup.md) · [Review criteria](../../docs/decision-acceptance.md)
 
@@ -67,7 +79,9 @@ PNG, PDF and interactive HTML graphs use the current view. Excel includes all tr
 
 [Windows downloads](https://fundstrace.cn/download.html) · [Latest GitHub release](https://github.com/Eysn0130/FundsTrace/releases/latest) · [System requirements](https://fundstrace.cn/download.html#hardware) · [Installation and upgrades](../../docs/desktop-delivery.md)
 
-Check the release notes for the Windows x64 installer. Verify the source and checksum before running an unsigned preview. Quit the app and back up the data directory and originals before upgrading. Version 0.2.1 uses a separate `data-v2` directory. It does not automatically migrate cases from `data`.
+Check the release notes for the Windows x64 installer. Verify the source and checksum before running an unsigned preview.
+
+Quit the app and back up the data directory and originals before upgrading. Version 0.2.1 uses a separate `data-v2` directory. It does not automatically migrate cases from `data`.
 
 **What stays on your computer?**
 

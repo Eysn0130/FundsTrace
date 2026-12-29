@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" xml:lang="zh-CN" viewBox="0 0 520 336" width="520" height="336">
+<title id="title">付款方向与统计口径</title>
+<desc id="desc">付款账户指向收款账户。双方各记一条，确认同笔后按币种计一次，未确认时仍分开统计。</desc>
+<rect width="520" height="336" rx="18" fill="#edf4fb"/>
+<g text-anchor="middle" font-family="Arial, sans-serif">
+<rect x="15" y="19" width="174" height="88" rx="13" fill="#fff"/>
+<rect x="331" y="19" width="174" height="88" rx="13" fill="#fff"/>
+<text x="102" y="55" font-size="22" font-weight="600" fill="#122d45">付款账户</text>
+<text x="418" y="55" font-size="22" font-weight="600" fill="#122d45">收款账户</text>
+<text x="102" y="85" font-size="18" font-weight="400" fill="#435c70">支出记录</text>
+<text x="418" y="85" font-size="18" font-weight="400" fill="#435c70">入账记录</text>
+<path d="M189 65H324M313 57L325 65 313 73" fill="none" stroke="#006762" stroke-width="3"/>
+<text x="260" y="50" font-size="17" font-weight="600" fill="#006762">转账</text>
+<path d="M102 107V126H418V107M260 126V143" fill="none" stroke="#9bb1c2" stroke-width="2"/>
+<text x="260" y="170" font-size="21" font-weight="600" fill="#122d45">核对双方原始记录</text>
+<path d="M260 182V198M133 215V198H387V215" stroke="#9bb1c2" stroke-width="2" fill="none"/>
+<rect x="15" y="215" width="236" height="86" rx="13" fill="#fff"/>
+<rect x="269" y="215" width="236" height="86" rx="13" fill="#fff"/>
+<text x="133" y="247" font-size="20" font-weight="600" fill="#006762">已确认同笔</text>
+<text x="387" y="247" font-size="20" font-weight="600" fill="#122d45">待认定</text>
+<text x="133" y="279" font-size="18" font-weight="400" fill="#435c70">按币种计一次</text>
+<text x="387" y="279" font-size="18" font-weight="400" fill="#435c70">仍分开计数</text>
+<text x="260" y="324" font-size="16" font-weight="400" fill="#435c70">各币种独立统计</text>
+</g>
+</svg>

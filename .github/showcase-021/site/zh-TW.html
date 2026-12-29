@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>循迹 FundsTrace 0.2.1 · 金流追蹤與交易核對</title>
+<meta name="description" content="在電腦上彙整不同帳戶的交易，沿關係圖追查來源與去向，從明細查回原始紀錄。">
+<meta property="og:title" content="循迹 FundsTrace 0.2.1 · 金流追蹤與交易核對">
+<meta property="og:description" content="在電腦上彙整不同帳戶的交易，沿關係圖追查來源與去向，從明細查回原始紀錄。">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="zh_TW">
+<meta property="og:image" content="../assets/social-zh-TW.jpg">
+<meta property="og:image:alt" content="循迹圖示與模擬工作畫面局部，所選連線指向收款帳戶。">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="stylesheet" href="campaign.css">
+</head>
+<body>
+<a class="skip" href="#main">跳至內容</a>
+<header class="bar wrap">
+  <a class="brand" href="https://fundstrace.cn/"><img src="../assets/icon.png" width="46" height="46" alt="">循迹 FundsTrace</a>
+  <nav aria-label="語言"><a href="index.html" lang="zh-CN">简体中文</a><a href="en.html" lang="en">English</a><a href="zh-TW.html" lang="zh-TW" aria-current="page">繁體中文</a></nav>
+  <a class="git" href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a>
+</header>
+<main id="main">
+<div class="glass">
+<div class="wrap">
+  <div class="lead">
+    <div><p class="identity">桌面金流追蹤與案件分析 · 0.2.1</p><h1>在圖上追蹤金流，<br>逐筆核對原始交易。</h1></div>
+    <div class="actions"><p>選取連線，按 Enter 查看雙方往來，再從明細查回原始紀錄。</p>
+      <div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows 版本與下載</a><a href="https://fundstrace.cn/docs.html">使用指南</a><a href="https://fundstrace.cn/">官網</a></div>
+    </div>
+  </div>
+  <figure class="hero">
+    <a href="../assets/workspace.webp">
+    <picture>
+      <source media="(max-width: 700px)" srcset="../assets/linked-mobile.webp" width="1350" height="2085">
+      <img src="../assets/linked.webp" width="3314" height="1310" alt="工作畫面中選取的帳戶連線與對應交易明細，箭頭標示付款方向。" fetchpriority="high">
+    </picture>
+    </a>
+    <figcaption><span>循迹 0.2.1 工作畫面實拍 · 模擬資料</span><a href="../assets/workspace.webp">查看完整工作畫面</a></figcaption>
+  </figure>
+</div>
+</div>
+<div class="wrap body">
+<section class="spread source">
+<div class="words"><h2>從連線查回原始交易列</h2>
+<p>選取連線，按 Enter 開啟「资金流向」。按「追踪核对」，再按交易旁的「明细」，核對原始檔名、列號與欄位。</p>
+<p>若原始檔仍在，可按「查看原件」繼續核對。</p><details><summary>從關係圖到原始紀錄</summary><figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/flow-zh-TW-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/flow-zh-TW.svg" alt="選取連線後按 Enter 查看往來，再依序開啟追蹤核對、明細及可用的原始檔。"></picture><figcaption>操作流程示意 · 須另外保留原始檔</figcaption></figure></details></div>
+<fieldset class="switch"><legend>切換工作畫面截圖</legend>
+<input type="radio" name="preview" id="panel"><label for="panel">資金流向</label>
+<input type="radio" name="preview" id="row" checked><label for="row">原始紀錄</label>
+<div class="panel"><figure><a href="../assets/details.webp"><img src="../assets/details.webp" width="1502" height="1226" loading="lazy" alt="資金流向面板顯示雙方帳戶、日期範圍與追蹤明細，可開啟追蹤核對。"></a><figcaption>查看資金流向面板</figcaption></figure></div>
+<div class="row"><figure><a href="../assets/source.webp"><img src="../assets/record.webp" width="960" height="1090" loading="lazy" alt="原始紀錄顯示來源檔案、原始列號、交易序號、雙方帳號及收支方向。"></a><figcaption><a href="../assets/source.webp">原始紀錄截圖</a></figcaption></figure></div>
+</fieldset>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>對照不同格式的交易欄位</h2>
+<p>匯入銀行與支付機構的 Excel、CSV 或可辨識的 PDF 對帳單。依照欄位對應表，核對時間、帳號、金額及收支方向。</p>
+<p>匯入紀錄分別列出已匯入、重複及待核對的資料，方便回查來源檔案。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">匯入與復原</a></div></div>
+<figure><a href="../assets/mapping.webp"><img src="../assets/mapping.webp" width="1680" height="528" loading="lazy" alt="匯入面板列出原始欄名、對應欄位及辨識狀態。"></a><figcaption>查看欄位對應</figcaption></figure>
+</section>
+<section class="spread match">
+<div class="words"><h2>核對雙方帳簿</h2>
+<p>付款方的支出與收款方的入帳可能來自同一筆轉帳。確認後統計只計一次，雙方的原始紀錄都會保留。</p>
+<p>證據不足時仍分開計算，待確認的紀錄另行列出。金額依幣別分開計算，保留小數點後兩位。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">金額與幣別規則</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/payments-zh-TW-dark.svg"><img loading="lazy" width="520" height="336" src="../assets/payments-zh-TW.svg" alt="付款帳戶指向收款帳戶。雙方各有一筆紀錄，確認同筆後依幣別計一次，未確認時分開計算。"></picture><figcaption>同筆認定示意 · 保留雙方原始紀錄</figcaption></figure>
+</section>
+<section class="panorama">
+  <div class="spread"><h2>沿帳戶往來追查來源與去向</h2><div><p>從一筆交易往前查來源、往後看去向。在圖上找出金流分散與匯集的帳戶，用迴圈偵測找出繞回起點的路徑。</p>
+<p>設定時間範圍，依時間順序重播有時間紀錄的交易。路徑相通無法證明同一筆資金依序流轉，各段金額也不能相加當作本金。</p><p class="note">路徑與迴圈搜尋有範圍與數量限制，結果未必涵蓋所有路徑。</p></div></div>
+  <figure><a href="../assets/widefull.webp"><img src="../assets/widefull.webp" width="4920" height="1920" loading="lazy" alt="完整工作畫面，左側查詢交易，中央顯示關係圖，右側核對所選連線的付款方、收款方與明細。"></a><figcaption>查看完整工作畫面</figcaption></figure>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>為不同的查核工作保留各自的畫布</h2>
+<p>同一案件可儲存多張畫布。將相關帳戶分組、加入註記、固定位置，切換檢視時便能保留整理好的關係圖。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">工作環境指南</a></div></div>
+<figure><a href="../assets/analytics.webp"><img src="../assets/analytics.webp" width="3100" height="1920" loading="lazy" alt="追蹤分析工具列含時間範圍、圖內路徑與時間播放。"></a><figcaption>查看分析工具</figcaption></figure>
+</section>
+<section class="assist"><h2>查核助手回答所引用的資料</h2><div><p>在 Agent 面板中，經授權的本機模型可透過唯讀工具查詢本案交易。搜尋知識庫或閱讀 Wiki 條目，再循引文核對原文。</p>
+<p>規則無法判定時，啟用的 2+1 核對會由兩個本機模型獨立判斷。意見不同或信心不足時，由 DeepSeek Harness 協調複審，程式還須重新讀取原始檔查證。未通過的項目保留給人工核對。</p>
+<p>2+1 複審須視作業系統版本、本機模型及執行設定而定。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件查核工具</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">知識庫引文</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">查核與複審條件</a></div></div></section>
+<section class="spread export">
+<div class="words"><h2>匯出前，先確認範圍</h2>
+<p>PNG、PDF 及互動式 HTML 關係圖保留目前顯示範圍。Excel 包含目前畫布上的全部追蹤交易，即使部分連線已隱藏。</p>
+<p>在「全案分析」產生 HTML 報告時，程式會依上次分析成功的參數重新計算。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">工作環境指南</a></div></div>
+<figure><a href="../assets/export.webp"><img src="../assets/export.webp" width="1330" height="1438" loading="lazy" alt="匯出視窗列出所選格式、範圍與保留的內容。"></a><figcaption>查看匯出設定</figcaption></figure>
+</section>
+<section class="install">
+ <h2>在 Windows 上使用循迹</h2>
+ <div><p>請在版本頁核對 Windows x64 安裝檔及對應說明。使用未簽章的預覽版前，先確認來源與校驗值。</p>
+<p>升級前先關閉程式，備份資料目錄和原始檔。0.2.1 使用獨立的 data-v2 目錄，不會自動移轉舊 data 目錄裡的案件。</p><div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows 版本與下載</a><a href="https://github.com/Eysn0130/FundsTrace/releases/latest">GitHub 最新發行版</a></div><div class="links"><a href="https://fundstrace.cn/download.html#hardware">系統需求</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">安裝與升級說明</a></div></div>
+</section>
+<section class="spread privacy"><h2>哪些資料留在這部電腦？</h2><div><p>案件資料儲存在本機。移轉用的 .fundcase 案件包不含上傳的原始檔，請另外備份。</p>
+<p>一般匯入與追蹤無須下載模型。本機模型的權重可另外下載或離線匯入。</p>
+<p>外部模型、外掛或 MCP 服務可能將所選內容傳到外部。啟用前請確認服務提供者、權限及傳送範圍，分享匯出檔前請檢查敏感欄位。</p><div class="links"><a href="https://fundstrace.cn/docs.html#data">資料與備份</a></div></div></section>
+<section class="spread reverse technology">
+<div class="words"><h2>桌面工作環境如何運作</h2>
+<ul><li><a href="https://www.electronjs.org/">Electron</a> 管理視窗和本機 Python 服務。<a href="https://g6.antv.antgroup.com/">G6</a> 繪製帳戶關係，<a href="https://react.dev/">React</a> 提供案件與匯入面板。</li><li><a href="https://fastapi.tiangolo.com/">FastAPI</a> 提供案件介面，<a href="https://duckdb.org/">DuckDB</a> 儲存案件資料。<a href="https://rust-lang.org/">Rust</a> 模組處理部分 XLSX 儲存格及匯入暫存編解碼，其餘交由 Python 處理。</li><li><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> 提供本機推論執行環境。Agent 面板採用 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）。案件外掛透過 Skills 提供查核步驟，透過 MCP 提供唯讀查核工具。</li><li>知識庫採用 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite。</li></ul><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">元件與第三方聲明</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">助手與外掛設定</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-zh-TW-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/architecture-zh-TW.svg" alt="Electron 管理視窗和本機 Python 服務。G6 與 React 透過 FastAPI 存取案件服務，DuckDB 儲存案件資料，上傳的原始檔另存。"></picture><figcaption>本機資料流程示意 · 另行確認連網服務權限</figcaption></figure>
+</section>
+<section class="spread license"><h2>使用授權</h2><div><p>循迹採用《循迹 FundsTrace 社区使用与源码许可协议 1.0》，可檢視原始碼，以簡體中文原文為準。個人學習、研究及非商業個人分析免費。</p>
+<p>依一般條款，機構試用或部署、商業使用及對外提供線上服務須先取得書面授權。散布修改版須公開完整對應原始碼並保留聲明，既有 MIT 權利、特別授權及第三方授權仍有效。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">簡體中文授權原文及英文參考譯文</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.md">授權說明與聯絡方式</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">開發與貢獻</a></div></div></section>
+</div>
+</main>
+<footer><div class="wrap">
+  <div class="links"><a href="https://fundstrace.cn/">循迹官網</a><a href="https://fundstrace.cn/docs.html">使用指南</a><a href="https://fundstrace.cn/download.html">Windows 版本與下載</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">前往 GitHub 儲存庫</a></div>
+  <p>玻璃透鏡為設計插圖，工作畫面截圖使用模擬資料。 截圖保留軟體的簡體中文介面。</p>
+</div></footer>
+</body>
+</html>

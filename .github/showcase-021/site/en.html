@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>FundsTrace 0.2.1 · Trace payments and verify source records</title>
+<meta name="description" content="Map transactions across accounts on your desktop. Trace incoming and outgoing payments and check the original statement rows.">
+<meta property="og:title" content="FundsTrace 0.2.1 · Trace payments and verify source records">
+<meta property="og:description" content="Map transactions across accounts on your desktop. Trace incoming and outgoing payments and check the original statement rows.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_GB">
+<meta property="og:image" content="../assets/social-en.jpg">
+<meta property="og:image:alt" content="FundsTrace icon and a synthetic graph detail with a selected arrow pointing to the payee.">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="stylesheet" href="campaign.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar wrap">
+  <a class="brand" href="https://fundstrace.cn/"><img src="../assets/icon.png" width="46" height="46" alt="">循迹 FundsTrace</a>
+  <nav aria-label="Language"><a href="index.html" lang="zh-CN">简体中文</a><a href="en.html" lang="en" aria-current="page">English</a><a href="zh-TW.html" lang="zh-TW">繁體中文</a></nav>
+  <a class="git" href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a>
+</header>
+<main id="main">
+<div class="glass">
+<div class="wrap">
+  <div class="lead">
+    <div><p class="identity">Desktop transaction tracing · 0.2.1</p><h1>Trace payments.<br>Check source rows.</h1></div>
+    <div class="actions"><p>Select a connection and press Enter to see the payments behind it. Open a transaction to check its source.</p>
+      <div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows downloads</a><a href="https://fundstrace.cn/docs.html">Guide</a><a href="https://fundstrace.cn/">Website</a></div>
+    </div>
+  </div>
+  <figure class="hero">
+    <a href="../assets/workspace.webp">
+    <picture>
+      <source media="(max-width: 700px)" srcset="../assets/linked-mobile.webp" width="1350" height="2085">
+      <img src="../assets/linked.webp" width="3314" height="1310" alt="A selected connection on the account graph and its transaction details. Arrows show the direction of payment." fetchpriority="high">
+    </picture>
+    </a>
+    <figcaption><span>FundsTrace 0.2.1 workspace · Synthetic data</span><a href="../assets/workspace.webp">View full workspace</a></figcaption>
+  </figure>
+</div>
+</div>
+<div class="wrap body">
+<section class="spread source">
+<div class="words"><h2>From a connection to the source row</h2>
+<p>Select a connection and press Enter to open the payment details (资金流向). Choose 追踪核对, then Details (明细) next to a transaction to check the source filename, row number and fields.</p>
+<p>If the file is still available, choose 查看原件 to inspect the original.</p><details><summary>From graph to source</summary><figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/flow-en-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/flow-en.svg" alt="Select a connection and press Enter to see payments. Open review, transaction details and the original if available."></picture><figcaption>Workflow diagram · Keep the original files separately</figcaption></figure></details></div>
+<fieldset class="switch"><legend>Choose a workspace screenshot</legend>
+<input type="radio" name="preview" id="panel"><label for="panel">Payments</label>
+<input type="radio" name="preview" id="row" checked><label for="row">Source row</label>
+<div class="panel"><figure><a href="../assets/details.webp"><img src="../assets/details.webp" width="1502" height="1226" loading="lazy" alt="The payment panel shows both accounts, the date range and tracked payments, with a control to review them."></a><figcaption>View payment details</figcaption></figure></div>
+<div class="row"><figure><a href="../assets/source.webp"><img src="../assets/record.webp" width="960" height="1090" loading="lazy" alt="The original record shows its filename, row number, transaction ID, accounts and direction."></a><figcaption><a href="../assets/source.webp">Original record screenshot</a></figcaption></figure></div>
+</fieldset>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>Match columns across statements</h2>
+<p>Import bank and payment statements from Excel, CSV or supported PDFs. Check how the columns map to time, account, amount and payment direction.</p>
+<p>The import history separates imported, duplicate and pending rows so you can trace issues to the file they came from.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">Imports and recovery</a></div></div>
+<figure><a href="../assets/mapping.webp"><img src="../assets/mapping.webp" width="1680" height="528" loading="lazy" alt="The import panel pairs each original column with its mapped field and recognition status."></a><figcaption>View column mapping</figcaption></figure>
+</section>
+<section class="spread match">
+<div class="words"><h2>Reconcile both sides of a payment</h2>
+<p>A debit and a credit can describe the same transfer. Once confirmed, it counts once in the totals and both original entries remain available.</p>
+<p>Unresolved entries count separately and are flagged for review. Amounts are calculated separately by currency to two decimal places.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">Amount and currency rules</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/payments-en-dark.svg"><img loading="lazy" width="520" height="336" src="../assets/payments-en.svg" alt="The arrow runs from payer to payee. Count both entries separately until they are confirmed as one payment. Keep currencies separate."></picture><figcaption>Counting diagram · Both source entries are retained</figcaption></figure>
+</section>
+<section class="panorama">
+  <div class="spread"><h2>Trace incoming and outgoing payments</h2><div><p>Start from a transaction and trace payments in either direction. See where transfers split or converge, and use cycle detection to find routes back to the starting account.</p>
+<p>Set a time window and replay timestamped payments in order. A connected path alone does not prove that the same funds travelled along it. Adding the amounts across hops does not give the principal.</p><p class="note">Path and cycle searches have scope and result limits. They may omit other paths.</p></div></div>
+  <figure><a href="../assets/widefull.webp"><img src="../assets/widefull.webp" width="4920" height="1920" loading="lazy" alt="Full workspace with the transaction list on the left, account graph in the centre and payments for the selected connection on the right."></a><figcaption>View full workspace</figcaption></figure>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>Keep separate canvases for different lines of inquiry</h2>
+<p>Save multiple canvases in one case. Group accounts, add notes and pin positions so you can return to each view without rearranging the graph.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Workspace guide</a></div></div>
+<figure><a href="../assets/analytics.webp"><img src="../assets/analytics.webp" width="3100" height="1920" loading="lazy" alt="Analysis toolbar with time window, graph paths and playback controls."></a><figcaption>View analysis tools</figcaption></figure>
+</section>
+<section class="assist"><h2>Verify the assistant’s sources</h2><div><p>In the Agent panel, an authorised local model can query case transactions through read-only tools. Search the knowledge base or read Wiki entries, then follow citations to check the source material.</p>
+<p>When rules leave a decision open, 2+1 checks use two independent local assessments. DeepSeek Harness coordinates a review if the assessments disagree or confidence is low. The software checks the source again before accepting a result. Unresolved items remain for manual review.</p>
+<p>2+1 review depends on the OS build, local models and configuration.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">Case review tools</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">Knowledge base citations</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">Review criteria</a></div></div></section>
+<section class="spread export">
+<div class="words"><h2>Check the scope before exporting</h2>
+<p>PNG, PDF and interactive HTML graphs use the current view. Excel includes all transactions tracked on the canvas, even when some connections are hidden.</p>
+<p>Generating an HTML report in 全案分析 reruns the case analysis with the last successful settings.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">Workspace guide</a></div></div>
+<figure><a href="../assets/export.webp"><img src="../assets/export.webp" width="1330" height="1438" loading="lazy" alt="The export dialog shows the selected format, scope and included data."></a><figcaption>View export settings</figcaption></figure>
+</section>
+<section class="install">
+ <h2>Run FundsTrace on Windows</h2>
+ <div><p>Check the release notes for the Windows x64 installer. Verify the source and checksum before running an unsigned preview.</p>
+<p>Quit the app and back up the data directory and originals before upgrading. Version 0.2.1 uses a separate data-v2 directory. It does not automatically migrate cases from data.</p><div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows downloads</a><a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Latest GitHub release</a></div><div class="links"><a href="https://fundstrace.cn/download.html#hardware">System requirements</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">Installation and upgrades</a></div></div>
+</section>
+<section class="spread privacy"><h2>What stays on your computer?</h2><div><p>Case data lives on your computer. A .fundcase transfer omits uploaded originals, so back them up separately.</p>
+<p>Basic imports and tracing work without model downloads. Download local model weights separately or import them offline.</p>
+<p>External models, plugins or MCP services may send selected content off the device. Check the provider, permissions and data scope first. Review exports for sensitive fields before sharing.</p><div class="links"><a href="https://fundstrace.cn/docs.html#data">Data and backups</a></div></div></section>
+<section class="spread reverse technology">
+<div class="words"><h2>Inside the desktop app</h2>
+<ul><li><a href="https://www.electronjs.org/">Electron</a> manages the window and local Python service. <a href="https://g6.antv.antgroup.com/">G6</a> draws account relationships. <a href="https://react.dev/">React</a> powers the case and import panels.</li><li><a href="https://fastapi.tiangolo.com/">FastAPI</a> exposes the case API. <a href="https://duckdb.org/">DuckDB</a> stores case data. <a href="https://rust-lang.org/">Rust</a> handles a subset of XLSX cells and the import staging codec, with Python handling the remaining cases.</li><li><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> provides the local inference runtime. The Agent panel uses <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH). Its case plugin supplies review instructions through Skills and read-only case tools through MCP.</li><li>The knowledge base uses <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite.</li></ul><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">Components and notices</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent and plugin configuration</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-en-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/architecture-en.svg" alt="Electron manages the window and local Python service. G6 and React use the case service through FastAPI. DuckDB holds case data. Uploaded originals are stored separately."></picture><figcaption>Local data flow · Check permissions for connected services separately</figcaption></figure>
+</section>
+<section class="spread license"><h2>License</h2><div><p>FundsTrace is source-available under the FundsTrace Community Use and Source License 1.0. The Chinese text governs. Personal learning, research and non-commercial personal analysis are free.</p>
+<p>Under the general terms, institutional trials or deployments, commercial use and online services for others require prior written permission. Distributing a modified version requires full corresponding source and retained notices. Earlier MIT rights, special grants and third-party licenses remain in effect.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">Chinese license and English reference translation</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.en.md">Terms and licensing contacts</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">Contributing</a></div></div></section>
+</div>
+</main>
+<footer><div class="wrap">
+  <div class="links"><a href="https://fundstrace.cn/">Website</a><a href="https://fundstrace.cn/docs.html">User guide</a><a href="https://fundstrace.cn/download.html">Windows downloads</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">View on GitHub</a></div>
+  <p>The glass lens is an illustration. Workspace screenshots use synthetic data. Screenshots show the Simplified Chinese interface.</p>
+</div></footer>
+</body>
+</html>

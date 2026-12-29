@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>循迹 FundsTrace 0.2.1 · 资金追踪与流水核对</title>
+<meta name="description" content="在电脑上汇集不同账户的流水，沿图谱追踪来源与去向，从转账明细查回原始记录。">
+<meta property="og:title" content="循迹 FundsTrace 0.2.1 · 资金追踪与流水核对">
+<meta property="og:description" content="在电脑上汇集不同账户的流水，沿图谱追踪来源与去向，从转账明细查回原始记录。">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="../assets/social-zh-CN.jpg">
+<meta property="og:image:alt" content="循迹标志和合成工作台图谱局部，选中的连线指向收款账户。">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="../assets/icon.png">
+<link rel="alternate" hreflang="zh-CN" href="index.html">
+<link rel="alternate" hreflang="en" href="en.html">
+<link rel="alternate" hreflang="zh-TW" href="zh-TW.html">
+<link rel="stylesheet" href="campaign.css">
+</head>
+<body>
+<a class="skip" href="#main">跳至正文</a>
+<header class="bar wrap">
+  <a class="brand" href="https://fundstrace.cn/"><img src="../assets/icon.png" width="46" height="46" alt="">循迹 FundsTrace</a>
+  <nav aria-label="语言"><a href="index.html" lang="zh-CN" aria-current="page">简体中文</a><a href="en.html" lang="en">English</a><a href="zh-TW.html" lang="zh-TW">繁體中文</a></nav>
+  <a class="git" href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a>
+</header>
+<main id="main">
+<div class="glass">
+<div class="wrap">
+  <div class="lead">
+    <div><p class="identity">本地资金追踪与案件分析 · 0.2.1</p><h1>在图上追踪资金，<br>逐笔核对原始流水。</h1></div>
+    <div class="actions"><p>选中连线，按 Enter 查看双方往来，再从明细查回原始记录。</p>
+      <div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows 版本与下载</a><a href="https://fundstrace.cn/docs.html">使用指南</a><a href="https://fundstrace.cn/">官网</a></div>
+    </div>
+  </div>
+  <figure class="hero">
+    <a href="../assets/workspace.webp">
+    <picture>
+      <source media="(max-width: 700px)" srcset="../assets/linked-mobile.webp" width="1350" height="2085">
+      <img src="../assets/linked.webp" width="3314" height="1310" alt="工作台上选中的账户连线与对应的转账明细，箭头指示付款方向。" fetchpriority="high">
+    </picture>
+    </a>
+    <figcaption><span>循迹 0.2.1 工作台实拍 · 合成数据</span><a href="../assets/workspace.webp">查看完整工作台</a></figcaption>
+  </figure>
+</div>
+</div>
+<div class="wrap body">
+<section class="spread source">
+<div class="words"><h2>从一条连线查到原始行</h2>
+<p>选中连线，按 Enter 打开「资金流向」。点「追踪核对」，再点目标流水旁的「明细」，核对原文件名、行号和字段。</p>
+<p>如果原件仍在，可点「查看原件」对照原文。</p><details><summary>从图谱到原始记录</summary><figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/flow-zh-CN-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/flow-zh-CN.svg" alt="选中连线，按 Enter 查看双方往来，再依次打开追踪核对、明细和可用的原件。"></picture><figcaption>操作路径示意 · 原件需另行保留</figcaption></figure></details></div>
+<fieldset class="switch"><legend>切换工作台截图</legend>
+<input type="radio" name="preview" id="panel"><label for="panel">资金流向</label>
+<input type="radio" name="preview" id="row" checked><label for="row">原始记录</label>
+<div class="panel"><figure><a href="../assets/details.webp"><img src="../assets/details.webp" width="1502" height="1226" loading="lazy" alt="资金流向面板显示双方账户、时间跨度和已追踪流水，并提供追踪核对入口。"></a><figcaption>查看资金流向面板</figcaption></figure></div>
+<div class="row"><figure><a href="../assets/source.webp"><img src="../assets/record.webp" width="960" height="1090" loading="lazy" alt="原始记录列出来源文件、原行位置、交易流水号、双方账号和收支标志。"></a><figcaption><a href="../assets/source.webp">原始记录截图</a></figcaption></figure></div>
+</fieldset>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>把不同格式的流水对齐</h2>
+<p>导入银行和支付机构的 Excel、CSV 或可识别的 PDF 账单。在字段映射中核对时间、账号、金额和收支方向。</p>
+<p>导入记录分别列出已导入、重复和待核对的行，方便回查问题出在哪份文件。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/import-lifecycle.md">导入与恢复</a></div></div>
+<figure><a href="../assets/mapping.webp"><img src="../assets/mapping.webp" width="1680" height="528" loading="lazy" alt="导入面板并列显示原始表头、对应字段和识别状态。"></a><figcaption>查看字段映射</figcaption></figure>
+</section>
+<section class="spread match">
+<div class="words"><h2>核对双方账本</h2>
+<p>付款方的支出和收款方的入账可能是同一笔转账。确认后统计只计一次，双方原始记录仍可查。</p>
+<p>证据不足时仍分开计数，待认定的记录单独列出。金额按币种分别计算，精确到分。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/money-contract.md">金额与币种规则</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/payments-zh-CN-dark.svg"><img loading="lazy" width="520" height="336" src="../assets/payments-zh-CN.svg" alt="付款账户指向收款账户。双方各记一条，确认同笔后按币种计一次，未确认时仍分开统计。"></picture><figcaption>同笔认定示意 · 双方原始记录始终保留</figcaption></figure>
+</section>
+<section class="panorama">
+  <div class="spread"><h2>沿账户往来追查来源和去向</h2><div><p>从一笔转账出发，查上游来源和下游去向。沿箭头找出分流与汇集的账户，用环路检测查找回到起点的路径。</p>
+<p>设定时间窗口，按先后顺序回放带时间的流水。账户相连不能证明同一笔资金依次流转，各段金额也不能相加当作本金。</p><p class="note">路径和环路搜索受跳数、搜索范围和结果数量限制。</p></div></div>
+  <figure><a href="../assets/widefull.webp"><img src="../assets/widefull.webp" width="4920" height="1920" loading="lazy" alt="完整工作台，左侧查询流水，中间查看图谱，右侧核对选中连线的付款方、收款方和逐笔明细。"></a><figcaption>查看完整工作台</figcaption></figure>
+</section>
+<section class="spread reverse">
+<div class="words"><h2>在多张画布上分别核对</h2>
+<p>同一案件可保存多张画布。把关注的账户分组、加注释、固定布局，切换视角时保留整理好的关系图。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">工作台指南</a></div></div>
+<figure><a href="../assets/analytics.webp"><img src="../assets/analytics.webp" width="3100" height="1920" loading="lazy" alt="追踪分析工具栏包含时间窗口、图内路径和时间播放。"></a><figcaption>查看分析工具</figcaption></figure>
+</section>
+<section class="assist"><h2>核对助手回答的依据</h2><div><p>在 Agent 面板中，可授权本机模型用只读工具查询本案流水。用知识库检索资料或阅读 Wiki 条目，再沿引文核对原文。</p>
+<p>规则无法判定时，2+1 核对由两个本地模型分别给出判断。意见不一或把握不足时，由 DeepSeek Harness 协调复审，程序还须回读原件核证。未通过的项目留待人工核对。</p>
+<p>2+1 复审取决于系统版本、本地模型和运行配置。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件查证工具</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/knowledge/background-lookup.md">知识库引文</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/decision-acceptance.md">核对与复审条件</a></div></div></section>
+<section class="spread export">
+<div class="words"><h2>导出前，先看范围</h2>
+<p>PNG、PDF 和交互式 HTML 图谱保留当前显示范围。Excel 包含当前画布的全部追踪流水，即使部分连线已经隐藏。</p>
+<p>在「全案分析」生成 HTML 报告时，程序会按上次分析成功时的参数重新计算。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/workspace-guide.md">工作台指南</a></div></div>
+<figure><a href="../assets/export.webp"><img src="../assets/export.webp" width="1330" height="1438" loading="lazy" alt="导出窗口分别列出图谱和 Excel 的格式、范围与保留内容。"></a><figcaption>查看导出设置</figcaption></figure>
+</section>
+<section class="install">
+ <h2>在 Windows 上使用循迹</h2>
+ <div><p>在版本页核对 Windows x64 安装包和对应说明。使用未签名预览版前，请先确认来源和校验值。</p>
+<p>升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 data-v2 目录，不会自动迁入旧 data 目录里的案件。</p><div class="buttons"><a class="primary" href="https://fundstrace.cn/download.html">Windows 版本与下载</a><a href="https://github.com/Eysn0130/FundsTrace/releases/latest">GitHub 最新发布版</a></div><div class="links"><a href="https://fundstrace.cn/download.html#hardware">设备要求</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/desktop-delivery.md">安装与升级说明</a></div></div>
+</section>
+<section class="spread privacy"><h2>哪些资料留在本机？</h2><div><p>案件数据保存在本机。迁移用的 .fundcase 案件包不含上传原件，请另行备份。</p>
+<p>普通导入和追踪无需下载模型。本地模型的权重另行下载或离线导入。</p>
+<p>外部模型、插件或 MCP 服务可能发送所选内容。启用前核对服务方、权限和发送范围，分享导出文件前检查敏感字段。</p><div class="links"><a href="https://fundstrace.cn/docs.html#data">数据与备份</a></div></div></section>
+<section class="spread reverse technology">
+<div class="words"><h2>桌面工作台如何运行</h2>
+<ul><li><a href="https://www.electronjs.org/">Electron</a> 管理窗口和本机 Python 服务。<a href="https://g6.antv.antgroup.com/">G6</a> 绘制账户关系，<a href="https://react.dev/">React</a> 负责案件与导入面板。</li><li><a href="https://fastapi.tiangolo.com/">FastAPI</a> 提供案件接口，<a href="https://duckdb.org/">DuckDB</a> 存储案件数据。<a href="https://rust-lang.org/">Rust</a> 模块处理部分 XLSX 单元格和导入暂存编解码，其余交回 Python。</li><li><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> 提供本机推理服务。Agent 面板采用 <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）。案件插件通过 Skills 提供查证步骤，通过 MCP 提供只读查证工具。</li><li>知识库使用 <a href="https://github.com/Tencent/WeKnora">WeKnora</a> Lite。</li></ul><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/THIRD_PARTY_NOTICES.md">组件与第三方声明</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">助手与插件配置</a></div></div>
+<figure class="diagram"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-zh-CN-dark.svg"><img loading="lazy" width="480" height="410" src="../assets/architecture-zh-CN.svg" alt="Electron 管理窗口和本机 Python 服务。G6 与 React 通过 FastAPI 使用案件服务，DuckDB 保存案件数据，上传原件单独存放。"></picture><figcaption>本机数据路径示意 · 使用联网服务前请检查权限</figcaption></figure>
+</section>
+<section class="spread license"><h2>使用许可</h2><div><p>循迹采用《循迹 FundsTrace 社区使用与源码许可协议 1.0》，属于源码可见软件，以中文许可原文为准。个人学习、研究和非商业个人分析免费。</p>
+<p>一般条款下，机构试用或部署、商业使用及向第三方提供在线服务须事先取得书面许可。分发修改版须公开完整对应源码并保留通知，历史 MIT、特别授权与第三方许可仍然有效。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/LICENSE">中文许可原文与英文参考译文</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/licensing.md">许可说明与授权联系</a><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/CONTRIBUTING.md">开发与贡献</a></div></div></section>
+</div>
+</main>
+<footer><div class="wrap">
+  <div class="links"><a href="https://fundstrace.cn/">循迹官网</a><a href="https://fundstrace.cn/docs.html">使用指南</a><a href="https://fundstrace.cn/download.html">Windows 版本与下载</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">查看 GitHub 仓库</a></div>
+  <p>玻璃透镜为设计插图，工作台截图使用合成数据。 </p>
+</div></footer>
+</body>
+</html>

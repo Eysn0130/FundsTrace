@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" xml:lang="zh-TW" viewBox="0 0 520 336" width="520" height="336">
+<title id="title">付款方向與統計方式</title>
+<desc id="desc">付款帳戶指向收款帳戶。雙方各有一筆紀錄，確認同筆後依幣別計一次，未確認時分開計算。</desc>
+<rect width="520" height="336" rx="18" fill="#122034"/>
+<g text-anchor="middle" font-family="Arial, sans-serif">
+<rect x="15" y="19" width="174" height="88" rx="13" fill="#20344c"/>
+<rect x="331" y="19" width="174" height="88" rx="13" fill="#20344c"/>
+<text x="102" y="55" font-size="22" font-weight="600" fill="#edf6ff">付款帳戶</text>
+<text x="418" y="55" font-size="22" font-weight="600" fill="#edf6ff">收款帳戶</text>
+<text x="102" y="85" font-size="18" font-weight="400" fill="#b4c7d9">支出紀錄</text>
+<text x="418" y="85" font-size="18" font-weight="400" fill="#b4c7d9">入帳紀錄</text>
+<path d="M189 65H324M313 57L325 65 313 73" fill="none" stroke="#85eadb" stroke-width="3"/>
+<text x="260" y="50" font-size="17" font-weight="600" fill="#85eadb">轉帳</text>
+<path d="M102 107V126H418V107M260 126V143" fill="none" stroke="#677c94" stroke-width="2"/>
+<text x="260" y="170" font-size="21" font-weight="600" fill="#edf6ff">核對雙方原始紀錄</text>
+<path d="M260 182V198M133 215V198H387V215" stroke="#677c94" stroke-width="2" fill="none"/>
+<rect x="15" y="215" width="236" height="86" rx="13" fill="#20344c"/>
+<rect x="269" y="215" width="236" height="86" rx="13" fill="#20344c"/>
+<text x="133" y="247" font-size="20" font-weight="600" fill="#85eadb">已確認同筆</text>
+<text x="387" y="247" font-size="20" font-weight="600" fill="#edf6ff">待確認</text>
+<text x="133" y="279" font-size="18" font-weight="400" fill="#b4c7d9">依幣別計一次</text>
+<text x="387" y="279" font-size="18" font-weight="400" fill="#b4c7d9">仍分開計算</text>
+<text x="260" y="324" font-size="16" font-weight="400" fill="#b4c7d9">各幣別分別統計</text>
+</g>
+</svg>
