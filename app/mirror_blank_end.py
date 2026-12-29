@@ -96,8 +96,16 @@ def _rows(case_id, classes):
     numbered = {row["id"] for row in found}
     if not numbered:
         return []
+    rows, closed, left_out = _read(case_id, classes, numbered)
+    reused = classes.reused_numbers
+    return [row for row in rows if row["cls"] not in closed | left_out and row["id"] not in reused]
+
+
+def _read(case_id, classes, numbered):
+    """(one row of each payment among the records ``numbered``, with all its ``prints``; the payments that are no other
+    book's other end; the payments where the import left out what the original writes of the other end)."""
     # Every print of these payments is read: one without the number may write whom the numbered one leaves blank.
-    ids = sorted(numbered.union(*(classes.members.get(classes.rep(flow_id), ()) for flow_id in numbered)))
+    ids = sorted(set(numbered).union(*(classes.members.get(classes.rep(flow_id), ()) for flow_id in numbered)))
     from . import scoped_flows
     rows = db.q_raw(f"""select {mirror_cards._COLUMNS},f.payer_bank,f.payee_bank,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
@@ -124,12 +132,11 @@ def _rows(case_id, classes):
     # other end here, though it bears the number.
     closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("select flow_id from own_transfers where case_id=?", [case_id])}
     # A blank the import made is none: the original writes a number there that the import did not trust, or its own account.
-    closed |= {classes.rep(row["flow_id"]) for row in db.q_raw("""select s.flow_id from flow_sources s
+    left_out = {classes.rep(row["flow_id"]) for row in db.q_raw("""select s.flow_id from flow_sources s
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
         where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,'"counterparty_basis"')
           and coalesce(json_extract_string(r.details_json,'$.counterparty_basis'),?)<>?""", [case_id, ids, _NOT_GIVEN, _NOT_GIVEN])}
-    reused = classes.reused_numbers
-    return [row for _, row in chosen.values() if row["cls"] not in closed and row["id"] not in reused]
+    return [row for _, row in chosen.values()], closed, left_out
 
 
 def _one_moment(payer, payee, dated):

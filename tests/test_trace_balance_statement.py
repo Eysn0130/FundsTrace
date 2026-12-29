@@ -72,7 +72,7 @@ def test_other_scope_or_book_balance_does_not_retract_the_route(client, make_cas
 @pytest.mark.parametrize("automatic", [True, False], ids=["between-mains", "reverse-trace"])
 def test_same_second_order_lost_with_the_balance_proof(client, make_case, monkeypatch, automatic):
     cid = make_case("SYN main accounts and a tied posting")
-    raw = ledger(0, ("2026-05-01 09:00:00", B, "进", "100.00"),
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.00"),
                  ("2026-05-01 09:00:00", C, "出", "100.00"))
     imported(client, cid, raw, "main.csv")
     for account in ((A, C) if automatic else (A,)):

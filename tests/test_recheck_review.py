@@ -330,7 +330,7 @@ def test_a_session_whose_former_holds_are_now_accepted_asks_for_a_new_preview(cl
     assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-        time.sleep(.01)
+        time.sleep(.05)
     assert (job["stage"], job["error_code"]) == ("error", "posting_identity_repreview"), job
     assert _flows(client, case_id) == []
 

@@ -127,7 +127,7 @@ def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
         result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
                                      char_limit=(case_database.CHAR_LIMIT if canvas
                                                  else CHAR_LIMIT - case_database.NEXT_PAGE_ROOM),
-                                     leads_only=bound, guard_totals=bool(canvas),
+                                     leads_only=bound, guard_totals=bool(canvas), days_alone=bool(canvas),
                                      shown=shown if bound and not canvas else None)
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
@@ -353,7 +353,7 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
         return _seen(name, text, text_columns)
 
     pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
-                        by_number=bool(canvas), shown=None if canvas else seen)
+                        by_number=bool(canvas), shown=None if canvas else seen, days_alone=bool(canvas))
 
     def current(binding):
         nonlocal revoked

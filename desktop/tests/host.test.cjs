@@ -497,6 +497,9 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
       onBeforeSendHeaders: handler => { localSession.headers = handler; state[prefix ? `${prefix}Headers` : 'headers'] = handler; },
       onCompleted: () => {}, onErrorOccurred: () => {},
     };
+    localSession.setSpellCheckerLanguages = languages => { localSession.spelling = [...languages]; };
+    localSession.setSpellCheckerEnabled = enabled => { localSession.spellingEnabled = enabled; };
+    app.emit('session-created', localSession);
     return localSession;
   };
   state.trashed = [];
@@ -569,7 +572,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
       ? setImmediate(callback, ...args) : setTimeout(callback, delay, ...args),
     console: { ...console, info: (tag, value) => { if (tag === '[startup]') state.startupTimes.push(JSON.parse(value)); } },
     process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : []), ...(recovery ? ['--no-agent'] : [])], env, platform } });
-  return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
+  return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, session: electron.session, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
 
 test('the removed-library watcher reads only its own synthetic directory', async () => {
@@ -808,6 +811,14 @@ test('empty-case minimap disables camera commands while preserving disclosure an
   assert.equal(node('#graphMinimapPopover').hidden, true, 'a user-collapsed map stays collapsed across case changes');
   assert.equal(panel.hidden, false, 'collapsed map retains its independent camera capsule');
   assert.equal(button.attributes['aria-pressed'], 'false');
+});
+
+test('no session fetches a spelling dictionary, neither the windows\' own nor one another part of the app creates', async () => {
+  const harness = mainHarness(); await harness.flush();
+  const kinds = harness.state.sessions.map(item => item.partition.replace(/[0-9a-f-]{36}$/, ''));
+  for (const kind of ['funds-trace-', 'funds-trace-titlebar-', 'funds-trace-startup-']) assert.ok(kinds.includes(kind), kind);
+  harness.session.fromPartition('electron-updater');
+  for (const item of harness.state.sessions) assert.deepEqual([item.partition, item.spelling, item.spellingEnabled], [item.partition, [], false]);
 });
 
 test('Main shows a restricted startup window before backend readiness and focuses it on a second launch', async () => {

@@ -902,45 +902,6 @@ def test_what_these_readings_count_is_booked(client, make_case, form):
         amount: OWN if way == "出" else PARTY for way, amount, _after in LEDGER}
 
 
-def of_company(upload, caption, title="账户交易明细", heads=("支出金额", "收入金额")):
-    return upload(["交易日期", *heads, "余额", "对方户名", "对方账号", "摘要"], ["2025-03-01", "", "50.00", "1050.00", "合成乙", PARTY, "货款"],
-                  ["2025-03-02", "20.00", "", "1030.00", "合成乙", PARTY, "货款"], ["2025-03-03", "", "70.00", "1100.00", "合成乙", PARTY, "货款"],
-                  ["2025-03-04", "30.00", "", "1070.00", "合成乙", PARTY, "货款"], above=[[title], caption if isinstance(caption, list) else [caption], [f"账号：{OWN}"]])
-
-
-def test_a_company_named_as_the_unit_above_the_table_is_no_unit_of_measure(upload):
-    whole = {1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}
-    for caption in ("单位：云岭信息技术有限公司", "单位: 云岭（北屿）贸易有限公司", "單位：云岭实业集团", "单位：北屿县教育局", "单位：北屿县第一人民医院", "单位：北屿村村民委员会",
-                    "开户单位：云岭信息技术有限公司", "编制单位：云岭机械厂", "核算单位：云岭信息技术有限公司", "单位名称：云岭信息技术有限公司",
-                    "单位：云岭信息技术有限公司  2025年3月", "单位：云岭信息技术有限公司  日期：2025-03-01至2025-03-31", "单位：云岭信息技术有限公司 第1页",
-                    ["单位：云岭信息技术有限公司", "单位：元"], ["单位", "云岭信息技术有限公司"]):
-        counted, waits, _ = of_company(upload, caption)
-        assert (sums(counted), waits) == (whole, {}), caption
-
-
-def test_a_caption_that_may_speak_of_the_amounts_still_holds_the_table(upload):
-    for caption in ("单位：万元", "单位：万元科技有限公司", "单位：人民币万元", "单位：云岭公司（万元）", "单位：云岭公司 万元", "单位：云岭公司 金额单位：万元", "单位：云岭公司，万元",
-                    "单位：云岭万元公司", "单位：合成甲", "单位：美元中心", "单位：港币中心", "金额单位：云岭信息技术有限公司", "计量单位：云岭信息技术有限公司",
-                    ["单位：云岭信息技术有限公司", "单位：万元"], ["单位：云岭信息技术有限公司", "金额单位：万元"]):
-        counted, waits, _ = of_company(upload, caption)
-        # Where 单位：万元 above a table is read as its unit (PR 913), the sums are in 万元; never in plain yuan.
-        assert not counted and {*waits} == {1, 2, 3, 4} or not waits and all(abs(float(sum_)) >= 200000 for sum_ in sums(counted).values()), caption
-
-
-def test_an_earlier_reading_keeps_the_company_as_a_unit_it_does_not_know():
-    for version, known in ((True, True), (25, True), (24, False), (23, False)):
-        with table_structure_reading.reading(version):
-            assert (table_movement_units._statement("单位：云岭信息技术有限公司") is None) is known, version
-
-
-def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
-    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", "银行存款日记账", ("贷方金额", "借方金额"))
-    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
-    # A bank's own statement of the same company: its debit side is money out.
-    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
-    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
-
-
 # The review of 2026-12-29 ---------------------------------------------------
 
 def two_ways(heading, said):
@@ -1143,3 +1104,117 @@ def test_a_legend_reports_on_no_payment_itself(upload, above):
     # What the line says besides still holds.
     counted, waits, _records = upload(*table, above=[*title, [above + "。本表所列均为申请，未入账"]])
     assert not counted
+
+
+# The second look at the joint head (2026-12-29) -----------------------------
+
+@pytest.mark.parametrize("line", ["共3笔，2 成功 1 失败", "成功失败笔数：3 成功 1 失败", "本表共 4 笔 3 成功 1 失败", "合计：1 成功 0 失败",
+                                  "注：1 未成功交易不在本表列示", "注：1：未成功交易不在本表列示", "1 失败", "3 成功 1 失败", "注：1=交易失败"])
+@pytest.mark.parametrize("balance", [True, False])
+def test_a_count_of_payments_or_a_numbered_note_takes_nothing_out(upload, line, balance):
+    counted, waits, records = upload(*coded_book("交易状态", "1111", [line], balance=balance))
+    assert counted.keys() | waits.keys() == FOUR.keys() and not [record for record in records.values() if record["reason_code"] == "failed_transaction"]
+    assert all(sums(counted)[at] == FOUR[at] for at in counted)
+    if line.startswith("注：1"):
+        assert balance or waits or asked(records), "the doubt is visible"
+    elif not waits and not asked(records):
+        # The line explains no code: it says no more than none at all.
+        without, held, plain = upload(*coded_book("交易状态", "1111", ["以上为全部明细"], balance=balance))
+        assert (sums(counted), waits, asked(records)) == (sums(without), held, asked(plain))
+
+
+@pytest.mark.parametrize("heading,line", [("交易状态", "状态说明：1 失败　0 成功"), ("交易状态", "0 成功 1 失败"), ("交易状态", "状态说明：1 未入账 0 已入账"),
+                                          ("交易状态(0 成功 1 失败)", ""), ("交易状态", "注：1=交易失败")])
+def test_a_legend_with_a_space_or_of_one_failing_code_is_still_read(upload, heading, line):
+    counted, waits, records = upload(*coded_book(heading, "0110", [line], balance=False))
+    assert (sums(counted), waits) == ({1: "-10.00", 4: "-7.00"}, {})
+    assert {records[at]["reason_code"] for at in (2, 3)} == {"failed_transaction"}
+
+
+@pytest.mark.parametrize("line", ["1 失败 0 成功", "0=成功，1=失败"])
+def test_codes_that_succeeded_everywhere_count(upload, line):
+    counted, waits, records = upload(*coded_book("交易状态", "0000", [line], balance=False))
+    assert (sums(counted), waits, asked(records)) == (FOUR, {}, [])
+
+
+def _taken_back(heading, word, original, day, number=""):
+    """A payment, its reversal by the same party on ``day``, another payment."""
+    head = ["交易日期", "支出金额", "收入金额", "余额", "对方户名", "对方账号", "交易流水号", heading]
+    return [head, ["2025-03-01", "5000.00", "", "5000.00", "合成乙", PARTY, "20250301000001", original],
+            [day, "", "5000.00", "10000.00", "合成乙", PARTY, "20250309000002", word + number],
+            ["2025-03-21", "10.00", "", "9990.00", "合成乙", PARTY, "20250321000003", "货款"]]
+
+
+@pytest.mark.parametrize("word", ["冲正-酒店房费", "冲正：物流运费", "冲正-会员年费", "抹账-保险理赔", "冲正-偿还借款张三", "活动冲正 重复入账", "冲正酒店房费"])
+def test_the_banks_word_before_the_text_of_the_original_pairs(upload, word):
+    original = word.partition("-")[2] or word.partition("：")[2] or "酒店房费"
+    for day in ("2025-03-02", "2025-03-20"):
+        counted, waits, _records = upload(*_taken_back("摘要", word, original, day))
+        plain, held, _records = upload(*_taken_back("摘要", "冲正", original, day))
+        assert (sums(counted), waits) == (sums(plain), held) == ({3: "-10.00"}, {}), day
+
+
+def test_a_stated_number_of_the_original_keeps_the_pair(upload):
+    for word in ("冲正-酒店房费", "撤销酒店预订"):
+        counted, waits, _records = upload(*_taken_back("摘要", word, "酒店预订", "2025-03-20", " 原流水号20250301000001"))
+        assert (sums(counted), waits) == ({3: "-10.00"}, {}), word
+
+
+@pytest.mark.parametrize("word", ["撤销婚礼预订的违约金", "已取消订单的仓储费", "老王说冲销旧账用这笔", "请把发票冲正后寄来，货款先付"])
+def test_what_a_person_calls_off_still_counts(upload, word):
+    for day in ("2025-03-02", "2025-03-20"):
+        counted, waits, _records = upload(*_taken_back("摘要", word, "酒店房费", day))
+        assert (sums(counted), waits) == ({1: "-5000.00", 2: "5000.00", 3: "-10.00"}, {}), day
+
+
+@pytest.mark.parametrize("opening,counts", [("期初余额：1000.00", True), ("期初余额：990.00", False), ("", False)])
+def test_a_failing_code_on_the_first_payment_goes_by_the_opening_balance(upload, opening, counts):
+    title = [["账户交易明细"], [f"账号：{OWN}"], *([[opening]] if opening else [])]
+    counted, waits, _records = upload(*coded_book("交易状态", "1000", LEGEND), above=title)
+    assert (sums(counted), waits) == ({at: sum_ for at, sum_ in FOUR.items() if counts or at > 1}, {})
+
+
+@pytest.mark.parametrize("cell,waits", [("2025-03-01 -03-05", True), ("2025-03-01 03-05", True), ("2025-03-01 09-30-05", False), ("2025-03-01 09:3*", False)])
+def test_a_span_of_days_written_with_a_dash_waits(upload, cell, waits):
+    head, *rows = two_ways("摘要", "货款")
+    counted, held, _records = upload(["交易时间", *head[1:]], *([cell, *row[1:]] for row in rows))
+    assert bool(held) == waits and bool(counted) != waits
+
+
+def of_company(upload, caption, title="账户交易明细", heads=("支出金额", "收入金额")):
+    return upload(["交易日期", *heads, "余额", "对方户名", "对方账号", "摘要"], ["2025-03-01", "", "50.00", "1050.00", "合成乙", PARTY, "货款"],
+                  ["2025-03-02", "20.00", "", "1030.00", "合成乙", PARTY, "货款"], ["2025-03-03", "", "70.00", "1100.00", "合成乙", PARTY, "货款"],
+                  ["2025-03-04", "30.00", "", "1070.00", "合成乙", PARTY, "货款"], above=[[title], caption if isinstance(caption, list) else [caption], [f"账号：{OWN}"]])
+
+
+def test_a_company_named_as_the_unit_above_the_table_is_no_unit_of_measure(upload):
+    whole = {1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}
+    for caption in ("单位：云岭信息技术有限公司", "单位: 云岭（北屿）贸易有限公司", "單位：云岭实业集团", "单位：北屿县教育局", "单位：北屿县第一人民医院", "单位：北屿村村民委员会",
+                    "开户单位：云岭信息技术有限公司", "编制单位：云岭机械厂", "核算单位：云岭信息技术有限公司", "单位名称：云岭信息技术有限公司",
+                    "单位：云岭信息技术有限公司  2025年3月", "单位：云岭信息技术有限公司  日期：2025-03-01至2025-03-31", "单位：云岭信息技术有限公司 第1页",
+                    ["单位：云岭信息技术有限公司", "单位：元"], ["单位", "云岭信息技术有限公司"]):
+        counted, waits, _ = of_company(upload, caption)
+        assert (sums(counted), waits) == (whole, {}), caption
+
+
+def test_a_caption_that_may_speak_of_the_amounts_still_holds_the_table(upload):
+    for caption in ("单位：万元", "单位：万元科技有限公司", "单位：人民币万元", "单位：云岭公司（万元）", "单位：云岭公司 万元", "单位：云岭公司 金额单位：万元", "单位：云岭公司，万元",
+                    "单位：云岭万元公司", "单位：合成甲", "单位：美元中心", "单位：港币中心", "金额单位：云岭信息技术有限公司", "计量单位：云岭信息技术有限公司",
+                    ["单位：云岭信息技术有限公司", "单位：万元"], ["单位：云岭信息技术有限公司", "金额单位：万元"]):
+        counted, waits, _ = of_company(upload, caption)
+        # Where 单位：万元 above a table is read as its unit (PR 913), the sums are in 万元; never in plain yuan.
+        assert not counted and {*waits} == {1, 2, 3, 4} or not waits and all(abs(float(sum_)) >= 200000 for sum_ in sums(counted).values()), caption
+
+
+def test_an_earlier_reading_keeps_the_company_as_a_unit_it_does_not_know():
+    for version, known in ((True, True), (25, True), (24, False), (23, False)):
+        with table_structure_reading.reading(version):
+            assert (table_movement_units._statement("单位：云岭信息技术有限公司") is None) is known, version
+
+
+def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", "银行存款日记账", ("贷方金额", "借方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+    # A bank's own statement of the same company: its debit side is money out.
+    counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})

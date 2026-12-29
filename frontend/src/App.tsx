@@ -1,4 +1,5 @@
 import { displayOperationalTime } from './lib/format';
+import { certainPart, comparing, nextLook, OpenPart, type Certainty } from './lib/certainty';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
 import type { Case, RereadStatus } from '../../contracts/api-v1';
@@ -11,6 +12,7 @@ import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker
 import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
+import { waitForNextPoll } from './panel/cancellation';
 import type { FundsQueryDraft } from './panel/FundsPanel';
 import { createWorkspaceBridge, type PendingImport, type WorkspaceBridge, type WorkspaceContext } from './standalone/workspaceBridge';
 import { createFeedbackChannel, FeedbackViewport, type FundsFeedbackPort } from './feedback/Feedback';
@@ -48,7 +50,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const notifiedImports = useRef(new Set<string>());
   const settledImports = useRef(new Set<string>());
   const [cases, setCases] = useState<Case[]>([]);
-  const [caseCounts, setCaseCounts] = useState<Record<string, number>>({});
+  const [caseCounts, setCaseCounts] = useState<Record<string, { count: number; certainty?: Certainty }>>({});
   const [selectedId, setSelectedId] = useState('');
   const [generation, setGeneration] = useState(0);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -254,6 +256,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         pendingJobs.add(started.import_id);
         return started;
       }),
+      answerImport: api.answerImport && (async (caseId, sourceId, body, signal) => {
+        const answered = await api.answerImport!(caseId, sourceId, body, signal);
+        if (answered.started) pendingJobs.add(answered.import_id);
+        return answered;
+      }),
       job: async (caseId, importId, signal) => {
         const job = await api.job(caseId, importId, signal);
         if (job.case_id !== caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');
@@ -285,7 +292,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
           return;
         }
         if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
-          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条追踪的去向没有足够证明，已撤下。` });
         const again = result.import_again?.filenames;
         if (again?.length && isOwnContext()) feedbackPort?.notify({ id: `withdraw-again:${sourceId}`, operation: 'import',
           severity: 'warning', title: `${again.length === 1 ? `“${again[0]}”` : `“${again[0]}”等 ${again.length} 份文件`}曾与它一起核对，无法自动重新核对，请撤回后重新导入。` });
@@ -336,11 +343,16 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     if (!cases.length || !api.caseCounts) return;
     const controller = new AbortController();
     // Counting every case can be slow: the list is drawn first, then this fills in. An older service returns no counts.
-    api.caseCounts(controller.signal).then(result => {
+    // While the books of a case are compared nothing of it is confirmed: read again until they are.
+    const read = (turn: number): Promise<void> => api.caseCounts!(controller.signal).then(async result => {
       const items: unknown = result?.items;
       if (controller.signal.aborted || !Array.isArray(items)) return;
-      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
-    }).catch(() => { /* The list stays as drawn, without counts. */ });
+      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, { count: item.flow_count, certainty: item.certainty }])));
+      if (!items.some(item => item?.flow_count > 0 && comparing(item.certainty))) return;
+      await waitForNextPoll(nextLook(turn), controller.signal);
+      return read(turn + 1);
+    });
+    read(0).catch(() => { /* The list stays as drawn. */ });
     return () => controller.abort();
   }, [api, cases, dataRevision, selectedId, generation]);
   useEffect(() => {
@@ -555,7 +567,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
             <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
-            {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}
+            {caseCounts[item.id] != null && <span className="case-count">{(certainPart(caseCounts[item.id].certainty)?.cnt ?? caseCounts[item.id].count).toLocaleString('zh-CN')} 笔{caseCounts[item.id].count > 0 && <OpenPart certainty={caseCounts[item.id].certainty} amounts={false} />}</span>}
           </button>)}
         {!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}
         {!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}

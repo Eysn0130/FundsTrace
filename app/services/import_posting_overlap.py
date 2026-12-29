@@ -506,11 +506,11 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     try:
         # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
-                structure.reading(reading, session.get("filename") or ""), \
+                structure.reading(reading, session.get("filename") or "", days=(days := table.table_amount_sign.reads_days(readings))), \
                 table.historical_cell_reading(not table.cell_read(readings)):
             for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, readings=readings,
                                                   unreadable=failed):
-                with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
+                with (structure.reading(False, days=days) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
                     and table._dedicated_member_family([sheet], profile) else nullcontext()):
                     rows = sheet["rows"]
                     document = docs.get(path)
@@ -2520,7 +2520,7 @@ def _written_clock(details):
 def _written_clocks(plan):
     """``{(member, row): clock}`` of ``_written_clock`` for the counted rows of this upload."""
     return {(record["member_path"], int(record["source_row"])): clock for record in plan["records"]
-            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record["details"]))}
+            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record.get("details") or {}))}
 
 
 def _with_clocks(clocks, found):
@@ -3303,7 +3303,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     def read_as():
         structure = table.table_structure_reading
         return structure.reading(structure.structured(readings) and structure.session_reading(
-            max(structure.POLICIES.index(readings[structure.RECEIPT_KEY]) + 1, 2)), session.get("filename") or "")
+            max(structure.POLICIES.index(readings[structure.RECEIPT_KEY]) + 1, 2)), session.get("filename") or "",
+            days=table.table_amount_sign.reads_days(readings))
 
     # A table the upload holds twice is one table: its second copy follows the first, which is compared alone.
     def sheets_of(members):
