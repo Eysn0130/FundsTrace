@@ -230,6 +230,24 @@ describe('FundsTrace case workspace', () => {
     await waitFor(() => expect([...container.querySelectorAll('.case-count')].map(node => node.textContent)).toEqual(['8 笔待认定 6 笔', '3 笔待重新核对']));
   });
 
+  it('reads the counts again while the books of a case are compared, and no more once they are', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = fakeApi(), settled = { state: 'settled' as const, confirmed: { cnt: 14, amount_totals: [] }, open: { cnt: 0, amount_totals: [] } };
+      let certainty: { state: 'pending' | 'settled'; confirmed: null | typeof settled.confirmed; open: null | typeof settled.open } = { state: 'pending', confirmed: null, open: null };
+      api.caseCounts = vi.fn(async () => ({ items: [{ id: '1', flow_count: 14, certainty }] }));
+      const { container, unmount } = render(<App api={api} />), shown = () => container.querySelector('.case-count')?.textContent;
+      await waitFor(() => expect(shown()).toBe('14 笔待重新核对'));
+      certainty = settled;
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(shown()).toBe('14 笔'));
+      const calls = vi.mocked(api.caseCounts).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(api.caseCounts).toHaveBeenCalledTimes(calls);
+      unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('draws the case list without counts on a service that does not offer them', async () => {
     const api = fakeApi(); api.caseCounts = vi.fn(async () => ({ items: [{ id: '1' }, { id: '2' }] }));
     const { container } = render(<App api={api} />);

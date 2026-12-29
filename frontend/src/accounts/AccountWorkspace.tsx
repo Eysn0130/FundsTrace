@@ -3,7 +3,8 @@ import { Modal } from '../components/Modal';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EntityPicker, type EntityPickerItem, type EntityPickerSearch } from '../components/EntityPicker';
 import { displayTime, formatMoney } from '../lib/format';
-import { certainPart, OpenPart, type Certainty } from '../lib/certainty';
+import { certainPart, comparing, nextLook, OpenPart, type Certainty } from '../lib/certainty';
+import { waitForNextPoll } from '../panel/cancellation';
 import { accountRegistryApi, isAccountPage, isAccountProfile, isAccountSuggestions } from './api';
 import { orderOf } from './types';
 import type { AccountContext, AccountOrder, AccountMutation, AccountPage, AccountProfile, AccountRegistryApi, AccountSource, AccountWorkspaceActions, CurrencyTotal, PhotoCrop, UnresolvedAccountOperation } from './types';
@@ -171,6 +172,26 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
       .finally(() => { if (current && !controller.signal.aborted && !selection.signal.aborted) setProfileLoading(false); });
     return () => { current = false; controller.abort(); };
   }, [api, context.caseId, selectedAccount, selection, revision, reload, key, drafts, active]);
+  // Nothing is confirmed while the books are compared. The list and the account are read again once they are, not under
+  // an action or an open dialog.
+  const compares = active && source === 'flows' && !busy && !cropPreview && !clearIdentity && !clearPhoto && !discardCaseDrafts
+    && (comparing(profile?.certainty) || !!page?.items.some(item => comparing(item.certainty)));
+  useEffect(() => {
+    if (!compares || !api.activity) return;
+    const controller = new AbortController();
+    const watch = async () => {
+      for (let turn = 0; ; turn++) {
+        await waitForNextPoll(nextLook(turn), controller.signal);
+        try {
+          const next = await api.activity!(context.caseId, { source, ...query, pageSize: 30 }, controller.signal);
+          if (controller.signal.aborted) return;
+          if (!next.items.some(item => comparing(item.certainty))) { setReload(value => value + 1); return; }
+        } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
+      }
+    };
+    void watch().catch(() => { /* The page or the case was left. */ });
+    return () => controller.abort();
+  }, [compares, api, context.caseId, source, query]);
 
   useLayoutEffect(() => {
     if (listViewport.current) listViewport.current.scrollTop = 0;

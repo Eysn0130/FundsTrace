@@ -1,5 +1,5 @@
 import { displayOperationalTime } from './lib/format';
-import { certainPart, OpenPart, type Certainty } from './lib/certainty';
+import { certainPart, comparing, nextLook, OpenPart, type Certainty } from './lib/certainty';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
 import type { Case, RereadStatus } from '../../contracts/api-v1';
@@ -12,6 +12,7 @@ import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker
 import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
+import { waitForNextPoll } from './panel/cancellation';
 import type { FundsQueryDraft } from './panel/FundsPanel';
 import { createWorkspaceBridge, type PendingImport, type WorkspaceBridge, type WorkspaceContext } from './standalone/workspaceBridge';
 import { createFeedbackChannel, FeedbackViewport, type FundsFeedbackPort } from './feedback/Feedback';
@@ -337,11 +338,16 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     if (!cases.length || !api.caseCounts) return;
     const controller = new AbortController();
     // Counting every case can be slow: the list is drawn first, then this fills in. An older service returns no counts.
-    api.caseCounts(controller.signal).then(result => {
+    // While the books of a case are compared nothing of it is confirmed: read again until they are.
+    const read = (turn: number): Promise<void> => api.caseCounts!(controller.signal).then(async result => {
       const items: unknown = result?.items;
       if (controller.signal.aborted || !Array.isArray(items)) return;
       setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, { count: item.flow_count, certainty: item.certainty }])));
-    }).catch(() => { /* The list stays as drawn, without counts. */ });
+      if (!items.some(item => item?.flow_count > 0 && comparing(item.certainty))) return;
+      await waitForNextPoll(nextLook(turn), controller.signal);
+      return read(turn + 1);
+    });
+    read(0).catch(() => { /* The list stays as drawn. */ });
     return () => controller.abort();
   }, [api, cases, dataRevision, selectedId, generation]);
   useEffect(() => {

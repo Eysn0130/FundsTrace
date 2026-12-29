@@ -3681,9 +3681,10 @@ function watchLedgers(context) {
     let status;
     try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
     if(!isCurrentCase(context))return;
-    if(status&&status.analysis_revision!==state.lastGraph?.analysis_revision) {
+    // Compared without a finding, no figure changes and none is waiting any more: read again all the same.
+    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!=='pending')) {
       if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
-    } else if(status&&status.ledgers_unread!=='pending')return;
+    }
     // The graph just drawn has begun a watch of its own.
     if(isCurrentCase(context)&&!ledgerWatch)watchLedgers(context);
   },LEDGER_WATCH_MS);

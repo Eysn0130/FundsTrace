@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
 import { formatMoney, displayTime } from '../lib/format';
-import { certainPart, OpenPart } from '../lib/certainty';
+import { certainPart, comparing, nextLook, OpenPart } from '../lib/certainty';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
 import { unreadText } from '../features/ImportDetails';
@@ -27,6 +27,8 @@ type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; unde
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
 export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string; range?: Range; currencies?: readonly string[] }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
+
+const waits = (stats: DenseStats | CaseStats | null) => !!stats?.ledgers_pending || comparing(stats?.certainty);
 
 export function FundsPanel({ host, workspace, feedback, active = true, revision = 0 }: { host: FundsPanelHostV1; workspace?: WorkspacePresentation; feedback?: FundsFeedbackPort; active?: boolean; revision?: number }) {
   const session = host.session;
@@ -137,7 +139,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   // While the service still compares the books, the figures and the files to be checked again change by themselves. Only the
   // summary is asked for; the page is read again once its figures are others or it has settled, and not under an open
   // dialog. A page refused meanwhile is read again in the same way.
-  const settling = active && (refused || !!stats?.ledgers_pending) && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
+  const settling = active && (refused || waits(stats)) && !selectedFlow && !directionsOpen && !importOpen && !historyOpen;
   useEffect(() => {
     if (!settling) return;
     const controller = new AbortController();
@@ -145,13 +147,13 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const watch = async () => {
       let shown = stats?.analysis_revision;
       for (let turn = 0; ; turn++) {
-        await waitForNextPoll(turn < 5 ? 2000 : 10000, controller.signal);
+        await waitForNextPoll(nextLook(turn), controller.signal);
         try {
           const next = await runUnlessAborted(controller.signal, () => client.stats(controller.signal));
           if (controller.signal.aborted) return;
           if (next.case_id !== context.caseId) continue;
           shown ??= next.analysis_revision;
-          if (!next.ledgers_pending || next.analysis_revision !== shown) { setReload(value => value + 1); return; }
+          if (!waits(next) || next.analysis_revision !== shown) { setReload(value => value + 1); return; }
         } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
       }
     };

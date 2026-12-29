@@ -223,6 +223,24 @@ describe('FundsPanel host isolation', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('settles by itself where the comparison finds nothing and no figure changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const counted = { ...stats('1'), flows: 60, unjudged_files: 0 } as CaseStats;
+      const waiting = { ...counted, certainty: { state: 'pending', confirmed: null, open: null } } as CaseStats;
+      const done = { ...counted, certainty: { state: 'settled', confirmed: { cnt: 60, amount_totals: counted.amount_totals }, open: { cnt: 0, amount_totals: [] } } } as CaseStats;
+      const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValue(done);
+      const view = render(<FundsPanel host={host(session('1', 'nothing-found', 0, { stats: read }).value)} />);
+      expect((await screen.findAllByText('待重新核对')).length).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      const calls = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('shows the figures of a derived case while its books are still compared, and reads a refused page again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

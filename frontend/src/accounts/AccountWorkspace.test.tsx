@@ -559,6 +559,28 @@ describe('AccountWorkspace', () => {
     expect(within(details()).getByText('2 笔可能与其他账户的同一笔，待认定')).toBeTruthy();
   });
 
+  it('reads the accounts again by itself once the books are compared, and asks no more', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const h = fixture(), all = (certainty: object) => Object.fromEntries(['certainty', 'in_certainty', 'out_certainty'].map(key => [key, certainty]));
+      let figures: object = all({ state: 'pending', confirmed: null, open: null });
+      const counted = { cnt: 7, in_cnt: 3, out_cnt: 4, in_totals: [{ currency: 'CNY', amount: '300.00' }], out_totals: [{ currency: 'CNY', amount: '400.00' }], tmin: null, tmax: null };
+      h.api.profile = async () => profile(accountA, '1', { ...counted, ...figures });
+      h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize,
+        items: [row(accountA, { ...counted, ...figures }), row(accountB, { ...counted, ...figures })] }));
+      const view = render(<AccountWorkspace {...h.props} />); await ready();
+      await waitFor(() => expect(screen.getAllByText('待重新核对').length).toBeGreaterThan(6));
+      figures = all({ state: 'settled', confirmed: { cnt: 7, amount_totals: counted.in_totals }, open: { cnt: 0, amount_totals: [] } });
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      await ready();
+      const calls = vi.mocked(h.api.activity!).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(h.api.activity).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('orders the list by the service, one currency for amounts, and falls back when the service refuses the order', async () => {
     const h = fixture();
     const totals = [{ currency: 'CNY', amount: '1.00' }, { currency: '', amount: '2.00' }];

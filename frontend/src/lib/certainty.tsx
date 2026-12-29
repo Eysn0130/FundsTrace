@@ -6,6 +6,12 @@ type Part = Readonly<{ cnt: number; amount_totals: ReadonlyArray<Total> }>;
  *  The service states both; nothing here adds or subtracts. */
 export type Certainty = Readonly<{ state: 'settled' | 'pending' | 'failed'; confirmed: Part | null; open: Part | null }>;
 
+/** Nothing is confirmed yet because the books are still being compared: the service states it otherwise once they are,
+ *  also where the comparison found nothing and no figure changes. */
+export const comparing = (certainty: Certainty | null | undefined) => certainty?.state === 'pending';
+/** How long to wait before the next look: most cases are compared within seconds, a large one takes long. */
+export const nextLook = (turn: number) => turn < 5 ? 2000 : 10000;
+
 /** The certain part where something is open; without a question, or while none is stated, the counted sum stands alone. */
 export const certainPart = (certainty: Certainty | null | undefined): Part | null => certainty?.confirmed && certainty.open?.cnt ? certainty.confirmed : null;
 
