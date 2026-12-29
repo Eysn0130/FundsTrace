@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M82 Verify authorized reuse on all four dialogue positions
-Verified parent dea1474df647e86042bbe4dfdaa750f0fcb3c684.
-M22 45d5ddae4 frozen. See RESULTS.md and evidence/ft25_dialogue.json.
-24 correct per policy and two stale refusals each. Only 16 permitted
-hits. Complete response hashes differ, peak memory rises. Four reader
-tests and exact reprojection passed. Peer ab66e16ad9164f4492cbb85d24456977941d1aee.
-M80 five-position series live, starting with sessions_serial_m22.
-Read closed observations, retain failures, then M81 six 2+1 probes,
-pilot, published commitment before blind work, V6 and V7. Keep
-all earlier misses, late notice, Lite ambiguity, FT25 mixed denials,
-cuts and timeouts. No physical GPU tests or adoption.
+### M83 Freeze paired deadline and cleanup comparison
+Verified parent 71b0cf34f378ad495ece302c193265a10f66dce3.
+M22 45d5ddae4 unchanged. See ft25/DEADLINE.md. Three controls
+and independent source check passed. Prior 50 ms timeout notified
+after worker removal. New V8 follows V7. Keep all earlier FT25
+denials, cuts, timeouts, review misses and Lite ambiguity.
+Peer ab66e16ad9164f4492cbb85d24456977941d1aee. M80 session arms and
+interaction closed. Only live_memory_m22 active, live_grounded_m22
+next in the same launcher. Verify all receipts, then M81, pilot and
+fresh commitment before collecting blind offers. V6 and V7 before V8.
+No GPU or financial approval.
 
 ## Permanent priority · ordinary Windows laptops
 
