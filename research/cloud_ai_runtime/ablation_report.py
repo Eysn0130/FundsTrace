@@ -3,6 +3,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 import sys
+from checked import result
 
 from score import dist,freeze_check
 from worker import FIRST,QWEN,EMBED,check,choice,decode,sha,stage
@@ -14,12 +15,12 @@ def summarize(root,name):
     native=[decode(x) for x in (root/'product1').read_bytes().splitlines()]
     kb=native[1]['kb']
     items=defaultdict(list)
-    path=root/name
-    for line in path.read_bytes().splitlines():
+    raw,pin=result(root/name,'ablate')
+    for line in raw.splitlines():
         x=decode(line)
         items[x['profile'],x['role']].append(x)
     pins={w['id']:w['sha256'] for w in stage.manifest()}
-    report=dict(sha256=sha(path.read_bytes()),trials=[])
+    report=dict(sha256=sha(raw),pin=pin,trials=[])
     for (profile,role),xs in items.items():
         row=dict(profile=profile,role=role)
         report['trials'].append(row)

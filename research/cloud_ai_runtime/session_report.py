@@ -3,6 +3,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import sys
+from checked import result
 
 from citation import Page,digest
 from driver import binding,scope
@@ -14,7 +15,8 @@ TASKS=[(1,'shipment reference'),(2,'shipment reference'),(1,'packing slip')]
 
 
 def audit(file):
-    rows=[decode(x) for x in file.read_bytes().splitlines()]
+    data,pin=result(file,'sessions')
+    rows=[decode(x) for x in data.splitlines()]
     foot=rows.pop()
     check(len(rows)==len(TASKS),'lost turn')
     footprint=foot['footprint']
@@ -76,7 +78,7 @@ def audit(file):
     wall=sum(r['wall_ms'] for r in turns)
     correct=sum(r['correct'] for r in turns)
     check(footprint['samples']>0,'unmeasured')
-    return dict(file=sha(file.read_bytes()),**footprint,starts=foot['status']['starts'],
+    return dict(file=sha(data),pin=pin,**footprint,starts=foot['status']['starts'],
                 loads=Counter(v['role'] for v in generations.values()),correct=correct,offered=len(turns),
                 correct_per_min=round(correct*60000/wall,4),total_ms=round(wall,3),
                 wall_ms=dist(r['wall_ms'] for r in turns),rank_hits=sum(t['rank_hits'] for t in turns),

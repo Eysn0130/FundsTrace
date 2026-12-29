@@ -56,6 +56,14 @@ def freeze_check(root):
         inputs_sha256=sha((root/'input').read_bytes()),truth_sha256=sha((root/'oracle').read_bytes()))
 
 
+def judge_profile(threads):
+    fixed=('--host 127.0.0.1 --offline --no-webui --no-slots --parallel 1 '
+           '--no-cache-prompt --cache-ram 0 --ctx-checkpoints 32 --fit off '
+           '--ctx-size 8192 --gpu-layers 0 --device none --log-disable '
+           '--batch-size 8192 --ubatch-size 8192')
+    return sha(encode(['--threads',str(threads),*fixed.split()]).encode())
+
+
 def read_run(path,packets,labels,*,reversals=True,attested=False):
     check(len(packets)==len(labels)>0 and (not reversals or len(packets)%2==0),'packet denominator')
     rows=[decode(line) for line in path.read_bytes().splitlines()]
@@ -64,6 +72,7 @@ def read_run(path,packets,labels,*,reversals=True,attested=False):
     rust='binary' in foot
     workers={}
     calls=[]
+    host=[]
     elapsed=[]
     q=[]
     overlap=[]
@@ -99,7 +108,8 @@ def read_run(path,packets,labels,*,reversals=True,attested=False):
             w=workers[role]
             check(w['role']==role and w['pid']==r['pid'] and w['birth'].isdigit()
                   and w['weight']==model[role] and w['server']==SERVER and w['archive']==stage.ARCHIVE
-                  and w['build']=='b12548-f8caa5ea3' and w['context']==8192,'worker provenance')
+                  and w['build']=='b12548-f8caa5ea3' and w['context']==8192
+                  and w['params']==judge_profile(w['threads']) and w.get('slots',None if attested else 1)==1,'worker provenance')
             check(r['request']==truth['request'] and r['bytes']==len(p.encode())
                   and sha(r['raw'].encode())==r['response'],'wire provenance')
             check(r['ms']==(r['end_ns']-r['start_ns'])/1e6 and 0<r['ms']<=180000,'clock')
@@ -109,6 +119,9 @@ def read_run(path,packets,labels,*,reversals=True,attested=False):
                 ms=r['ms'],peak=r['peak_kib'],tokens=usage['input_tokens']))
             pair.append(r)
         check(pair[0]['pid']!=pair[1]['pid'],'same judge process')
+        source=rows[i] if rust else rows[2*i+1]
+        if attested or 'host_pair_ms' in source:
+            host.append(source['host_pair_ms'])
         interval=min(x['end_ns'] for x in pair)-max(x['start_ns'] for x in pair)
         overlap.append(max(0,interval)/1e6)
         calls.append((max(x['end_ns'] for x in pair)-min(x['start_ns'] for x in pair))/1e6)
@@ -126,6 +139,12 @@ def read_run(path,packets,labels,*,reversals=True,attested=False):
         both_correct=both,valid_per_min=round(60000*len(votes)/wall,4),
         both_correct_per_min=round(60000*both/wall,4),routing=Counter(routed),
         wrong_proposal_indices=wrong,formal_adoptions=0,unresolved=len(votes),timeouts=0,roles={})
+    if host:
+        check(len(host)==len(calls) and sum(host)<=wall and
+              all(h>=native for h,native in zip(host,calls)),'host timing')
+        check(all(0<t<=180000 for t in host),'exceeded pair limit')
+        report.update(cold_pair_ms=round(host[0],3),host_pair_ms=dist(host),warm_pair_ms=dist(host[1:]),
+                      pair_trace_ms=[round(v,3) for v in host])
     if not rust and 'sampled_server_rss_kib' in foot:
         check(foot['samples']>0 and foot['sampled_server_rss_kib']>2000000,'no control samples')
         report.update(sampled_server_rss_kib=foot['sampled_server_rss_kib'],samples=foot['samples'])

@@ -135,10 +135,11 @@ def run(root,inputs,output,mode):
         try:
             with Client(root,mode) as c:
                 for i,packet in enumerate(packets):
+                    issued=CLOCK() if i else start
                     s=scope(1,case=i//2+1,epoch=i+1)
                     c.bind(s,'pair')
                     row=c.wait(c.submit(s,'pair',packet))
-                    log(i=i,**row)
+                    log(i=i,host_pair_ms=(CLOCK()-issued)/1e6,**row)
                     check(row['status']=='ok', 'dispatch '+row['status'])
                     check(set(row['legs'])==set(FIRST), 'missing judge')
                 log(workers=c.command('status'))

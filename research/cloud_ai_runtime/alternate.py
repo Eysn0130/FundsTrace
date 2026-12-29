@@ -21,13 +21,13 @@ def command(root,engine,role):
     stage.verify(weight,manifest['bytes'],manifest['sha256'])
     base=Path(__file__).resolve().parent
     cmd=private()+['--ro-bind',weight,'/models/'+weight.name]
-    if engine in ('mistral','mrs-unseeded'):
+    if engine in ('mistral','mrs-unseeded','mrs-bf16','mrs-f16'):
         exe=folder/'mistralrs'
         stage.verify(folder/'mistral.tar.gz',36346799,MRS)
         with tarfile.open(folder/'mistral.tar.gz') as tf:
             check(exe.read_bytes()==tf.extractfile('mistralrs').read(),'binary changed')
         tag='mistral.rs v0.9.5 CPU'
-    elif engine=='ik':
+    elif engine in ('ik','ik-no-cache'):
         exe=folder/'ik-build/bin/llama-server'
         token=decode((folder/'ik-build/server.json').read_bytes())
         check(token['source']==IK,'wrong source')

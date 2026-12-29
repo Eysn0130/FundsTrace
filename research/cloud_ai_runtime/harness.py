@@ -202,6 +202,7 @@ class Gate:
         return resp['raw']
 
     def run(self,root,ask,seconds=360):
+        check(self.active(),'withdrawn before CLI launch')
         cmd=box(root)
         start=CLOCK()
         proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,env={})
@@ -230,6 +231,8 @@ class Gate:
                 else:
                     check(msg['path']=='/v1/chat/completions','unknown route')
                     status,body,mime=200,self.chat(msg['body'],ask),'text/event-stream'
+                check(self.active(),'revoked before delivery')
+                check((CLOCK()-start)/1e9 < seconds,'CLI deadline')
                 send(dict(status=status,mime=mime,body=body))
                 self.exchange.append(dict(path=msg['path'],elapsed_ms=(CLOCK()-start_request)/1e6))
         finally:
@@ -238,3 +241,7 @@ class Gate:
                 proc.wait()
             proc.stdin.close()
             proc.stdout.close()
+            if not self.active():
+                self.answer=None
+                self.history.clear()
+                self.pending=None

@@ -15,6 +15,7 @@ from worker import CLOCK,EMBED,QWEN,Server,check,decode,encode,owner,sha,usage,v
 def run(engine,role):
     check(socket.if_nameindex()==[(1,'lo')],'not isolated')
     os.sched_setaffinity(0,sorted(os.sched_getaffinity(0))[:4])
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     resource.setrlimit(resource.RLIMIT_AS,(13<<30,13<<30))
     with socket.socket() as s:
         s.bind(('127.0.0.1',0))
@@ -23,20 +24,24 @@ def run(engine,role):
     weight='/models/'+role+'.gguf'
     ctx='32768' if role==QWEN else '8192'
     network=['--host','127.0.0.1','--port',str(port)]
-    if engine=='ik':
+    if engine in ('ik','ik-no-cache'):
         Path('/tmp/key').write_text(key+'\n')
         args=['/server','-m',weight,'--alias',role,'--threads','4','--ctx-size',ctx,
               '--parallel','1','--api-key-file','/tmp/key','--n-gpu-layers','0',*network]
+        if engine=='ik-no-cache':
+            args+=['--cache-ram','0']
         if role==EMBED:
             args+=['--embedding','--pooling','last','--batch-size','2048','--ubatch-size','2048']
         else:
             args+=['--jinja']
     else:
-        check(engine in ('mistral','mrs-unseeded'),'engine')
+        check(engine in ('mistral','mrs-unseeded','mrs-bf16','mrs-f16'),'engine')
         args=['/server','serve','--cpu','--no-ui','--token-source','none','--max-seqs','1',
               '--prefix-cache-n','0','--seed','20261122',*network]
-        if engine=='mrs-unseeded':
+        if engine.startswith('mrs-'):
             del args[args.index('--seed'):args.index('--seed')+2]
+        if engine in ('mrs-bf16','mrs-f16'):
+            args+=['--dtype',engine[4:]]
         if role==EMBED:
             args+=['embedding','-m','/models','--max-model-len',ctx,'-f',Path(weight).name]
         else:

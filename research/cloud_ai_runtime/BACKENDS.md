@@ -54,3 +54,24 @@ Use [b12548 argument definitions](https://github.com/ggml-org/llama.cpp/blob/b12
 | Embedding batches | Same edition and authority, batch sizes 1, 2, 4, 8 within actual token limits, then vary dwell time. | Check index order, output count, vector and rank parity, interactive delays and partial publication after revocation. |
 
 Stop a comparison when the artifact, full context, protocol, authorization or accounting cannot be matched. Record the exclusion, first failure and all demanded jobs. Investigate interactions only after individual factors survive. The candidate remains off by default.
+
+## M15 isolated Linux CPU checks
+
+See [the first challenger receipts](evidence/initial-challengers.json).
+No alternative is approved for adoption, score transfer or deployment.
+
+* [mistral.rs v0.9.5](https://github.com/EricLBuehler/mistral.rs/releases/tag/v0.9.5)
+  explicitly refused embedding GGUF. CPU Qwen refused deterministic startup
+  seeding. A diagnostic without that startup option, still keeping the request
+  seed, selected F32, reported an 18 GB CPU map, then failed an 18,874,368-byte
+  allocation under the 13 GiB address-space cap. No VM OOM kill. Do not call
+  an address-space failure a measured RAM requirement.
+* [ik_llama.cpp a542e96c](https://github.com/ikawrakow/ik_llama.cpp/tree/a542e96c6b4cad8965abea59b962f86bd39a7645)
+  compiled on CPU. Upstream CMake first tried to emit build-info.cpp into
+  read-only common. The retry verified a private code generation directory.
+  With the exact embedding GGUF all six requests succeeded and all three
+  rankings matched but vector hashes differed. On the exact Qwen GGUF real
+  DSH returned the same wrong blind abstention and correct cited tool answer
+  as b12548. Process start to completion took 104.09 s. All reported cache
+  hits were zero, yet logs showed default RAM checkpoint retention. This
+  run is diagnostic only. The last request includes a fresh tool call ID.

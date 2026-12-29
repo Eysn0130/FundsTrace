@@ -1,0 +1,80 @@
+"""One local CPU workload with read-only assets, private network, PID and CLI namespaces."""
+from pathlib import Path
+import subprocess
+import sys
+from harness import inventory,PROFILE
+from worker import check,decode,encode,sha,FIRST,QWEN,EMBED
+
+BASE=Path(__file__).resolve().parent
+COMMON=('worker.py','stage.py','harness.py','driver.py','meter.py')
+PROGRAMS={
+ 'sessions':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py'),
+ 'dialogue':('dialogue.py',),
+ 'ablate':('ablate.py','workloads.py','cli_box.py'),
+ 'products':('products.py','workloads.py','cli_box.py'),
+ 'limits':('limits.py','dialogue.py','workloads.py','faults.py'),
+ 'faults':('faults.py',),
+ 'probe':('sessions.py','workloads.py','citation.py','skill_probe.mjs','cli_box.py','check_box.py'),
+}
+
+
+def run(root,out,program,*params):
+    check(root.is_absolute() and root.is_dir() and root==root.resolve() and
+          not root.is_relative_to(Path.cwd()),'external assets')
+    check(out.resolve().is_relative_to(root) and out.parent.is_dir() and not out.exists(),
+          'new output directory')
+    extra=PROGRAMS[program]
+    dsh='cli_box.py' in extra
+    files=COMMON+extra
+    args=['/usr/bin/bwrap','--unshare-all','--die-with-parent','--clearenv','--new-session',
+          '--setenv','PATH','/usr/bin','--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
+          '--symlink','usr/lib64','/lib64','--proc','/proc','--dev','/dev','--tmpfs','/tmp']
+    def expose(src,dest=None):
+        check(src.is_absolute() and src.resolve()==src and src.exists(),'invalid volume')
+        args.extend(['--ro-bind',src,dest or src])
+    for name in ('memory.max','memory.stat','cpu.max'):
+        expose(Path('/sys/fs/cgroup')/name)
+    for f in files:
+        expose(BASE/f)
+    exe=root/'target/release/ft-lab'
+    expose(exe)
+    expose(root/'llama.tar.gz')
+    expose(root/'b12548')
+    expose(Path.cwd()/'desktop/model-manifest.json')
+    if dsh:
+        node,stage=inventory(root)
+        expose(root/'dsh.path')
+        expose(node)
+        expose(stage)
+        expose(PROFILE.absolute())
+    roles={'probe':[],'sessions':[QWEN,EMBED],'dialogue':[QWEN],
+           'faults':[*FIRST,EMBED],'products':[QWEN,EMBED]}.get(program,[*FIRST,QWEN,EMBED])
+    for role in roles:
+        expose(root/(role+'.gguf'))
+    entry='check_box.py' if program=='probe' else program+'.py'
+    argv=[root]
+    if program in ('ablate','faults','products'):
+        expose(root/'dev/input','/packets')
+        argv.append('/packets')
+    argv+=['/results/receipts',*params]
+    out.mkdir(mode=0o700)
+    args+=['--bind',out,'/results','--chdir',Path.cwd(),'/usr/bin/python3','-B',
+           BASE/'meter.py',BASE/entry,*argv]
+    def identity():
+        return {p.name:sha(p.read_bytes()) for p in [exe,*(BASE/f for f in files)]}
+    start=identity()
+    with (out.parent/(out.name+'.diagnostic')).open('xb') as log:
+        result=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,env={},timeout=7200)
+    check(result.returncode==0,'isolated workload failed')
+    check(identity()==start,'candidate changed')
+    measure=decode((out/'meter').read_bytes())
+    check(measure['exit']==measure['survivors']==0,'isolation')
+    stamp=dict(program=program,args=params,code=start,meter=measure,
+               receipts=sha((out/'receipts').read_bytes()))
+    with (out/'pin').open('x') as f:
+        print(encode(stamp),file=f)
+    print(encode(measure),flush=True)
+
+
+if __name__=='__main__':
+    run(Path(sys.argv[1]),Path(sys.argv[2]),*sys.argv[3:])

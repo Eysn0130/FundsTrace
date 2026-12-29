@@ -61,6 +61,13 @@ def pressure():
     return {k:int(v) for k,v in (x.split() for x in p.read_text().splitlines())}
 
 
+def tree(arm):
+    stats=decode((arm/'meter').read_bytes())
+    check(stats['exit']==stats['survivors']==0 and stats['samples']>0 and
+          stats['sampled_tree_kib']>=stats['sampled_servers_kib']>2000000,'worker accounting')
+    return stats
+
+
 def execute(root,dest):
     spec=validate(root,dest)
     link=digest(spec)
@@ -69,7 +76,7 @@ def execute(root,dest):
         stamp=dest/(name+'.pinned')
         if stamp.exists():
             data=decode(stamp.read_bytes())
-            check(data['parent']==link and data['file']==sha((dest/name/'receipts').read_bytes()),'pinned result')
+            check(data['parent']==link and data['tree']==tree(dest/name) and data['file']==sha((dest/name/'receipts').read_bytes()),'pinned result')
         else:
             validate(root,dest)
             start=CLOCK()
@@ -79,7 +86,7 @@ def execute(root,dest):
             end=resource.getrusage(resource.RUSAGE_CHILDREN)
             deltas={k:v-events[k] for k,v in pressure().items()}
             check(not deltas['oom'] and not deltas['oom_kill'],'memory failure')
-            data=dict(parent=link,file=file,elapsed_ms=(CLOCK()-start)/1e6,
+            data=dict(parent=link,file=file,tree=tree(dest/name),elapsed_ms=(CLOCK()-start)/1e6,
                 cpu_s=round(end.ru_utime+end.ru_stime-ru.ru_utime-ru.ru_stime,6),
                 major_faults=end.ru_majflt-ru.ru_majflt,memory_events=deltas)
             write(stamp,data)
@@ -96,7 +103,7 @@ def reveal(root,dest):
         name=f'{i:02d}_{mode}'
         stamp=decode((dest/(name+'.pinned')).read_bytes())
         file=dest/name/'receipts'
-        check(stamp['parent']==link and stamp['file']==sha(file.read_bytes()),'broken collection chain')
+        check(stamp['parent']==link and stamp['tree']==tree(dest/name) and stamp['file']==sha(file.read_bytes()),'broken collection chain')
         link=digest(stamp)
         arms.append((mode,file,stamp))
     # Only now reconstruct the hidden labels. Each collector saw one input
@@ -113,6 +120,8 @@ def reveal(root,dest):
         if n==0:
             base=votes
         row['mode']=mode
+        row['meter']=pin['tree']
+        row['receipt_chain_link']=digest(pin)
         row['capsule_ms']=round(pin['elapsed_ms'],2)
         row['cpu_s']=pin['cpu_s']
         row['major_faults']=pin['major_faults']
@@ -125,6 +134,8 @@ def reveal(root,dest):
         verified=Counter()
         wrong=Counter()
         outcomes=[]
+        refusal=Counter()
+        offer=[]
         readback=[]
         for i,(label,pair) in enumerate(zip(l,votes)):
             t=CLOCK()
@@ -141,9 +152,24 @@ def reveal(root,dest):
                     verified[kind]+=1
                 else:
                     wrong[kind]+=1
+            route=gate(a,b)
+            must=again['answer']=='unknown'
+            if must:
+                refusal['required']+=1
+                refusal['both_unknown']+=int(a['choice']==b['choice']=='unknown')
+                refusal['incorrect_proposal']+=int(route=='proposal')
+            offer.append(dict(i=i,kind=kind,source=again['source_sha'],request=label['request'],
+                response_hashes=[a['digest'],b['digest']],correct=[a['ok'],b['ok']],
+                confidence=[a['confidence'],b['confidence']],required_abstention=must,
+                route=route,role_ms=[round(a['ms'],3),round(b['ms'],3)]))
             outcomes.append([label['request'],a['digest'],b['digest']])
             readback.append((CLOCK()-t)/1e6)
-        row.update(strata=dict(offered=by_kind,both_correct=correct,proposals=proposal,
+        check(len(offer)==len(l) and refusal['required']==totals['unknown_required'],'coverage')
+        exact_ms=pin['elapsed_ms']+spec['prepare_ms']+sum(readback)
+        row.update(offers=offer,must_abstain=refusal,analysis_ms=round(exact_ms,3),
+                   both_correct_per_analysis_min=round(row['both_correct']*60000/exact_ms,5),
+                   settled_per_min=0,cpu_seconds_per_settlement=None,
+                   strata=dict(offered=by_kind,both_correct=correct,proposals=proposal,
                               verified_proposals=verified,wrong_proposals=wrong),
                    verified_proposals_per_min=round(sum(verified.values())*60000/row['wall_ms'],5),
                    cpu_s_per_verified_proposal=round(pin['cpu_s']/sum(verified.values()),4) if sum(verified.values()) else None,

@@ -156,3 +156,46 @@ both fit under the live limit, and never admits two active generative turns.
 `paired13` uses one D1 thread and three D3 threads. Under all modes the host
 must drain the private output continuously and discard provisional text on
 failure or change in authority. No model has a financial write path.
+
+## Metered CPU runs
+
+At the repository root, use a new scratch directory per attempt. Keep full
+receipts and diagnostics in private scratch and publish safe aggregates only.
+
+```sh
+python3 -B "$P/isolate.py" "$R" "$R/box-test" probe
+for mode in serial resident; do
+  python3 -B "$P/isolate.py" "$R" "$R/dev/sessions_$mode" sessions "$mode"
+done
+python3 -B "$P/session_report.py" "$R/dev" sessions_serial sessions_resident
+for n in a1 b1 b2 a2; do
+  case "$n" in a*) policy=uncached;; b*) policy=scoped;; esac
+  python3 -B "$P/isolate.py" "$R" "$R/dev/repeat_$n" dialogue "$policy" 6 8
+done
+python3 -B "$P/dialog_report.py" "$R/dev" repeat_a1 repeat_b1 repeat_b2 repeat_a2
+```
+
+An outer PID namespace exposes only loopback, selected read-only lab modules,
+verified executables and model files, the pinned manifest, three cgroup
+readouts and an empty write volume. DSH has an inner namespace with no
+model files. The monitor refuses a shared PID namespace. It samples every
+50 ms, so very brief peaks can be missed and summing RSS can double count
+shared pages. The tree excludes the observer and namespace guardian. A
+separate maximum for any one child, CPU time, faults and surviving processes
+are recorded. Setup including launch and CLI inventory is inside arm wall
+time, outside per-turn clocks. The host reads the hash-pinned result and
+checks the worker receipts before comparing performance.
+
+To replay the foreign engine probes first follow stage_challengers.py and
+ikbuild.py with external scratch. The latter uses the official archive and
+the upstream build generator in a private copy of common. No source checkout,
+credentials, network, live data or model substitution enters the namespace.
+Build IDs use the actual source and binary digests. Ignore the generated
+Git version inside an archive build. Issue each engine alone, e.g.
+
+```sh
+python3 -B "$P/alternate.py" "$R" ik qwen35-9b "$R/dev/input" "$R/dev/ik_qwen35-9b"
+```
+
+The dedicated comparison driver cannot choose a foreign engine for a Rust
+request. Preserve the 13 GiB process address-space limit on this VM.

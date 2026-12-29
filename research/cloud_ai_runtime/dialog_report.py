@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import sys
+from checked import result
 
 from score import dist
 from worker import check,decode,sha
@@ -10,7 +11,7 @@ from worker import check,decode,sha
 def report(root,names):
     out={}
     for n,name in enumerate(names):
-        data=(root/name).read_bytes()
+        data,pin=result(root/name,'dialogue')
         rows=list(map(decode,data.splitlines()))
         bottom=rows.pop()
         check(bottom['footprint']['starts']==1 and bottom['runtime']['samples']>0,'unexpected lifecycle')
@@ -32,7 +33,7 @@ def report(root,names):
         times=[r['host_ms'] for r in rows]
         eligible=rows[1:-3]
         correct=sum(r['correct'] for r in rows)
-        out[name]=dict(sha256=sha(data),host_first_ms=dist(r['host_first_ms'] for r in rows),
+        out[name]=dict(sha256=sha(data),pin=pin,host_first_ms=dist(r['host_first_ms'] for r in rows),
             host_ms=dist(times),continuations=len(eligible),
             continuation_first_ms=dist(r['host_first_ms'] for r in eligible),
             continuation_host_ms=dist(r['host_ms'] for r in eligible),sum_host_ms=round(sum(times),2),turns=len(rows),

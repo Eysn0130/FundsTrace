@@ -15,7 +15,7 @@ check(not any(output.parent.iterdir()),'output contamination')
 check(set(p.name for p in root.iterdir())==
       {'b12548','d1-2b.gguf','d3-nano.gguf','llama.tar.gz','target'},'ambient scratch')
 check(set(p.name for p in Path(__file__).parent.iterdir())==
-      {'control.py','driver.py','inside.py','worker.py','stage.py'},'ambient lab sources')
+      {'control.py','driver.py','inside.py','worker.py','stage.py','meter.py'},'ambient lab sources')
 check(os.getpid()!=1,'missing namespace guardian')
 if mode=='control':
     control.run(root,'/packets',output)

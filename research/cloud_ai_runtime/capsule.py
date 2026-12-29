@@ -7,7 +7,7 @@ from worker import FIRST,check,sha
 
 BASE=Path(__file__).resolve().parent
 BINARY='target/release/ft-lab'
-FILES=('driver.py','worker.py','stage.py','control.py','inside.py')
+FILES=('driver.py','worker.py','stage.py','control.py','inside.py','meter.py')
 
 
 def identity(root):
@@ -35,7 +35,7 @@ def command(root,inputs,output,mode):
     expose(Path('desktop/model-manifest.json').resolve())
     expose(inputs,'/packets')
     return args+['--bind',output,'/results','--chdir',Path.cwd(),
-                 '/usr/bin/python3','-B',BASE/'inside.py',root,mode]
+                 '/usr/bin/python3','-B',BASE/'meter.py',BASE/'inside.py',root,mode]
 
 
 def collect(root,inputs,arm,mode):

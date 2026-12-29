@@ -35,12 +35,14 @@ def run(root,inputs,output,threads=4):
             sample=threading.Thread(target=measure)
             sample.start()
             for i,packet in enumerate(packets):
-                issued=CLOCK()
+                issued=CLOCK() if i else start
                 for role,s in servers.items():
                     left=180-(CLOCK()-issued)/1e9
                     if left<=0:
                         raise TimeoutError('shared pair deadline')
-                    log(dict(i=i,role=role,**s.ask(packet,left)))
+                    result=s.ask(packet,left)
+                    log(dict(i=i,role=role,host_pair_ms=(CLOCK()-issued)/1e6,
+                             **result))
         finally:
             done.set()
             if sample is not None:

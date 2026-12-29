@@ -1,0 +1,333 @@
+{
+  "qualified": false,
+  "ik_build": {
+    "sha256": "54ab7c4b10ed9e738eba309a81f5fe4f2d7b319356b2d4b0db0c277384310106",
+    "bytes": 60860336,
+    "source": "a542e96c6b4cad8965abea59b962f86bd39a7645",
+    "codegen": "07d75dd66192f4401d71b7e499c414fc907a593c6f05641542236b055a3cb324",
+    "license_sha": "153f7caf00796585022b1984edc8c80e5d885c58a68a832ef7bc198696e56380",
+    "options": [
+      "-G",
+      "Ninja",
+      "-S",
+      "/src",
+      "-B",
+      "/build",
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DLLAMA_BUILD_TESTS=OFF",
+      "-DLLAMA_BUILD_SERVER=ON",
+      "-DLLAMA_BUILD_EXAMPLES=ON",
+      "-DLLAMA_CURL=OFF",
+      "-DGGML_NATIVE=ON",
+      "-DGGML_CUDA=OFF",
+      "-DBUILD_SHARED_LIBS=OFF"
+    ]
+  },
+  "experiments": {
+    "mistral_qwen3-embedding-06b": {
+      "identity": {
+        "engine": "mistral.rs v0.9.5 CPU",
+        "worker_sha": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+        "weight": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+        "role": "qwen3-embedding-06b"
+      },
+      "exit": 1,
+      "failure_detail": "Embedding models do not support GGUF or GGML format",
+      "file_sha": "a572bc9cd7dbc8c4391e7e83c0bc27aeabd737e78e77ac4da0e9ddb7a434cd5c",
+      "diagnostic_sha": "0896b1e60ae096bd60003a6f612cb733bb0784b9dca1270db672604f02e7ec7e",
+      "comparisons": [],
+      "wire": [],
+      "failure": "challenger stopped",
+      "stage": null
+    },
+    "mistral_qwen35-9b": {
+      "identity": {
+        "engine": "mistral.rs v0.9.5 CPU",
+        "worker_sha": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b"
+      },
+      "exit": 1,
+      "failure_detail": "cannot seed the CPU rng with set_seed",
+      "file_sha": "51712d62b2502a0eb5902718000bc0bad19501d2607098c7ae1be4fb8cd23e3e",
+      "diagnostic_sha": "3683d66ab3b1d7ae63c45c091bffe694cf7644863f73cdcd993a0405a7e2b7af",
+      "comparisons": [],
+      "wire": [],
+      "failure": "challenger stopped",
+      "stage": null
+    },
+    "mrs_diag": {
+      "identity": {
+        "engine": "mistral.rs v0.9.5 CPU",
+        "worker_sha": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b",
+        "startup": "mrs-unseeded"
+      },
+      "exit": 1,
+      "failure_detail": "memory allocation of 18874368 bytes failed",
+      "file_sha": "4aa85806cb3d2c3941a4d09e60e3b1a1634d162c24357e2fee6bd3ee76a3e417",
+      "diagnostic_sha": "505ba5981dbd72911d718c0abed2d441194a85e68ee44b89ef2691d36adef026",
+      "comparisons": [],
+      "wire": [],
+      "failure": "challenger stopped",
+      "stage": null
+    },
+    "ik_qwen3-embedding-06b": {
+      "identity": {
+        "engine": "ik_llama.cpp a542e96c6b4cad8965abea59b962f86bd39a7645",
+        "worker_sha": "54ab7c4b10ed9e738eba309a81f5fe4f2d7b319356b2d4b0db0c277384310106",
+        "weight": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+        "role": "qwen3-embedding-06b",
+        "startup": "ik"
+      },
+      "exit": 0,
+      "failure_detail": null,
+      "file_sha": "d35a0a64b9f9041ce70aa6cd189b5314de839519d92035f229c0dd9c44d1e9ad",
+      "diagnostic_sha": "acd73a6ef0c64d98bae220cd09f31940c3301626aad2515080dd9f0eae19a76d",
+      "comparisons": [],
+      "wire": [
+        {
+          "status": 200,
+          "request": "122df2548824a1dc8db2d8d3f366b58123327583b8ccc31cf81d49b194d9307b",
+          "response": "59d410a8641194ed5d880ddcbdd5cc179229f9faba503888f08914fae4d728bf",
+          "bytes": 113,
+          "ms": 223.86602,
+          "first_ms": {},
+          "peak_kib": 1642376,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "cc9b1c9e0fe62a7839c813e57b8325698b6af7250c72967b74bfde37e6934945",
+          "response": "727a2dbf0d4e65785af36ca029168ec2779dfe25e4027fd7b0dd8fd5e3a554d8",
+          "bytes": 107,
+          "ms": 233.580873,
+          "first_ms": {},
+          "peak_kib": 1642536,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "f9c74a68988f7750952f75d04f753a70a036f0861e0550bfbaf6f90e9320e0dd",
+          "response": "6e05eb58d49aa8b34edfbc340d2540f3cea5d947d384438305009bb1dea2bfea",
+          "bytes": 108,
+          "ms": 615.380374,
+          "first_ms": {},
+          "peak_kib": 1642548,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "d0577794480936e19ec386215adf904aba1e75b02f3d14b7f7df557ce551afe3",
+          "response": "577cf91d6eb2c080204f3169dd11d710df012a638f2b1522ac2cd1b2638e8651",
+          "bytes": 177,
+          "ms": 1023.831171,
+          "first_ms": {},
+          "peak_kib": 1647352,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "40d7c655d632fb1fed01a8b8b14cffbe3a9aabfa814d745d4f8152b3fc10a609",
+          "response": "4b3b25abc5b8352c2bb2e52f7123f0b6f7698ebb94c9a49fdbea154d5326cbac",
+          "bytes": 168,
+          "ms": 707.774208,
+          "first_ms": {},
+          "peak_kib": 1647364,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "29ccbf4842a64f5822d8e7c994b3c0205f85f1a9edbe28930ef411e6ecfd1307",
+          "response": "b4577e31f12f0f0e1cae5d1bcac75ea9b0d74d774761dca4ca9269d502e3f832",
+          "bytes": 168,
+          "ms": 232.296079,
+          "first_ms": {},
+          "peak_kib": 1647516,
+          "pid": 3
+        }
+      ],
+      "ready": {
+        "start_ms": 2337.49217,
+        "pid": 3,
+        "models": [
+          "qwen3-embedding-06b"
+        ],
+        "peak_kib": 1630656,
+        "argv": "0709e95db20d97343e4d2a11abf790d06b15f576067d65b0296471d49e53a4c0"
+      },
+      "retrieval": {
+        "vector": "ea6b2e35ccf2f762d0b2a721e9449cbf617cdf00824b8dbec4d2efceb6a6e23a",
+        "ranks": [
+          [
+            0,
+            2,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            2,
+            0,
+            1
+          ]
+        ],
+        "vector_match": false,
+        "rank_match": true,
+        "usages": [
+          {
+            "prompt_tokens": 20,
+            "total_tokens": 20
+          },
+          {
+            "prompt_tokens": 19,
+            "total_tokens": 19
+          },
+          {
+            "prompt_tokens": 19,
+            "total_tokens": 19
+          },
+          {
+            "prompt_tokens": 28,
+            "total_tokens": 28
+          },
+          {
+            "prompt_tokens": 26,
+            "total_tokens": 26
+          },
+          {
+            "prompt_tokens": 26,
+            "total_tokens": 26
+          }
+        ],
+        "inputs_match": true
+      },
+      "elapsed_ms": 5853.992988
+    },
+    "ik_qwen35-9b": {
+      "identity": {
+        "engine": "ik_llama.cpp a542e96c6b4cad8965abea59b962f86bd39a7645",
+        "worker_sha": "54ab7c4b10ed9e738eba309a81f5fe4f2d7b319356b2d4b0db0c277384310106",
+        "weight": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        "role": "qwen35-9b",
+        "startup": "ik"
+      },
+      "exit": 0,
+      "failure_detail": null,
+      "file_sha": "d6841317535f744a9bc7547bd9d7ca20c8c6fdb806a21472939f35aecae2923e",
+      "diagnostic_sha": "2b055a8416b15594b7e8999cd869bfc5453af26a3e7d9582c5142d17cb7c2a79",
+      "comparisons": [
+        {
+          "stage": "blind",
+          "correct": false,
+          "exact_answer": true,
+          "ms": 24580.610631,
+          "tools": 0,
+          "material": [
+            "fa49e63a3f4ab49f95843b837fb422e24f28b0efa7bfbe10c6124125fdf0a353"
+          ],
+          "same_request": [
+            true
+          ],
+          "usage": [
+            {
+              "completion_tokens": 6,
+              "prompt_tokens": 343,
+              "total_tokens": 349,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            }
+          ],
+          "first_upstream_ms": 21547.524224
+        },
+        {
+          "stage": "front",
+          "correct": true,
+          "exact_answer": true,
+          "ms": 69966.409242,
+          "tools": 1,
+          "material": [
+            "984f622e4b61f95244e38b7df31d86a330fceb8911292000bbf8e9e58053ecb0",
+            "a5e10c52010e5ca7978d11c2ed81bd5c37a566a95258951445a5e79f3ce06e0d"
+          ],
+          "same_request": [
+            true,
+            false
+          ],
+          "usage": [
+            {
+              "completion_tokens": 36,
+              "prompt_tokens": 331,
+              "total_tokens": 367,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            },
+            {
+              "completion_tokens": 9,
+              "prompt_tokens": 403,
+              "total_tokens": 412,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            }
+          ],
+          "first_upstream_ms": 26500.273208
+        }
+      ],
+      "wire": [
+        {
+          "status": 200,
+          "request": "fa49e63a3f4ab49f95843b837fb422e24f28b0efa7bfbe10c6124125fdf0a353",
+          "response": "6f101cfc64f59b1e9af5316e2838bcdbe66cce5bd6a702894741fb805feac891",
+          "bytes": 1184,
+          "ms": 23318.881973,
+          "first_ms": {
+            "content": 20346.316291
+          },
+          "peak_kib": 6849144,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "984f622e4b61f95244e38b7df31d86a330fceb8911292000bbf8e9e58053ecb0",
+          "response": "ce77ebb144b37100efdcecfc3b47f6388e82a23217ff6b67dfa785e0e83312e2",
+          "bytes": 724,
+          "ms": 37295.159105,
+          "first_ms": {
+            "tool_calls": 25603.199175
+          },
+          "peak_kib": 7064704,
+          "pid": 3
+        },
+        {
+          "status": 200,
+          "request": "77551fdcecbfea37a1efb74f7d2d59b54f1d02ef19ac0ad14e6b74d971394824",
+          "response": "c9dd652a91710e0634ad9db3553a994f3ce8cc4148099b4f30f79bc26e6625d4",
+          "bytes": 1074,
+          "ms": 31681.424399,
+          "first_ms": {
+            "content": 25755.719067
+          },
+          "peak_kib": 7065060,
+          "pid": 3
+        }
+      ],
+      "ready": {
+        "start_ms": 9447.543652,
+        "pid": 3,
+        "models": [
+          "qwen35-9b"
+        ],
+        "peak_kib": 6748452,
+        "argv": "d05f3b3ad56dbfe01580fc267439f5ab1a53b0cecee99cb92816760e27a47f6e"
+      },
+      "elapsed_ms": 104085.350996
+    }
+  }
+}
