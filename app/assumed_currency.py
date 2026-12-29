@@ -278,6 +278,9 @@ def state(case_id):
 def take_back(case_id):
     """Read every row as it is booked again, before the two-book rules look at the case anew."""
     db.x("delete from lent_currencies where case_id=?", [case_id])
+    # ``lend`` reads a file whole: what ``doubt`` noted of it at the last run would leave its rows out.
+    db.x("delete from assumed_currencies where case_id=? and not compared and not settled", [case_id])
+    db.x("update assumed_currencies set file=null where case_id=? and file is not null", [case_id])
 
 
 _UNSTATED = """select s.flow_id from flow_sources s
@@ -299,10 +302,12 @@ def lend(case_id):
         return {}
     blank, foreign = sorted(BLANK_CURRENCY), list(KNOWN_CURRENCIES)
     found = db.q_raw(f"""with rows as materialized (
-          select id,self_account own,payer_account=self_account paid,amount,coalesce(currency,'') currency,trade_time_utc is not null utc,
+          -- A copy without a currency goes by the one it is compared in: it holds no payment for CNY against its own original.
+          select id,self_account own,payer_account=self_account paid,amount,coalesce((select a.currency from assumed_currencies a
+                     where a.case_id=$1 and a.flow_id=f.id),f.currency,'') currency,trade_time_utc is not null utc,
                  coalesce(trade_time_utc,trade_time) moment,
                  coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
-          from {db.case_flows(case_id)} where case_id=$1 and amount>0 and trade_time is not null and coalesce(self_account,'')<>''
+          from {db.case_flows(case_id)} f where case_id=$1 and amount>0 and trade_time is not null and coalesce(self_account,'')<>''
             and payer_account is distinct from payee_account and self_account in (payer_account,payee_account)
         ), unstated as materialized (
           select r.* from rows r join ({_UNSTATED}) u on u.flow_id=r.id where r.currency='CNY'
@@ -384,8 +389,6 @@ def doubt(case_id):
     """Note the rows of every file that is refuted: the others it lists of that account without a currency. What another
     question holds, or a row that states CNY is one payment with, is left out."""
     from .source_ledger import BLANK_CURRENCY
-    db.x("delete from assumed_currencies where case_id=? and not compared and not settled", [case_id])
-    db.x("update assumed_currencies set file=null where case_id=? and file is not null", [case_id])
     said = answers(case_id)
     proven = {row["flow_id"]: row["currency"] for row in db.q_raw("""select flow_id,currency from assumed_currencies where case_id=$1 and settled
         union all select flow_id,currency from lent_currencies where case_id=$1 and joined""", [case_id])}
