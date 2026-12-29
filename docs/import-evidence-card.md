@@ -1,4 +1,4 @@
-# Evidence card for import's party question, version 1
+# Evidence card for import's party question, version 2
 
 Draft of 2026-12-29. It describes a form to be measured, not what the program does today.
 
@@ -20,7 +20,14 @@ Written before any measurement in this form. A change after the first run is a n
 | PAIRS | the same number stands beside the same name wherever it returns | not against |
 | OWN | the cell is never the row's own account or card | for |
 | ALONE | no other open column of the table agrees with the books as well | for |
+| COMPANION | another column with the same stem as the asked heading that holds a name (兜底人名称 beside 兜底人账号) writes the same name as 对方户名 on the filled rows | not against |
 | REST | rows no second book covers: how many, and whether their numbers were proved on other rows | shown, never required |
+
+COMPANION is against where the companion clearly names another person, or the book's own holder. It supports where the
+names are the same, and says how many different names that covers. It can't be checked where there is no such column,
+where the names differ only in spelling or masking, or where several such columns disagree. It is there because NAMES
+can't be checked when the second books don't state their holder, while the table itself may hold the answer. A companion
+that agrees doesn't change what the heading names: that is still asked.
 
 The verdict word carries the meaning. Counts stand behind it for the record. An earlier run showed that the judges
 don't react to bare counts (memory note of 12-27), so no sentence relies on a model comparing two numbers.
@@ -59,6 +66,7 @@ A table with the columns 交易时间, 本方账号, 款项往来处账号, 对�
 - 支持：同一个号码每次出现，旁边都是同一个户名。
 - 支持：这一列从不写本账户自己的账号。
 - 支持：表里没有别的未认定的列也符合以上各条。
+- 无从核对：表里没有与这个表头同名的户名列。
 - 无从核对：另有几行的付款在本案没有第二本账。
 
 If one 对方户名 were not the holder of the account beside it, the line NAMES would open with 反对, the program would
