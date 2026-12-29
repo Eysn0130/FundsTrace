@@ -64,7 +64,8 @@ BATCH_STEP_LIMIT = 10
 # v35: what the journal holds and the ledger does not post holds back the ranges of the accounts it could change alone.
 # v36: an open row of no amount, or that closed balances show to be missing nowhere, holds nothing back; one is no ledger of its own.
 # v37: a posted record whose own account is not settled holds back the accounts it could belong to alone.
-TRACE_POLICY = "trace-window-v37"
+# v38: an equal sum alone names no destination where the account's balances do not follow (``ledger_navigation._sum_alone``).
+TRACE_POLICY = "trace-window-v38"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
