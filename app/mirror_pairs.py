@@ -125,7 +125,9 @@ from .table_import import _ISO_CURRENCIES
 # v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
 # by the two minutes; the pair waits (_crossed). Nor does a payment prove a number where its book may hold the true one in a
 # sum (mirror_sums). v65 and v66 belong to other changes.
-POLICY = "ledger-mirror-pairs-v67"
+# v70: a card the account table gives to one account without a book here is the card of the only book that prints it, where the
+# very row of the match prints it (mirror_cards._Step._printed_here). v68 and v69 belong to other changes.
+POLICY = "ledger-mirror-pairs-v70"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
