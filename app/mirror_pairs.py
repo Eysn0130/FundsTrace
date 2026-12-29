@@ -3898,16 +3898,14 @@ def _note_unnamed(case_id, groups, classes):
             coalesce(case when self_account=payer_account then payee_account else payer_account end,'')='' bare
         from flows where case_id=? and id in (select unnest(?::bigint[]))""",
         [case_id, sorted({other for found in prints.values() for other in found})])}
-    blank = {flow_id: next((number for other in found if other in rows
-                            and (number := _evident_serial(rows[other]["trade_no"]))), None)
+    blank = {flow_id: {number for other in found if other in rows and (number := _evident_serial(rows[other]["trade_no"]))}
              for flow_id, found in prints.items() if flow_id in rows and rows[flow_id]["bare"]}
     for group in groups:
         found = [blank[flow_id] for flow_id in group["members"] if flow_id in blank]
         if found:
-            written = set(found)
-            group["facts"]["unnamed"] = ("some" if len(found) < len(group["members"]) else "no_number" if written == {None} else
-                                         "one_number" if None in written else
-                                         "same_number" if len(written) == 1 else "different_numbers")
+            group["facts"]["unnamed"] = ("some" if len(found) < len(group["members"]) else "no_number" if not any(found) else
+                                         "one_number" if not all(found) else
+                                         "same_number" if set.intersection(*found) else "different_numbers")
 
 
 def _note_serials(case_id, groups, serials):
@@ -4409,15 +4407,15 @@ def _decisions(case_id, absent=False):
 
 
 def _overturned(item, ground, decisions):
-    """Whether the user's last word on the pair of this answer, or on a pair of its ``ground``, is that it is two; or, on
-    its own pair, that one of its records and a third are one."""
+    """Whether the user's last word on the pair of this answer, or on a pair of its ``ground``, is that it is two, or takes an
+    answer back; or, on its own pair, that one of its records and a third are one."""
     own = frozenset(item["sides"])
     for pair in {own, *map(frozenset, ground)}:
         said = [other for other in decisions.values() if other["actor"] == "user" and (
-            other["verdict"] == "separate" and pair <= other["sides"].keys()
+            other["verdict"] in {"separate", "open"} and pair <= other["sides"].keys()
             or other["verdict"] == "same" and (pair == other["sides"].keys() or pair == own and not pair.isdisjoint(other["sides"])))]
         last = max(said, key=lambda other: other["seq"], default=None)
-        if last is not None and (last["verdict"] == "separate" or not pair <= last["sides"].keys()):
+        if last is not None and (last["verdict"] in {"separate", "open"} or not pair <= last["sides"].keys()):
             return True
     return False
 
@@ -4465,6 +4463,9 @@ def pair_facts(case_id, decisions, rows):
     before verdicts were written pair by pair) names its pairs only while all
     its members are present to match again, and says nothing otherwise.
 
+    "open" takes back what was said about every payer-side and payee-side
+    member: nothing stands about these pairs, and no earlier answer returns.
+
     Facts are replayed in the order they were given. A later fact about a pair
     replaces the earlier one, and a new "same" pair replaces any "same" pair
     that shared one of its records. A replaced fact is gone for good: this is
@@ -4475,7 +4476,7 @@ def pair_facts(case_id, decisions, rows):
     for key, item in sorted(decisions.items(), key=lambda entry: entry[1]["seq"]):
         payers = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payer")
         payees = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payee")
-        if item["verdict"] == "separate":
+        if item["verdict"] in {"separate", "open"}:
             named = [(left, right) for left in payers for right in payees]
         elif len(payers) == 1 and len(payees) == 1:
             named = [(payers[0], payees[0])]
@@ -4495,8 +4496,88 @@ def pair_facts(case_id, decisions, rows):
                     locked[flow_id] = pair
             elif facts.get(pair, ("", ""))[0] == "same":
                 locked = {other: held for other, held in locked.items() if held != pair}
-            facts[pair] = (item["verdict"], key)
+            if item["verdict"] == "open":
+                facts.pop(pair, None)
+            else:
+                facts[pair] = (item["verdict"], key)
     return facts
+
+
+def reopened(case_id, pairs, classes=None):
+    """Those of these pairs of records whose last word by the user took an answer back: such a pair is the user's to
+    decide, and no model's answer is written on it. Read through every print of the two payments."""
+    pairs = {frozenset(map(int, pair)) for pair in pairs}
+    said = sorted((item for item in _decisions(case_id, absent=True).values() if item["actor"] == "user"),
+                  key=lambda item: item["seq"])
+    if not any(item["verdict"] == "open" for item in said):
+        return set()
+    classes = classes or _Classes(case_id)
+    found = set()
+    for pair in pairs:
+        prints = [set(classes.of(flow_id)) for flow_id in pair]
+        last = [item["verdict"] for item in said if all(item["sides"].keys() & of for of in prints)]
+        if last and last[-1] == "open":
+            found.add(pair)
+    return found
+
+
+def _taken_back(case_id, stated, members):
+    """What taking back the answers on these payer and payee records writes: ``(opens, kept)``.
+
+    ``opens`` lists ``(members with their sides, decision taken back)``. An answer may stand on any print of a
+    payment, so every print is named. An older answer that a "same" taken back had replaced, on another print of
+    one of these payments, goes with it: it does not return.
+    ``kept`` lists ``(pair, fact, sides)`` to be stated again, each on its own and in this order: the other
+    pairs those decisions spoke about, so that no decision remains that still says, for one part, what was
+    taken back (a package carries decisions whole), and every later answer about one of these payments, so
+    that the order the answers were given in stays. A decision with a record that is withdrawn now is not split
+    for that record: should the record return, a package carries the decision whole again."""
+    facts, rows, decisions = _standing(case_id)
+    classes = _Classes(case_id)
+    sides = {copy: members[flow_id] for flow_id in stated for copy in classes.of(flow_id)}
+    taken = {pair for pair in facts if {sides.get(flow_id) for flow_id in pair} == {"payer", "payee"}}
+    order = {pair: decisions[fact[1]]["seq"] for pair, fact in facts.items()}
+    opens = [(sides, key) for key in {facts[pair][1] for pair in taken}]
+    if any(facts[pair][0] == "same" for pair in taken):
+        shown = _onto_representatives(case_id, facts, rows, decisions, classes)[0]
+        ends = {classes.rep(flow_id) for pair in taken for flow_id in pair}
+        hidden = defaultdict(set)
+        for pair in facts.keys() - taken:
+            target = frozenset(map(classes.rep, pair))
+            if len(target) == 2 and target not in shown:
+                hidden[target].add(pair)
+        # One replaced answer may itself have replaced another.
+        while target := next((target for target in hidden if target & ends), None):
+            ends |= target
+            pairs = hidden.pop(target)
+            said = {flow_id: side for pair in pairs for flow_id, side in decisions[facts[pair][1]]["sides"].items()}
+            prints = {copy: said[flow_id] for flow_id in frozenset().union(*pairs) for copy in classes.of(flow_id)}
+            opens += [(prints, key) for key in {facts[pair][1] for pair in pairs}]
+            taken |= pairs
+    # Also an older decision a later answer had replaced for this part only.
+    spoken = {key for key in {fact[1] for fact in facts.values()} for prints, _ in opens
+              if {side for flow_id, side in decisions[key]["sides"].items() if flow_id in prints} == {"payer", "payee"}}
+    kept = {pair for pair, fact in facts.items() if pair not in taken and fact[1] in spoken}
+    while True:
+        first = {}
+        for pair in kept:
+            for flow_id in map(classes.rep, pair):
+                first[flow_id] = min(order[pair], first.get(flow_id, order[pair]))
+        later = {pair for pair in facts.keys() - taken - kept
+                 if any(first.get(classes.rep(flow_id), order[pair]) < order[pair] for flow_id in pair)}
+        # A decision stated again in part is replaced whole: each answer has one decision that stands.
+        again = {facts[pair][1] for pair in kept | later}
+        later |= {pair for pair in facts.keys() - taken - kept if facts[pair][1] in again}
+        if not later:
+            break
+        kept |= later
+    # The first of them names every record of the payments, each further one those of the answer it takes back.
+    opens = [(prints if number == 0 or prints is not sides else
+              {flow_id: side for flow_id, side in prints.items() if flow_id in decisions[key]["sides"]}, key)
+             for number, (prints, key) in enumerate(opens)]
+    return sorted(opens, key=lambda item: (decisions[item[1]]["seq"], sorted(item[0]))), [
+        (pair, facts[pair], decisions[facts[pair][1]]["sides"])
+        for pair in sorted(kept, key=lambda pair: (order[pair], sorted(pair)))]
 
 
 def _present(case_id, flow_ids):
@@ -5594,6 +5675,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     stays within the request's member limit. A whole-group answer is refused
     (409, ``mirror_pair_scope_required``) for an oversized group, and "same"
     also when the suggested pairs do not pair every member.
+
+    "open" takes a standing answer back: the records are read as if it had never been given.
     """
     from fastapi import HTTPException
     from . import analysis_snapshot
@@ -5602,8 +5685,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     # rewrites an HTTP 409 detail into a generic message.
     from .services import tracing
     from .services.cases import ServiceError
-    if verdict not in {"same", "separate"}:
-        raise HTTPException(422, "认定只能是同一笔或两笔")
+    if verdict not in {"same", "separate", "open"}:
+        raise HTTPException(422, "认定只能是同一笔、两笔或撤回")
     if actor == "model" and verdict != "same":
         # That two rows are two payments is never a model's to write: both count already, and the question stays the user's.
         raise ValueError("a model may only settle a pair as one transfer")
@@ -5717,6 +5800,11 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         raise changed
     facts = json.loads(rows[0]["facts_json"])
     standing, _ = _standing_facts(case_id)
+    opens, kept = [], []
+    if verdict == "open":
+        opens, kept = _taken_back(case_id, named, members)
+        if not opens:
+            raise ServiceError(409, "mirror_pair_not_judged", "这里没有可以撤回的认定")
     if scope == "pair":
         if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
             raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
@@ -5745,7 +5833,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         # two records. It is accepted only when those pairs pair every
         # member: otherwise the suggestion, not the user, would choose
         # which record is the counterpart (open PR review 7).
-        stated = ([sorted(members)] if verdict == "separate" else
+        stated = ([sorted(members)] if verdict != "same" else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
         if any(flow_id not in members for pair in stated for flow_id in pair):
             raise changed
@@ -5761,6 +5849,10 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
                                f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
         # Record IDs are renumbered across case packages; keep only facts.
         facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+    if verdict == "open":
+        # One row for each answer taken back: ``supersedes`` names one.
+        stated = [sorted(sides) for sides, _ in opens]
+        members = {flow_id: side for sides, _ in opens for flow_id, side in sides.items()}
     if verdict == "same":
         # A number the tables tie to another account, or to several, is a binding (F48): the
         # answer cannot make it this account's.
@@ -5786,14 +5878,16 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     if actor == "model":
         if (not model_proof or scope != "pair" or verdict != "same"
                 or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
-                or _user_paired(case_id, named)):
+                or _user_paired(case_id, named) or reopened(case_id, [named])):
             raise changed
         basis["model_proof"] = model_proof
+    elif verdict == "open":
+        _pause_taken_back(case_id, named, [key for _, key in opens])
     else:
         _pause_overturned(case_id, stated, verdict)
-    recorded = _decisions(case_id, absent=True)
-    supersedes = []
-    for stated_members in stated:
+    recorded = _decisions(case_id, absent=True) if verdict != "open" else {}
+    supersedes = [key for _, key in opens]
+    for stated_members in stated if verdict != "open" else ():
         replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
                          if pair <= set(stated_members)), None)
         if replaced is None:
@@ -5803,7 +5897,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         supersedes.append(replaced)
     return {"verdict": verdict, "actor": actor, "score_same": rows[0]["score_same"], "basis": json.dumps(basis, ensure_ascii=False),
             "stated": [(ids, {flow_id: members[flow_id] for flow_id in ids}, old) for ids, old in zip(stated, supersedes)],
-            "sources": sources}
+            "sources": sources, "kept": kept}
 
 
 def _store(case_id, answer):
@@ -5822,6 +5916,18 @@ def _store(case_id, answer):
                 sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
             [(case_id, decision_ids[-1], flow_id, sides[flow_id], *source)
              for flow_id in stated for source in (sorted(answer["sources"].get(flow_id, ())) or [("", 0, "", "")])])
+    # What stands beside an answer taken back is stated again, each pair on its own (``_taken_back``).
+    origins = _sources(case_id, {flow_id for pair, _, _ in answer["kept"] for flow_id in pair}) if answer["kept"] else {}
+    for offset, (pair, (_, replaced), sides) in enumerate(answer["kept"], seq + len(decision_ids)):
+        again = uuid4().hex
+        db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
+                created_at_utc,supersedes) select case_id,?,?,verdict,actor,score_same,basis_json,policy,?,?
+                from mirror_decisions where case_id=? and decision_id=?""",
+             [again, offset, now, replaced, case_id, replaced])
+        db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
+                sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
+            [(case_id, again, flow_id, sides[flow_id], *source)
+             for flow_id in sorted(pair) for source in (sorted(origins.get(flow_id, ())) or [("", 0, "", "")])])
     return decision_ids
 
 
@@ -5875,6 +5981,20 @@ def _pause_overturned(case_id, stated, verdict):
         pair = set(answered.get(row["decision_id"], {"sides": ()})["sides"])
         if pair and row["unit"] and any(pair <= set(ids) if verdict == "separate" else pair & set(ids) and pair != set(ids)
                                for ids in stated):
+            calibration.pause(row["unit"])
+
+
+def _pause_taken_back(case_id, named, taken):
+    """The same where the user takes a standing answer back that a model gave on the pair they opened. The user's own
+    answer, and one that goes with it, says nothing against a unit."""
+    from .services.decisions import calibration
+
+    answered, classes = _decisions(case_id, absent=True), _Classes(case_id)
+    prints = {copy for flow_id in named for copy in classes.of(flow_id)}
+    for row in db.q_raw("""select decision_id,json_extract_string(try_cast(basis_json as json),'$.model_proof.unit') unit
+            from mirror_decisions where case_id=? and actor='model' and decision_id in (select unnest(?::varchar[]))""",
+                        [case_id, taken]):
+        if row["unit"] and answered[row["decision_id"]]["sides"].keys() <= prints:
             calibration.pause(row["unit"])
 
 

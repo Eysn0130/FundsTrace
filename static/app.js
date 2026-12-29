@@ -7839,11 +7839,11 @@ function mirrorPairsMarkup(group) {
       item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
       item.judged === 'separate' && '已认定两笔'].filter(Boolean);
     const answer = (verdict, label) => `<button type="button" class="btn small" data-mirror-pair="${verdict}" data-group="${key}"
-      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"${verdict === 'separate' && item.judged === 'separate'
-        ? ' data-locked="true" disabled' : ''}>${label}</button>`;
+      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}">${label}</button>`;
     return `<li class="sg-pair${suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
       ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
-      <span class="sg-pair-actions">${answer('same', '同一笔')}${answer('separate', '两笔')}</span></li>`;
+      <span class="sg-pair-actions">${answer('same', '同一笔')}${
+        item.judged === 'separate' ? answer('open', '撤回认定') : answer('separate', '两笔')}</span></li>`;
   }).join('');
   const shown = (page.items || []).length, last = page.offset + shown;
   const step = (offset, label, open) => `<button type="button" class="btn small" data-mirror-page="${offset}" data-group="${key}"
@@ -8031,6 +8031,11 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
   }
 }
 
+// An answer somebody gave stands here, not a rule's fold: pressing it again takes it back.
+function mirrorAnswered(group) {
+  return !!group?.verdict && !group.facts?.dormant && !group.facts?.rule;
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -8050,7 +8055,8 @@ function mirrorGroupMarkup(selection, visible) {
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (activeVerdict === verdict && mirrorAnswered(group) ? '已认定，再点撤回 · '
+            : verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
@@ -8134,6 +8140,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
   let answered = false;
+  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
@@ -8146,7 +8153,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
       await loadGraph(); await refreshMirrorRows(context);
       return;
     }
-    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided.add(key);
+    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided[verdict === 'open' ? 'delete' : 'add'](key);
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
@@ -9094,6 +9101,14 @@ function confirmedContextPair(previous, card, position) {
   }
 }
 
+// Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
+// whatever class its reason has: it must not read as if it were still to come.
+function contextCheckWhy(row) {
+  return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
+    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
+    || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
+}
+
 // Follow just the question shown in this view. A queue ending is not a
 // verification: read the result at its original business endpoint once.
 function watchContextCheck(selection, check, detail = null) {
@@ -9103,8 +9118,7 @@ function watchContextCheck(selection, check, detail = null) {
   const route = !detail && check.domain === 'trace';
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
-  const label = (subject, state, reason, result) => {
-    const why = { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[reason];
+  const label = (subject, state, why, result) => {
     return state === 'pending' ? subject + '核对中…'
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
@@ -9113,19 +9127,19 @@ function watchContextCheck(selection, check, detail = null) {
       : state === 'unavailable' ? subject + '暂无法核证。'
       : subject + '待核' + (why ? ' · ' + why : '');
   };
-  const show = (state, reason, result) => {
+  const show = (state, why, result) => {
     output.dataset.state = state;
-    output.textContent = label(subject, state, reason, result);
+    output.textContent = label(subject, state, why, result);
   };
   // One live status and one polling budget for the two independent questions.
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const reason = status?.ended?.find(matches)?.reason_class;
-      if (item.state !== 'pending') return label(name, item.state, reason, item);
+      const why = contextCheckWhy(status?.ended?.find(matches) || item);
+      if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
-        if (reason) return label(name, 'unresolved', reason);
+        if (why) return label(name, 'unresolved', why);
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
@@ -9138,7 +9152,7 @@ function watchContextCheck(selection, check, detail = null) {
     if (output.textContent !== text) output.textContent = text;
   };
   if (secondary) showBoth(check, secondary);
-  else show(check.state, undefined, check);
+  else show(check.state, contextCheckWhy(check), check);
   if (check.state !== 'pending' && secondary?.state !== 'pending') return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
@@ -9209,7 +9223,7 @@ function watchContextCheck(selection, check, detail = null) {
           return;
         }
         if (record.model_check?.state === 'pending') return unfinished();
-        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', ended?.reason_class, record.model_check);
+        show(record.model_check?.state === 'unavailable' ? 'unavailable' : 'unresolved', contextCheckWhy(ended || record.model_check), record.model_check);
       } else {
         const card = await api(`/api/context/${encodeURIComponent(flowId)}?review=true&x=${x}&${contextQuery(context)}`,
           { signal, headers: { 'X-FundsTrace-Review': token } });
@@ -9252,7 +9266,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, ended?.reason_class, next);
+        show(next.state, contextCheckWhy(ended || next), next);
       }
     } catch (error) {
       if (!current()) return;
