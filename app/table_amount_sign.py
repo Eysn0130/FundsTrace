@@ -699,7 +699,8 @@ BOOK_DOUBT_REASON = "本账户整本的余额变动与原表写明的收付相�
 ROWS_DOUBT_REASON = "本账户有多行的余额变动与原表写明的收付相反，可能漏导了流水，已按原表写明的收付计入"
 UNREACHED = "unreached_direction"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
-EITHER_WAY_REASON = "本表没有写收付方向，也看不出各行的先后；余额印在本行之后或印在本行之前都对得上，两种读法的收付相反"
+EDGE_REASON = "本表没有写明收付方向，本行是收是付余额不能证明（余额也可能印在本行之前），已按本表其余各行的读法计入"
+EITHER_WAY_REASON = "本表没有写明收付方向，也看不出各行的先后；余额印在本行之后或印在本行之前都对得上，两种读法的收付相反"
 TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
@@ -1446,7 +1447,7 @@ def _doubted(reason):
     """Whether a question is about one flag, or the flags of one account, that the balances beside contradict, or about
     those no balance reaches (import_balance_proof.unreached)."""
     return bool(reason) and str(reason).startswith((
-        ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON, EITHER_WAY_REASON))
+        ROW_DOUBT_REASON, ROWS_DOUBT_REASON, TURNED_DOUBT_REASON, UNREACHED_REASON, EITHER_WAY_REASON, EDGE_REASON))
 
 
 def valid_question(value):
@@ -3497,26 +3498,57 @@ def _reads_as_before(rows, proven, card):
     return len(before) >= len(after) and any(before.get(row, way) != way for row, way in after.items())
 
 
-def _either_way(rows, ways):
-    """{row: direction} of the other reading of a book that writes no direction, where its balances fit it as well:
-    each balance printed before its payment. None where only the reading in ``ways`` {row: direction} fits.
-
-    The rows stand in the order of their times where the table shows one, else in either order of the table."""
+def _book_orders(rows):
+    """The orders in which the rows of a book may have been booked: by their times where the table shows an order, those of
+    one moment in either order of the table, else all of them in either order."""
     rows = sorted(rows, key=lambda fact: fact["row"])
-    if shown := _order_shown([fact["time"] for fact in rows]):
-        turned = rows[0]["time"] > rows[-1]["time"]
-        rows = sorted(rows[::-1] if turned else rows, key=lambda fact: fact["time"])
-    for listed in (rows,) if shown else (rows, rows[::-1]):
-        before = {}
+    orders = [rows, rows[::-1]]
+    return [sorted(listed, key=lambda fact: fact["time"]) for listed in orders] if _order_shown([fact["time"] for fact in rows]) else orders
+
+
+def _reached(rows, ways):
+    """The rows whose balance follows from that of the row before them in the direction ``ways`` gives them."""
+    found = set()
+    for listed in _book_orders(rows):
+        listed = [fact for fact in listed if fact.get("balance") is not None and fact.get("amount")]
+        for earlier, fact in zip(listed, listed[1:]):
+            moved = Decimal(str(fact["balance"])) - Decimal(str(earlier["balance"]))
+            if moved.copy_abs() == Decimal(str(fact["amount"])).copy_abs() and ways.get(fact["row"]) == (
+                    "in" if (moved > 0) != fact["card"] else "out"):
+                found.add(fact["row"])
+    return found
+
+
+def _either_way(rows, ways, coded=False):
+    """``({row: direction}, whether it differs)`` of the other reading of a book in which only the balances tell how its
+    rows moved, where they fit it as well: each balance printed before its payment. None where only the reading in
+    ``ways`` {row: direction} fits. Where no direction differs, the rows of ``ways`` it does not reach stand at the edge:
+    100, 100, 100 beside 5000, 4900, 4800 on three days say nothing of the last (ruling of 2026-12-29).
+
+    The rows stand in one of ``_book_orders``; a row that moves nothing may stand among them. ``coded``: each code of the
+    book means one direction, so it tells the row no balance reaches."""
+    orders, edge = _book_orders(rows), None
+    for listed in (*orders, *([fact for fact in listed if fact["status"] != "other"] for listed in orders)):
+        before, codes = {}, defaultdict(set)
         for fact, later in zip(listed, listed[1:]):
             if fact.get("balance") is None or later.get("balance") is None or not fact.get("amount"):
                 continue
             moved = Decimal(str(later["balance"])) - Decimal(str(fact["balance"]))
             if moved and moved.copy_abs() == Decimal(str(fact["amount"])).copy_abs():
                 before[fact["row"]] = "in" if (moved > 0) != fact["card"] else "out"
-        if len(before) >= len(ways) and any(before.get(row, way) != way for row, way in ways.items()):
-            return before
-    return None
+                codes[fact.get("code")].add(before[fact["row"]])
+        if coded:
+            if any(len(found) > 1 for found in codes.values()):
+                continue
+            before = {**{fact["row"]: next(iter(codes[fact.get("code")])) for fact in listed
+                         if fact["row"] in ways and codes.get(fact.get("code"))}, **before}
+        if len(before) < len(ways) or not before:
+            continue
+        if any(before.get(row, way) != way for row, way in ways.items()):
+            return before, True
+        if edge is None and ways.keys() - before.keys():
+            edge = before, False
+    return edge
 
 
 def _lone_meanings(facts, unlocated, proven):
@@ -5535,40 +5567,68 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                                                f"{UNREACHED_REASON}；本表有 {len(plain)} 行前后没有余额可核对，已按这一列计入，本行的回答对这些行一并生效")
             elif way and way != speaks["direction"]:
                 outcomes[path, fact["row"]] = ("direction", "in" if fact["direction"] == "out" else "out", FOLLOWED_BASIS)
-    # A book that writes no direction and whose balances fit as well when each stands before its payment counts as it is
-    # read, and asks once; the answer turns every row to the other reading (ruling of 2026-12-29).
-    unsaid = defaultdict(list)
+    # A book whose balances alone tell how its rows moved, and fit as well when each stands before its payment, counts as
+    # it is read, and asks once; the answer turns every row to the other reading (rulings of 2026-12-29). A code or a word
+    # nobody reads tells no more, unless another book of the file shows the order and with it what the code means.
+    unsaid, shown_codes, both = defaultdict(list), set(), []
     if words_beside():
         for fact in as_written:
-            if fact.get("flag") or fact.get("column") or fact.get("code") or fact["status"] == "other":
-                unsaid[_ledger(fact)].append(None)
-            elif (fact["path"], fact["row"]) not in folded:
+            if (fact["path"], fact["row"]) not in folded:
                 unsaid[_ledger(fact)].append(fact)
     for rows in unsaid.values():
         at = lambda fact: (fact["path"], fact["row"])
-        told = {} if None in rows else {fact["row"]: outcome[1] for fact in rows for outcomes in (final, fallback)
-                                        if (outcome := outcomes.get(at(fact), ("",)))[0] == "direction" and outcome[2] == RUNNING_BASIS}
-        signs = {(fact["sign"], told.get(fact["row"])) for fact in rows if fact} if told else set()
+        ends = {fact["row"]: outcome for fact in rows for outcomes in (final, fallback) if (outcome := outcomes.get(at(fact)))}
+        told = {row: outcome[1] for row, outcome in ends.items() if outcome[0] == "direction" and outcome[2] in {RUNNING_BASIS, CODE_BASIS}}
+        named = any(fact.get("flag") or fact.get("column") or fact.get("code") for fact in rows)
+        bases = {ends[fact["row"]][2] if ends.get(fact["row"], ("",))[0] == "direction" else fact["basis"]
+                 for fact in rows if fact["row"] in ends or fact["status"] == DECIDED}
+        if any(fact.get("flag") in {"in", "out"} for fact in rows) or named and bases - {None, RUNNING_BASIS, CODE_BASIS}:
+            continue  # The original says it on some row.
+        by_code = any(outcome[0] == "direction" and outcome[2] == CODE_BASIS for outcome in ends.values())
+        coded = by_code and len({fact.get("code") for fact in rows if fact["status"] != "other"}) > 1
+        signs = {(fact["sign"], told.get(fact["row"])) for fact in rows} if told else set()
         if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")}:
-            continue  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
-        card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
-        other = _either_way([{**fact, "card": card} for fact in rows], told)
-        speaks = other and next((fact for fact in rows if fact["row"] in told and at(fact) not in paired and not any(
-            any(outcomes[at(fact)][3:]) for outcomes in (final, fallback) if at(fact) in outcomes)
-            and fact["countable"] and fact["reason"] in {None, "missing_direction"} and not fact["standing"]), None)
-        if speaks is None:
+            other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
+        else:
+            card = _card_region(regions[rows[0]["path"], rows[0]["header"]])
+            # One code on every row says nothing: what only it tells, no balance does.
+            facts_of = [{**fact, "card": card} for fact in rows]
+            reached = _reached(facts_of, told) if by_code and not coded else told.keys()
+            seen = {row: way for row, way in told.items() if row in reached}
+            other = _either_way(facts_of, seen, coded)
+            if by_code and not coded and seen.keys() != told.keys() and not (other and other[1]):
+                other = {row: way for row, way in told.items() if row in seen and (not other or row in other[0])}, False
+        if other:
+            both.append((rows, told, other, by_code))
+        elif by_code:
+            shown_codes.update(fact["code"] for fact in rows if fact["row"] in told and fact.get("code"))
+    for rows, told, (other, differs), by_code in both:
+        if by_code and shown_codes.intersection(fact.get("code") for fact in rows):
             continue
+        free = [fact for fact in rows if fact["row"] in told and at(fact) not in paired and not any(
+            any(outcomes[at(fact)][3:]) for outcomes in (final, fallback) if at(fact) in outcomes)
+            and fact["countable"] and fact["reason"] in {None, "missing_direction", "invalid_direction"} and not fact["standing"]]
+        if not differs:
+            for fact in free:
+                if fact["row"] not in other:
+                    outcomes = fallback if watched(fact) else final
+                    outcomes[at(fact)] = "direction", told[fact["row"]], outcomes[at(fact)][2], False, EDGE_REASON
+                    speakers.add(at(fact))
+            continue
+        if not free:
+            continue
+        speaks = free[0]
         way = (answers or {}).get(at(speaks))
         speakers.add(at(speaks))
         for fact in rows:
             outcomes = fallback if watched(fact) else final
             if way and way != told[speaks["row"]] and fact is not speaks and at(fact) not in paired:
-                if turned := other.get(fact["row"]):
-                    outcomes[at(fact)] = "direction", turned, FOLLOWED_BASIS
-                elif fact["row"] in told:
+                if fact["row"] in told and fact["row"] not in other:
                     outcomes[at(fact)] = "question", "missing_direction"
+                elif fact["row"] in other:
+                    outcomes[at(fact)] = "direction", other[fact["row"]], FOLLOWED_BASIS
         outcomes = fallback if watched(speaks) else final
-        outcomes[at(speaks)] = ("direction", told[speaks["row"]], RUNNING_BASIS, False,
+        outcomes[at(speaks)] = ("direction", told[speaks["row"]], outcomes[at(speaks)][2], False,
                                 f"{EITHER_WAY_REASON}；已按余额印在本行之后计入 {len(told)} 行，本行的回答对这些行一并生效")
     # What the original leaves open moves as the user says, and so does a minus read as the spelling of a repayment and
     # a flag the balances beside it contradict; what it settles does not. A row printed again follows.
