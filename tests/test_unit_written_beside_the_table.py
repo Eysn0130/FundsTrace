@@ -262,10 +262,10 @@ def test_a_unit_in_another_file_of_the_package_asks(client, make_case, form, nam
     assert len(amounts) == (0 if form in {"one cell", "two cells", "a sentence"} else 3) and "125000.00" not in map(str, amounts)
 
 
-def _two_sheets(first, second, turned):
+def _two_sheets(first, second, turned, names=("一", "二")):
     import openpyxl
     book, held = openpyxl.Workbook(), io.BytesIO()
-    for name, lines in [("一", first), ("二", second)][::-1 if turned else 1]:
+    for name, lines in list(zip(names, (first, second)))[::-1 if turned else 1]:
         page = book.create_sheet(name)
         for line in lines:
             page.append(line)
@@ -287,14 +287,45 @@ def test_a_sheet_beside_one_that_names_its_unit_counts_and_is_asked_about_once(t
 @pytest.mark.parametrize("turned", [False, True], ids=["the named one first", "the named one second"])
 @pytest.mark.parametrize("second", [
     [[*HEAD[:2], "金额(元)", *HEAD[3:]], *_rows(3)], [["单位：元"], HEAD, *_rows(3)], [["单位", "元"], HEAD, *_rows(3)],
-    [["单位：万元"], HEAD, *_rows(3)], [["姓名", "电话"], ["虚构甲", "000"]], [["说明"], ["以实际为准"]]],
-    ids=["in the heading", "above", "beside", "the same unit", "a list of names", "words"])
+    [HEAD, *_rows(3), ["单位：元"]], [["单位：万元"], HEAD, *_rows(3)], [["姓名", "电话"], ["虚构甲", "000"]], [["说明"], ["以实际为准"]]],
+    ids=["in the heading", "above", "beside", "below the payments", "the same unit", "a list of names", "words"])
 def test_a_sheet_that_names_its_unit_or_holds_no_payments_asks_nothing(second, turned):
     amounts, asked = _two_sheets([["单位：万元"], HEAD, *_rows()], second, turned)
     assert not asked and amounts.count("125000.00") == (6 if second[0] == ["单位：万元"] else 3)
     assert amounts.count("12.50") == (3 if len(second) > 3 and second[0] != ["单位：万元"] else 0)
 
 
+def test_a_sheet_whose_name_says_yuan_asks_nothing():
+    assert _two_sheets([["单位：万元"], HEAD, *_rows()], [HEAD, *_rows(3)], False, ("一", "流水(元)")) == (["12.50"] * 3 + ["125000.00"] * 3, [])
+
+
 def test_two_sheets_without_a_unit_ask_nothing():
     assert _two_sheets([HEAD, *_rows()], [HEAD, *_rows(3)], False) == (["12.50"] * 6, [])
     assert _two_sheets([["单位：元"], HEAD, *_rows()], [HEAD, *_rows(3)], False) == (["12.50"] * 6, [])
+
+
+def test_a_case_with_the_question_about_the_unit_opens_again_from_its_package(client, make_case):
+    import openpyxl
+    from test_automatic_table_import import preview
+    from test_folder_evidence import complete
+
+    from app import db
+    from app.case_packages import export_package, import_package
+    book, held = openpyxl.Workbook(), io.BytesIO()
+    for name, lines in [("一", [["单位：万元"], HEAD, *_rows()]), ("二", [HEAD, *_rows(3)])]:
+        page = book.create_sheet(name)
+        for line in lines:
+            page.append(line)
+    del book["Sheet"]
+    book.save(held)
+    case = make_case()
+    view = preview(client, case, held.getvalue(), "a.xlsx")
+    complete(client, case, view, ready=True, timeout=60)
+    restored = import_package(export_package(case)[0])["case_id"]
+    count = "select sum(amount) s, count(*) n from flows where case_id=?"
+    assert db.q_raw(count, [restored]) == db.q_raw(count, [case]) and db.q_raw(count, [case])[0]["n"] == 6
+    from app import source_ledger
+    for number in (case, restored):  # The dot of the counted payment says what is asked.
+        noted = [text for row in db.q_raw("select id from flows where case_id=? order by id", [number])
+                 if (text := source_ledger._question_note(number, row["id"]))]
+        assert len(noted) == 1 and "写明单位是万元" in noted[0] and "规则未能认定金额单位" in noted[0] and "已照常计入" in noted[0]
