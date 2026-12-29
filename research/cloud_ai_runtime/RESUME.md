@@ -25,21 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M40 Verify both attempt producers and retain the unmatched prefix
-Verified parent 73564753654f16703639d837d27de3fbe39d462a.
-M27 unchanged. FT-AUDIT-5-1229 public comparison at ft25/INTEROP.md.
-Alias receipt SHA-256 5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83.
-All four joined objects match peer 5e340615b0d8a7862d142f1cab2000f64ae70d12.
-Owner vectors 3fb191d582963db176d321632a72c52b96eb6954. All 24 join
-events, 29 more denials, six mid-use checks and 75 Python tests pass.
-Preserved the initial offline draft and failed build four. First ad hoc
-vector read from the research subdirectory lacked the manifest. Verified
-from the repo root. A1 B1 B2 closed and A2 active. After A2, verify
-the new projection then run Rust interop build five in a fresh target.
-Exercise all 11 negotiation controls per domain, 18 public vectors and
-late withdrawals. Next mixed V3, placement probe and frozen V4, V5 relay,
-KB staging and remaining M22 profiles, pilot and committed blind panel.
-No adoption, release or default change.
+### M41 Verify M27 embedding matrix reuse and isolate queue cost
+Verified parent 1ac4c4e931361ea23c59d74a0b67708dfeff16e9.
+Frozen controller 1ca23a13bce20336ff3c7f56d62d7bd08aabb55b. Four arms,
+both modes 30/30 correct batches, 90/90 citations each. Digest and all
+ranks equal. 32 matrix hits cut native calls from 60 to 28. 6.7411 versus
+2.9814 correct batches/min. 95.1% of the wall difference was in measured
+index waits. P95 rose 52.705 ms. No general or financial claim. The
+full readback and 79 Python tests pass. See ft25/KNOWLEDGE.md. Peer
+4f299e22b0912c62d72c97e201730d072905cf39 independently rejects pinned
+placement. Handoff unchanged at defdfb5583d1a80ed5f1415acf91ef3b6136e501.
+Interop build five passed after first lint failure. Fifteen Rust tests,
+Clippy, 18 examples, 14 tamper checks, 33 profile and six offer checks.
+Build six for byte comparison in progress, guarded V4 CPU probe follows.
+Next run ordered mixed V3. Publish reader, V4 commitment before its trials,
+then relay V5, KB staging, original M22 profiles, pilot and blind panel.
 
 ## Permanent priority · ordinary Windows laptops
 

@@ -64,3 +64,89 @@ python3 -B "$P/ft25/relay_box.py" "$R" relay_first
 If the process fails, keep the attempt in scratch. The unchanged serial
 supervisor alone remains available without this experiment. No automatic
 retry, keyword substitution, grant renewal or product activation.
+
+## Measured M27 matrix reuse · Linux CPU
+
+The [public observation](../evidence/ft25_vectors.json) covers all four
+predeclared orders. M22 supervisor `45d5ddae4a68d3425ce01b1b5a3a8c856db098af`
+and M27 controller `1ca23a13bce20336ff3c7f56d62d7bd08aabb55b`.
+The observer verifies every measured input file at both the recorded
+checkout and M27, checks the live coordinator and supervisor identities,
+then reproduces the original readback exactly. The private process records
+remain outside Git. Public worker numbers are local ordinals within an arm.
+No embedding array, command line, access token or local process identity
+is required for independent comparison.
+
+From the repository root, use the public [rejoin](vector_public.py)
+and [stage totals](vector_costs.py). The last two lines also require
+the original private local measurements and their unmodified first
+`vector_report.py` output as `$R/ft25/vectors.json`.
+
+```sh
+packet="$P/evidence/ft25_vectors.json"
+python3 -B "$P/ft25/vector_public.py" verify "$packet"
+python3 -B "$P/ft25/vector_costs.py" "$packet"
+python3 -B "$P/ft25/vector_report.py" "$R" vector_a1 vector_b1 vector_b2 vector_a2 |
+  cmp - "$R/ft25/vectors.json"
+python3 -B "$P/ft25/vector_public.py" "$R" | cmp - "$packet"
+```
+
+A batch comprises one three-document matrix and one three-question
+matrix, full ranking and a fresh source read for each citation.
+A hit reuses exactly one matrix. The two simultaneously authorized
+sessions have disjoint entries by binding. Returning to a still-live
+session can hit. Rebinding the same session, changing case or edition,
+reissuing permission or evicting under pressure forces fresh work.
+The explicit pressure signal is synthetic. Real cgroup counters are
+separate. The operating system's file cache is uncontrolled.
+
+| Endpoint | No retention | Exact matrix reuse |
+| --- | ---: | ---: |
+| Correct batches / submitted | 30 / 30 | 30 / 30 |
+| Exact citations / questions | 90 / 90 | 90 / 90 |
+| Native calls / matrix hits | 60 / 0 | 28 / 32 |
+| Native input tokens | 4140 | 1932 |
+| Turns with two hits / two misses | 0 / 30 | 16 / 14 |
+| Batch P50 / P95, ms | 21070.933 / 21210.636 | 5.545 / 21263.341 |
+| Warm P50 / P95, ms | 21072.073 / 21210.636 | 4.799 / 21263.341 |
+| Warm misses P50 / P95, ms | 21072.073 / 21210.636 | 21065.251 / 22409.445 |
+| Source queue total, s | 560.221 | 239.942 |
+| Query queue total, s | 0.002 | 0.001 |
+| Model HTTP total, s | 31.203 | 15.752 |
+| Verify / load total, s | 2.170 / 7.997 | 2.556 / 7.250 |
+| Other wall time, s | 2.147 | 1.516 |
+| Overall wall time, s | 603.741 | 267.017 |
+| CPU total / per correct batch, s | 137.847 / 4.595 | 75.951 / 2.532 |
+| Correct batches / min | 2.9814 | 6.7411 |
+| Correct citations / min | 8.9442 | 20.2234 |
+| Peak sampled tree, KiB | 1653956 | 1654048 |
+| Worker starts / pressure max / OOM / survivors | 2 / 0 / 0 / 0 | 2 / 0 / 0 / 0 |
+
+Individual first-batch times in execution order were 6.680, 6.668,
+5.425 and 5.833 seconds. Arm wall times were 302.469, 133.485, 133.532
+and 301.272 seconds respectively. One embedding worker per arm. All
+30 matrix positions per arm match across all four arms. This includes
+60 direct control versus cache matrix comparisons, pairing each
+control order with its corresponding cache order. All rankings
+including both nonwinning documents match. Exactly the eight prescribed
+indices in each cache arm hit twice. Hits alone took 3.776 / 29.220 ms
+at P50 / P95. No timeout, stale hit or dropped query was observed.
+
+The [foreground hold](../src/main.rs#L531) blocks background dispatch
+for 20 seconds after a lookup. The serial driver sends the next index
+immediately after completing that lookup. Avoiding 16 such waits accounts
+for 320.280 of 336.724 seconds of observed wall difference (95.1%).
+Queue time is measured. The precise attribution within each wait is
+inferred from the dispatcher and the absence of competing trial work.
+The [driver](retrieve_v2.py) does not bypass the hold. The [reader](vector_report.py)
+counts the first batch as cold. Wall throughput includes starts and shutdown.
+P50 and P95 use nearest rank. Overall P95 increased 52.705 ms and the
+miss tail remains expensive. A small repeated corpus cannot establish
+a general speedup or a tail guarantee.
+
+On this sequence, 2.26 times the citation throughput and 44.9% lower
+CPU seconds per correct batch justify further opt-in testing of exact
+matrix retention. Keep the default serial path and discard the
+volatile store on rollback or invalidation. A fresh request needs a
+current grant and a fresh source read. No review, knowledge promotion,
+application write or cost per financially settled task was measured.
