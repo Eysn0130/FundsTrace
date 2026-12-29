@@ -674,8 +674,10 @@ def test_a_payment_two_steps_draw_stays_when_the_one_that_drew_it_first_goes(cli
             assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
 
     imported(client, cid, statement(D, ("2026-05-01 10:00:00", E, "进", "7.00")), "d.csv")
-    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00")), "b.csv")
-    imported(client, cid, closed(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00")), "c.csv")
+    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "b.csv")
+    imported(client, cid, closed(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "c.csv")
     marks("DELETE", *tracing.main_accounts(cid))
     marks("POST", D, C, B)
     chain = {(A, B, "100.00"), (B, C, "100.00")}

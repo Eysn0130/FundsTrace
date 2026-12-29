@@ -1110,7 +1110,7 @@ def test_an_archive_with_something_else_in_it_is_traced(client, make_case):
         archive.writestr("a.csv", _dated_book(*_PLAIN))
         archive.writestr("letter.bin", b"\x00\x01synthetic")
     imported(client, cid, data.getvalue(), "a.zip")
-    [row] = db.q("select id,self_account from effective_flows where case_id=? and payee_account=self_account", [cid])
+    [row] = db.q("select id,self_account from effective_flows where case_id=? and payee_account=self_account and amount=100", [cid])
     client.post("/api/main-accounts", json={"case_id": cid, "account": row["self_account"]}).raise_for_status()
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [row["id"]], "direction": "target", "x": 5})
     assert response.status_code == 200, response.text
