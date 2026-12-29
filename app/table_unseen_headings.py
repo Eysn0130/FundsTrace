@@ -28,6 +28,9 @@ MOVES_BASIS = "only_column_that_moves_the_balance"
 # Steps of the balance, different sums among them, and steps each way that name a column nobody can read as the amount.
 _MOVES, _SUMS, _EACH_WAY = 8, 6, 2
 _LEFT_AFTER = re.compile(r"(?:之?后|後).{0,4}[额額余餘结結]|[余餘结結].{0,3}[后後]")
+_SPEAKS_OF_MONEY = re.compile(r"[钱錢款金额額元划劃转轉付]|收支|money|sum|amount|amt|paid", re.I)
+_SPEAKS_OF_THINGS = re.compile(r"基金(?!专?户)|黄金|貴金屬|贵金属|积分|積分|库存|庫存|存货|份额|份額|持仓|持有|[股克吨箱]数|里程|度数|units?\b|shares?\b|points?\b|stock\b|gold\b", re.I)
+_FEE_BESIDE = re.compile(r"费|費|佣金|税|fee|charge|commission|tax", re.I)
 _TOTAL_OF_THE_EXPORT = re.compile(r"可用|冻结|凍結|日均|市值|积数|積數")
 _OF_THE_PERIOD = {"本期支出", "本期收入"}
 _MAYBE_OF_THE_EXPORT = {"账面余额", "帐面余额", "賬面餘額"}
@@ -234,8 +237,8 @@ def _one_book(parser, found, lines):
 
 
 def read_net(headers, parser, found, dated):
-    """Read the column whose sums move the balance where no heading of money is known: gross less fee is net in every
-    row, and the balance runs on by the net. The figures prove it, whatever the columns are called."""
+    """Read the column whose sums move the balance where no heading of money is known: gross less a fee named so is net
+    in every row, and the balance runs on by the net. The figures prove it, whatever the two sums are called."""
     if any(found.get(field) for field in _TAKEN["amount"]) or len(found.get("balance", ())) != 1:
         return
     rows, [after] = dated(), found["balance"]
@@ -261,8 +264,9 @@ def read_net(headers, parser, found, dated):
         for item, net in columns.values():
             if all(net) and moves in (net[1:], net[:-1]):
                 for _gross, gross in columns.values():
-                    for _fee, fee in columns.values():
-                        if gross != net and any(fee) and all(one - two == three for one, two, three in zip(gross, fee, net)):
+                    for less, fee in columns.values():
+                        # Principal and interest make a total just so, and there the total is what was paid.
+                        if _FEE_BESIDE.search(parser._text(headers[less["index"]])) and gross != net and any(fee) and all(one - two == three for one, two, three in zip(gross, fee, net)):
                             yield item
     proved = {item["index"]: item for item in nets()}
     if len(proved) == 1:
@@ -329,13 +333,18 @@ def read_moving(headers, parser, found, region_rows):
         return
     [(index, order)] = fits
     amounts, taken = columns[index], item(index)
-    if index in placed or None in amounts or 0 in amounts or not parser.unnamed_sum(headers[index]):
+    name = parser._text(headers[index])
+    if index in placed or None in amounts or 0 in amounts or not parser.unnamed_sum(name) or not _SPEAKS_OF_MONEY.search(name) or any(
+            map(_SPEAKS_OF_THINGS.search, (name, parser._text(headers[after["index"]])))):
         return
     if taken["factor"] != after["factor"] or taken["unit"] != after["unit"]:
         return
     if any(other != index and sum(one is not None and abs(one) == abs(two) for one, two in zip(read, amounts)) * 2 > len(amounts)
            for other, read in columns.items()):
         return  # All but the same: one of the two is the sum before a fee, or of the document.
+    if _left_over(headers, parser, lines, amounts, {index, after["index"], *(one["index"] for one in found["trade_time"]), *(
+            one["index"] for field, items in found.items() for one in items if "index" in one and field not in _TAKEN["amount"])}):
+        return
     way = dict(zip(range(1, len(lines)) if order == "down" else range(len(lines) - 1), steps if order == "down" else [-step for step in steps]))
     if any(figure < 0 for figure in amounts) and any((amounts[at] > 0) != (step > 0) for at, step in way.items()):
         return  # A minus that means something else than money paid out.
@@ -350,10 +359,56 @@ def read_moving(headers, parser, found, region_rows):
 _LINES_ABOVE = 12
 
 
+def _plain_figure(text):
+    """A figure of a column that may be units or a price, of any length, or None; the number of an account is none."""
+    text = unicodedata.normalize("NFKC", text).replace(",", "").strip()
+    return abs(Decimal(text)) if re.fullmatch(r"[-+]?\d{1,11}(?:\.\d+)?", text) else None
+
+
+def _left_over(headers, parser, lines, amounts, main):
+    """Whether a column of figures stands beside the payment that nothing accounts for, or that is made of it.
+
+    Accounted for are a heading proved to name something else than money, the sum before a fee named so, and units and
+    price whose product is the payment or that sum. Where the payment itself times or plus a column makes a further one,
+    the balance may run on by units or by a principal, and the money stands elsewhere."""
+    sums = list(map(abs, amounts))
+    beside = {}
+    for index, header in enumerate(headers):
+        if index not in main:
+            read = [_plain_figure(parser._text(row[index])) for row in lines]
+            if sum(figure is not None for figure in read) * 2 > len(read):
+                beside[index] = read
+    fees = [index for index in beside if _FEE_BESIDE.search(parser._text(headers[index]))]
+
+    def every(whole, one, other, how):
+        rows = [found for found in zip(whole, one, other) if found[0] and found[1] and found[2]]
+        return len(rows) >= 3 and all(how(*found) for found in rows)
+    times = lambda whole, one, other: abs(one * other - whole) <= max(whole / 1000, Decimal("0.01"))
+    for one, part in beside.items():
+        for other, whole in beside.items():
+            if one != other and (len({*part} - {None, 0, 1}) and every(whole, sums, part, times)
+                                 or one not in fees and every(whole, sums, part, lambda all_, sum_, more: all_ == sum_ + more)):
+                return True
+    told = {index for index in beside if parser._names_no_money(parser._text(headers[index]))}
+    wholes = [sums]
+    for index, gross in beside.items():
+        if index not in told and any(sum(map(bool, gross)) >= 3 and all(
+                not one or sum_ in (one - (fee or 0), one + (fee or 0)) for one, fee, sum_ in zip(gross, beside[at], sums)) for at in fees):
+            told.add(index)
+            wholes.append(gross)
+    for one, units in beside.items():
+        for other, price in beside.items():
+            if one < other and any(every(whole, units, price, times) for whole in wholes):
+                told |= {one, other}
+    return bool(beside.keys() - told)
+
+
 def _speaks_of_debt(parser, headers, above, lines, way, sums, balance):
     """Whether anything written says that the balance is owed, or whose book it is no bank's: a title, a heading, the
     side beside the balance, a purchase that raises it or a repayment that lowers it."""
     texts = [*above, *(parser._text(header) for header in headers)]
+    if any(map(_SPEAKS_OF_THINGS.search, above)):
+        return True
     if (owed_tables.title(above, headers) not in {None, owed_tables.OWN, owed_tables.DIARY} or owed_tables.names_credit(above)
             or parser.table_amount_sign.balance_kind(texts) or any(owed_tables.LENT.search(text) for text in texts)):
         return True
