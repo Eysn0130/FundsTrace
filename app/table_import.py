@@ -1871,13 +1871,20 @@ def _says_currency(text, name=False):
         return True
     if through(0):
         return frozenset(codes)
-    # Behind the name of a bank or a holder.
-    codes.clear()
-    prefix = re.sub(r"[\s_\-()\[\]\d*:]+", "", text[:first.start()])
-    holder = re.fullmatch(r"[\u4e00-\u9fff·]{2,}", prefix) and not re.search(r"(?:[购结兑换折非无不]|购汇|结汇|币种|币别|货币|网点|柜员|经办|制表|联系人|客户|备注|摘要|用途)$", prefix)
-    if holder and through(first.start()) and (name or re.search(r"(?:银行|信用社|联社|农商行|分行|支行|营业部|公司|户名)[:\s]*$", prefix) and not re.search("户名|开户行", prefix)
-                                              or _CURRENCY_SAYING["account"].search(text[first.end():])):
-        return frozenset(codes)
+    # Behind the name of a bank or a holder. A name may hold a currency's word itself (虚构港币屋交易明细（HKD）).
+    for found in mention.finditer(text):
+        codes.clear()
+        ahead, after = text[:found.start()], text[found.end():]
+        bracket = re.search(r"[(\[【]\s*(?:(?:币[种别]|货币)\s*[:=]?\s*)?$", ahead) and re.match(r"[^()\[\]【】]*[)\]】]", after)
+        titled = re.search(r"(?:明细|流水|清单|账单|账户|报表|记录)[\s_\-:,/|]*$", ahead) and not re.search(r"[购结兑换折非无不]|购汇|结汇", ahead)
+        if (bracket or titled) and through(found.start()):
+            return frozenset(codes)  # In brackets or behind a title's word it is a currency, whatever name stands before it.
+        codes.clear()
+        prefix = re.sub(r"[\s_\-()\[\]\d*:]+", "", ahead)
+        holder = re.fullmatch(r"[\u4e00-\u9fff·]{2,}", prefix) and not re.search(r"(?:[购结兑换折非无不]|购汇|结汇|币种|币别|货币|网点|柜员|经办|制表|联系人|客户|备注|摘要|用途)$", prefix)
+        if holder and through(found.start()) and (name or re.search(r"(?:银行|信用社|联社|农商行|分行|支行|营业部|公司|户名)[:\s]*$", prefix) and not re.search("户名|开户行", prefix)
+                                                  or _CURRENCY_SAYING["account"].search(after)):
+            return frozenset(codes)
     return frozenset()
 
 

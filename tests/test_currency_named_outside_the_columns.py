@@ -1,5 +1,6 @@
 """A foreign currency named anywhere outside a table's columns is asked about; no payment counts in CNY by default beside it."""
 from collections import Counter
+import csv
 import io
 import zipfile
 
@@ -261,3 +262,30 @@ def test_a_foreign_sum_of_a_page_asks_where_the_table_names_no_currency(line):
     names = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "余额"]
     rows = [[f"2026-05-0{day} 08:01:02", OWN, "6222000000009001", "付", "50.00", f"{1000 - 50 * day}.00"] for day in range(1, 5)]
     assert "CNY" not in read([names, *rows[:2], line, *rows[2:]])[0]
+
+
+NAMED = ["虚构银行账户交易明细（HKD）", "虚构银行账户交易明细(HKD)", "虚构银行上海分行账户交易明细（港币）", "虚构公司交易明细（港元）", "银行交易明细（HKD）", "虚构港币屋交易明细（HKD）",
+         "虚构港币屋便利店港币账户明细", "ABC Bank 交易明细（HKD）", "虚构银行2026年5月交易明细（HKD）", "虚构公司【港币】", "虚构银行交易明细（币种HKD）", "虚构银行交易明细 HKD",
+         "虚构银行交易明细-HKD", "虚构银行账户交易明细HKD"]
+
+
+@pytest.mark.parametrize("below", [(), (["账号：6200990000000000001"],)])
+@pytest.mark.parametrize("title", NAMED)
+def test_a_currency_in_the_title_counts_whatever_name_stands_before_it(title, below):
+    """The tester's two cases on b50c783d: behind a bank's name the contradiction counted in silence."""
+    for written, counted in (("CNY", 0), ("人民币", 0), ("USD", 0), ("HKD", 3)):
+        plan = _titled([[title], *below], written)
+        assert len(plan["rows"]) == counted and {row["currency"] for row in plan["rows"]} <= {"HKD"}, written
+
+
+@pytest.mark.parametrize("title", ["虚构港币屋便利店交易明细", "虚构美元贸易公司交易明细", "虚构公司（美元贸易部）交易明细", "虚构公司（港币屋）交易明细", "虚构银行交易明细（活期）",
+                                   "虚构银行交易明细（人民币）", "张美元账户明细"])
+def test_a_currency_word_inside_a_name_is_none(title):
+    assert [row["currency"] for row in _titled([[title]], "CNY")["rows"]] == ["CNY"] * 3
+
+
+def _titled(above, currency):
+    out = io.StringIO()
+    csv.writer(out).writerows([*above, ["交易时间", "本方账号", "交易金额", "收付标志", "余额", "币种", "对方账号", "对方户名"], *(
+        [f"2026-05-0{n} 08:01:02", "6200990000000000001", "12.50", "收", str(100 + 12.5 * n), currency, "6200880000000000019", "虚构甲"] for n in range(1, 4))])
+    return table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
