@@ -308,6 +308,9 @@ def _pick(group, model):
 
 
 # Empty until a unit's held-out run is reviewed. One commit per entry.
+# No entry for a remark or channel column (`summary`, `channel`) while `column_evidence`'s ONLY line ("no other column
+# has this use") counts as the one line an answer needs: it says nothing about the column itself. First it stops
+# counting, then a new sealed run is made on that version (coordinator's ruling, 2026-12-29).
 ENTRIES: tuple[Entry, ...] = _table()
 
 

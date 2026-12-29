@@ -515,7 +515,7 @@ def reviewer(monkeypatch):
         said["cards"].append(more["verdict"])
         return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
                                        witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"],
-                                       verdict=investigate.Verdict(tuple(said["cited"] if said["cited"] is not None else more["verdict"].requires["PARTY"]), ()))
+                                       verdict=investigate.Verdict(tuple(said["cited"] if said["cited"] is not None else more["verdict"].citable["PARTY"]), ()))
 
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
@@ -665,7 +665,7 @@ def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
     from app.services.decisions import review
     models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
-    reviewer["cited"] = None  # what the lines of that look ask for: with a book gone they are others
+    reviewer["cited"] = None  # every line that speaks for it in that look: with a book gone they are others
     case, batches, choice = make_case(), [], review.choice
     for party in (0, 1, 2):
         batches.append(book(client, case, MADE, party))
