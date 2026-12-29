@@ -5,20 +5,31 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M22 Predeclare matched cold and warm blocks with independent blind scoring
-Parent 682a86ce51f8982dc5dd0c9b1a3b29c247d87af0. Verify this candidate with git rev-parse HEAD and remote.
-M20 binary 4cc957b098534edec7d8cfcc37635b05895675ce877cc94612d8ae6d6f0fe9f3.
-22 Rust, 41 Python, Clippy. Defined ten matched cohorts, forward then
-reverse, 20 cold and 124 warm per strategy. Corrupt stamp and unpaired
-tests pass. No hidden collection yet. First run the public panel-dev
-through pilot / run / reveal. Preserve every failed attempt. See RUN.md.
-Active session 40934 in /workspace/ft5/dev, cli20_a1 buffered 13/13,
-b1 uncached streaming in progress then c1 c2 b2 a2. Do not change
-mounted files, isolate.py or release binary. Score all with cli_report.py.
-Next stage verified Go 1.26.12 and WeKnora v0.9.1 public archives into
-/workspace/ft5/kb, verify module and license pins. Serialize heavy jobs.
-Then reverse mixed, Q profiles, current-binary checks, public panel-dev,
-fresh freeze and push before collection. No hardware or adoption claims.
+## Active joint priority · FT25-DSH-1800
+
+Use DSH_RUNTIME.md. M22 and running CLI series stay immutable. Isolate
+the follow-up under ft25. Replay only Cloud 2 public synthetic window and
+issuer with exact requests, sources, registered Harness and approved MCP.
+No policy or fixture changes. Keep 1800 s across retries and all gates.
+Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
+data or keys. Publish runtime observations only. Cloud 2 verifies business
+outcomes independently. Resume the standing CPU mission alongside this.
+
+### M23 Pin the two FT25 development failures and separate runtime follow-up
+Parent 45d5ddae4a68d3425ce01b1b5a3a8c856db098af. Verify this candidate with git rev-parse HEAD and remote.
+M22 45d5ddae remains intact. Cloud 2 handoff 55d55873f4e191f8b7961d295d14edfd1e6dad35
+read after 404 at 7e70bb56d. Both transport copies exactly 7caef45771...
+and four native two-arm outputs validated. See DSH_RUNTIME.md. Synthetic
+reproduction not yet run. Python 3.11.18 and 47 locked packages verified
+under /workspace/ft5/ft25/venv. Scratch ft25/v1 has transport and two
+verbatim inputs. Next stage only pinned public replay dependencies in
+private namespace, reconstruct both source digests, run registered
+application Harness and collect host and server timelines. No sealed
+material. Active session 40934 cli20_a1 b1 c1 complete, c2 b2 a2 remain.
+Keep M22 mounted files and release binary unchanged. Follow-up Rust gets
+a separate target. Preserve uncommitted kb_stage.py and kb metadata and
+resume remaining M22 comparisons after joint priority. No OOM.
+22 Rust, 41 Python, Clippy and transport byte audit.
 
 ## Permanent priority · ordinary Windows laptops
 
