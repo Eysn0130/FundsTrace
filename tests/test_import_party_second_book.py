@@ -365,11 +365,13 @@ def test_only_two_models_that_support_the_other_party_in_both_orders_offer_the_c
 
     models[1]["answer"] = reply
     case = make_case()
-    view, questions = asked(client, case, MADE, (0, 1, 2))
+    # Where the judges stop the question the books name no holder: with one, the review is asked without them and its
+    # yes is an offer (test_the_review_recovers_what_the_judges_lost_only_where_the_books_name_the_party).
+    view, questions = asked(client, case, MADE, (0, 1, 2), holder=None if offered else "")
     assert questions and import_queue.settle(client.app, 10)
     decisions = staged(client, case, view).raise_for_status().json()["decisions"]
     assert [(d["field"], d["column"]) for d in decisions if d["status"] == "suggested"] == [("counter_account", 4)] * offered
-    # The receipt proves both requests of an offer. A sure other meaning is not sent to a review.
+    # The receipt proves both requests of an offer. A sure other meaning is not sent to a review then.
     for decision in decisions:
         receipt = decision["agreement"]["first_readings"]
         assert receipt["first_formed"] == 1 and len({item["request_sha256"] for item in receipt["requests"]}) == 2
@@ -515,7 +517,7 @@ def reviewer(monkeypatch):
         said["cards"].append(more["verdict"])
         return investigate.AgentResult(said["look"], None if said["look"] else "investigation_unserved", 1, partial=(1, 1), terminal_matched=True,
                                        witness_delivered=said["witness"] and more["witness"](found), unread=said["unread"],
-                                       verdict=investigate.Verdict(tuple(said["cited"]), ()))
+                                       verdict=investigate.Verdict(tuple(said["cited"] if said["cited"] is not None else more["verdict"].requires["PARTY"]), ()))
 
     def choice(_provider, text, question, options, *, active=None):
         order = "forward" if next(iter(options)) == "PARTY" else "backward"
@@ -666,6 +668,7 @@ def test_the_review_paths_own_result_is_counted_only_where_it_came_to_its_end(
 def test_a_second_book_withdrawn_while_the_review_runs_leaves_the_column_open(client, make_case, models, reviewer, monkeypatch):
     from app.services.decisions import review
     models[1]["answer"] = lambda role, text: UNSURE[role] if meaning(text) else ("NONE", .95)
+    reviewer["cited"] = None  # what the lines of that look ask for: with a book gone they are others
     case, batches, choice = make_case(), [], review.choice
     for party in (0, 1, 2):
         batches.append(book(client, case, MADE, party))
