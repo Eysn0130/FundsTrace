@@ -56,7 +56,9 @@ test('the verdict names each broken promise', async () => {
   const marks = { a: 'v2' }, good = { job: { stage: 'done', ok: 5 }, rows: 5, waited: true, cutWaiting: true, cutMarks: { a: 'earlier' }, cutTables: [],
     marks, before: { flows: 5 }, after: { a: 'v2' }, tables: [], figures: { flows: 5 }, line: { samples: 9, samplesWithServers: 0 }, demand: 3, reason: null,
     reads: { figures: { answers: 2, first: 3, longest: 29, failed: 0, caseWaits: 0, waiting: null }, records: { answers: 3, first: 0, longest: 0, failed: 0, caseWaits: 3, waiting: null } },
-    rest: { records: { answers: 1, failed: 0, caseWaits: 0 } }, writes: [{ name: 'mark', seconds: 1, status: 200 }], shown: { earlier: 8, before: true, after: true } };
+    rest: { records: { answers: 1, failed: 0, caseWaits: 0 } }, writes: [{ name: '101', during: true, seconds: 1, status: 200, waits: '', stands: true },
+      { name: '102', during: true, seconds: 1, status: 409, waits: '{"detail":"后台正在核对本案流水，请稍后再试。"}', repeated: 200, stands: true }], shown: { earlier: 8, before: true, after: true }, compared: 300,
+    fresh: { figures: { seconds: 4, failed: 0 }, filtered: { seconds: 320, failed: 0 } } };
   assert.deepEqual(verdictOf(good), []);
   for (const [change, code] of [
     [{ job: { stage: 'done', ok: 4 } }, 'import'],
@@ -77,12 +79,14 @@ test('the verdict names each broken promise', async () => {
     [{ reads: { sources: { answers: 1, longest: 1, failed: 0, caseWaits: 1, waiting: null } } }, 'reads_refused:sources'],
     [{ rest: { records: { answers: 1, failed: 0, caseWaits: 1 } } }, 'reads_at_rest'],
     [{ writes: [] }, 'writes:'],
-    [{ writes: [{ name: 'mark', seconds: 11, status: 200 }] }, 'writes:mark'],
-    [{ writes: [{ name: 'mark', seconds: 1, status: 409 }] }, 'writes:mark'],
+    ...[{ seconds: 11 }, { during: false }, { stands: false }, { status: 500 }, { status: 409 }, { status: 409, repeated: 200 }, { status: 409, waits: '后台正在核对', repeated: 409 }]
+      .map(change => [{ writes: [{ ...good.writes[0], ...change }] }, 'writes:101']),
     [{ shown: { earlier: 5, before: true, after: true } }, 'earlier_figures_not_seen'],
     [{ shown: { earlier: null, before: true, after: true } }, 'earlier_figures_not_seen'],
     [{ shown: { earlier: 8, before: false, after: true } }, 'page_without_earlier_figures'],
     [{ shown: { earlier: 8, before: true, after: false } }, 'page_without_new_figures'],
+    [{ fresh: { figures: { seconds: 181, failed: 0 }, canvas: { seconds: null, failed: 0 }, filtered: { seconds: 331, failed: 0 } } }, 'earlier_state_after_the_derivation:figures+canvas+filtered'],
+    [{ fresh: { transactions: { seconds: 4, failed: 1 } } }, 'earlier_state_after_the_derivation:transactions'],
     [{ demand: 0 }, 'no_question_asked_for_the_models'],
   ]) assert.deepEqual(verdictOf({ ...good, ...change }), [code]);
 });
@@ -106,9 +110,28 @@ test('the reads of a page go on by themselves, and one that waits holds no other
   assert.ok(found.d.failed === found.d.answers && found.d.answers > 1);
 });
 
+test('the new state of each page is noted when it first shows, and refusals are counted until then', async () => {
+  const { askNew } = await load();
+  const target = {}, turns = {}, context = vm.createContext({ setTimeout, Date, target, fetch: async url => {
+    const turn = turns[url] = (turns[url] || 0) + 1, reply = (status, body, waits) => ({ status, headers: new Map(waits ? [['X-FundsTrace-Case', 'waits']] : []), text: async () => body, json: async () => JSON.parse(body) });
+    if (url === '/now') return reply(200, '{"analysis_revision":"new"}');
+    if (url === '/a') return reply(200, JSON.stringify({ analysis_revision: turn < 2 ? 'old' : 'new', flows: turn < 3 ? 8 : 5 }));
+    if (url === '/b') return turn < 4 ? reply(409, '', true) : reply(200, '{"analysis_revision":"new","total":3}');
+    if (url === '/c') return reply(200, JSON.stringify({ analysis_revision: turn < 2 ? 'old' : 'new' }));
+    return reply(500, '');
+  } });
+  vm.runInContext(`(${askNew.toString()})(target,{a:{url:'/a',field:'flows',value:5},b:{url:'/b',field:'total',value:3},c:{url:'/c'},d:{url:'/d',field:'total',value:1}},'/now',3)`, context);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  const { a, b, c, d } = target.ftNew;
+  assert.ok(a.at && b.at && c.at && d.at === null && d.failed > 1);
+  assert.deepEqual([turns['/a'], turns['/b'], turns['/c'], a.refused, b.refused], [3, 4, 2, 0, 3]);
+  d.at = 1;
+});
+
 test('only 0 or a number of rows the test can hold is taken', async () => {
   const { oldRowsAsked } = await load();
   assert.equal(oldRowsAsked(undefined), 0);
   assert.equal(oldRowsAsked('1000000'), 1000000);
-  for (const value of ['', '-1', '1e6', '400000', '3000000']) assert.throws(() => oldRowsAsked(value));
+  assert.equal(oldRowsAsked('400000'), 400000);
+  for (const value of ['', '-1', '1e6', '99999', '3000000']) assert.throws(() => oldRowsAsked(value));
 });
