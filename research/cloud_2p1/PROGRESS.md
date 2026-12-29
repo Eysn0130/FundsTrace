@@ -948,3 +948,11 @@ The first follow-on launch was refused due to possible overlap with an earlier 2
 A transient HTTP 503 at the pre-commit reference check left the reviewed files staged. The next read confirmed unchanged matching local and remote heads.
 
 Next require completion of all three single stores including fourth reads before compare --arm two. Continue the closed comparison and separate registered diagnostic as specified. The public peer report at dea1474df647e86042bbe4dfdaa750f0fcb3c684 retains the d77c75b6 report blob.
+
+### Frozen comparator stopped before the tracing application · 22:50 UTC
+
+Verified ab66e16ad9164f4492cbb85d24456977941d1aee. The first original single application run stopped with credited failure in seal.native at the first tracing registration, after the first 16 completed cases and two final empty reads. No tracing apply checkpoint exists. Reproduced with the unmodified check_model and review_audit.budgets on all 24 original measurements. Six failed with that guard. The application reports a concrete Unavailable subclass omitted by the exact-name comparison. DSH_REPLAY.md records the boundary and limitations. The complete observation digest is now pinned before follow-up. Keep every original attempt and failure.
+
+Git transport temporarily refused authentication. A prompt-free retry also failed. The authorized connector verified the exact published ref and the matching resume document. Git transport recovered independently and confirmed the same head. No credentials requested or changed.
+
+Next implement a separate failure-only audit that must preserve the six denials and require strictly bound partial evidence. Finish the outstanding application work independently with zero model authority and the original denominators. No original acceptance claim, answer disclosure, rerun of a completed position or replacement of the frozen verifier.
