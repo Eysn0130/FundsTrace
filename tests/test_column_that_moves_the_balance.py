@@ -29,7 +29,7 @@ def ledger(moves=MOVES, start="50000.00", sign=False):
 def asks(records):
     """The questions of the rows that count; one whose way nothing tells waits with its own."""
     return {line: json.loads(question)["reason"] for line, record in records.items()
-            if record["disposition"] == "accepted" and (question := record["details"].get(table_amount_sign.QUESTION))}
+            if record["disposition"] != "unresolved" and (question := record["details"].get(table_amount_sign.QUESTION))}
 
 
 TRUE = {at + 1: format(Decimal(move), ".2f") for at, move in enumerate(MOVES)}
@@ -71,6 +71,24 @@ def test_units_and_price_beside_the_money_are_no_payment(upload):  # noqa: F811
     # A balance of units runs on by the units: no money.
     units = [["发生日期", "确认份额", "确认资金", "账面余额", "产品名称"], *([row[0], row[2], format(Decimal(row[2]) * 2, ".2f"), row[3], "虚构1号"] for row in ledger())]
     assert upload(*units, above=TITLE)[0] == {}
+
+
+def test_a_column_of_units_or_principal_is_no_payment_whatever_its_name(upload):  # noqa: F811
+    """The balance runs on by the units, or by the principal: the money stands in another column."""
+    for name in ("确认额", "本次划转"):
+        rows = [[row[0], row[2], "1.3710", format((Decimal(row[2]) * Decimal("1.3710")).quantize(Decimal("0.01")), "f"), row[3]] for row in ledger()]
+        assert upload(["发生日期", name, "单价", "合计值", "账面余额"], *rows, above=TITLE)[0] == {}
+        rows = [[row[0], row[2], "3.50", format(Decimal(row[2]) + Decimal("3.50"), "f"), row[3]] for row in ledger()]
+        assert upload(["发生日期", name, "加收", "合计值", "账面余额"], *rows, above=TITLE)[0] == {}
+        rows = [[row[0], row[2], format(Decimal(row[2]) * (1 + at % 3), "f"), row[3]] for at, row in enumerate(ledger())]
+        assert upload(["发生日期", name, "成交金额", "账面余额"], *rows, above=TITLE)[0] == {}  # Nothing accounts for the other sum.
+    # The fee taken off is named so: the net is the payment.
+    rows = [[row[0], row[2], "3.50", format(Decimal(row[2]) + Decimal("3.50"), "f"), row[3]] for row in ledger()]
+    assert sums(upload(["发生日期", "资金划转额", "手续费", "成交总值", "账面余额"], *rows, above=TITLE)[0]) == LATER
+    for name, balance in (("变动", "账面余额"), ("确认数", "账面余额"), ("基金变动额", "账面余额"), ("黄金发生额度", "账面余额")):
+        assert upload(["发生日期", name, balance, "说明"], *([row[0], row[2], row[3], "划转"] for row in ledger()), above=TITLE)[0] == {}, name
+    for line in ("黄金积存明细", "会员积分明细", "库存收发明细"):
+        assert upload(HEAD, *ledger(), above=[[line], TITLE[1]])[0] == {}, line
 
 
 def waits_whole(read, head, rows, above=TITLE):
@@ -143,3 +161,18 @@ def test_the_balance_printed_before_the_first_payment_tells_its_way(upload):  # 
     rows[4][2] = "1.00"
     counted, waits, _ = upload(head, *rows, above=above)
     assert 1 not in counted and 1 in waits
+
+
+def test_one_answer_turns_the_whole_table_and_can_be_taken_back(client, database, make_case):
+    from test_owed_tables import OWN as HERE, _booked, _read
+    from test_row_direction_answer import settle
+    rows = [[row[0], row[1], row[2], row[3], "", ""] for row in ledger()]
+    ways, waits, _, records, case = _read(client, make_case, [TITLE[0], ["户名：合成甲", f"账号：{HERE}"]], HEAD, rows)
+    truth = {sum_.lstrip("-"): "out" if sum_.startswith("-") else "in" for sum_ in LATER.values()}
+    [asking] = asks(records)
+    assert ways == truth and waits == [4]
+    settle(client, database, int(case), {"in": "out", "out": "in"}[ways[rows[asking - 4][2]]], row=asking)
+    turned = _booked(client, case)
+    assert {amount: turned[amount] for amount in truth} == {amount: "in" if way == "out" else "out" for amount, way in truth.items()}
+    settle(client, database, int(case), None, row=asking)
+    assert _booked(client, case) == ways
