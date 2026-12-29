@@ -200,7 +200,7 @@ const CASE = '/api/v1/cases/1', CUT = 300000;
 const READ_LIMIT = 30, WRITE_LIMIT = 10, NEW_LIMIT = 180;
 const MARKED = ['6230000000000101', '6230000000000102'];
 const SHOWN = ['figures', 'transactions', 'counts', 'canvas', 'canvases', 'sources'];
-export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase, cut = CUT }) {
+export async function oldCase({ rows, python, start, stop, hold, evaluate, until, phase, cut = CUT, first = 60000 }) {
   let text = '';
   const samples = () => samplesOf(text), lines = [];
   const say = (name, value) => console.log('FTQA old case', name, JSON.stringify(value));
@@ -313,25 +313,25 @@ export async function oldCase({ rows, python, start, stop, hold, evaluate, until
     phase('old case: open it again and let it be derived');
     opened = await open('old, to the end');
     const again = opened.waits;
-    await delay(60000);
+    await delay(first);
     await asking(60000, 5000);
     // The writes of a user: two marks. Each is saved at once, or refused in clear words and saved when it is repeated.
-    await delay(30000);
+    await delay(first / 2);
     const writes = [], mark = async (account, on) => {
       const [time, status, text] = await inPage(`const from=Date.now(),r=await fetch('/api/focus-nodes/set',{method:'POST',headers:{'content-type':'application/json'},
         body:JSON.stringify({case_id:1,account:'${account}',on:${on}})}),text=await r.text();return [Date.now()-from,r.status,
         r.status===409&&(r.headers.get('X-FundsTrace-Case')==='waits'||text.includes('"case_waits"'))?text.slice(0,300):'']`, 1800000);
       return { seconds: Math.round(time / 100) / 10, status, waits: text };
     };
+    // A canvas is saved beside the derivation, never refused. It comes first: a mark makes the derivation give way.
+    const kept = await waiting() === 'pending', [time, status, saved] = await inPage(`const from=Date.now(),r=await fetch('/api/canvases/save',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({case_id:1,name:'SYN BESIDE',snapshot:{}})}),j=await r.json();return [Date.now()-from,r.status,j.canvas_id??0]`, 1800000);
+    const canvasWrite = { name: 'canvas', during: kept, seconds: Math.round(time / 100) / 10, status, waits: '' };
     for (const account of MARKED) {
       const during = await waiting() === 'pending';
       writes.push({ name: account.slice(-3), during, ...await mark(account, true) });
     }
-    // A canvas is saved beside the derivation, never refused.
-    const kept = await waiting() === 'pending', [time, status, saved] = await inPage(`const from=Date.now(),r=await fetch('/api/canvases/save',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({case_id:1,name:'SYN BESIDE',snapshot:{}})}),j=await r.json();return [Date.now()-from,r.status,j.canvas_id??0]`, 1800000);
-    const canvasWrite = { name: 'canvas', during: kept, seconds: Math.round(time / 100) / 10, status, waits: '' };
-    say('writes during the derivation', [...writes, canvasWrite]);
+    say('writes during the derivation', [canvasWrite, ...writes]);
     const earlier = await until(() => evaluate('window.ftReads.reads.figures.flows'), 600000).catch(() => null);
     const shown = { earlier, before: earlier !== null && await pageWill(earlier, 60000) };
     const now = () => evaluate(`(async()=>{const j=await (await fetch('/api/graph/ledgers-unread?case_id=1')).json();return [j.ledgers_unread,j.analysis_revision]})()`);
