@@ -15,25 +15,25 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M30 Reconcile both registered orders and charge full decision timings
-Parent c03aec8838c32b4bc706a906ea11d2dff41778a3. Verify this candidate with git rev-parse HEAD and remote.
-84677 completed. M29 AB read back by Cloud 2 at
-6e6b976776629b9092f8607c93e6f9be262b4267. Both registered orders
-12/12 native first replies exact. Issuer rejected stream at 510.53
-and 522.19 s. Window matched terminal at 645.50 and 623.87 s, proof
-failed. Preserve v1 mismatch, no adoption or controlled speedup.
-Active session 52155 M27 reference_ba started 16:30 UTC, firsts
-through Rust. Monitor /workspace/ft5/ft25/reference_ba/rust_trace.
-On success then reference_ab, pinned_ab, pinned_ba. All fresh v2
-runs with summary.py, crosscheck.py and metrics.py. Then vector_run,
-mixed v3 per MIXED.md. Do not alter live files. 30 committed Python
-checks plus 8 WIP reader/placement tests. WIP under ft25/placement and
-*_v4.py, topology.py and TOPOLOGY.md for optional equal-width L2
-placement plus precise pinned parser receipts. Locked offline deps,
-no build yet. Build with CARGO_TARGET_DIR=/workspace/ft5/ft25/placement-target
-when no heavy job. Save the probe before its trials. Preserve kb_stage.py
-and kb_build.py, 5 offline tests, network probe only. Stage serially.
-Continue M22 mixed reverse, profiles, faults, public and fresh panels.
+### M31 Isolate real knowledge relay delivery and revoked response checks
+Parent 2b9ce0a50ea850322b08ced5775659a94f36d2ef. Verify this candidate with git rev-parse HEAD and remote.
+Active 52155 reference_ba in /workspace/ft5/ft25. Rust placement,
+d1 single, both firsts, blind, five actual tool receipts and follow-up
+dispatch observed. No completed paired readback yet. Control collector
+cell 1170 waits 52155 and on valid reference_ba starts reference_ab,
+collect its session ID with functions.wait. Then pinned_ab then
+pinned_ba. Keep active M27 code unchanged. Preserve M29/M30 receipts,
+issuer mixed stream failures and window proof failures. Last Cloud 2
+readback 6e6b976776629b9092f8607c93e6f9be262b4267 unchanged.
+42 Python checks incl eight V4 WIP. V5 relay protocol now fixed in
+ft25/KNOWLEDGE.md. No live V5 credit yet. After v2 run vectors,
+mixed V3, equal-width V4 and V5 actual relay. V4 Rust under
+ft25/placement locked and formatted, uncompiled. Need offline
+CARGO_TARGET_DIR=/workspace/ft5/ft25/placement-target, test, Clippy,
+build, probe and freeze before trials. Uncommitted kb_stage.py,
+kb_build.py and test_kb_stage.py remain, metadata and five tests only.
+No parallel heavy jobs. Finish M22 mixed reverse, profiles, faults,
+pilot and published fresh commitment before blind collection.
 
 ## Permanent priority · ordinary Windows laptops
 
