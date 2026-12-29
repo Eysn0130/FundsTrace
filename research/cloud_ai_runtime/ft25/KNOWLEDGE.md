@@ -1,5 +1,8 @@
 # Separate retrieval and delivery experiments
 
+The [runtime crosswalk](INTEROP.md) covers requests, evidence delivery,
+responses, revocation and build identity.
+
 No text, tool call, lookup, vector or authorization from these tests is
 available to either FT25 investigation. They use a public three-document
 synthetic corpus from [M22](../workloads.py), in their own PID and network

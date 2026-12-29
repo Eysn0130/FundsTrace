@@ -1,5 +1,8 @@
 # FT25-DSH-1800 · runtime handoff v1
 
+The [runtime crosswalk](ft25/INTEROP.md) covers requests, evidence delivery,
+responses, revocation and build identity.
+
 **In progress.** Use the v2 procedure mount below for both cases. The
 original Linux projection missed the issuer Skill. Preserve those trials
 as boundary failures. This is a runtime diagnostic for two public synthetic

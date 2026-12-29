@@ -5,6 +5,16 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
+## Standing boundary · FT25-INTEROP-5
+
+See ft25/INTEROP.md from DSH_RUNTIME.md and ft25/KNOWLEDGE.md.
+Consume only pinned public Cloud 2 contracts and synthetic vectors
+read-only. Keep semantic policy separate. Bind versioned observations
+to actual workers, evidence, scopes, deadlines and exact bytes. Retain
+prior readers. Responses confer no authority. Reproduce independent
+builds without touching live binaries. Review all changes and messages
+before each push. Publish no local paths, private identifiers or logs.
+
 ## Active joint priority · FT25-DSH-1800
 
 Use DSH_RUNTIME.md. M22 and running CLI series stay immutable. Isolate
@@ -15,24 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M32 Bind M27 compiler, offline crate and peer source identities
-Parent 86a5bc5096dfd14b0c8f2bbf7f999e822e231e01. Verify this candidate with git rev-parse HEAD and remote.
-Peer ad0f24517340172dd4f3e3fc3231b7e9fe116fb2 peer_build.json all
-17 controller and both adapter inputs match. Peer rustc 1.97.0 vs
-measured 1.91.1 and different executable digests. d2ce1d026b3ca3501c253ade19b7f60d1d623866
-unchanged handoff. Added fresh offline path-controlled rebuild driver.
-46 Python checks passed including eight V4 WIP. No rebuild verdict yet.
-Active 52155 reference_ba issuer rejected again at 503.85 s. Window
-investigating. Cell 1170 will collect and start reference_ab when
-registered proof passes. Use functions.wait 1170. Read back and verify.
-After both reference trials run fresh canonical builds twice, then
-separate registry and source move in /workspace/ft5/ft25 (rebuilds).
-Keep original M27 binary and branch assets immutable. Then pinned
-AB then BA, vectors, mixed V3, V4 topology, V5 relay. V4 WIP locked
-and formatted, needs build/test/probe freeze when no live jobs.
-Keep kb_stage.py kb_build.py test_kb_stage.py. Finish M22 mixed,
-profiles, recovery, pilot, commitment, blind run and disclosure.
-CPU only. No formal adoption.
+### M33 Add the FT25 runtime and retrieval crosswalk
+Verified parent 47d992bf436aeda19dbc4f5c5a070cbac521fce5. Read this
+checkpoint with git rev-parse HEAD and compare to the branch on origin.
+Cloud 2 d2ce1d026b3ca3501c253ade19b7f60d1d623866 still awaits a
+linked semantic package. Keep applicability and policy with Cloud 2.
+M27 reference BA closed cleanly. Issuer stream rejected at 503.85 s,
+window terminal matched at 625.23 s with proof_failed. Zero adoptions.
+Reference AB active. Collect its existing job before any builds. Verify
+both with summary.py, compare orders and retain original observations.
+Next reproduce M27 twice offline, move one input root at a time, test
+independent normalized builds, then pinned AB and BA. No binary swap.
+Implement a separate Rust boundary with withdrawal and stale callback
+tests. Continue vectors, mixed V3, V4 placement and V5 relay. Preserve
+uncommitted V4, prefix_times.py and kb staging. Complete M22 mixed,
+profiles, recovery, pilot and committed blind panel as predeclared.
 
 ## Permanent priority · ordinary Windows laptops
 
