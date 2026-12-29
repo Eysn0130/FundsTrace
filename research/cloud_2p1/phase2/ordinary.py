@@ -73,6 +73,23 @@ def pair(case, sources):
             return
 
 
+def _cleared(receipt, proof, rows):
+    """The debit is larger than the credit. Every cent of this credit went there."""
+    ensure(len(rows) == 2 and receipt and receipt["result"] == proof["kind"] == "destination"
+           and not receipt.get("open_peer") and not receipt.get("unnamed")
+           and receipt["proof"]["basis"] == proof["basis"] == "balance_cleared", "no clearance proof")
+    anchor, debit = rows
+    credit = format(anchor["amount"], ".2f")
+    total = format(debit["amount"], ".2f")
+    data = receipt["proof"]
+    ensure(debit["balance"] == 0 and debit["amount"] == anchor["balance"] > anchor["amount"] > 0
+           and format(debit["amount"]-anchor["amount"], ".2f") == proof["opening"]
+           and data["total"] == total and data["certain"] == credit
+           and proof["joint"] == [credit,credit], "overstated principal")
+    routes.allocations(receipt, proof, rows)
+    ensure(proof["targets"][0]["bounds"] == proof["joint"], "wrong cleared share")
+
+
 def _plan(case, original, ids, manifest):
     current, proof, rows = routes.complete_ledger(case, original, ids, manifest)
     anchor = rows[0]
@@ -83,7 +100,7 @@ def _plan(case, original, ids, manifest):
     if native["status"] == "proven":
         # When any prior money can contribute, only the mixed-allocation extension
         # may use an apparent exact match. No subset can authorize the whole.
-        ensure(proof["kind"] == "destination"
+        ensure(proof["kind"] == "destination" and "basis" not in proof
                and sorted(int(r["id"]) for r in native["rows"]) == sorted(expected), "correspondence only")
     else:
         ensure(native["status"] == "pending", "unresolved ledger")
@@ -94,6 +111,8 @@ def _plan(case, original, ids, manifest):
                assessment["row_ids"] == list(map(str,expected)), "native check disagrees")
         if proof["kind"] == "range":
             routes._match(assessment,proof,rows)
+        elif "basis" in proof:
+            _cleared(assessment,proof,rows)
     seal = digest([proof,native["rule"],expected])
     return scopes.Scope(case,POLICY,(original,),current.seal,seal,ids,manifest), proof, rows, native["rule"]
 
@@ -135,6 +154,8 @@ def read(case):
             routes._match(receipt,proof,rows)
         else:
             ensure(drawn == tuple(sorted([anchor,*ids])), "incomplete destination")
+            if "basis" in proof:
+                _cleared(receipt,proof,rows)
         return Path(anchor,ids,drawn,rule,receipt)
 
 

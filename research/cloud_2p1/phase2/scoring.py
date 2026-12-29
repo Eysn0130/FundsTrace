@@ -21,6 +21,10 @@ def expected(sample, model, truth):
         return model["abstain"]
     target = (truth["column"] if sample.kind == "direction" else
               truth["receiver"] if sample.kind == "issuer" else truth["kind"])
+    if sample.kind == "window" and target == "destination" and len(sample.ids) == 2:
+        only, = truth["targets"]
+        require(only["bounds"] == [only["amount"]]*2, "single choice cannot represent a partial share")
+        target = 4
     match, = [code for code, place in model["targets"].items() if place == target]
     return match
 

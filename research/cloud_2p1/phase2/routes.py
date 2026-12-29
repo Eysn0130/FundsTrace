@@ -60,6 +60,10 @@ def _scope(case, source, ids, manifest, registered, answer):
 
 def _match(result, proof, rows):
     ensure(routes.settled_range(result), "not a settled range")
+    allocations(result, proof, rows)
+
+
+def allocations(result, proof, rows):
     data = result["proof"]
     ensure(result["row_ids"] == [str(r["id"]) for r in rows[1:]] and data["currency"] == proof["currency"]
            and [data["lower"], data["upper"]] == proof["joint"], "joint range differs")

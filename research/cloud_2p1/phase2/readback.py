@@ -84,10 +84,24 @@ def _window(client, prior, sample):
         joint = [receipt["proof"]["lower"], receipt["proof"]["upper"]]
         kind = "range"
     else:
-        require(drawn == {anchor, *query["target_flow_ids"]} and
-                all(t["bounds"] == [t["amount"]]*2 for t in targets), "partial or overstated destination")
-        amount = sum(Decimal(t["amount"]) for t in targets)
-        joint = [format(amount, ".2f")]*2
+        require(drawn == {anchor, *query["target_flow_ids"]}, "partial destination")
+        if all(t["bounds"] == [t["amount"]]*2 for t in targets):
+            amount = sum(Decimal(t["amount"]) for t in targets)
+            joint = [format(amount, ".2f")]*2
+        else:
+            # The full deposit can be traced to one larger debit that cleared
+            # the account. Joint principal is the deposit, not gross turnover.
+            receipt = tracing.route_receipt(case, 0, int(anchor), reread=True)
+            credit = rows[anchor]["amount"]
+            require(len(targets) == len(query["target_flow_ids"]) == 1 and receipt
+                    and receipt["actor"] == "rule" and receipt["result"] == "destination"
+                    and receipt["row_ids"] == query["target_flow_ids"]
+                    and receipt["proof"]["basis"] == "balance_cleared", "uncertified destination")
+            debit = rows[query["target_flow_ids"][0]]
+            joint = [receipt["proof"]["lower"], receipt["proof"]["upper"]]
+            require(debit["balance"] == "0.00" and debit["amount"] == rows[anchor]["balance"]
+                    and Decimal(debit["amount"]) > Decimal(credit) > 0
+                    and joint == targets[0]["bounds"] == [credit,credit], "overstated destination")
         kind = "destination"
     return dict(joint=joint, currency=principal["currency"], kind=kind, targets=targets)
 

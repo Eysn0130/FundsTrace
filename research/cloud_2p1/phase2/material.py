@@ -139,6 +139,10 @@ def _window(case, sources, active, revision, current):
                "different_original_cells")
     positions = [entry["原行"] for entry in window.material["全部候选出账"]]
     ensure(positions == list(range(4, len(table)+2)), "incomplete_window")
+    # R1 means the entire debit came from this deposit. It cannot express
+    # a smaller deposit completely spent in one larger clearing debit.
+    ensure(len(positions) != 1 or rows[1]["balance"] != 0 or rows[1]["amount"] <= rows[0]["amount"],
+           "cleared_share_outside_card")
     choices = {f"R{i}": f"仅原第{n}行的出账全部来自本笔" for i, n in enumerate(positions, 1)}
     cited = "、".join(map(str, positions))
     if len(positions) > 1:
@@ -170,7 +174,8 @@ def _window(case, sources, active, revision, current):
     tools = {**evidence_trace.TOOLS, "route_bounds": evidence_trace.route_bounds(reread)}
     return _card("window", card_queue._json(material), trace_route._QUESTION, choices, scope, tools,
                  {name: tool.target_schema for name, tool in tools.items()}, active, verify,
-                 {**{f"R{i}": n for i, n in enumerate(positions, 1)}, "ALL": "destination", "RANGE": "range"},
+                 {**{f"R{i}": n for i, n in enumerate(positions, 1)},
+                  **({"ALL": "destination"} if "ALL" in choices else {}), "RANGE": "range"},
                  dict(rows=len(entries), columns=len(_cells(current, (0, 3))), targets=len(positions)))
 
 

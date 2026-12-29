@@ -10,6 +10,8 @@ One unit is one whole column, one payment group with every rival, or one entire 
 
 [commitment.json](commitment.json) fixes 24 separate synthetic positions, four supported and four challenged in each domain. The author in [holdbacks.py](holdbacks.py) constructs facts and an independent key before the application or a model sees these records. It permutes the receiving book and correct credit, builds opposite ledger orders and enumerates every assignment of small outflows in cents. The only experiment key reader is the one-time disclosure path. The experiment is a diagnostic small sample with known generator structure. No calibration, training, certification or business acceptance follows from it.
 
+[clearance_spec.py](clearance_spec.py) tests a separate single-debit boundary. An incoming 7.23 and an opening 3.55 can fund a 10.78 debit with a unique deposit share of 7.23. A 10.77 debit leaves one cent and a 7.22–7.23 share. The rule requires the original rows and the independent principal calculations, including the native clearing basis, and preserves the gross debit. A model option saying the entire larger debit came from this deposit would misstate the share. That question is unavailable for diagnostics.
+
 ## Operating boundary
 
 Use `candidate.session(composition.create())` in a fresh Python process. Save the folder returned by `composition.create()` for a cold open in another process. Only private directories created under `research/cloud_2p1/.local/phase2/runs` are admitted. The process must start before any other import of `app.db`. Use closing context managers, one client and dedicated cases for one question each. There is no listener for application requests. FastAPI's in-process client runs real application startup, routes and services on the new DuckDB store.
@@ -65,6 +67,7 @@ Run the following individually. The original verifier and the new application ru
 python -B -m research.cloud_2p1.phase2.preview_spec
 python -B -m research.cloud_2p1.phase2.combined_spec
 python -B -m research.cloud_2p1.phase2.ordinary_spec
+python -B -m research.cloud_2p1.phase2.clearance_spec
 python -B -m research.cloud_2p1.phase2.owner_spec
 python -B -m research.cloud_2p1.phase2.manifest_spec
 python -B -m research.cloud_2p1.phase2.renewal_spec issuer

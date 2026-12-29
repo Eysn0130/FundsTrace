@@ -46,7 +46,9 @@ def window(sample, restored, targets):
             "incomplete allocation question")
     require(restored["成员"]=="table.csv" and str(restored["表头行"])=="1", "source member changed")
     expected = {f"R{n-3}":n for n in range(4,len(lines)+1)}
-    expected.update(ALL="destination",RANGE="range")
+    if len(expected) > 1:
+        expected["ALL"] = "destination"
+    expected["RANGE"] = "range"
     require(targets==expected, "incomplete options")
     for n,(entry,values) in enumerate(zip(rows,lines[2:],strict=True),3):
         require(entry["原行"] == n and entry[matrix.TRACE]==[

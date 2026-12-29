@@ -66,11 +66,17 @@ pub(super) fn check(source: &Source, ids: &[String], manifest: &[String]) -> Che
     let paid = amounts[1..].iter().sum::<i128>();
     let limits = |n: i128| [money((n - opening).max(0)), money(n.min(credit))];
     let joint = limits(paid);
-    let draw = opening == 0 && paid <= credit;
+    // With earlier money, one larger debit clearing the account has just
+    // one possible contribution from the credit. Preserve the gross debit
+    // separately: the proof is for the share, never for the whole debit.
+    let cleared = opening > 0 && amounts.len() == 2 && balance == 0 && paid == opening + credit;
+    let draw = (opening == 0 && paid <= credit) || cleared;
     let targets:Vec<_>=amounts[1..].iter().enumerate().map(|(n,amount)|
         json!({"id":ids[n+1],"row":n+4,"amount":money(*amount),"bounds":limits(*amount)})).collect();
-    Ok(
-        json!({"kind":if draw{"destination"}else{"range"},"currency":cur,"joint":joint,
-        "opening":money(opening),"anchor":ids[0],"targets":targets}),
-    )
+    let mut proof = json!({"kind":if draw{"destination"}else{"range"},"currency":cur,"joint":joint,
+        "opening":money(opening),"anchor":ids[0],"targets":targets});
+    if cleared {
+        proof["basis"] = json!("balance_cleared");
+    }
+    Ok(proof)
 }
