@@ -1,5 +1,5 @@
 //! Linux driver. NDJSON from a single trusted host over private pipes.
-use ft_lab::scheduler::*;
+use ft_lab::{attestation::owned, scheduler::*};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -72,6 +72,7 @@ struct Prefix {
 
 struct Worker {
     child: Child,
+    threads: u8,
     generation: u64,
     info: Option<Value>,
     since: Instant,
@@ -107,11 +108,22 @@ impl Drop for Worker {
 impl Worker {
     fn start(root: &Path, role: Role, n: u8, gen: u64, tx: SyncSender<Event>) -> io::Result<Self> {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("worker.py");
-        let mut child=Command::new("python3").process_group(0).args(["-IB"]).arg("-c")
- .arg("import runpy,sys;sys.path.insert(0,sys.argv[1]);del sys.argv[1];runpy.run_module('worker',run_name='__main__')")
- .arg(script.parent().unwrap()).arg(root).arg(role).arg(n.to_string())
- .env_clear().env("PATH",env::var_os("PATH").unwrap_or_default())
- .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let loader = concat!(
+            "import runpy,sys;sys.path.insert(0,sys.argv[1]);",
+            "del sys.argv[1];runpy.run_module('worker',run_name='__main__')"
+        );
+        let mut child = Command::new("python3")
+            .process_group(0)
+            .args(["-IB", "-c", loader])
+            .arg(script.parent().unwrap())
+            .arg(root)
+            .arg(role)
+            .arg(n.to_string())
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
         let stdout = child.stdout.take().unwrap();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -132,6 +144,7 @@ impl Worker {
         });
         Ok(Self {
             child,
+            threads: n,
             generation: gen,
             info: None,
             since: Instant::now(),
@@ -375,7 +388,8 @@ impl Runtime {
             return;
         }
         if w.info.is_none() {
-            if v["role"] != r || v["build"] != "b12548-f8caa5ea3" || !v["pid"].is_u64() {
+            if !owned(&self.root, &v, r, w.threads, w.child.id()) {
+                self.failures += 1;
                 self.end("attestation_failed");
                 return;
             }
@@ -390,6 +404,19 @@ impl Runtime {
             self.end("unexpected_response");
             return;
         };
+        if let Some(failure) = v["failure"].as_str() {
+            if id != a.job.id || v["request"] != hash || v["pid"] != w.info.as_ref().unwrap()["pid"]
+            {
+                self.end("provenance_failed");
+            } else {
+                self.end(match failure {
+                    "timeout" => "timeout",
+                    "over_budget" => "over_budget",
+                    _ => "contract_refused",
+                });
+            }
+            return;
+        }
         if let Some(text) = v["delta"].as_str() {
             if r != Q
                 || !self.stream
@@ -411,7 +438,7 @@ impl Runtime {
             a.sequence += 1;
             w.pending = Some((id, hash));
             emit(
-                json!({"event":"delta","job":id,"epoch":a.job.scope.epoch,"generation":g,
+                json!({"event":"delta","job":id,"epoch":a.job.scope.epoch,"scope_digest":a.job.scope.identity(),"generation":g,
                 "sequence":a.sequence,"content":text,"provisional":true}),
             );
             return;
@@ -423,6 +450,16 @@ impl Runtime {
             || v["response"] != digest(v["raw"].as_str().unwrap_or(""))
         {
             self.end("provenance_failed");
+            return;
+        }
+        if !owned(
+            &self.root,
+            w.info.as_ref().unwrap(),
+            r,
+            w.threads,
+            w.child.id(),
+        ) {
+            self.end("worker_identity_lost");
             return;
         }
         w.since = Instant::now();
@@ -452,10 +489,10 @@ impl Runtime {
             if a.job.lane.priority() == 0 {
                 self.grace = Instant::now() + Duration::from_secs(20)
             }
-            emit(
-                json!({"status":"ok","id":id,"epoch":a.job.scope.epoch,"queue_ms":a.started.duration_since(a.job.arrived).as_micros() as f64/1000.,
- "elapsed_ms":a.job.arrived.elapsed().as_micros() as f64/1000.,"rust_dispatch":true,"reuse":a.reuse,"legs":a.replies}),
-            );
+            emit(json!({"status":"ok","id":id,"epoch":a.job.scope.epoch,
+                "scope_digest":a.job.scope.identity(),"input_digest":digest(&a.job.body),
+                "queue_ms":a.started.duration_since(a.job.arrived).as_micros() as f64/1000.,
+ "elapsed_ms":a.job.arrived.elapsed().as_micros() as f64/1000.,"rust_dispatch":true,"reuse":a.reuse,"legs":a.replies}));
         }
     }
     fn other_mib(&self, used: u64) -> u64 {
@@ -606,6 +643,16 @@ impl Runtime {
             }
             if !self.queue.current(&a.job) || a.job.deadline <= Instant::now() {
                 self.sweep(None);
+                return;
+            }
+            if !owned(
+                &self.root,
+                w.info.as_ref().unwrap(),
+                r,
+                w.threads,
+                w.child.id(),
+            ) {
+                self.end("worker_identity_lost");
                 return;
             }
             let mut body = a.job.body.clone();

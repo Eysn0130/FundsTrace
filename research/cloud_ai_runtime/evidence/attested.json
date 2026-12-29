@@ -1,0 +1,231 @@
+{
+  "timed": false,
+  "reason": "Concurrent challenger build. Correctness diagnostics only.",
+  "pilot": {
+    "file_sha256": "c5de957e16bf594b7fb5d0b82c3c719e3dc3f6c15f889e414c36fa6d9ff82aaf",
+    "wall_ms": 111899.981,
+    "native_span_warm_ms": {
+      "p50": 31326.552,
+      "p95": 38193.326
+    },
+    "first_native_span_ms": 28207.269,
+    "overlap_ms": {
+      "p50": 0.0,
+      "p95": 0.0
+    },
+    "overlaps": 0,
+    "both_correct": 2,
+    "valid_per_min": 1.6086,
+    "both_correct_per_min": 1.0724,
+    "routing": {
+      "weak": 2,
+      "proposal": 1
+    },
+    "wrong_proposal_indices": [],
+    "formal_adoptions": 0,
+    "unresolved": 3,
+    "timeouts": 0,
+    "roles": {
+      "d1-2b": {
+        "correct": 2,
+        "correct_indices": [
+          0,
+          2
+        ],
+        "reversal_flips": null,
+        "unknown": 0,
+        "native_ms": {
+          "p50": 8306.315,
+          "p95": 9627.566
+        },
+        "input_tokens": 1202,
+        "output_tokens": 0,
+        "peak_kib": 1922844,
+        "worker": {
+          "pid": 7,
+          "birth": "646172",
+          "threads": 2,
+          "weight": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+          "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+          "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+          "build": "b12548-f8caa5ea3",
+          "context": 8192
+        },
+        "verify_ms": 1804.463,
+        "load_ms": 5869.216,
+        "responses_sha256": "e7801a269874b6574da0353807554f385e9c26468acbbc299f47aea025b5cbf3"
+      },
+      "d3-nano": {
+        "correct": 2,
+        "correct_indices": [
+          0,
+          2
+        ],
+        "reversal_flips": null,
+        "unknown": 0,
+        "native_ms": {
+          "p50": 21820.878,
+          "p95": 29881.517
+        },
+        "input_tokens": 2092,
+        "output_tokens": 0,
+        "peak_kib": 2797672,
+        "worker": {
+          "pid": 21,
+          "birth": "647167",
+          "threads": 2,
+          "weight": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
+          "params": "29d6a7aac0377ca986999e2c967f384bfce46906d5d2856d29dd449f9a831e2b",
+          "server": "522b326d16d96db471d5a9d511c7a4b43efa08ae49204205444e291080fd9720",
+          "build": "b12548-f8caa5ea3",
+          "context": 8192
+        },
+        "verify_ms": 3959.529,
+        "load_ms": 2193.979,
+        "responses_sha256": "156c05f01142add7f809e95f12f090c2d6072402b5846b28fd17df9dc37c0f5b"
+      }
+    },
+    "binary": "6e7ce64433392b2169de8016d3186579884b661090062b7c187c0f40bc0e892d",
+    "mode": "serial2",
+    "sampled_rss_kib": 4765956,
+    "samples": 3852,
+    "queue_ms": {
+      "p50": 0.046,
+      "p95": 0.094
+    },
+    "cold_job_ms": 42275.813,
+    "warm_job_ms": {
+      "p50": 31328.284,
+      "p95": 38196.265
+    }
+  },
+  "embedding": [
+    {
+      "batch": 1,
+      "ranks": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "sha": "9fefcad09aa4a71f6da5b88c63be39a7b428608172a7180fb991f80feaaf54a0",
+      "tokens": [
+        [
+          20
+        ],
+        [
+          19
+        ],
+        [
+          19
+        ],
+        [
+          28
+        ],
+        [
+          26
+        ],
+        [
+          26
+        ]
+      ]
+    },
+    {
+      "batch": 2,
+      "ranks": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "sha": "9fefcad09aa4a71f6da5b88c63be39a7b428608172a7180fb991f80feaaf54a0",
+      "tokens": [
+        [
+          20,
+          19
+        ],
+        [
+          19,
+          28
+        ],
+        [
+          26,
+          26
+        ]
+      ]
+    },
+    {
+      "batch": 6,
+      "ranks": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "sha": "9fefcad09aa4a71f6da5b88c63be39a7b428608172a7180fb991f80feaaf54a0",
+      "tokens": [
+        [
+          20,
+          19,
+          19,
+          28,
+          26,
+          26
+        ]
+      ]
+    },
+    {
+      "id": 11,
+      "status": "over_budget",
+      "elapsed_ms": 79,
+      "completed_legs": 0
+    },
+    {
+      "id": 12,
+      "status": "over_budget",
+      "elapsed_ms": 2642,
+      "completed_legs": 0
+    },
+    {
+      "footprint": {
+        "binary": "6e7ce64433392b2169de8016d3186579884b661090062b7c187c0f40bc0e892d",
+        "mode": "serial2",
+        "samples": 228,
+        "sampled_rss_kib": 1630236
+      }
+    }
+  ]
+}

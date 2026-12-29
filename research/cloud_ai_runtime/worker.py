@@ -108,7 +108,7 @@ def validate(role, body):
         return '/v1/systemone'
     check(obj.get('model') == role, 'alias')
     if role == EMBED:
-        check(set(obj)=={'input','model'} and isinstance(obj['input'],list) and obj['input']
+        check(set(obj)=={'input','model'} and isinstance(obj['input'],list) and 0<len(obj['input'])<=2048
               and all(isinstance(x,str) and x for x in obj['input']), 'embedding')
         return '/v1/embeddings'
     check(role == QWEN and obj.get('stream') is True and obj.get('messages')
@@ -290,6 +290,23 @@ class Server:
         return dict(window=window,estimate=estimate,material=n,rendered=length,
                     prompt_sha256=sha(prompt.encode()),reserved=predict)
 
+    def embedding_budget(self,items,timeout):
+        # Match b12548 handle_embeddings_impl. Refuse the entire batch before
+        # submission if any entry or the aggregate exceeds this worker profile.
+        start=CLOCK()
+        counts=[]
+        for item in items:
+            remaining=timeout-(CLOCK()-start)/1e9
+            check(remaining>0,'preflight deadline')
+            payload=encode(dict(content=item,add_special=True,parse_special=True))
+            status,response,_=self.http('/tokenize',payload.encode(),min(10,remaining))
+            check(status==200,'embedding tokenizer')
+            tokens=decode(response)['tokens']
+            check(isinstance(tokens,list) and 0<len(tokens)<=2048,'embedding budget')
+            counts.append(len(tokens))
+        check(sum(counts)<=2048,'embedding budget')
+        return counts
+
     def ask(self,body,timeout=180,review=False,deltas=False):
         path=validate(self.role,body)
         wire=body.encode()
@@ -297,6 +314,8 @@ class Server:
         before=CLOCK()
         if self.role==QWEN:
             extra['budget']=self.preflight(decode(body),review,timeout)
+        if self.role==EMBED:
+            extra['input_counts']=self.embedding_budget(decode(body)['input'],timeout)
         start=CLOCK()
         timeout-=(start-before)/1e9
         check(timeout>0,'preflight deadline')
@@ -312,6 +331,16 @@ class Server:
         check(status==200, f'HTTP {status}')
         if self.role in FIRST:
             choice(self.role,body,raw)
+        if self.role==EMBED:
+            obj=decode(raw)
+            counts=extra['input_counts']
+            check(obj['model']==EMBED and len(obj['data'])==len(counts),'embedding result')
+            check(obj['usage']['prompt_tokens']==sum(counts)==obj['usage']['total_tokens'],'embedding drift')
+            for index,row in enumerate(obj['data']):
+                check(type(row.get('index')) is int and row['index']==index and
+                      len(row['embedding'])==1024 and all(type(z) in (int,float) and math.isfinite(z)
+                      for z in row['embedding']), 'embedding shape')
+            extra['preflight_ms']=(start-before)/1e6
         if self.role==QWEN:
             from harness import terminal
             answer,call,u=terminal(raw.decode())
@@ -343,6 +372,19 @@ if __name__=='__main__':
         print(encode(server.info),flush=True)
         for line in sys.stdin:
             cmd=decode(line)
-            print(encode(server.ask(cmd['body'],cmd['timeout'],cmd['review'],cmd.get('deltas',False))),flush=True)
+            try:
+                result=server.ask(cmd['body'],cmd['timeout'],cmd['review'],cmd.get('deltas',False))
+            except (ValueError,KeyError,IndexError,TypeError,TimeoutError) as e:
+                reason=str(e)
+                if isinstance(e,TimeoutError) or 'deadline' in reason:
+                    failure='timeout'
+                elif reason in ('embedding budget','template budget','rendered context','client budget'):
+                    failure='over_budget'
+                else:
+                    failure='contract_refused'
+                print(encode(dict(request=sha(cmd['body'].encode()),pid=server.proc.pid,
+                                  failure=failure)),flush=True)
+                break
+            print(encode(result),flush=True)
     finally:
         server.close()

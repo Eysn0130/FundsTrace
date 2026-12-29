@@ -15,6 +15,10 @@ def scope(session, case=1, epoch=1, **overrides):
                      grant=1, canvas=0, edition=1), **overrides)
 
 
+def binding(s):
+    return sha(encode([s[k] for k in ('session','epoch','case','revision','edition','canvas','grant')]).encode())
+
+
 class Client:
     """Exclusive host control. Serialize host writes, allow many outstanding jobs."""
     def __init__(self, root, mode='serial', cache=False, stream=False, **kwargs):
@@ -24,6 +28,7 @@ class Client:
         self.mode, self.next_id = mode, 0
         self.ready = collections.OrderedDict()
         self.order = []
+        self.inputs = {}
         self.deltas = collections.defaultdict(list)
         self.on_delta = None
         self.proc = subprocess.Popen([exe,root,mode,'scoped' if cache else 'uncached']+(['stream'] if stream else []),
@@ -56,7 +61,7 @@ class Client:
         check('error' not in v, 'bad host command')
         if v.get('event')=='delta':
             j=v['job']
-            check(j not in self.order and v['provisional'] is True and
+            check(v['scope_digest']==self.inputs[j][0] and j not in self.order and v['provisional'] is True and
                   v['sequence']==len(self.deltas[j])+1,'late or missing delta')
             self.deltas[j].append((CLOCK(),v))
             if self.on_delta:
@@ -66,6 +71,9 @@ class Client:
             self.peak, self.samples = v['sampled_rss_kib'],v['samples']
         if 'id' in v:
             check(v['id'] not in self.order,'duplicate result')
+            original=self.inputs.pop(v['id'])
+            if v.get('status')=='ok':
+                check(original==(v['scope_digest'],v['input_digest']),'command identity')
             self.order.append(v['id'])
             self.ready[v['id']] = v
         return v
@@ -83,6 +91,7 @@ class Client:
 
     def submit(self,s,lane,body,ms=None):
         self.next_id += 1
+        self.inputs[self.next_id]=(binding(s),sha(body.encode()))
         self.send('submit',id=self.next_id,scope=s,lane=lane,body=body,
                   ms=CAP[lane] if ms is None else ms)
         return self.next_id

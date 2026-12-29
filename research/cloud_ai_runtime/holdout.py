@@ -3,11 +3,12 @@ from collections import Counter
 import json
 from pathlib import Path
 import secrets
+import resource
 import subprocess
 import sys
 
 from capsule import collect, identity
-from score import compare,gate,read_run
+from score import compare,dist,gate,read_run
 from sourcebook import audit, make, prove
 from worker import CLOCK, check, decode, encode, sha
 
@@ -27,13 +28,17 @@ def freeze(root,dest,blocks=1):
     check(dest.is_relative_to(root) and not dest.exists(),'new isolated output required')
     dest.mkdir(mode=0o700)
     seed=secrets.randbits(192)
+    started=CLOCK()
     p,l=make(seed,blocks)
     audit(p,l)
+    prepare_ms=(CLOCK()-started)/1e6
     spec=dict(head=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         code=identity(root),generator=sha(Path(__file__).with_name('sourcebook.py').read_bytes()),
         harness=sha(Path(__file__).read_bytes()),capsule=sha(Path(__file__).with_name('capsule.py').read_bytes()),
         inputs=digest(p),oracle=digest(l),commitment=digest([str(seed),blocks,p,l]),
-        blocks=blocks,packets=len(p),arms=ARMS)
+        scorer=sha(Path(__file__).with_name('score.py').read_bytes()),
+        proof=sha(Path(__file__).with_name('readback.py').read_bytes()),
+        prepare_ms=prepare_ms,blocks=blocks,packets=len(p),arms=ARMS)
     write(dest/'packets',p)
     write(dest/'private_seed',str(seed))
     write(dest/'spec',spec)
@@ -44,9 +49,16 @@ def validate(root,dest):
     spec=decode((dest/'spec').read_bytes())
     check(spec['code']==identity(root) and spec['generator']==sha(Path(__file__).with_name('sourcebook.py').read_bytes())
         and spec['harness']==sha(Path(__file__).read_bytes()) and spec['arms']==ARMS
+        and spec['scorer']==sha(Path(__file__).with_name('score.py').read_bytes())
+        and spec['proof']==sha(Path(__file__).with_name('readback.py').read_bytes())
         and spec['capsule']==sha(Path(__file__).with_name('capsule.py').read_bytes()),'frozen candidate changed')
     check(digest(decode((dest/'packets').read_bytes()))==spec['inputs'],'packet digest')
     return spec
+
+
+def pressure():
+    p=Path('/sys/fs/cgroup/memory.events')
+    return {k:int(v) for k,v in (x.split() for x in p.read_text().splitlines())}
 
 
 def execute(root,dest):
@@ -61,8 +73,15 @@ def execute(root,dest):
         else:
             validate(root,dest)
             start=CLOCK()
+            events=pressure()
+            ru=resource.getrusage(resource.RUSAGE_CHILDREN)
             file=collect(root,dest/'packets',dest/name,mode)
-            data=dict(parent=link,file=file,elapsed_ms=(CLOCK()-start)/1e6)
+            end=resource.getrusage(resource.RUSAGE_CHILDREN)
+            deltas={k:v-events[k] for k,v in pressure().items()}
+            check(not deltas['oom'] and not deltas['oom_kill'],'memory failure')
+            data=dict(parent=link,file=file,elapsed_ms=(CLOCK()-start)/1e6,
+                cpu_s=round(end.ru_utime+end.ru_stime-ru.ru_utime-ru.ru_stime,6),
+                major_faults=end.ru_majflt-ru.ru_majflt,memory_events=deltas)
             write(stamp,data)
         link=digest(data)
         print(name,link,flush=True)
@@ -90,11 +109,15 @@ def reveal(root,dest):
     totals['minor_units']={k:str(v) for k,v in totals['minor_units'].items()}
     out=dict(frozen=spec,seed=seed,chain=link,original=totals,runs=[])
     for n,(mode,file,pin) in enumerate(arms):
-        row,votes=read_run(file,p,l)
+        row,votes=read_run(file,p,l,attested=True)
         if n==0:
             base=votes
         row['mode']=mode
         row['capsule_ms']=round(pin['elapsed_ms'],2)
+        row['cpu_s']=pin['cpu_s']
+        row['major_faults']=pin['major_faults']
+        row['memory_events']=pin['memory_events']
+        row['cpu_s_per_both_correct']=round(pin['cpu_s']/row['both_correct'],4) if row['both_correct'] else None
         row['diff']=compare(base,votes)
         by_kind=Counter()
         correct=Counter()
@@ -102,7 +125,9 @@ def reveal(root,dest):
         verified=Counter()
         wrong=Counter()
         outcomes=[]
+        readback=[]
         for i,(label,pair) in enumerate(zip(l,votes)):
+            t=CLOCK()
             original=decode(p[i])
             again=prove(decode(original['state']))
             check(again=={k:v for k,v in label.items() if k!='request'},'readback drift')
@@ -117,10 +142,12 @@ def reveal(root,dest):
                 else:
                     wrong[kind]+=1
             outcomes.append([label['request'],a['digest'],b['digest']])
+            readback.append((CLOCK()-t)/1e6)
         row.update(strata=dict(offered=by_kind,both_correct=correct,proposals=proposal,
                               verified_proposals=verified,wrong_proposals=wrong),
                    verified_proposals_per_min=round(sum(verified.values())*60000/row['wall_ms'],5),
-                   readback_chain=digest(outcomes),settled=0)
+                   cpu_s_per_verified_proposal=round(pin['cpu_s']/sum(verified.values()),4) if sum(verified.values()) else None,
+                   readback_ms=dist(readback),readback_chain=digest(outcomes),settled=0)
         out['runs'].append(row)
     return out
 

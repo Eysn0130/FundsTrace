@@ -5,22 +5,22 @@ measure and harden the isolated candidate. No Windows runs or GPU jobs.
 Laptop placement remains simulation only. Preserve earlier evidence and partials.
 M5 verified at 73da4b0c66961bec47cd808edaa41abdb7b4f947.
 
-### M12 Verify 2+1 refusal and recovery and run an isolated CPU pilot
-Parent 806411358e504d2a19cbe52d2ed932e39549a5b3. Verify this candidate with git rev-parse HEAD and remote.
-evidence/flow_report.json retains both no-source and repeat-call failures
-on both paths. With an explicit one-call tool budget, verify native CLI
-then withdraw catalog for final turn (official_review_gateway.py 297-320,
-385-392). Same answers, valid witness-only stamp, 1 MCP call and verified
-readback without adoption. 150.94 s direct, 163.14 Rust. Request hashes
-differ on generated call ID only. Synthetic task, no formal qualification.
-Isolated pilot packets 0 and 5, all bytes equal on three paths. Cold wall
-40.03/38.21/26.80 s direct/Rust serial/paired13. No broad gain inferred.
-M11 binary. Active CPU-only ik build /workspace/ft5/ik-build.log session
-96153 (functions wait cell 383 then both challenger tests). Upstream public
-artifacts and all raw outputs remain in external scratch. No OOM events.
-Next harden usage, holdout cost measures and recovery, run real mixed
-sessions and ablations, then freeze and collect holdout. Do not change
-frozen inputs or candidate. Follow RUN.md and current operating scope.
+### M13 Attest worker and request identity and reject embedding overruns
+Parent 992a71a8a592b89fcd5059ae4014d46c9a413b26. Verify this candidate with git rev-parse HEAD and remote.
+Rust verifies live argv, PID, process group, start time, GGUF, runtime
+and parameter hashes. Host checks issuer, command and provisional stream.
+Preserve one shared pair deadline and use server samples on direct runs.
+Full-input embedding batches 1/2/6 identical, two budget refusals and
+reap. Three synthetic dev formats in isolated capsule, six real votes.
+Both correct column and mirror, both missed trace. No timing credit with
+compiler active. First verifier run from crate directory lacked manifest,
+reran from repo root. See evidence/attested.json. Clippy passed.
+Binary 6e7ce64433392b2169de8016d3186579884b661090062b7c187c0f40bc0e892d.
+Active external scratch /workspace/ft5 limits review/chat session 49530,
+ik CPU build 96153 (wait cell 383 then collect the two challenger probes).
+Next verify limit and fault receipts, run isolated mixed DSH sessions,
+repeated chat and ablations, freeze the blind holdout before collection.
+Keep failures and abstentions. No desktop or formal acceptance.
 
 ## Permanent priority · ordinary Windows laptops
 

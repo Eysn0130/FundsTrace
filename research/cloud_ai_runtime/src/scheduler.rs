@@ -58,6 +58,23 @@ pub struct Scope {
     pub canvas: u64,
     pub grant: u64,
 }
+impl Scope {
+    pub fn identity(&self) -> String {
+        digest(
+            &serde_json::to_string(&[
+                self.session,
+                self.epoch,
+                self.case,
+                self.revision,
+                self.edition,
+                self.canvas,
+                self.grant,
+            ])
+            .unwrap(),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,

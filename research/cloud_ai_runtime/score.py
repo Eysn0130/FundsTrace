@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import sys
 from truth import independent
+from driver import binding,scope
 from worker import FIRST, check, choice, decode, encode, sha, stage
 
 RAW_CUT = .75
@@ -55,7 +56,8 @@ def freeze_check(root):
         inputs_sha256=sha((root/'input').read_bytes()),truth_sha256=sha((root/'oracle').read_bytes()))
 
 
-def read_run(path,packets,labels):
+def read_run(path,packets,labels,*,reversals=True,attested=False):
+    check(len(packets)==len(labels)>0 and (not reversals or len(packets)%2==0),'packet denominator')
     rows=[decode(line) for line in path.read_bytes().splitlines()]
     foot=rows.pop()
     wall=foot['elapsed_ms']
@@ -80,6 +82,9 @@ def read_run(path,packets,labels):
             row=rows[i]
             check(row['i']==i and row['id']==row['epoch']==i+1 and row['rust_dispatch'] is True
                   and row['status']=='ok' and row['reuse'] is False and set(row['legs'])==set(FIRST),'dispatch')
+            if attested or 'scope_digest' in row or 'input_digest' in row:
+                check(row['input_digest']==truth['request'] and
+                      row['scope_digest']==binding(scope(1,case=i//2+1,epoch=i+1)), 'issuer binding')
             q.append(row['queue_ms'])
             elapsed.append(row['elapsed_ms'])
         pair=[]
@@ -121,6 +126,9 @@ def read_run(path,packets,labels):
         both_correct=both,valid_per_min=round(60000*len(votes)/wall,4),
         both_correct_per_min=round(60000*both/wall,4),routing=Counter(routed),
         wrong_proposal_indices=wrong,formal_adoptions=0,unresolved=len(votes),timeouts=0,roles={})
+    if not rust and 'sampled_server_rss_kib' in foot:
+        check(foot['samples']>0 and foot['sampled_server_rss_kib']>2000000,'no control samples')
+        report.update(sampled_server_rss_kib=foot['sampled_server_rss_kib'],samples=foot['samples'])
     if rust:
         report.update({k:foot[k] for k in ('binary','mode')})
         if 'sampled_rss_kib' in foot:
@@ -134,7 +142,7 @@ def read_run(path,packets,labels):
         w=workers[role]
         report['roles'][role]=dict(correct=sum(x['ok'] for x in v),
             correct_indices=[i for i,x in enumerate(v) if x['ok']],
-            reversal_flips=[i//2 for i in range(0,len(v),2) if v[i]['choice']!=v[i+1]['choice']],
+            reversal_flips=[i//2 for i in range(0,len(v),2) if v[i]['choice']!=v[i+1]['choice']] if reversals else None,
             unknown=sum(x['choice']=='unknown' for x in v),native_ms=dist(x['ms'] for x in v),
             input_tokens=sum(x['tokens'] for x in v),output_tokens=0,peak_kib=max(x['peak'] for x in v),
             worker={k:w[k] for k in ('pid','birth','threads','weight','params','server','build','context')},
