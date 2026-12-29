@@ -5430,9 +5430,20 @@ def rebuild(case_id):
     return before != after or changed_groups or aliased or joined != stored
 
 
+def derive(case_id):
+    """``rebuild`` at a start, of a case an earlier version derived; whether its counts may have changed. Whichever step
+    of the start comes to the pairs first marks them as of this version: which payment a reversal of another file takes
+    back is found again there, before them. The records are the same, so the identities read from them stand."""
+    from . import case_reversals, event_resolution
+    if not case_reversals.concerned(case_id):
+        return rebuild(case_id)
+    event_resolution.rebuild(case_id, force_full=True, ledgers_read=True)
+    return True
+
+
 def ensure():
     """Startup: compute pairs for cases written before this policy existed."""
-    from . import analysis_snapshot, case_reversals, event_resolution
+    from . import analysis_snapshot
     stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
         where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
     if stale:
@@ -5443,12 +5454,8 @@ def ensure():
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
             with budget, db.import_transaction(single_thread=True):
-                # Which payment a reversal of another file takes back is found before the pairs, by the same reading of
-                # the rows that wait. The records are the same: the identities read from them stand.
-                if again := case_reversals.concerned(row["case_id"]):
-                    event_resolution.rebuild(row["case_id"], force_full=True, ledgers_read=True)
-                # Only a case whose counts actually change gets a new revision.
-                if again or rebuild(row["case_id"]):
+                # Only a case whose counts may have changed gets a new revision.
+                if derive(row["case_id"]):
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         with db._lock:
             db.con().execute("checkpoint")
