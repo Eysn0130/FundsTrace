@@ -22,7 +22,7 @@ from ..cases import ServiceError
 CHARS = 64
 # After this no further table is opened in one request; the caller asks again for the rest.
 SECONDS = 10
-_READ_ERRORS = (OSError, ValueError, LookupError, TypeError, RuntimeError, StopIteration, csv.Error, zipfile.BadZipFile,
+_READ_ERRORS = (ValueError, LookupError, TypeError, RuntimeError, StopIteration, csv.Error, zipfile.BadZipFile,
                 ParseError, zlib.error)
 
 
@@ -77,10 +77,12 @@ def read(case_id, import_id, revision, positions):
                     cells = import_originals.read_cells(
                         source, session["suffix"], {"member_path": entry["scope"]["member_path"], "encoding": entry["encoding"]},
                         entry["document"], [], {number for row in rows.values() for number in row["shown_rows"]}, profile,
-                        physical_presence=True, shown_dates=True)
+                        physical_presence=True, shown_dates=True, blank_shared_formulas=True)
                     read_now = {position: [(number, text) for number in row["shown_rows"]
                                            if (text := _text(cells[number], row["column"]))]
                                 for position, row in rows.items()}
+                except OSError:
+                    continue  # The file couldn't be opened this time: left out, so the caller asks again.
                 except _READ_ERRORS:
                     # Not readable cell by cell: these suggestions stay, shown by their heading.
                     read_now = dict.fromkeys(rows, [])

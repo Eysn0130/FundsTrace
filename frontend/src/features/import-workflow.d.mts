@@ -63,4 +63,4 @@ export interface ImportWorkflow {
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;
-  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;
+  resume?: ImportSession; surface?: 'v1' | 'legacy'; columnWaitMs?: number; valueRetryMs?: number; onImported?: () => void | Promise<void>; onTask?: FundsFeedbackPort['task'] }): ImportWorkflow;

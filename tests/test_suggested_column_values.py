@@ -1,6 +1,7 @@
 """The original values shown beside a suggested column before the user confirms it. Synthetic originals only."""
 from datetime import datetime
 from io import BytesIO
+import re
 import zipfile
 
 import openpyxl
@@ -217,3 +218,39 @@ def test_an_original_that_cannot_be_read_by_cell_keeps_the_suggestion(client, ma
     monkeypatch.setattr(import_originals, "read_cells", broken)
     assert shown(client, case, view).raise_for_status().json()["columns"] == [{"position": decision["position"], "values": []}]
     assert [row["status"] for row in staged(client, case, view).json()["decisions"]] == ["suggested"]
+
+
+def test_an_original_that_cannot_be_opened_this_time_is_asked_again(client, make_case, models, monkeypatch):
+    case = make_case()
+    view, decision = ready(client, case, models[1])
+    read, failed = import_originals.read_cells, []
+
+    def once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise OSError("synthetic")
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(import_originals, "read_cells", once)
+    assert shown(client, case, view).raise_for_status().json()["columns"] == []
+    [column] = shown(client, case, view).raise_for_status().json()["columns"]
+    assert column["position"] == decision["position"] and column["values"]
+
+
+@pytest.mark.parametrize("column,values", [(5, [(2, "SYN-B"), (3, "SYN-C")]), (6, [(2, "SYN-D")])])
+def test_a_cell_with_a_shared_formula_hides_only_itself(client, make_case, column, values):
+    source = BytesIO(workbook([[*HEAD, "合成备注"], ["2026-01-01 10:01:00", 1, "收", "SYN-A", "SYN-B", "SYN-D"],
+                               ["2026-01-02 11:02:00", 2, "付", "SYN-A", "SYN-C", "SYN-E"]]))
+    shared = BytesIO()
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(shared, "w") as new:
+        for name in old.namelist():
+            data = old.read(name)
+            if name.endswith("sheet1.xml"):
+                data, changed = re.subn(rb'<c r="F3".*?</c>', b'<c r="F3" t="str"><f t="shared" si="0"/><v>SYN-E</v></c>', data)
+                assert changed == 1
+            new.writestr(name, data)
+    case = make_case()
+    view = preview(client, case, shared.getvalue(), "synthetic.xlsx")
+    revision = view["ready_evidence"]["revision"]
+    import_queue._stage(case, view["import_id"], revision, f"{revision[:12]}:0:1:counter_name", offer(view, "counter_name", column, [2, 3]))
+    assert pairs(client, case, view) == values

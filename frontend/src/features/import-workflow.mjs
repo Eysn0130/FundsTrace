@@ -144,8 +144,9 @@ export function createImportWorkflow(options) {
       .map(row => row.position).slice(0, 16);
     if (!options.client.columnValues || watch.readingValues || !unread().length) return;
     watch.readingValues = true;
+    watch.failedReads = 0;
     try {
-      for (let failed = 0; valid() && unread().length && failed < 10;) {
+      while (valid() && unread().length && watch.failedReads < 10) {
         const asked = unread(), revision = revisionFor(item);
         let read = [];
         try {
@@ -157,9 +158,9 @@ export function createImportWorkflow(options) {
         }
         if (!valid()) return;
         if (read.length) {
-          failed = 0;
+          watch.failedReads = 0;
           update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(read.map(column => [column.position, column.values])) } });
-        } else await pause(lifetime.signal, Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** failed++));
+        } else await pause(lifetime.signal, Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** watch.failedReads++));
       }
     } catch {
       // Closed while waiting.
@@ -172,6 +173,7 @@ export function createImportWorkflow(options) {
     columnWatches.set(item, watch);
     const valid = () => alive() && items.includes(item) && columnWatches.get(item) === watch &&
       item.importId === importId && revisionFor(item) === revision && !item.dirty && !item.job?.withdrawn && item.phase !== 'failed';
+    watch.valid = valid;
     const deadline = performance.now() + (options.columnWaitMs ?? COLUMN_WAIT_MS);
     if (retry) {
       update(item, { columnError: '', columnsPending: (item.columnsPending ?? 0) + 1,
@@ -348,6 +350,9 @@ export function createImportWorkflow(options) {
             if (!retired) Object.assign(item, clearedColumns);
           }
           update(item, { phase: 'done' }); task(item);
+          // Values left out while the import ran can be read now.
+          const watch = columnWatches.get(item);
+          if (watch?.valid) { watch.failedReads = 0; void readColumnValues(item, watch, watch.valid); }
           void readCommittedColumns(item, token);
           if (!item.notified) {
             item.notified = true;
