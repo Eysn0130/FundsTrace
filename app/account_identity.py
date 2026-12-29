@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v12``).
+"""Which identifiers name one ledger (``ledger-identity-v13``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -55,7 +55,8 @@ from . import account_keys, balance_chain, counterparty
 # v11 (the same day): where the rows are the whole proof of one book, no number of the bank's is needed (``_whole_listing``);
 #     payments made prove one book only beside balances both listings write alike.
 # v12 (the same day): one book pays at many hours of the day, and what is paid in one run is left out (``_own_book``, ``_singly``).
-POLICY = "ledger-identity-v12"
+# v13 (the same day): in one table those hours count over all days, and a balance of 0 is a balance (``_hours_paid``).
+POLICY = "ledger-identity-v13"
 
 
 class Bar(NamedTuple):
@@ -142,7 +143,8 @@ RENUMBERED_BALANCES = 20
 # so do two savings plans of one holder, the number of the batch on each row of both. So one own number has to be
 # the other with a sequence (``_related``), or some rows have to be what the holder pays.
 CONTAINED_BALANCES = 11
-# Hours of the day at which the holder pays amounts that do not return, and days with two of them. A batch debits a
+# Hours of the day at which the holder pays amounts that do not return, and days: with two such hours where two files are
+# compared (``_own_hours``), of any number of them in one table (``_hours_paid``). A batch debits a
 # fee, a loan or an insurance once a day, and what is swept leaves the balance it left before. A script pays from two
 # accounts in one second at any hour, so the hours count only where ``PAID_PARTIES`` are paid or one number the bank
 # issued stands in both: a couple counted once has no question, and nobody could take it apart (2026-12-29).
@@ -944,19 +946,33 @@ def _unexplained(legs):
     return [leg for leg in legs if (nothing is None or leg.clock[1] < nothing) and leg.balance != leg.amount]
 
 
+def _hours_paid(legs):
+    """The hours of the day at which ``legs``, none of them in a run (``_singly``), pay beside a balance, and on how many days.
+    What stands with one counterparty (``STANDING_AMOUNT``) tells none, nor what leaves again the balance it left before,
+    as a sweep does, unless as many counterparties as a sweep never has are paid so: an account that passes everything on
+    leaves nothing each time."""
+    paid = [leg for leg in legs if leg.direction < 0 and leg.amount and leg.balance is not None and _to_second(leg)]
+    amounts, left = Counter((leg.currency, leg.counter.strip(), leg.amount) for leg in paid), {}
+    for leg in paid:
+        left.setdefault((leg.currency, leg.balance), []).append(leg.counter.strip())
+    at = [leg.clock[1] for leg in paid if amounts[(leg.currency, leg.counter.strip(), leg.amount)] <= STANDING_AMOUNT and (
+        len(parties := left[(leg.currency, leg.balance)]) <= STANDING_AMOUNT or len({*parties} - {""}) >= PAID_PARTIES)]
+    return len({stamp.hour for stamp in at}), len({stamp.date() for stamp in at})
+
+
 def _own_book(matched, sides):
     """Whether the rows two listings share are the dealings of one holder, and not what a batch may pay or debit two accounts
-    alike (rulings of 2026-12-29). The holder pays at many hours of the day (``_own_hours``; a row without a clock tells
-    none), a balance beside each payment, and what is paid in one run (``_singly``) is left out: a company may pay a payroll in
+    alike (rulings of 2026-12-29). The holder pays at many hours of the day (``_hours_paid``; a row without a clock tells
+    none), a balance beside each payment, 0 as well, and what is paid in one run (``_singly``) is left out: a company may pay a payroll in
     halves from two accounts it funds alike, and every balance agrees. Beside that either many amounts paid to several
     counterparties (``PAID_AMOUNTS``), or dealings both ways (``_kin_book``) whose balances the amounts alone do not explain in
     either listing (``_unexplained``)."""
     single = _singly(matched)
-    paid = [leg for leg in single if leg.direction < 0 and leg.amount and leg.balance]
-    if not all(map(ge, _own_hours(paid), (OWN_HOURS, OWN_DAYS))):
+    paid = [leg for leg in single if leg.direction < 0 and leg.amount and leg.balance is not None]
+    if not all(map(ge, _hours_paid(paid), (OWN_HOURS, OWN_DAYS))):
         return False
     if (_amounts(paid) >= PAID_AMOUNTS and len(_sides(paid)[1]) >= PAID_PARTIES
-            and len({leg.balance for leg in paid}) >= LISTED_BALANCES):
+            and len({leg.balance for leg in single} - {None}) >= LISTED_BALANCES):
         return True
     told = [{(leg.clock, leg.direction, leg.amount, leg.balance) for leg in _unexplained(side)} for side in sides]
     return _kin_book([leg for leg in single if all((leg.clock, leg.direction, leg.amount, leg.balance) in side for side in told)], CONTAINED_BALANCES)
@@ -964,12 +980,13 @@ def _own_book(matched, sides):
 
 def _whole_listing(rows, sides, stated=False):
     """Whether what one table lists under two numbers proves one book whatever number its rows bear: neither number has a
-    row of its own, every row states a balance and each follows from the one before it, and the rows are the holder's own
+    row of its own, every row states a balance and each follows from the one before it in its currency, and the rows are the holder's own
     dealings (``_own_book``; ``stated``: the case writes the two as card and account). ``rows``: those both state."""
     if any(len(side) != len(rows) for side in sides) or any(leg.balance is None or not leg.direction for leg in rows):
         return False
     try:
-        return (stated or _own_book(rows, sides)) and _posting_order([(leg, False) for leg in rows]) is not None
+        return (stated or _own_book(rows, sides)) and all(
+            _posting_order([(leg, False) for leg in rows if leg.currency == unit]) is not None for unit in {leg.currency for leg in rows})
     except _Unsettled:
         return False
 

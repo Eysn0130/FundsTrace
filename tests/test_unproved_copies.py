@@ -1,6 +1,7 @@
 """Where two printed rows may be one payment and nothing proves otherwise, both count and the user is asked: equal rows of two
 own numbers in every form, a number on one row beside a counterparty on the other, and an original that cannot be read.
 Each case is a couple of accounts of its own. Synthetic files only."""
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
 from itertools import product
@@ -259,7 +260,7 @@ def test_only_the_holders_own_dealings_prove_one_book(client, make_case, number)
         one, other, rows = account(index), twin(index), dealings(kind, count, index, NUMBERED[number])
         listed = "".join(lines(own, rows) for own in (one, other)).split("\n")[1:]
         text[one] = "\n".join([HEAD + ",本方户名", *(f"{line},合成户{index}" for line in listed)])
-        once = kind in OWN and count > 12  # Twelve rows show too few hours of the day.
+        once = kind in OWN and (count > 12 or kind == "both ways")  # Twelve rows hold too few payments to tell their parties.
         said[one] = count, 0 if once else count
         couples.append((one, other, count, once))
         if not once:
@@ -400,14 +401,16 @@ def test_a_payroll_split_in_halves_over_two_accounts_is_asked(client, make_case,
 # When the people of one payroll are paid, how many there are and how many months it goes on, and whether rows bear a number and a name.
 PAYROLLS = [(pace, 15, 1, number, True) for pace in ("one second", "seconds", "minutes", "days alone") for number in (True, False)]
 PAYROLLS += [("all day", 40, 4, False, True), ("seconds", 15, 4, False, True), ("seconds", 20, 6, True, True), ("days alone", 20, 6, False, True), ("minutes", 20, 6, True, False)]
-PACE = {"one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
+# Three paydays at three hours, and six at six: the run takes its hour with it.
+PAYROLLS += [("another hour", 15, 3, True, True), ("another hour", 15, 6, False, True)]
+PACE = {"another hour": timedelta(seconds=1), "one second": timedelta(), "seconds": timedelta(seconds=1), "minutes": timedelta(minutes=4), "all day": timedelta(minutes=9), "days alone": timedelta()}
 
 
 def payroll(index, pace, people, months, number, named):
     """One of two accounts a company funds alike and pays its people half from: the other is the same in every cell."""
     rows, held = [], 70_123 + index
     for month in range(months):
-        start = DAY + timedelta(days=30 * month, hours=2)
+        start = DAY + timedelta(days=30 * month, hours=2 + (month if pace == "another hour" else 0))
         paid = [3000 + 317 * person + 53 * month + index for person in range(people)]
         for amount, peer, way in [(sum(paid) + 211 * month, f"6000990000000{970 + month % 2}", "贷"), *(
                 (amount, f"6000990000000{400 + person}" if named else "", "借") for person, amount in enumerate(paid))]:
@@ -430,6 +433,30 @@ def daily(index):
         held += amount if way == "贷" else -amount
         told.append(payment(at, amount, held, str(815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)), peer, way))
     return told
+
+
+def private(index, kind):
+    """What one holder pays once a day, never twice, to nine parties: ``passes on`` leaves nothing each time, ``three currencies``
+    keeps a balance in each."""
+    rows, held = [], Counter({unit: 0 if kind == "passes on" else 70_123 + index for unit in ("CNY", "USD", "EUR")})
+    for turn in range(90):
+        unit = ("CNY", "USD", "EUR")[turn // 2 % 3] if kind == "three currencies" else "CNY"
+        at, out = DAY + timedelta(days=turn // 2, hours=turn // 2 * 5 % 13 + 3 * (turn % 2), seconds=7 * turn), turn % 2 == 1
+        amount = held[unit] if out and kind == "passes on" else 900 + 13 * turn + index
+        held[unit] += -amount if out else amount
+        rows.append((payment(at, amount, held[unit], str(20011 + turn), f"6000990000000{300 + turn // 2 % 9}", "借" if out else "贷"), unit))
+    return rows
+
+
+def test_a_holder_who_pays_once_a_day_has_one_book(client, make_case):
+    """Hours of the day tell the holder over all days together, and a balance of 0 is a balance (rulings of 2026-12-29)."""
+    case, text = make_case("private"), {}
+    for index, kind in enumerate(("once a day", "passes on", "three currencies")):
+        text[account(index)] = HEAD + ",币种,本方户名" + "".join(
+            f"{lines(own, [row])},{unit},合成户{index}" for own in (account(index), twin(index)) for row, unit in private(index, kind))
+    brought(client, case, text)
+    counted(case)
+    assert not questions(case) and client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 3 * 90
 
 
 @pytest.mark.parametrize("form", ["one table", "two files"])
