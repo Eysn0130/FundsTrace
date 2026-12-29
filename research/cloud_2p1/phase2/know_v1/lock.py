@@ -4,6 +4,7 @@ This module has no answer or nonce loader. No promotion, write or disclosure fro
 """
 from argparse import ArgumentParser
 from functools import lru_cache
+import json
 import os
 
 from .. import composition, fresh
@@ -19,11 +20,21 @@ EXTRA = ("publisher.py","catalog_spec.py","review_pin.py","review.json","proposa
          "registry_controls.json","DESIGN.md","guard.py","lock.py","disclosure.py")
 
 
-def build():
-    return guard.build(proposal.COMPONENTS+proposal.PROOFS+EXTRA)
+def build(*, commitments=False):
+    names = proposal.COMPONENTS+proposal.PROOFS+EXTRA
+    if PLAN.exists():
+        saved = json.loads(PLAN.read_bytes())
+        if "publication" in saved:
+            from .transfer_receipts import PROFILE
+            require(saved["publication"] == PROFILE, "unknown publication")
+            commitments = True
+    if commitments:
+        from . import transfer_receipts
+        return transfer_receipts.build(names)
+    return guard.build(names)
 
 
-def prepare():
+def prepare(*, commitments=False):
     require(not PLAN.exists() and not ENROLL.exists(), "already prepared")
     head = guard.public_head()
     profile = registry.review(full=True)
@@ -33,10 +44,17 @@ def prepare():
     index = data.index()
     require(index["source"] == digest((data.HERE/"publisher.py").read_bytes())
             and index["digests"]["unseen"]["count"] == 24, "different publication")
-    document = dict(experiment="ft2-know-transfer/1", source=head, build=build(), policy=profile, target=TARGET,
+    document = dict(experiment="ft2-know-transfer/1", source=head, build=build(commitments=commitments),
+                    policy=profile, target=TARGET,
                     split="unseen", positions=index["digests"]["unseen"], before=proof["checks"],
                     stages=["apply","cold","revoked","empty"], application="controlled native API",
                     manual=False, models=False, promotion=False, differential="full raw layouts on identical bytes")
+    if commitments:
+        from . import transfer_receipts as receipt
+        require(not OBSERVED.exists() and not receipt.ARCHIVE.exists()
+                and binary(guard.committed(receipt.CHECKS,head)) == binary(receipt.controls()),
+                "existing observation or changed controls")
+        document["publication"] = receipt.PROFILE
     print("publish before enrolling",guard.record(PLAN, document))
 
 
@@ -89,7 +107,7 @@ def application():
     return folder
 
 
-def observe():
+def reconstruct():
     from . import workflow, acceptance
     saved = fresh.read(ENROLL)
     folder = application()
@@ -105,6 +123,18 @@ def observe():
         acceptance.reconcile(result["positions"][k], control)
     archive = dict(observations=result, published=saved["published"], plan=saved["stamp"],
                    policy=plan["policy"], epoch=saved["epoch"])
+    if "publication" in plan:
+        from . import transfer_receipts as receipt
+        require(plan["publication"] == receipt.PROFILE and application() == folder, "different release")
+        archive["stages"] = receipt.stages(folder)
+    return archive
+
+
+def observe():
+    archive = reconstruct()
+    if "stages" in archive:
+        from . import transfer_receipts as receipt
+        archive = receipt.record_private(archive)
     print("publish without key",guard.record(OBSERVED,archive))
 
 
@@ -113,12 +143,13 @@ def main():
     parser = ArgumentParser()
     command = parser.add_mutually_exclusive_group(required=True)
     command.add_argument("--prepare", action="store_true")
+    command.add_argument("--prepare-commitments", action="store_true")
     command.add_argument("--experiment", choices=["isolated-synthetic-only"])
     command.add_argument("--resume",choices=["cold","revoked","empty"])
     command.add_argument("--observe",action="store_true")
     args = parser.parse_args()
-    if args.prepare:
-        return prepare()
+    if args.prepare or args.prepare_commitments:
+        return prepare(commitments=args.prepare_commitments)
     if args.observe:
         return observe()
     from . import workflow
