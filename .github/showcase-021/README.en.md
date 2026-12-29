@@ -107,6 +107,10 @@ Once you confirm that a debit and a credit represent the same transfer, FundsTra
 
 <p><a href="../../docs/import-lifecycle.md">Import and recovery</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Amounts and currencies</a></p>
 
+The website has a separate practice statement with 12 synthetic transactions. Open an arrow that represents several transfers and check each one against its source row.
+
+<p><a href="https://fundstrace.cn/docs.html#examples">Try the example</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Download the sample CSV</a></p>
+
 ## When does 2+1 need another review?
 
 Rules check what a column means, whether two records describe the same transfer and where funds went.

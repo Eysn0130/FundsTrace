@@ -107,6 +107,10 @@
 
 <p><a href="../../docs/import-lifecycle.md">가져오기와 복구</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">금액과 통화</a></p>
 
+공식 사이트에는 가상 거래 12건을 담은 별도 실습용 명세서가 있습니다. 여러 이체를 묶은 화살표를 열고 거래마다 원본 행과 대조해 보세요.
+
+<p><a href="https://fundstrace.cn/docs.html#examples">공식 사이트에서 실습하기</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">가상 거래 명세서 CSV 받기</a></p>
+
 ## 2+1에서 재검토가 필요한 경우
 
 열의 용도, 두 기록이 같은 거래인지 여부, 자금의 도착지는 규칙을 먼저 적용해 판정합니다.

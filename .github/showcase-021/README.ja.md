@@ -107,6 +107,10 @@
 
 <p><a href="../../docs/import-lifecycle.md">取り込みと復旧</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額と通貨</a></p>
 
+公式サイトには別途、架空の取引 12 件を収録した練習用の明細があります。複数の送金をまとめた矢印を開き、1 件ずつ元の行と照合してみてください。
+
+<p><a href="https://fundstrace.cn/docs.html#examples">公式サイトで手順を見る</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">架空の明細を CSV でダウンロード</a></p>
+
 ## 2+1 で再審査を行う条件
 
 列の用途、二つの記録が同じ振込を指すかどうか、資金の行き先は、まずルールで判定します。

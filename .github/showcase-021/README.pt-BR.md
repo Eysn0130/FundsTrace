@@ -107,6 +107,10 @@ Quando o débito e o crédito são confirmados como a mesma transferência, o Fu
 
 <p><a href="../../docs/import-lifecycle.md">Importação e recuperação</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Valores e moedas</a></p>
 
+O site traz outro extrato para praticar, com 12 transações fictícias. Abra uma seta que reúna várias transferências e confira cada uma na linha de origem.
+
+<p><a href="https://fundstrace.cn/docs.html#examples">Seguir o passo a passo</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Baixar o extrato fictício em CSV</a></p>
+
 ## Quando o processo 2+1 pede uma revisão?
 
 As regras analisam primeiro a função das colunas, se dois registros representam a mesma transferência e o destino dos valores.

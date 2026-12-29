@@ -107,6 +107,10 @@
 
 <p><a href="../docs/import-lifecycle.md">导入与恢复</a> &nbsp;·&nbsp; <a href="../docs/money-contract.md">金额与币种</a></p>
 
+想自己试一次？官网另有一份 12 笔交易的练习账单。点开一条有多笔转账的连线，逐笔核对原始行。
+
+<p><a href="https://fundstrace.cn/docs.html#examples">跟着官网练习</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">下载合成账单 CSV</a></p>
+
 ## 2+1 何时需要复审？
 
 列的用途、两条记录是否同笔、资金去向，先由规则判断。

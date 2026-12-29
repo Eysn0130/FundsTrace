@@ -107,6 +107,10 @@
 
 <p><a href="../../docs/import-lifecycle.md">匯入與復原</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">金額與幣別</a></p>
 
+想自己試試看？官網另有一份含 12 筆模擬交易的練習對帳單。點開彙整多筆轉帳的箭頭，逐筆核對原始列。
+
+<p><a href="https://fundstrace.cn/docs.html#examples">跟著官網練習</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">下載模擬對帳單 CSV</a></p>
+
 ## 2+1 何時需要複核？
 
 欄位用途、兩筆紀錄是否為同一筆轉帳，以及資金去向，都先由規則判斷。

@@ -107,6 +107,10 @@ Après confirmation que le débit et le crédit correspondent au même virement,
 
 <p><a href="../../docs/import-lifecycle.md">Importation et reprise</a> &nbsp;·&nbsp; <a href="../../docs/money-contract.md">Montants et devises</a></p>
 
+Le site propose un autre relevé pour s’exercer, avec 12 opérations fictives. Ouvrez une flèche qui regroupe plusieurs virements et vérifiez chacun à la ligne d’origine.
+
+<p><a href="https://fundstrace.cn/docs.html#examples">Suivre l’exercice</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/assets/fundstrace-synthetic.csv">Télécharger le relevé fictif en CSV</a></p>
+
 ## Quand faut-il un nouvel examen en mode 2+1 ?
 
 Des règles servent d’abord à identifier les colonnes, à rapprocher deux écritures et à déterminer la destination des fonds.
